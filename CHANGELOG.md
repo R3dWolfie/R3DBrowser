@@ -6,6 +6,12 @@ release whose number is higher than its own.
 ## Unreleased
 
 - "Make Default Browser" works on desktops other than Plasma.
+- Logins fill themselves in when a site has one saved, also when the form appears later or asks for
+  the password on a second page. A form is never sent, and nothing the user typed is replaced.
+- Clicking a login field lists the site's logins under it, and a field for a new password offers a
+  strong one. Arrow keys, Enter and Escape work, and typing filters.
+- Payment cards and addresses: listed under their fields on encrypted pages, and offered for saving
+  after a form with a new one is sent. Security codes are never filled in or kept.
 
 ## 0.1.0 (17 December 2026)
 
