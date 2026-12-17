@@ -8,16 +8,28 @@ use soup::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use webkit6::{UserContentFilter, UserContentFilterStore};
 
-const LISTS: &[&str] = &[
-    "https://easylist.to/easylist/easylist.txt",
-    "https://easylist.to/easylist/easyprivacy.txt",
-    "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
-    "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt",
-    "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt",
+/// The lists the user can switch off: name, what it does, address.
+pub const LISTS: &[(&str, &str, &str)] = &[
+    ("EasyList", "Ads", "https://easylist.to/easylist/easylist.txt"),
+    ("EasyPrivacy", "Trackers", "https://easylist.to/easylist/easyprivacy.txt"),
+    ("uBlock filters", "Ads that slip through, pop-ups, cookie tricks", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt"),
+    ("uBlock privacy", "More trackers", "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt"),
 ];
+/// Fixes for pages the other lists break. Always used.
+const UNBREAK: &str = "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt";
+/// Loads `http://` addresses over HTTPS before anything is sent. Local names, bare IP addresses
+/// and addresses with a port are left alone: those are routers, printers and work in progress.
+const HTTPS_ONLY: &str = r#"[
+    {"trigger": {"url-filter": "^http://[^/:]+\\.[a-z][a-z0-9-]*/"}, "action": {"type": "make-https"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.local/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.localhost/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.lan/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.internal/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.home\\.arpa/"}, "action": {"type": "ignore-previous-rules"}}
+]"#;
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
 /// Part of every compiled filter's name. Change it when `convert` changes, so that filters made by
 /// an older version are replaced at the next start.
@@ -29,11 +41,40 @@ unsafe extern "C" {
     fn malloc_trim(pad: usize) -> std::ffi::c_int;
 }
 
+/// Which lists to use, by address.
+#[derive(Default, PartialEq)]
+pub struct Lists {
+    pub builtin: Vec<String>,
+    /// Added by the user. One that cannot be used is left out; the rest still work.
+    pub custom: Vec<String>,
+}
+
+impl Lists {
+    pub fn of(settings: &crate::settings::Settings) -> Self {
+        let on = LISTS.iter().map(|l| l.2).filter(|url| !settings.disabled_lists.contains(*url));
+        Self { builtin: on.map(Into::into).collect(), custom: settings.custom_lists.clone() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.builtin.is_empty() && self.custom.is_empty()
+    }
+
+    fn names(&self) -> String {
+        self.builtin.iter().chain(&self.custom).map(|url| format!("{url}\n")).collect()
+    }
+}
+
 pub struct Blocker {
     store: UserContentFilterStore,
     /// Names of the installed filters; its modification time is the last update.
     stamp: PathBuf,
+    /// The addresses of the lists the installed filters were made from.
+    chosen: PathBuf,
     pub filters: RefCell<Vec<UserContentFilter>>,
+    /// Added to a page when HTTPS-only mode is on.
+    pub https_only: RefCell<Option<UserContentFilter>>,
+    /// The user's lists that were left out of the last update, each with the reason.
+    pub failed: RefCell<Vec<(String, String)>>,
 }
 
 impl Blocker {
@@ -42,7 +83,10 @@ impl Blocker {
         Self {
             store: UserContentFilterStore::new(dir.to_str().expect("data path is not UTF-8")),
             stamp: dir.join("updated"),
+            chosen: dir.join("lists"),
             filters: RefCell::default(),
+            https_only: RefCell::default(),
+            failed: RefCell::default(),
         }
     }
 
@@ -55,6 +99,11 @@ impl Blocker {
             }
         }
         self.filters.replace(filters);
+        let https_only = match self.store.load_future(&format!("{VERSION}-https-only")).await {
+            Ok(filter) => Some(filter),
+            Err(_) => self.store.save_future(&format!("{VERSION}-https-only"), &glib::Bytes::from_static(HTTPS_ONLY.as_bytes())).await.ok(),
+        };
+        self.https_only.replace(https_only);
     }
 
     fn installed(&self) -> Vec<String> {
@@ -62,22 +111,54 @@ impl Blocker {
         names.lines().map(Into::into).collect()
     }
 
-    pub fn is_stale(&self) -> bool {
-        let age = std::fs::metadata(&self.stamp).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        self.filters.borrow().is_empty() || age.is_none_or(|a| a > MAX_AGE)
+    /// When the filters were last updated.
+    pub fn updated(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.stamp).and_then(|m| m.modified()).ok()
     }
 
-    /// Downloads and compiles the lists. On any failure the current filters stay in place.
-    pub async fn update(&self) -> Result<()> {
+    pub fn is_stale(&self, lists: &Lists) -> bool {
+        let age = self.updated().and_then(|t| t.elapsed().ok());
+        let changed = std::fs::read_to_string(&self.chosen).ok().is_some_and(|names| names != lists.names());
+        (self.filters.borrow().is_empty() && !lists.is_empty()) || age.is_none_or(|a| a > MAX_AGE) || changed
+    }
+
+    /// Downloads and compiles the lists. If a built-in list fails, the current filters stay in
+    /// place. A list the user added that fails is left out and noted in `failed`.
+    pub async fn update(&self, lists: &Lists) -> Result<()> {
         let session = soup::Session::new();
-        let mut texts = Vec::new();
-        for url in LISTS {
+        let fetch = async |url: &str| -> Result<String> {
             let msg = soup::Message::new("GET", url)?;
-            let body = session.send_and_read_future(&msg, glib::Priority::LOW).await.context(*url)?;
-            ensure!(msg.status() == soup::Status::Ok, "{url}: HTTP {:?}", msg.status());
-            texts.push(String::from_utf8_lossy(&body).into_owned());
+            let body = session.send_and_read_future(&msg, glib::Priority::LOW).await.with_context(|| url.to_string())?;
+            ensure!(msg.status() == soup::Status::Ok, "HTTP {:?}", msg.status());
+            let text = String::from_utf8_lossy(&body).into_owned();
+            ensure!(!text.trim_start().starts_with('<'), "this is a web page, not a filter list");
+            Ok(text)
+        };
+        let mut texts = Vec::new();
+        let unbreak = (!lists.is_empty()).then_some(UNBREAK.to_string());
+        for url in lists.builtin.iter().chain(&unbreak) {
+            texts.push(fetch(url).await.with_context(|| url.clone())?);
         }
-        self.install(texts).await
+        let mut failed = Vec::new();
+        let builtin = texts.len();
+        for url in &lists.custom {
+            match fetch(url).await {
+                Ok(text) => texts.push(text),
+                Err(e) => failed.push((url.clone(), format!("{e:#}"))),
+            }
+        }
+        if let Err(e) = self.install(texts.clone()).await {
+            // One of the user's lists may be too large or malformed: go on without them.
+            if texts.len() == builtin {
+                return Err(e);
+            }
+            texts.truncate(builtin);
+            self.install(texts).await?;
+            failed = lists.custom.iter().map(|url| (url.clone(), format!("{e:#}"))).collect();
+        }
+        self.failed.replace(failed);
+        std::fs::write(&self.chosen, lists.names())?;
+        Ok(())
     }
 
     pub async fn install(&self, lists: Vec<String>) -> Result<()> {

@@ -115,6 +115,18 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Forgets the pages visited since `since` (Unix seconds).
+    pub fn clear_history(&self, since: i64) -> Result<usize> {
+        Ok(self.db.execute("DELETE FROM history WHERE last >= ?1", [since])?)
+    }
+
+    /// The sites where ads are allowed.
+    pub fn unblocked(&self) -> Result<Vec<String>> {
+        let mut q = self.db.prepare_cached("SELECT host FROM unblocked ORDER BY host")?;
+        let hosts = q.query_map([], |r| r.get(0))?;
+        Ok(hosts.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn is_unblocked(&self, host: &str) -> bool {
         self.db
             .query_row("SELECT 1 FROM unblocked WHERE host=?1", [host], |_| Ok(()))
@@ -151,5 +163,12 @@ mod tests {
         let visits: i64 = s.db.query_row("SELECT sum(visits) FROM history", [], |r| r.get(0)).unwrap();
         assert_eq!(visits, 53);
         assert!(s.suggest("100%").unwrap().is_empty(), "LIKE wildcards must be escaped");
+
+        s.set_unblocked("b.test", true).unwrap();
+        s.set_unblocked("a.test", true).unwrap();
+        assert_eq!(s.unblocked().unwrap(), ["a.test", "b.test"]);
+        assert_eq!(s.clear_history(6).unwrap(), 0);
+        assert_eq!(s.clear_history(5).unwrap(), 2);
+        assert_eq!(s.bookmarks("").unwrap().len(), 1, "clearing history keeps bookmarks");
     }
 }

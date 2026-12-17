@@ -1,6 +1,6 @@
 //! What all windows share: settings, stored data, the ad blocker, and the WebKit context.
 use crate::actions::ACTIONS;
-use crate::blocker::Blocker;
+use crate::blocker::{Blocker, Lists};
 use crate::browser::Browser;
 use crate::settings::{Scheme, Settings, Startup};
 use crate::store::Store;
@@ -175,6 +175,8 @@ impl App {
         });
         self.apply_theme();
         self.apply_keys();
+        self.web_settings.set_default_font_size(self.settings.borrow().font_size);
+        self.web_settings.set_minimum_font_size(self.settings.borrow().min_font_size);
         for window in self.windows.borrow().iter() {
             window.apply_settings();
         }
@@ -214,14 +216,18 @@ impl App {
     // ---- Ad blocker and memory ----
 
     pub async fn update_filters(&self, force: bool) {
-        if !force && !self.blocker.is_stale() {
+        let lists = Lists::of(&self.settings.borrow());
+        if !force && !self.blocker.is_stale(&lists) {
             return;
         }
-        let first_run = self.blocker.filters.borrow().is_empty();
-        match self.blocker.update().await {
+        let first_run = self.blocker.updated().is_none();
+        match self.blocker.update(&lists).await {
             Ok(()) => {
                 self.reapply_filters();
-                if first_run || force {
+                let failed = self.blocker.failed.borrow().len();
+                if failed > 0 {
+                    self.toast(&format!("Ad blocker updated, but {failed} of your own lists could not be used"));
+                } else if first_run || force {
                     self.toast("Ad blocker is ready");
                 }
             }
