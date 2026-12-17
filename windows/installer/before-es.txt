@@ -1,0 +1,7 @@
+﻿Esta es una versión preliminar de R3DBrowser para Windows.
+
+Las páginas web no se ejecutan en un entorno aislado (sandbox). Si una página aprovecha un fallo del motor del navegador, puede hacer en este equipo todo lo que puedes hacer tú. No la uses en sitios en los que no confíes ni como navegador habitual.
+
+Las correcciones de seguridad no llegan solas: esta versión no se actualiza automáticamente.
+
+Todavía no funcionan: los videos de YouTube y de la mayoría de los sitios de streaming, el bloqueo de anuncios, las contraseñas guardadas, el historial, los marcadores, las extensiones y las ventanas privadas.

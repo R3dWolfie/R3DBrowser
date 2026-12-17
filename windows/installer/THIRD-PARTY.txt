@@ -1,0 +1,14 @@
+R3DBrowser for Windows contains these programs by others, unchanged:
+
+WebKit 330696@main, from its build server. LGPL 2.1 and BSD licences.
+  Source: https://github.com/WebKit/WebKit/tree/a37536415be76536016ddacf4fd16a02b289367c
+  It brings ANGLE, ICU, libcurl, LibreSSL, SQLite, HarfBuzz, libxml2, the Swift runtime and others,
+  each under its own licence: https://github.com/WebKitForWindows/WebKitRequirements
+
+GTK 4.24.1, libadwaita 1.10.0, GLib, Pango, cairo, GdkPixbuf and what they need, built by gvsbuild.
+  LGPL 2.1 or later, and for some libraries MIT or similar licences.
+  Source: https://github.com/wingtk/gvsbuild/tree/2026.10.0
+
+Adwaita icon theme. LGPL 3 or CC BY-SA 3.0. https://gitlab.gnome.org/GNOME/adwaita-icon-theme
+
+Microsoft Visual C++ runtime. Microsoft's redistribution terms.

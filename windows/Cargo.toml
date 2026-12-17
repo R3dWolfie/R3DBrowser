@@ -1,0 +1,46 @@
+# The Windows version. A crate of its own because the Linux one needs WebKitGTK, which Windows
+# does not have. What both can use is taken from ../src by path.
+[package]
+name = "r3dbrowser-windows"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "R3DBrowser"
+path = "src/main.rs"
+
+[dependencies]
+adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
+gdk4-win32 = "0.11"
+gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
+libloading = "0.9.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+# PrintWindow, to see what a page looks like.
+windows-sys = { version = "0.61", features = ["Win32_Storage_Xps"] }
+tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

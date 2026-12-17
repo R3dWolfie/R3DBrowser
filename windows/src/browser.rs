@@ -1,0 +1,937 @@
+//! The window: tabs, toolbar, commands, and what is remembered between starts.
+use crate::settings::{ACCENTS, SEARCH_ENGINES, Scheme, Settings};
+use crate::tab::{Link, Tab};
+use crate::webkit::{Engine, Ref, View};
+use crate::{address, dialogs};
+use adw::prelude::*;
+use gdk4_win32::Win32Surface;
+use gtk::glib::clone;
+use gtk::{gdk, gio, glib};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_STYLE, GetWindowLongPtrW, MSG, SetWindowLongPtrW, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CLIPCHILDREN,
+};
+
+struct Action {
+    name: &'static str,
+    keys: &'static [&'static str],
+    run: fn(&Rc<Browser>),
+}
+
+const fn action(name: &'static str, keys: &'static [&'static str], run: fn(&Rc<Browser>)) -> Action {
+    Action { name, keys, run }
+}
+
+/// The commands of the Linux version that work here, with its names and shortcuts.
+const ACTIONS: &[Action] = &[
+    action("new-tab", &["<Ctrl>t"], |b| b.open("", true)),
+    action("close-tab", &["<Ctrl>w"], |b| {
+        if let Some(page) = b.tabs.selected_page() {
+            b.close_page(&page);
+        }
+    }),
+    action("close-window", &["<Ctrl><Shift>w", "<Ctrl>q"], |b| b.window.close()),
+    action("reopen-tab", &["<Ctrl><Shift>t"], |b| {
+        let last = b.closed.borrow_mut().pop();
+        if let Some(uri) = last {
+            b.open(&uri, true);
+        }
+    }),
+    action("next-tab", &["<Ctrl>Tab", "<Ctrl>Page_Down"], |b| b.cycle_tab(1)),
+    action("previous-tab", &["<Ctrl><Shift>Tab", "<Ctrl>Page_Up"], |b| b.cycle_tab(-1)),
+    action("tab-1", &["<Ctrl>1"], |b| b.select_tab(0)),
+    action("tab-2", &["<Ctrl>2"], |b| b.select_tab(1)),
+    action("tab-3", &["<Ctrl>3"], |b| b.select_tab(2)),
+    action("tab-4", &["<Ctrl>4"], |b| b.select_tab(3)),
+    action("tab-5", &["<Ctrl>5"], |b| b.select_tab(4)),
+    action("tab-6", &["<Ctrl>6"], |b| b.select_tab(5)),
+    action("tab-7", &["<Ctrl>7"], |b| b.select_tab(6)),
+    action("tab-8", &["<Ctrl>8"], |b| b.select_tab(7)),
+    action("last-tab", &["<Ctrl>9"], |b| b.select_tab(b.tabs.n_pages() - 1)),
+    action("address", &["<Ctrl>l", "F6"], |b| b.focus_address()),
+    action("back", &["<Alt>Left"], |b| b.with_view(|v| v.back())),
+    action("forward", &["<Alt>Right"], |b| b.with_view(|v| v.forward())),
+    action("reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
+    action("reload-all", &["<Ctrl><Shift>r", "<Ctrl>F5"], |b| b.reload(true)),
+    // The toolbar button, which is one or the other.
+    action("reload-or-stop", &[], |b| match b.current().and_then(|tab| tab.view()) {
+        Some(view) if b.loading.get() => view.stop(),
+        _ => b.reload(false),
+    }),
+    action("find", &["<Ctrl>f"], |b| b.show_find()),
+    action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
+    action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
+    action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
+    action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
+    action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
+    action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
+];
+
+pub struct Browser {
+    window: adw::ApplicationWindow,
+    tabs: adw::TabView,
+    all: RefCell<Vec<Rc<Tab>>>,
+    entry: gtk::Entry,
+    back: gtk::Button,
+    forward: gtk::Button,
+    reload: gtk::Button,
+    find: gtk::SearchBar,
+    find_entry: gtk::SearchEntry,
+    note: adw::Banner,
+    /// What the note's button shows in its folder.
+    noted: RefCell<Option<PathBuf>>,
+    /// Counts the notes, so that each is only hidden by its own timer.
+    notes: Cell<u32>,
+    /// Addresses of closed tabs, the last one at the end.
+    closed: RefCell<Vec<String>>,
+    engine: OnceCell<Engine>,
+    settings: RefCell<Settings>,
+    css: gtk::CssProvider,
+    logo: gdk::Texture,
+    data: PathBuf,
+    saving: Cell<bool>,
+    /// Whether the page in front is still loading.
+    loading: Cell<bool>,
+}
+
+fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
+    gtk::Button::builder().icon_name(icon).tooltip_text(tip).action_name(format!("win.{action}")).build()
+}
+
+/// The modifiers held down, as GTK names them.
+fn modifiers() -> gdk::ModifierType {
+    let mut held = gdk::ModifierType::empty();
+    for (key, modifier) in [
+        (VK_CONTROL, gdk::ModifierType::CONTROL_MASK),
+        (VK_SHIFT, gdk::ModifierType::SHIFT_MASK),
+        (VK_MENU, gdk::ModifierType::ALT_MASK),
+    ] {
+        // SAFETY: only reads the keyboard state of this thread.
+        if unsafe { GetKeyState(key.into()) } < 0 {
+            held |= modifier;
+        }
+    }
+    held
+}
+
+/// The command for a key, if it has one. `key` is the one without Shift, such as "t" or "1".
+fn command(key: gdk::Key, held: gdk::ModifierType) -> Option<&'static Action> {
+    ACTIONS.iter().find(|action| {
+        action.keys.iter().filter_map(|keys| gtk::accelerator_parse(*keys)).any(|(k, m)| k == key.to_lower() && m == held)
+    })
+}
+
+impl Browser {
+    pub fn new(app: &adw::Application, data: &Path) -> Rc<Self> {
+        let settings = Settings::load(&data.join("settings.json"));
+        let logo = gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../../data/logo.png"))).expect("the logo is a PNG");
+        let tabs = adw::TabView::new();
+        let back = button("go-previous-symbolic", "Back", "back");
+        let forward = button("go-next-symbolic", "Forward", "forward");
+        let reload = button("view-refresh-symbolic", "Reload", "reload-or-stop");
+        let entry = gtk::Entry::builder().hexpand(true).placeholder_text("Search or enter address").css_classes(["address"]).build();
+        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).menu_model(&menu()).build();
+        let header = adw::HeaderBar::builder().title_widget(&entry).build();
+        header.pack_start(&back);
+        header.pack_start(&forward);
+        header.pack_start(&reload);
+        header.pack_end(&menu);
+
+        let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
+        let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        find_row.append(&find_entry);
+        for (icon, tip, signal) in [("go-up-symbolic", "Previous match", "previous-match"), ("go-down-symbolic", "Next match", "next-match")] {
+            let step = gtk::Button::builder().icon_name(icon).tooltip_text(tip).build();
+            step.connect_clicked(clone!(
+                #[weak]
+                find_entry,
+                move |_| find_entry.emit_by_name::<()>(signal, &[])
+            ));
+            find_row.append(&step);
+        }
+        let find = gtk::SearchBar::builder().child(&find_row).show_close_button(true).build();
+        find.connect_entry(&find_entry);
+
+        let note = adw::Banner::new("");
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).build();
+        let new_tab = button("tab-new-symbolic", "New tab", "new-tab");
+        new_tab.add_css_class("flat");
+        new_tab.add_css_class("new-tab-button");
+        tab_bar.set_end_action_widget(Some(&new_tab));
+        // All bars are above the page: nothing GTK draws can be seen on top of WebKit's window.
+        let toolbar = adw::ToolbarView::builder().content(&tabs).build();
+        toolbar.add_top_bar(&header);
+        toolbar.add_top_bar(&tab_bar);
+        toolbar.add_top_bar(&note);
+        toolbar.add_top_bar(&find);
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("R3DBrowser")
+            .default_width(settings.window_size.0)
+            .default_height(settings.window_size.1)
+            .maximized(settings.maximized)
+            .content(&toolbar)
+            .build();
+        window.set_size_request(480, 320);
+
+        let css = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(&WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        let browser = Rc::new(Self {
+            window,
+            tabs,
+            all: RefCell::default(),
+            entry,
+            back,
+            forward,
+            reload,
+            find,
+            find_entry,
+            note,
+            noted: RefCell::default(),
+            notes: Cell::default(),
+            closed: RefCell::default(),
+            engine: OnceCell::new(),
+            settings: RefCell::new(settings),
+            css,
+            logo,
+            data: data.into(),
+            saving: Cell::default(),
+            loading: Cell::default(),
+        });
+        browser.apply_theme();
+        browser.connect(app);
+        // WebKit's windows are children of this one, which must not paint over them.
+        WidgetExt::realize(&browser.window);
+        // SAFETY: the window exists from here to the end of the program.
+        unsafe {
+            let style = GetWindowLongPtrW(browser.hwnd(), GWL_STYLE);
+            SetWindowLongPtrW(browser.hwnd(), GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+        }
+        browser.restore();
+        browser
+    }
+
+    fn connect(self: &Rc<Self>, app: &adw::Application) {
+        for action in ACTIONS {
+            let entry = gio::SimpleAction::new(action.name, None);
+            entry.connect_activate(clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_, _| (action.run)(&this)
+            ));
+            self.window.add_action(&entry);
+            app.set_accels_for_action(&format!("win.{}", action.name), action.keys);
+        }
+        self.add_choice("search", self.settings.borrow().search.clone(), |settings, search| settings.search = search);
+        self.add_choice("accent", self.settings.borrow().accent_hue.to_string(), |settings, hue| {
+            settings.accent_hue = hue.parse().unwrap_or(ACCENTS[0].1)
+        });
+        let scheme = format!("{:?}", self.settings.borrow().scheme);
+        self.add_choice("scheme", scheme, |settings, scheme| {
+            settings.scheme = match scheme.as_str() {
+                "Light" => Scheme::Light,
+                "System" => Scheme::System,
+                _ => Scheme::Dark,
+            }
+        });
+        adw::StyleManager::default().connect_dark_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.apply_theme()
+        ));
+
+        self.entry.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |entry| {
+                let uri = address::to_uri(&entry.text(), &this.settings.borrow().search);
+                if let (Some(uri), Some(tab)) = (uri, this.current()) {
+                    tab.load(&uri);
+                    this.focus_page();
+                }
+            }
+        ));
+        // The first click selects the whole address, as in other browsers.
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_enter(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| {
+                glib::idle_add_local_once(move || this.entry.select_region(0, -1));
+            }
+        ));
+        self.entry.add_controller(focus);
+
+        // A click on the toolbar does not take the keyboard from WebKit's window by itself.
+        let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        click.connect_pressed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, _, _, _| this.take_keyboard()
+        ));
+        self.window.add_controller(click);
+
+        self.tabs.connect_selected_page_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| {
+                glib::idle_add_local_once(move || this.selected());
+            }
+        ));
+        self.tabs.connect_close_page(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |tabs, page| {
+                if let Some(tab) = this.tab_of(page)
+                    && !tab.is_blank()
+                {
+                    this.closed.borrow_mut().push(tab.uri());
+                }
+                tabs.close_page_finish(page, true);
+                glib::Propagation::Stop
+            }
+        ));
+        self.tabs.connect_page_detached(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |tabs, page, _| {
+                let gone = this.tab_of(page);
+                this.all.borrow_mut().retain(|tab| tab.page() != page);
+                drop(gone); // After the borrow, as this closes the web page.
+                this.save_soon();
+                if tabs.n_pages() == 0 {
+                    this.window.close();
+                }
+            }
+        ));
+
+        self.find_entry.connect_search_changed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |entry| this.find_next(&entry.text(), false)
+        ));
+        self.find_entry.connect_next_match(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |entry| this.find_next(&entry.text(), false)
+        ));
+        self.find_entry.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |entry| this.find_next(&entry.text(), false)
+        ));
+        self.find_entry.connect_previous_match(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |entry| this.find_next(&entry.text(), true)
+        ));
+        self.find.connect_search_mode_enabled_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |find| {
+                if !find.is_search_mode() {
+                    this.with_view(|view| view.end_find());
+                    this.focus_page();
+                }
+            }
+        ));
+        self.note.connect_button_clicked(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |note| {
+                note.set_revealed(false);
+                if let Some(path) = this.noted.take() {
+                    let file = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+                    file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
+                }
+            }
+        ));
+        self.window.connect_close_request(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |window| {
+                if !window.is_maximized() && !window.is_fullscreen() {
+                    this.settings.borrow_mut().window_size = window.default_size();
+                }
+                this.settings.borrow_mut().maximized = window.is_maximized();
+                this.save_settings();
+                this.save_tabs();
+                glib::Propagation::Proceed
+            }
+        ));
+    }
+
+    /// A setting picked from a list in the menu.
+    fn add_choice(self: &Rc<Self>, name: &str, now: String, set: fn(&mut Settings, String)) {
+        let action = gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &now.to_variant());
+        action.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |action, value| {
+                let Some(value) = value.and_then(|v| v.get::<String>()) else { return };
+                action.set_state(&value.to_variant());
+                set(&mut this.settings.borrow_mut(), value);
+                this.apply_theme();
+                this.save_settings();
+            }
+        ));
+        self.window.add_action(&action);
+    }
+
+    fn apply_theme(&self) {
+        let manager = adw::StyleManager::default();
+        let scheme = match self.settings.borrow().scheme {
+            Scheme::Dark => adw::ColorScheme::ForceDark,
+            Scheme::Light => adw::ColorScheme::ForceLight,
+            Scheme::System => adw::ColorScheme::Default,
+        };
+        if manager.color_scheme() != scheme {
+            manager.set_color_scheme(scheme);
+        }
+        // Only this version has the note, so its look is not in the shared style.
+        const NOTE: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }";
+        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + NOTE));
+    }
+
+    pub fn window(&self) -> &adw::ApplicationWindow {
+        &self.window
+    }
+
+    pub fn present(self: &Rc<Self>) {
+        self.window.present();
+        self.selected();
+    }
+
+    /// The Windows handle of the window, which WebKit's windows are placed in.
+    pub fn hwnd(&self) -> HWND {
+        let surface = self.window.surface().and_downcast::<Win32Surface>().expect("the window is realized first");
+        surface.handle().0 as HWND
+    }
+
+    /// WebKit starts with the first web page, so that a blank window opens at once.
+    pub fn engine(&self) -> &Engine {
+        self.engine.get_or_init(|| Engine::new(&self.data.join("webkit")))
+    }
+
+    pub fn tab_of(&self, page: &adw::TabPage) -> Option<Rc<Tab>> {
+        self.all.borrow().iter().find(|tab| tab.page() == page).cloned()
+    }
+
+    fn current(&self) -> Option<Rc<Tab>> {
+        self.tabs.selected_page().and_then(|page| self.tab_of(&page))
+    }
+
+    fn with_view(&self, act: impl FnOnce(&View)) {
+        if let Some(view) = self.current().and_then(|tab| tab.view()) {
+            act(&view);
+        }
+    }
+
+    fn add_tab(self: &Rc<Self>, uri: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
+        let tab = Tab::new(self, uri);
+        let page = self.tabs.add_page(&tab.stack, parent);
+        page.set_title(if uri.is_empty() { "New Tab" } else { uri });
+        tab.set_page(page);
+        self.all.borrow_mut().push(tab.clone());
+        self.save_soon();
+        tab
+    }
+
+    /// Opens an address in a new tab; an empty one for a blank tab.
+    pub fn open(self: &Rc<Self>, uri: &str, select: bool) {
+        let tab = self.add_tab(uri, None);
+        if select {
+            self.tabs.set_selected_page(tab.page());
+        }
+    }
+
+    /// Opens an address given from outside, in the tab in front if that one is blank.
+    pub fn open_or_fill(self: &Rc<Self>, uri: &str) {
+        match self.current().filter(|tab| tab.is_blank()) {
+            Some(tab) => tab.load(uri),
+            None => self.open(uri, true),
+        }
+    }
+
+    /// A tab for a page that another page opened.
+    pub fn adopt_page(self: &Rc<Self>, configuration: Ref, parent: &adw::TabPage) -> Rc<View> {
+        let tab = self.add_tab("", Some(parent));
+        let view = View::for_page(configuration, self.hwnd(), Rc::new(Link(Rc::downgrade(&tab))));
+        tab.adopt(view.clone());
+        self.tabs.set_selected_page(tab.page());
+        view
+    }
+
+    pub fn close_page(&self, page: &adw::TabPage) {
+        self.tabs.close_page(page);
+    }
+
+    fn select_tab(&self, index: i32) {
+        if (0..self.tabs.n_pages()).contains(&index) {
+            self.tabs.set_selected_page(&self.tabs.nth_page(index));
+        }
+    }
+
+    fn cycle_tab(&self, by: i32) {
+        if let Some(page) = self.tabs.selected_page() {
+            self.select_tab((self.tabs.page_position(&page) + by).rem_euclid(self.tabs.n_pages()));
+        }
+    }
+
+    /// Another tab is in front now.
+    fn selected(self: &Rc<Self>) {
+        let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
+        tab.wake();
+        self.find.set_search_mode(false);
+        self.tab_changed(&tab);
+        if tab.is_blank() { self.focus_address() } else { self.focus_page() }
+        self.save_soon();
+    }
+
+    /// Brings the toolbar in line with a tab, if it is the one in front.
+    pub fn tab_changed(self: &Rc<Self>, tab: &Tab) {
+        self.save_soon();
+        if self.tabs.selected_page().as_ref() != Some(tab.page()) {
+            return;
+        }
+        let (view, uri) = (tab.view(), tab.uri());
+        self.back.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_back()));
+        self.forward.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_forward()));
+        self.reload.set_sensitive(view.is_some());
+        let progress = view.map_or(1.0, |v| v.progress());
+        let loading = progress < 1.0 && !tab.failed();
+        if self.loading.replace(loading) != loading {
+            let (icon, tip) = if loading { ("process-stop-symbolic", "Stop") } else { ("view-refresh-symbolic", "Reload") };
+            self.reload.set_icon_name(icon);
+            self.reload.set_tooltip_text(Some(tip));
+        }
+        self.entry.set_progress_fraction(if loading { progress } else { 0.0 });
+        let typing = self.entry.has_focus() || self.entry.delegate().is_some_and(|text| text.has_focus());
+        if !typing && self.entry.text() != uri {
+            self.entry.set_text(&uri);
+        }
+        // Untrusted certificates are never accepted, so a page that did load over HTTPS was verified.
+        let (icon, tip) = match uri.split(':').next() {
+            _ if loading || tab.failed() => (None, ""),
+            Some("https") => (Some("channel-secure-symbolic"), "Connection is secure"),
+            Some("http") => (Some("dialog-warning-symbolic"), "Connection is not secure"),
+            _ => (None, ""),
+        };
+        self.entry.set_icon_from_icon_name(gtk::EntryIconPosition::Primary, icon);
+        self.entry.set_icon_tooltip_text(gtk::EntryIconPosition::Primary, Some(tip));
+        if uri.starts_with("http:") { self.entry.add_css_class("insecure") } else { self.entry.remove_css_class("insecure") }
+        self.window.set_title(Some(&format!("{} - R3DBrowser", tab.page().title())));
+    }
+
+    fn reload(&self, without_cache: bool) {
+        if let Some(tab) = self.current() {
+            match tab.view() {
+                Some(view) if !tab.failed() => view.reload(without_cache),
+                _ if !tab.is_blank() => tab.load(&tab.uri()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Moves the keyboard from WebKit's window to this one.
+    fn take_keyboard(&self) {
+        // SAFETY: the window exists.
+        unsafe { SetFocus(self.hwnd()) };
+    }
+
+    fn focus_address(&self) {
+        self.take_keyboard();
+        self.entry.grab_focus();
+    }
+
+    fn focus_page(&self) {
+        if let Some(tab) = self.current().filter(|tab| !tab.failed())
+            && let Some(view) = tab.view()
+        {
+            GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
+            // SAFETY: the window lives as long as the view.
+            unsafe { SetFocus(view.window()) };
+        }
+    }
+
+    fn show_find(&self) {
+        self.take_keyboard();
+        self.find.set_search_mode(true);
+        self.find_entry.grab_focus();
+    }
+
+    fn find_next(&self, text: &str, backwards: bool) {
+        self.with_view(|view| if text.is_empty() { view.end_find() } else { view.find(text, backwards) });
+    }
+
+    /// A key press the page had no use for: the shortcuts work there too.
+    pub fn key(self: &Rc<Self>, message: &MSG) {
+        if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            return;
+        }
+        let key = WidgetExt::display(&self.window).translate_key(message.wParam as u32, gdk::ModifierType::empty(), 0);
+        if let Some(action) = key.and_then(|(key, ..)| command(key, modifiers())) {
+            let this = self.clone();
+            glib::idle_add_local_once(move || (action.run)(&this));
+        }
+    }
+
+    pub fn download_dir(&self) -> PathBuf {
+        let chosen = self.settings.borrow().download_dir.clone();
+        if !chosen.is_empty() {
+            return chosen.into();
+        }
+        glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| glib::home_dir().join("Downloads"))
+    }
+
+    pub fn notify(self: &Rc<Self>, text: &str, file: Option<&Path>) {
+        self.note.set_title(&glib::markup_escape_text(text));
+        self.note.set_button_label(Some(if file.is_some() { "Show in Folder" } else { "Close" }));
+        self.noted.replace(file.map(Into::into));
+        self.note.set_revealed(true);
+        let number = self.notes.get() + 1;
+        self.notes.set(number);
+        glib::timeout_add_local_once(
+            std::time::Duration::from_secs(10),
+            clone!(
+                #[weak(rename_to = this)]
+                self,
+                move || {
+                    if this.notes.get() == number {
+                        this.note.set_revealed(false);
+                    }
+                }
+            ),
+        );
+    }
+
+    /// What a tab without an address shows.
+    pub fn blank_page(self: &Rc<Self>) -> gtk::Widget {
+        let column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(32)
+            .valign(gtk::Align::Center)
+            .css_classes(["new-tab-column"])
+            .build();
+        column.append(&gtk::Image::builder().paintable(&self.logo).pixel_size(104).build());
+        let pill = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        pill.append(&gtk::Image::from_icon_name("system-search-symbolic"));
+        pill.append(&gtk::Label::new(Some("Search or enter address")));
+        let search = gtk::Button::builder().child(&pill).css_classes(["search-pill"]).action_name("win.address").build();
+        column.append(&adw::Clamp::builder().maximum_size(640).child(&search).build());
+        let clamp = adw::Clamp::builder().maximum_size(1000).child(&column).build();
+        gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).css_classes(["new-tab"]).build().upcast()
+    }
+
+    fn restore(self: &Rc<Self>) {
+        let saved = std::fs::read(self.data.join("tabs.json")).ok().and_then(|json| serde_json::from_slice(&json).ok());
+        let (tabs, selected): (Vec<(String, String)>, i32) = saved.unwrap_or_default();
+        for (uri, title) in &tabs {
+            // It loads once it is looked at; until then the title is all there is to show.
+            self.add_tab(uri, None).page().set_title(title);
+        }
+        if tabs.is_empty() {
+            self.open("", true);
+        }
+        self.select_tab(selected);
+    }
+
+    /// Soon and not at once, as a page that loads changes many things in a row. A crash then
+    /// costs at most the last seconds.
+    fn save_soon(self: &Rc<Self>) {
+        if !self.saving.replace(true) {
+            let this = Rc::downgrade(self);
+            glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+                if let Some(this) = this.upgrade().filter(|b| b.saving.get()) {
+                    this.save_tabs();
+                }
+            });
+        }
+    }
+
+    fn save_tabs(&self) {
+        self.saving.set(false);
+        let pages = (0..self.tabs.n_pages()).map(|at| self.tabs.nth_page(at));
+        let tabs: Vec<_> = pages.filter_map(|page| self.tab_of(&page)).filter(|tab| !tab.is_blank()).collect();
+        let selected = self.current().and_then(|now| tabs.iter().position(|tab| Rc::ptr_eq(tab, &now))).unwrap_or(0);
+        let tabs: Vec<_> = tabs.iter().map(|tab| (tab.uri(), tab.page().title().to_string())).collect();
+        let (path, new) = (self.data.join("tabs.json"), self.data.join("tabs.new"));
+        let saved = std::fs::write(&new, serde_json::json!([tabs, selected]).to_string()).and_then(|()| std::fs::rename(new, path));
+        if let Err(why) = saved {
+            eprintln!("could not save the open tabs: {why}");
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Err(why) = self.settings.borrow().save(&self.data.join("settings.json")) {
+            eprintln!("could not save the settings: {why}");
+        }
+    }
+}
+
+fn menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    let section = |items: &[(&str, &str)]| {
+        let section = gio::Menu::new();
+        for (label, action) in items {
+            section.append(Some(label), Some(&format!("win.{action}")));
+        }
+        section
+    };
+    menu.append_section(None, &section(&[("New Tab", "new-tab"), ("Reopen Closed Tab", "reopen-tab")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    let choices = |name: &str, items: Vec<(&str, String)>| {
+        let choices = gio::Menu::new();
+        for (label, value) in items {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some(&format!("win.{name}")), Some(&value.to_variant()));
+            choices.append_item(&item);
+        }
+        choices
+    };
+    let settings = gio::Menu::new();
+    settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
+    settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
+    settings.append_submenu(Some("Theme"), &choices("scheme", ["Dark", "Light", "System"].map(|s| (s, s.to_string())).to_vec()));
+    menu.append_section(None, &settings);
+    menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("About R3DBrowser", "about")]));
+    menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel, ReleaseDC, SelectObject};
+    use windows_sys::Win32::Storage::Xps::PrintWindow;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsWindowVisible, PostMessageW, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+
+    /// A site on this machine. The link and the buttons fill the page, so that a click hits them.
+    fn serve() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let big = "style='position:fixed;inset:0;width:100%;height:100%;display:block;border:0;background:teal'";
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default().to_string();
+                let (extra, body) = match path.as_str() {
+                    "/" => ("", "<title>Shop</title>first needle".to_string()),
+                    "/two" => ("", "<title>Two</title>needle needle".into()),
+                    "/link" => ("", format!("<title>Link</title><a {big} href='/opened' target='_blank'>open</a>")),
+                    "/opened" => ("", format!("<title>Opened</title><button {big} onclick='window.close()'>close</button>")),
+                    "/ask" => ("", format!("<title>Ask</title><button {big} onclick='document.title = confirm(\"Sure?\")'>ask</button>")),
+                    "/save" => ("", format!("<title>Save</title><a {big} href='/two' download='saved.html'>save</a>")),
+                    "/popup" => ("", "<title>Popup</title><script>open('/opened')</script>".into()),
+                    "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "the report".into()),
+                    _ => ("", "<title>Nothing</title>".into()),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all((head + &body).as_bytes());
+            }
+        });
+        site
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out: {what}");
+            glib::timeout_future(Duration::from_millis(50)).await;
+        }
+        println!("ok: {what}"); // The last one printed tells where a crash happened.
+    }
+
+    fn title(browser: &Browser) -> String {
+        browser.tabs.selected_page().map(|page| page.title().to_string()).unwrap_or_default()
+    }
+
+    fn click(browser: &Browser) {
+        let window = browser.current().unwrap().view().unwrap().window();
+        let at = (200 << 16 | 200) as LParam;
+        for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            unsafe { PostMessageW(window, message, buttons, at) };
+        }
+    }
+    type LParam = windows_sys::Win32::Foundation::LPARAM;
+
+    /// Whether the page in front can be seen: those with something to click are teal all over.
+    fn is_teal(browser: &Browser) -> bool {
+        const WITH_CONTENT_FROM_THE_GRAPHICS_CARD: u32 = 2;
+        let Some(view) = browser.current().and_then(|tab| tab.view()) else { return false };
+        unsafe {
+            let (mut window, mut page) = (RECT::default(), RECT::default());
+            GetWindowRect(browser.hwnd(), &mut window);
+            GetWindowRect(view.window(), &mut page);
+            let screen = GetDC(std::ptr::null_mut());
+            let picture = CreateCompatibleDC(screen);
+            let pixels = CreateCompatibleBitmap(screen, window.right - window.left, window.bottom - window.top);
+            let before = SelectObject(picture, pixels);
+            PrintWindow(browser.hwnd(), picture, WITH_CONTENT_FROM_THE_GRAPHICS_CARD);
+            let color = GetPixel(picture, page.left - window.left + 100, page.top - window.top + 100);
+            SelectObject(picture, before);
+            DeleteObject(pixels);
+            DeleteDC(picture);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            color == 0x808000 // Blue, green, red.
+        }
+    }
+
+    /// Presses Ctrl and a key inside the page.
+    async fn ctrl(browser: &Browser, key: u8) {
+        let window = browser.current().unwrap().view().unwrap().window();
+        let mut keys = [0u8; 256];
+        unsafe {
+            GetKeyboardState(keys.as_mut_ptr());
+            keys[VK_CONTROL as usize] = 0x80;
+            SetKeyboardState(keys.as_ptr());
+            PostMessageW(window, WM_KEYDOWN, key.into(), 1);
+            glib::timeout_future(Duration::from_millis(700)).await;
+            PostMessageW(window, WM_KEYUP, key.into(), 1);
+            keys[VK_CONTROL as usize] = 0;
+            SetKeyboardState(keys.as_ptr());
+        }
+    }
+
+    /// Opens a window for some seconds. usage: cargo test -- --ignored real_pages
+    #[test]
+    #[ignore]
+    fn real_pages() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"))).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().download_dir = data.path().join("got").to_string_lossy().into();
+        browser.present();
+        let site = serve();
+        glib::MainContext::default().block_on(async {
+            assert!(browser.current().unwrap().view().is_none(), "a blank tab needs no page process");
+            let go = async |path: &str, name: &str| {
+                browser.entry.set_text(&format!("{site}{path}"));
+                browser.entry.emit_activate();
+                until(&format!("{path} loads"), || title(&browser) == name).await;
+                until("it is complete", || !browser.loading.get()).await;
+            };
+
+            go("/", "Shop").await;
+            go("/two", "Two").await;
+            until("the address is shown", || browser.entry.text().ends_with("/two")).await;
+            assert!(browser.entry.has_css_class("insecure"));
+            until("there is a page to go back to", || browser.back.is_sensitive()).await;
+            browser.with_view(|view| view.back());
+            until("back", || title(&browser) == "Shop").await;
+
+            // WebKit's window lies exactly over the place GTK left for it, also after a resize.
+            let covers = || {
+                let tab = browser.current().unwrap();
+                let (mut shown, mut corner) = (RECT::default(), POINT::default());
+                unsafe {
+                    GetWindowRect(tab.view().unwrap().window(), &mut shown);
+                    ClientToScreen(browser.hwnd(), &mut corner);
+                }
+                let bounds = tab.stack.compute_bounds(&browser.window).unwrap();
+                let (left, top) = browser.window.surface_transform();
+                let scale = browser.window.surface().unwrap().scale();
+                let near = |pixels: i32, units: f64| (pixels as f64 - units * scale).abs() <= 1.0;
+                near(shown.left - corner.x, bounds.x() as f64 + left)
+                    && near(shown.top - corner.y, bounds.y() as f64 + top)
+                    && near(shown.right - shown.left, bounds.width() as f64)
+                    && near(shown.bottom - shown.top, bounds.height() as f64)
+            };
+            until("the page is in its place", covers).await;
+            browser.show_find();
+            browser.find_entry.set_text("needle");
+            until("it makes room for the find bar", covers).await;
+            browser.find.set_search_mode(false);
+
+            // A link to a new tab, which then closes itself.
+            go("/link", "Link").await;
+            until("the page can be seen", || is_teal(&browser)).await;
+            click(&browser);
+            until("the link opens a tab", || browser.tabs.n_pages() == 2 && title(&browser) == "Opened").await;
+            until("it is complete", || !browser.loading.get()).await;
+            glib::timeout_future(Duration::from_millis(500)).await;
+            click(&browser);
+            until("the page closes its tab", || browser.tabs.n_pages() == 1).await;
+
+            // Shortcuts work while the page has the keyboard.
+            ctrl(&browser, b'T').await;
+            until("Ctrl+T opens a tab", || browser.tabs.n_pages() == 2).await;
+            go("/", "Shop").await;
+            let first = browser.all.borrow()[0].clone();
+            assert_eq!(unsafe { IsWindowVisible(first.view().unwrap().window()) }, 0, "a tab behind is hidden");
+            assert_eq!(first.page().title(), "Link");
+            ctrl(&browser, b'W').await;
+            until("Ctrl+W closes it", || browser.tabs.n_pages() == 1).await;
+            until("the tab behind it can be seen again", || is_teal(&browser)).await;
+            browser.window.minimize();
+            glib::timeout_future(Duration::from_secs(1)).await;
+            browser.window.unminimize();
+            browser.window.present();
+            until("so can a window that was minimized", || is_teal(&browser)).await;
+
+            go("/popup", "Popup").await;
+            glib::timeout_future(Duration::from_millis(500)).await;
+            assert_eq!(browser.tabs.n_pages(), 1, "a page opens no windows by itself");
+
+            go("/ask", "Ask").await;
+            click(&browser);
+            let dialog = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::Window>().ok()).find(|w| w.is_visible());
+            until("the question is shown", || dialog().is_some()).await;
+            dialog().unwrap().default_widget().and_downcast::<gtk::Button>().unwrap().emit_clicked();
+            until("the page gets the answer", || title(&browser) == "true").await;
+
+            browser.entry.set_text(&format!("{site}/file"));
+            browser.entry.emit_activate();
+            until("the download is announced", || browser.note.is_revealed()).await;
+            assert_eq!(browser.note.title(), "Downloaded report.txt");
+            assert_eq!(std::fs::read_to_string(data.path().join("got/report.txt")).unwrap(), "the report");
+            browser.note.set_revealed(false);
+            go("/save", "Save").await;
+            click(&browser);
+            until("a link can ask for a download", || browser.note.is_revealed()).await;
+            assert_eq!(browser.note.title(), "Downloaded saved.html");
+            assert_eq!(title(&browser), "Save", "the page stays");
+
+            browser.entry.set_text("http://127.0.0.1:1/");
+            browser.entry.emit_activate();
+            until("a page that cannot load says so", || browser.current().unwrap().failed()).await;
+            assert_eq!(browser.current().unwrap().uri(), "http://127.0.0.1:1/");
+            go("/", "Shop").await;
+
+            browser.save_tabs();
+            let saved = std::fs::read_to_string(data.path().join("tabs.json")).unwrap();
+            assert_eq!(saved, format!("[[[\"{site}/\",\"Shop\"]],0]"));
+            browser.restore();
+            let restored = browser.all.borrow().last().unwrap().clone();
+            assert_eq!(restored.page().title(), "Shop");
+            assert!(restored.view().is_none(), "a restored tab waits until it is looked at");
+        });
+        println!("real_pages passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+}

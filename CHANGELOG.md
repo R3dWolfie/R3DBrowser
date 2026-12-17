@@ -5,6 +5,8 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- An early preview for Windows, with its own installer: tabs, downloads, find and themes, but no ad
+  blocking, passwords or extensions yet. Pages are not sandboxed there. See `docs/PLATFORMS.md`.
 - Feeds of short videos (YouTube Shorts, Instagram Reels and others that snap): one notch of the
   wheel is one video. Notches were lost, and quick ones left the feed between two videos.
 - Much less memory. The browser with a new tab open takes half of what 0.1.0 did: it no longer loads

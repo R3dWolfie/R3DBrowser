@@ -1,0 +1,316 @@
+//! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
+use crate::browser::Browser;
+use crate::webkit::{Answer, Events, Question, Ref, View};
+use crate::{address, dialogs};
+use adw::prelude::*;
+use gtk::glib;
+use gtk::glib::clone;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
+
+pub struct Tab {
+    browser: Weak<Browser>,
+    page: OnceCell<adw::TabPage>,
+    pub stack: gtk::Stack,
+    /// Empty; marks where in the window WebKit's own window belongs.
+    area: gtk::DrawingArea,
+    error: adw::StatusPage,
+    view: RefCell<Option<Rc<View>>>,
+    /// What the tab shows or, while it has no web page yet, will load once it is selected.
+    uri: RefCell<String>,
+    failed: Cell<bool>,
+    queued: Cell<bool>,
+}
+
+impl Tab {
+    pub fn new(browser: &Rc<Browser>, uri: &str) -> Rc<Self> {
+        let stack = gtk::Stack::new();
+        let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
+        let retry = gtk::Button::builder().label("Try Again").halign(gtk::Align::Center).css_classes(["pill", "suggested-action"]).build();
+        let error = adw::StatusPage::builder().icon_name("dialog-warning-symbolic").child(&retry).css_classes(["error-page"]).build();
+        stack.add_named(&browser.blank_page(), Some("blank"));
+        stack.add_named(&area, Some("web"));
+        stack.add_named(&error, Some("error"));
+        stack.set_visible_child_name(if uri.is_empty() { "blank" } else { "web" });
+        let tab = Rc::new(Self {
+            browser: Rc::downgrade(browser),
+            page: OnceCell::new(),
+            stack,
+            area,
+            error,
+            view: RefCell::default(),
+            uri: RefCell::new(uri.into()),
+            failed: Cell::default(),
+            queued: Cell::default(),
+        });
+        tab.area.connect_resize(clone!(
+            #[weak]
+            tab,
+            move |_, _, _| {
+                // The place in the window is only known once the layout is done.
+                glib::idle_add_local_once(move || tab.place());
+            }
+        ));
+        // Mapped means this tab is the selected one and shows its web page.
+        tab.area.connect_map(clone!(
+            #[weak]
+            tab,
+            move |_| {
+                tab.place();
+                if let Some(view) = tab.view() {
+                    view.set_visible(true);
+                }
+            }
+        ));
+        tab.area.connect_unmap(clone!(
+            #[weak]
+            tab,
+            move |_| {
+                if let Some(view) = tab.view() {
+                    view.set_visible(false);
+                }
+            }
+        ));
+        retry.connect_clicked(clone!(
+            #[weak]
+            tab,
+            move |_| {
+                let uri = tab.uri();
+                tab.load(&uri);
+            }
+        ));
+        tab
+    }
+
+    pub fn set_page(&self, page: adw::TabPage) {
+        self.page.set(page).expect("a tab has one page");
+    }
+
+    pub fn page(&self) -> &adw::TabPage {
+        self.page.get().expect("set as soon as the tab is in the window")
+    }
+
+    pub fn view(&self) -> Option<Rc<View>> {
+        self.view.borrow().clone()
+    }
+
+    pub fn uri(&self) -> String {
+        self.uri.borrow().clone()
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed.get()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.uri.borrow().is_empty()
+    }
+
+    pub fn load(self: &Rc<Self>, uri: &str) {
+        self.uri.replace(uri.into());
+        self.failed.set(false);
+        let Some(browser) = self.browser.upgrade() else { return };
+        let view = self.view().unwrap_or_else(|| {
+            let view = View::new(browser.engine(), browser.hwnd(), Rc::new(Link(Rc::downgrade(self))));
+            self.adopt(view.clone());
+            view
+        });
+        self.stack.set_visible_child_name("web");
+        view.load(uri);
+        self.changed();
+    }
+
+    /// Shows a page WebKit made, as for a link that opens a new tab.
+    pub fn adopt(&self, view: Rc<View>) {
+        view.set_visible(self.area.is_mapped());
+        self.view.replace(Some(view));
+        self.stack.set_visible_child_name("web");
+        self.place();
+    }
+
+    /// Loads a tab that was only restored by name, now that it is looked at.
+    pub fn wake(self: &Rc<Self>) {
+        if self.view.borrow().is_none() && !self.is_blank() {
+            let uri = self.uri();
+            self.load(&uri);
+        }
+    }
+
+    /// Puts WebKit's window over the empty area, in real pixels.
+    pub fn place(&self) {
+        let (Some(view), Some(native)) = (self.view(), self.area.native()) else { return };
+        let (Some(bounds), Some(surface)) = (self.area.compute_bounds(&native), native.surface()) else { return };
+        let (left, top) = native.surface_transform(); // The shadow around a window belongs to it.
+        let scale = surface.scale();
+        let pixels = |value: f64| (value * scale).round() as i32;
+        let (x, y) = (pixels(bounds.x() as f64 + left), pixels(bounds.y() as f64 + top));
+        let right = pixels(bounds.x() as f64 + left + bounds.width() as f64);
+        let bottom = pixels(bounds.y() as f64 + top + bounds.height() as f64);
+        view.set_scale(scale);
+        view.place(x, y, right - x, bottom - y);
+    }
+
+    fn show_error(&self, title: &str, why: &str) {
+        self.failed.set(true);
+        self.error.set_title(title);
+        self.error.set_description(Some(&glib::markup_escape_text(why)));
+        self.stack.set_visible_child_name("error");
+        self.changed();
+    }
+
+    /// Many of these arrive at once while a page loads, some in the middle of a call to WebKit.
+    /// They are gathered and dealt with when the main loop is next idle.
+    fn changed(&self) {
+        let (Some(browser), Some(page)) = (self.browser.upgrade(), self.page.get()) else { return };
+        if !self.queued.replace(true) {
+            let page = page.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(tab) = browser.tab_of(&page) {
+                    tab.queued.set(false);
+                    tab.refresh(&browser);
+                }
+            });
+        }
+    }
+
+    fn refresh(&self, browser: &Rc<Browser>) {
+        let view = self.view();
+        if let Some(view) = &view
+            && !self.failed.get()
+        {
+            let uri = view.uri();
+            if !uri.is_empty() {
+                self.uri.replace(uri);
+            }
+        }
+        let title = view.as_ref().map(|v| v.title()).filter(|t| !t.is_empty() && !self.failed.get());
+        let title = title.unwrap_or_else(|| if self.is_blank() { "New Tab".into() } else { self.uri() });
+        self.page().set_title(&title);
+        self.page().set_loading(view.is_some_and(|v| v.progress() < 1.0) && !self.failed.get());
+        browser.tab_changed(self);
+    }
+}
+
+/// What WebKit holds of a tab. Weak, or a tab would keep itself alive.
+pub struct Link(pub Weak<Tab>);
+
+impl Link {
+    fn with(&self, act: impl FnOnce(Rc<Tab>, Rc<Browser>)) {
+        if let Some(tab) = self.0.upgrade()
+            && let Some(browser) = tab.browser.upgrade()
+        {
+            act(tab, browser);
+        }
+    }
+}
+
+impl Events for Link {
+    fn changed(&self) {
+        self.with(|tab, _| tab.changed());
+    }
+
+    fn started(&self) {
+        self.with(|tab, _| {
+            tab.failed.set(false);
+            tab.stack.set_visible_child_name("web");
+            tab.changed();
+        });
+    }
+
+    fn failed(&self, uri: &str, code: i32, why: &str) {
+        // A page that became a download, was stopped, or gave way to another one has not failed.
+        const CANCELLED: i32 = -999;
+        const BECAME_DOWNLOAD: i32 = 102;
+        if matches!(code, CANCELLED | BECAME_DOWNLOAD) {
+            return self.changed();
+        }
+        self.with(|tab, _| {
+            if !uri.is_empty() {
+                tab.uri.replace(uri.into());
+            }
+            let site = Some(address::host(uri)).filter(|h| !h.is_empty()).unwrap_or_else(|| uri.into());
+            tab.show_error("Page Not Loaded", &format!("{site}: {why}"));
+        });
+    }
+
+    fn crashed(&self) {
+        self.with(|tab, _| tab.show_error("This Page Stopped Working", "Its process ended unexpectedly."));
+    }
+
+    fn new_page(&self, configuration: Ref) -> Option<Rc<View>> {
+        let mut made = None;
+        self.with(|tab, browser| made = Some(browser.adopt_page(configuration, tab.page())));
+        made
+    }
+
+    fn close(&self) {
+        // Later: the view must not be freed while WebKit is still calling from inside it.
+        self.with(|tab, browser| {
+            let page = tab.page().clone();
+            glib::idle_add_local_once(move || browser.close_page(&page));
+        });
+    }
+
+    fn key(&self, message: &MSG) {
+        self.with(|_, browser| browser.key(message));
+    }
+
+    fn ask(&self, site: &str, question: Question, answer: Answer) {
+        match self.0.upgrade().and_then(|tab| tab.browser.upgrade()) {
+            // Later: a window made while WebKit is still calling freezes the program.
+            Some(browser) => {
+                dialogs::ask(browser.window(), site, question, answer);
+            }
+            None => answer(None),
+        }
+    }
+
+    fn download_path(&self, suggested: &str) -> Option<PathBuf> {
+        let folder = self.0.upgrade()?.browser.upgrade()?.download_dir();
+        std::fs::create_dir_all(&folder).ok()?;
+        Some(address::free_path(&folder, &windows_name(suggested)))
+    }
+
+    fn download_done(&self, path: Option<&Path>, why: &str) {
+        let name = path.and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy();
+        let note = if path.is_some() { format!("Downloaded {name}") } else { format!("Download failed: {why}") };
+        self.with(|_, browser| browser.notify(&note, path));
+    }
+}
+
+/// A file name without what Windows gives a meaning of its own: `a.txt:b` writes to a hidden
+/// part of `a.txt`, `con` is a device, and a dot or space at the end disappears.
+fn windows_name(name: &str) -> String {
+    let special = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    let name = address::safe_name(&name.replace(special, "_"));
+    let name = name.trim_end_matches(['.', ' ']);
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+    if name.is_empty() || device { format!("download_{name}") } else { name.into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_names_are_safe_on_windows() {
+        for (suggested, name) in [
+            ("report.pdf", "report.pdf"),
+            ("../../evil.exe", ".._.._evil.exe"),
+            ("C:\\Windows\\a.dll", "C__Windows_a.dll"),
+            ("a.txt:hidden.exe", "a.txt_hidden.exe"),
+            ("setup.exe. . ", "setup.exe"),
+            ("con", "download_con"),
+            ("NUL.txt", "download_NUL.txt"),
+            ("com1.log", "download_com1.log"),
+            ("company.log", "company.log"),
+            ("Größe 日本.pdf", "Größe 日本.pdf"),
+        ] {
+            assert_eq!(windows_name(suggested), name, "{suggested}");
+        }
+    }
+}
