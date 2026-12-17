@@ -30,7 +30,7 @@ echo "== install"
 (cd "$work/empty" && curl -fsSL "$installer" | sh)
 check test -x "$HOME/.local/bin/R3DBrowser"
 check test "$("$HOME/.local/bin/R3DBrowser" --version)" = "$(dist/R3DBrowser-linux-"$arch" --version)"
-check grep -qx "Exec=\"$HOME/.local/bin/R3DBrowser\" %U" "$HOME/.local/share/applications/$app.desktop"
+check grep -qx "Exec=$HOME/.local/bin/R3DBrowser %U" "$HOME/.local/share/applications/$app.desktop"
 check cmp -s data/logo.png "$HOME/.local/share/icons/hicolor/256x256/apps/$app.png"
 if command -v desktop-file-validate > /dev/null; then
     check desktop-file-validate "$HOME/.local/share/applications/$app.desktop"

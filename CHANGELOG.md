@@ -3,6 +3,10 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
+## Unreleased
+
+- "Make Default Browser" works on desktops other than Plasma.
+
 ## 0.1.0 (17 December 2026)
 
 The first release.

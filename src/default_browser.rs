@@ -8,7 +8,13 @@ const ICON: &str = "com.r3dwolfie.r3dbrowser";
 /// A program path as the `Exec` key wants it: quoted, with the shell's special characters escaped,
 /// then every backslash doubled because desktop files escape their strings too, and `%` doubled
 /// because it starts a field code.
+///
+/// A plain path stays as it is. Outside Plasma, `xdg-settings` takes the quotes for a part of the
+/// name, does not find the program, and refuses to make it the default browser.
 fn quote_exec(path: &str) -> String {
+    if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        return path.into();
+    }
     let mut quoted = String::from('"');
     for c in path.chars() {
         if ['"', '`', '$', '\\'].contains(&c) {
@@ -93,7 +99,7 @@ mod tests {
 
     #[test]
     fn exec_is_quoted_for_the_shell_and_the_desktop_file() {
-        assert_eq!(quote_exec("/usr/bin/R3DBrowser"), r#""/usr/bin/R3DBrowser""#);
+        assert_eq!(quote_exec("/usr/bin/R3D-Browser_1.0"), "/usr/bin/R3D-Browser_1.0");
         assert_eq!(quote_exec("/home/a b/R3D Browser"), r#""/home/a b/R3D Browser""#);
         assert_eq!(quote_exec(r#"/o"dd/$HOME/`x`/100%/back\slash"#), r#""/o\\"dd/\\$HOME/\\`x\\`/100%%/back\\\\slash""#);
     }
@@ -119,7 +125,7 @@ mod tests {
         let (home, system) = (dir.path().join("home"), dir.path().join("system"));
         install(&home, &[system.clone()], Path::new("/usr/bin/R3DBrowser"), b"png").unwrap();
         let entry = std::fs::read_to_string(home.join("applications").join(DESKTOP_FILE)).unwrap();
-        assert!(entry.contains("Exec=\"/usr/bin/R3DBrowser\" %U\n"));
+        assert!(entry.contains("Exec=/usr/bin/R3DBrowser %U\n"));
         assert_eq!(std::fs::read(home.join("icons/hicolor/256x256/apps/com.r3dwolfie.r3dbrowser.png")).unwrap(), b"png");
 
         // A package has installed its own entry: the user's folder stays as it is.

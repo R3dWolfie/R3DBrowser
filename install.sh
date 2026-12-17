@@ -98,7 +98,13 @@ install_from() {
     mv -f "$program.new" "$program"
     cp "$1/$APP.png" "$icon"
     # The menu does not search ~/.local/bin on every system, so the entry names the full path.
-    sed "s|^Exec=R3DBrowser|Exec=\"$program\"|" "$1/$APP.desktop" > "$desktop"
+    # Quoted only if it must be: outside Plasma, xdg-settings does not understand the quotes and
+    # could not make R3DBrowser the default browser.
+    case "$program" in
+        *[!A-Za-z0-9/._-]*) exec="\"$program\"" ;;
+        *) exec=$program ;;
+    esac
+    sed "s|^Exec=R3DBrowser|Exec=$exec|" "$1/$APP.desktop" > "$desktop"
     refresh_menu
 
     say "$("$program" --version) is installed. It is in the applications menu."

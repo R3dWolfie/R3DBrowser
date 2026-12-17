@@ -1260,7 +1260,7 @@ mod tests {
             gio::spawn_blocking(move || default_browser::make_default(&home, &[], logo)).await.unwrap().unwrap();
             assert!(gio::spawn_blocking(default_browser::is_default).await.unwrap());
             let entry = std::fs::read_to_string(data_home.join("applications").join(default_browser::DESKTOP_FILE)).unwrap();
-            assert!(entry.contains("x-scheme-handler/https;") && entry.contains("\nExec=\""));
+            assert!(entry.contains("x-scheme-handler/https;") && entry.contains("\nExec="));
             assert!(data_home.join("icons/hicolor/256x256/apps/com.r3dwolfie.r3dbrowser.png").exists());
             let mime = std::fs::read_to_string(std::path::Path::new(&env("XDG_CONFIG_HOME")).join("mimeapps.list")).unwrap();
             assert!(mime.contains("x-scheme-handler/https=com.r3dwolfie.r3dbrowser.desktop"));
