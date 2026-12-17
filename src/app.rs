@@ -341,8 +341,11 @@ impl App {
         action.into_iter().flat_map(|a| a.keys).map(|k| k.to_string()).collect()
     }
 
-    /// Shows a message in the front window.
+    /// Shows a message in the window in use.
     pub fn toast(&self, text: &str) {
+        if let Some(settings) = crate::preferences::toasts() {
+            return settings.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        }
         let active = self.gtk.active_window();
         let windows = self.windows.borrow();
         let window = windows.iter().find(|w| Some(w.window.upcast_ref()) == active.as_ref()).or(windows.first());
