@@ -33,8 +33,12 @@ jobs:
       - run: cargo test --locked
       # Shown, not enforced, until the existing warnings are dealt with.
       - run: cargo clippy --locked --all-targets
+      - name: Let WebKit make its sandbox
+        # Ubuntu, the machine under this container, forbids it to ordinary programs. The machine
+        # is thrown away afterwards, and the tests should run with the sandbox on.
+        run: sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Tests that drive real pages
-        run: scripts/headless.sh 600 cargo test --locked -- --ignored --nocapture
+        run: scripts/test.sh
 
   package:
     name: Release build (Debian 13, oldest supported)
