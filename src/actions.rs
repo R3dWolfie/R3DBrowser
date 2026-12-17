@@ -53,6 +53,7 @@ pub const ACTIONS: &[Action] = &[
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("agent-control", "Agent Control", &[], crate::browser::agent::preferences),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),
+    action("extensions", "Manage Extensions", &[], crate::extensions_page::show),
     action("import", "Import from Another Browser", &[], dialogs::import),
     action("update-filters", "Update Ad Blocker", &[], |b| {
         let app = b.app.clone();

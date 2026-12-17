@@ -20,7 +20,10 @@ Needs `webkitgtk-6.0` (2.52+), `libadwaita`, `libsecret`, `nss` and `sqlite`.
 
 ## Known limits
 
-- No extensions: WebKitGTK 2.54 can read an extension's manifest but has no public API to run one.
+- Extension support is partial. Use the puzzle button to add a trusted folder, ZIP, XPI, CRX or
+  addons.mozilla.org link. Signatures are not verified. Reload open tabs after changes. Extensions
+  are off in private windows. Background scripts run in a hidden page, sync storage stays local,
+  and only simple static network blocking rules work.
 - A few sites' ads need injected scripts to remove. Only YouTube's are handled.
 - Firefox container cookies and partitioned cookies are not imported.
 

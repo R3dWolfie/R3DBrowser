@@ -1,0 +1,117 @@
+//! Convert only conditions we can preserve. Dropping a condition would block unrelated requests.
+use super::package::{bytes, strings};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn filter(pattern: &str) -> Option<String> {
+    if !pattern.is_ascii() || pattern.is_empty() || pattern.len() > 1024 {
+        return None;
+    }
+    let mut regex = String::new();
+    let mut text = pattern;
+    if let Some(rest) = text.strip_prefix("||") {
+        regex.push_str("^https?://([^/?#@]*\\.)?");
+        text = rest;
+    } else if let Some(rest) = text.strip_prefix('|') {
+        regex.push('^');
+        text = rest;
+    }
+    for c in text.trim_end_matches('|').chars() {
+        match c {
+            '*' => regex.push_str(".*"),
+            '^' => regex.push_str("[^a-zA-Z0-9_.%-]"),
+            '|' => return None,
+            '.' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '$' | '\\' => {
+                regex.push('\\');
+                regex.push(c);
+            }
+            _ => regex.push(c),
+        }
+    }
+    if text.ends_with('|') {
+        regex.push('$');
+    }
+    Some(regex)
+}
+
+fn convert(rule: &Value) -> Option<Value> {
+    let condition = rule["condition"].as_object()?;
+    if rule["action"]["type"] != "block"
+        || condition.keys().any(|key| {
+            !matches!(key.as_str(), "urlFilter" | "resourceTypes" | "isUrlFilterCaseSensitive" | "domainType")
+        })
+    {
+        return None;
+    }
+    let mut trigger = json!({"url-filter":filter(condition.get("urlFilter")?.as_str()?)?,
+        "url-filter-is-case-sensitive":rule["condition"]["isUrlFilterCaseSensitive"] == true});
+    if let Some(types) = condition.get("resourceTypes") {
+        let types = strings(types)
+            .map(|kind| match kind {
+                "image" | "script" | "font" | "media" | "stylesheet" => Some(kind),
+                "xmlhttprequest" => Some("fetch"),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if types.is_empty() {
+            return None;
+        }
+        trigger["resource-type"] = json!(types);
+    }
+    if let Some(kind) = condition.get("domainType") {
+        trigger["load-type"] = match kind.as_str()? {
+            "firstParty" => json!(["first-party"]),
+            "thirdParty" => json!(["third-party"]),
+            _ => return None,
+        };
+    }
+    Some(json!({"trigger":trigger,"action":{"type":"block"}}))
+}
+
+pub fn compile(dir: &Path, manifest: &Value, warnings: &mut Vec<String>) -> Result<Option<Vec<u8>>> {
+    let lists = &manifest["declarative_net_request"]["rule_resources"];
+    if lists.is_null() {
+        return Ok(None);
+    }
+    if !strings(&manifest["permissions"]).any(|p| p == "declarativeNetRequest") {
+        warnings.push("Needs network rules with site permissions, which are unavailable.".into());
+        return Ok(None);
+    }
+    let mut rules = vec![];
+    let mut skipped = false;
+    let mut budget = 32 * 1024 * 1024usize;
+    for list in lists.as_array().into_iter().flatten().filter(|v| v["enabled"] == true) {
+        let data = bytes(dir, list["path"].as_str().unwrap_or("").trim_start_matches('/'))?;
+        ensure!(data.len() <= budget, "Network rules too large");
+        budget -= data.len();
+        for rule in serde_json::from_slice::<Vec<Value>>(&data)? {
+            if matches!(rule["action"]["type"].as_str(), Some("allow" | "allowAllRequests")) {
+                warnings.push("Needs exceptions to network rules. The rules have been left off.".into());
+                return Ok(None);
+            }
+            if let Some(converted) = convert(&rule) {
+                rules.push(converted);
+                ensure!(rules.len() <= 150_000, "Too many network rules");
+            } else {
+                skipped = true
+            }
+        }
+    }
+    if skipped {
+        warnings.push("Some network rules cannot be applied. Only simple blocking rules work.".into())
+    }
+    Ok(if rules.is_empty() { None } else { Some(serde_json::to_vec(&rules)?) })
+}
+
+#[test]
+fn never_broaden_network_conditions() {
+    let mut rule = json!({"action":{"type":"block"},"condition":{"urlFilter":"||ad.test^","resourceTypes":["script"]}});
+    let converted = convert(&rule).unwrap();
+    assert_eq!(converted["trigger"]["resource-type"], json!(["script"]));
+    assert!(converted["trigger"]["url-filter"].as_str().unwrap().contains("ad\\.test"));
+    rule["condition"]["initiatorDomains"] = json!(["site.test"]);
+    assert!(convert(&rule).is_none());
+    rule["action"]["type"] = json!("redirect");
+    assert!(convert(&rule).is_none());
+}

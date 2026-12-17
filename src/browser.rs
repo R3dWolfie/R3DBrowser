@@ -6,7 +6,7 @@ use crate::actions::ACTIONS;
 use crate::app::App;
 use crate::passwords::{self, Login};
 use crate::settings::Startup;
-use crate::dialogs;
+use crate::{dialogs, extensions};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib, pango};
@@ -32,7 +32,8 @@ pub struct Browser {
     /// Nothing done in a private window is remembered.
     pub private: bool,
     pub session: NetworkSession,
-    tabs: RefCell<Vec<Rc<Tab>>>,
+    pub(crate) tabs: RefCell<Vec<Rc<Tab>>>,
+    pub(crate) extension_bar: gtk::Box,
     closed: RefCell<Vec<String>>,
     /// The tab in front, to note when the user leaves it.
     front: RefCell<Weak<Tab>>,
@@ -43,6 +44,7 @@ pub struct Browser {
 
 struct Ui {
     tab_view: adw::TabView,
+    header: adw::HeaderBar,
     toolbar: adw::ToolbarView,
     toasts: adw::ToastOverlay,
     back: gtk::Button,
@@ -67,10 +69,11 @@ struct Ui {
 
 pub struct Tab {
     control: RefCell<Option<Rc<agent::Control>>>,
-    page: adw::TabPage,
+    pub(crate) id: u32,
+    pub(crate) page: adw::TabPage,
     bin: adw::Bin,
     /// `None` while the tab sleeps or has nothing loaded yet; such tabs have no web process.
-    view: RefCell<Option<WebView>>,
+    pub(crate) view: RefCell<Option<WebView>>,
     asleep: RefCell<Asleep>,
     last_used: Cell<Instant>,
     edited: Cell<bool>,
@@ -90,7 +93,7 @@ struct Asleep {
 }
 
 impl Tab {
-    fn uri(&self) -> String {
+    pub(crate) fn uri(&self) -> String {
         let view = self.view.borrow().clone();
         match view {
             Some(view) => view.uri().unwrap_or_default().into(),
@@ -130,7 +133,10 @@ impl Browser {
         if private {
             window.add_css_class("private");
         }
+        let extension_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        if !private { ui.header.pack_end(&extension_bar); }
         let this = Rc::new(Self {
+            extension_bar,
             app: app.clone(),
             window,
             private,
@@ -143,6 +149,7 @@ impl Browser {
         });
         this.connect_ui();
         agent::connect_bar(&this);
+        extensions::toolbar(&this);
         for action in ACTIONS {
             let entry = gio::SimpleAction::new(action.name, None);
             entry.connect_activate(clone!(
@@ -178,24 +185,28 @@ impl Browser {
         self.tabs.borrow().iter().find(|t| t.page == *page).cloned()
     }
 
-    fn current(&self) -> Option<Rc<Tab>> {
+    pub(crate) fn current(&self) -> Option<Rc<Tab>> {
         self.tab_of(&self.ui.tab_view.selected_page()?)
     }
+
+    pub(crate) fn tab_view(&self) -> &adw::TabView { &self.ui.tab_view }
 
     pub fn current_view(&self) -> Option<WebView> {
         self.current()?.view.borrow().clone()
     }
 
     /// Adds a tab without loading it. It starts loading when it is first selected.
-    fn add_tab(&self, uri: &str, title: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
+    pub(crate) fn add_tab(&self, uri: &str, title: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let bin = adw::Bin::new();
         if uri.is_empty() {
             bin.set_child(Some(&new_tab_page(&self.app.logo)));
         }
         let page = self.ui.tab_view.add_page(&bin, parent);
         page.set_title(if title.is_empty() { "New Tab" } else { title });
+        static NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let tab = Rc::new(Tab {
             control: RefCell::default(),
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             page,
             bin,
             view: RefCell::default(),
@@ -329,6 +340,10 @@ impl Browser {
         self.apply_filters(tab);
         agent::attach(tab, &view);
         self.connect_view(tab, &view);
+        // An agent must not reach what extensions can, such as a password manager filling a login.
+        if tab.control.borrow().is_none() {
+            extensions::attach(self, tab, &view);
+        }
         view
     }
 
@@ -509,6 +524,7 @@ impl Browser {
         }
         content.remove_all_filters();
         content.remove_script(&self.app.youtube_script);
+        extensions::filters(self, &content);
         if on {
             content.add_script(&self.app.youtube_script);
             self.app.blocker.filters.borrow().iter().for_each(|f| content.add_filter(f));
@@ -695,6 +711,7 @@ impl Browser {
         let controlled = tab.control.borrow().is_some();
         self.ui.agent_bar.set_revealed(controlled);
         self.wake(&tab);
+        extensions::activated(self, &tab);
         // Idle time counts from leaving a tab, not from opening it.
         if let Some(left) = self.front.replace(Rc::downgrade(&tab)).upgrade() {
             left.last_used.set(Instant::now());
@@ -786,6 +803,7 @@ impl Browser {
                         this.closed.borrow_mut().push(tab.uri());
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
+                    extensions::closed(&this, &tab);
                     this.app.spare_processes.update(|n| n + 1);
                 }
                 tab_view.close_page_finish(page, true);
@@ -1051,7 +1069,7 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&toolbar));
         Self {
-            tab_view, toolbar, toasts, back, forward, reload, home, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
+            header, tab_view, toolbar, toasts, back, forward, reload, home, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
             suggestion_list, key, star, shield, find, find_entry, link, agent_bar,
         }
     }
