@@ -489,7 +489,9 @@ impl Browser {
             return;
         }
         content.remove_all_filters();
+        content.remove_script(&self.app.youtube_script);
         if on {
+            content.add_script(&self.app.youtube_script);
             self.app.blocker.filters.borrow().iter().for_each(|f| content.add_filter(f));
         }
     }
@@ -1205,6 +1207,16 @@ mod tests {
             let own_ad = "getComputedStyle(document.querySelector('.own-ad')).display";
             assert_eq!(js(&view, own_ad).await, "none");
             assert_eq!(requests.borrow().iter().find(|r| r.0 == "/one").unwrap().1, "new=v");
+
+            // YouTube's ad slots are taken out of its data, and nothing else is.
+            js(&view, include_str!("youtube.js")).await;
+            let data = r#"{"adSlots": [1], "videoDetails": {"title": "x"}, "playerResponse": {"playerAds": [1]}, "entries":
+                [{"command": {"reelWatchEndpoint": {"adClientParams": {"isAd": true}}}}, {"command": {}}]}"#;
+            assert_eq!(
+                js(&view, &format!("JSON.stringify(JSON.parse(`{data}`))")).await,
+                r#"{"videoDetails":{"title":"x"},"playerResponse":{},"entries":[{"command":{}}]}"#
+            );
+            assert_eq!(js(&view, "window.ytInitialPlayerResponse = {adPlacements: [1], a: 1}; ytInitialPlayerResponse.adPlacements + ytInitialPlayerResponse.a").await, "NaN");
 
             // Filling a login, but never on another origin.
             until("the login form", || tab.login_form.get()).await;

@@ -21,7 +21,7 @@ Needs `webkitgtk-6.0` (2.52+), `libadwaita`, `libsecret`, `nss` and `sqlite`.
 ## Known limits
 
 - No extensions: WebKitGTK 2.54 can read an extension's manifest but has no public API to run one.
-- Ads that need injected scripts to remove, YouTube's above all, are not blocked.
+- A few sites' ads need injected scripts to remove. Only YouTube's are handled.
 - Firefox container cookies and partitioned cookies are not imported.
 
 Data is in `~/.local/share/r3dbrowser`.

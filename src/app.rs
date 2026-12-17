@@ -12,7 +12,9 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use webkit6::{CookiePersistentStorage, NetworkSession, WebContext};
+use webkit6::{
+    CookiePersistentStorage, NetworkSession, UserContentInjectedFrames, UserScript, UserScriptInjectionTime, WebContext,
+};
 
 /// WebKit's spare processes make the next page 150 to 400 ms faster, so they are only freed once
 /// no page has loaded for this long, or sooner if many have piled up.
@@ -29,6 +31,8 @@ pub struct App {
     /// For normal windows. Each private window has its own, kept in memory only.
     pub session: NetworkSession,
     pub web_settings: webkit6::Settings,
+    /// Added to views where ads are blocked.
+    pub youtube_script: UserScript,
     pub logo: gdk::Texture,
     pub windows: RefCell<Vec<Rc<Browser>>>,
     /// Set once the ad filters are loaded. Until then every tab stays asleep.
@@ -67,6 +71,13 @@ impl App {
                 .enable_developer_extras(true)
                 .enable_back_forward_navigation_gestures(true)
                 .build(),
+            youtube_script: UserScript::new(
+                include_str!("youtube.js"),
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &["https://*.youtube.com/*", "https://*.youtube-nocookie.com/*"],
+                &[],
+            ),
             logo: gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../data/logo.png")))
                 .expect("the bundled logo is a valid PNG"),
             windows: RefCell::default(),
