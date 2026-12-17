@@ -1,11 +1,43 @@
 # R3DBrowser
 
-A small, web browser in R3D colours for Linux. Rust, GTK 4 and WebKitGTK; no Chromium.
+A small, fast web browser in R3D colours for Linux. Rust, GTK 4, libadwaita and WebKitGTK.
+No Chromium, no Electron: one 4 MB program on top of the WebKit your system already has.
+
+![R3DBrowser](docs/screenshot.png)
+
+## Install
+
+    curl -fsSL https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/install.sh | sh
+
+This needs no root. It puts the program in `~/.local/bin` with a menu entry and an icon, and
+tells you exactly which packages to install if a library is missing or too old. To remove it:
+
+    curl -fsSL https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/install.sh | sh -s -- --uninstall
+
+A copy installed this way updates itself: it checks for a new release at start and once a day,
+verifies its signature, and asks you to restart when it is ready. Your tabs come back. Turn this
+off with `"auto_update": false` in `~/.local/share/r3dbrowser/settings.json`.
+
+R3DBrowser needs WebKitGTK 6.0 (2.52 or newer), libadwaita 1.6, GTK 4.18, libsecret and SQLite;
+NSS only to import Firefox passwords. That means:
+
+| System | Works |
+|---|---|
+| Arch, Fedora 43 and newer, openSUSE Tumbleweed, Debian 13, Ubuntu 26.04 | yes |
+| Ubuntu 24.04 and older, Debian 12 | no: libadwaita and GTK are too old |
+| Systems with musl instead of glibc, and ARM computers | build from source |
+
+On Arch there is also a `PKGBUILD` in [`packaging/arch`](packaging/arch). There is no Flatpak yet.
+
+## Build
 
     cargo run --release          # start it
+    cargo test                   # the fast tests
     scripts/test.sh              # all tests, including real pages on a virtual display
+    scripts/test-install.sh      # the installer, in a throwaway home directory
 
-Needs `webkitgtk-6.0` (2.52+), `libadwaita`, `libsecret`, `nss` and `sqlite`.
+You need Rust and the development packages of the libraries above. A copy you build yourself
+never replaces itself; at most it says that a newer version exists.
 
 ## What it does
 
@@ -17,11 +49,23 @@ Needs `webkitgtk-6.0` (2.52+), `libadwaita`, `libsecret`, `nss` and `sqlite`.
   them in, and a login is only filled on the exact site it was saved for.
 - **Low memory** (`src/browser.rs`): background tabs sleep after a minute (five for the one used last) and
   reload when opened. Tabs that are pinned, playing sound, or hold typed text stay loaded.
+- **Signed updates** (`src/update.rs`): see [SECURITY.md](SECURITY.md).
 
-## Known limits
+## Status and known limits
 
+Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
+
+- Linux only. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
 - No extensions: WebKitGTK 2.54 can read an extension's manifest but has no public API to run one.
 - Ads that need injected scripts to remove, YouTube's above all, are not blocked.
 - Firefox container cookies and partitioned cookies are not imported.
+- Security fixes for the engine come from your distribution's WebKitGTK package, not from us.
+  Keep your system updated.
+- Only x86-64 builds are published.
 
-Data is in `~/.local/share/r3dbrowser`.
+Your data is in `~/.local/share/r3dbrowser`. Nothing is sent anywhere except the pages you
+visit, the filter list downloads, and the update check, which carries no identifier.
+
+## Licence
+
+Not chosen yet.
