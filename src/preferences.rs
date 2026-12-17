@@ -42,6 +42,11 @@ pub fn open(browser: &Rc<Browser>, page: &str) -> Rc<Prefs> {
     prefs
 }
 
+/// Where messages show in the settings window, while that is the window in use.
+pub fn toasts() -> Option<adw::ToastOverlay> {
+    OPEN.with(|open| open.borrow().as_ref().filter(|prefs| prefs.window.is_active()).map(|prefs| prefs.toasts.clone()))
+}
+
 impl Prefs {
     /// A group on a page. The search field finds groups by their titles and their rows.
     pub fn group(&self, page: &adw::PreferencesPage, title: &str, description: &str) -> adw::PreferencesGroup {
@@ -90,7 +95,7 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
         ("appearance", "Appearance", "applications-graphics-symbolic", appearance(&prefs)),
         ("shortcuts", "Shortcuts", "input-keyboard-symbolic", shortcuts::page(&prefs)),
         ("privacy", "Privacy & Ads", "security-high-symbolic", privacy::page(&prefs)),
-        ("passwords", "Passwords", "dialog-password-symbolic", password_manager::page(&prefs)),
+        ("passwords", "Passwords & Autofill", "dialog-password-symbolic", password_manager::page(&prefs)),
         ("extensions", "Extensions", "application-x-addon-symbolic", crate::extensions_page::page(&prefs.app)),
         ("agents", "AI Agents", "system-run-symbolic", agents(&prefs)),
         ("about", "About & Updates", "help-about-symbolic", about(&prefs)),
@@ -1202,6 +1207,8 @@ mod tests {
                 passwords::delete(&left_over).await.unwrap();
             }
             let (_page, logins) = password_manager::manager(&prefs);
+            // The file backend locks up when something is stored while something else is read.
+            until("the cards and addresses to be read", || logins.wallet().loaded()).await;
             logins.reload().await;
             assert_eq!(logins.shown(), 0);
             let first = logins.store(None, "Shop.test/login", "me@shop.test", "kV7#mQ2$xL9@").await.unwrap();

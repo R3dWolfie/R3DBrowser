@@ -31,12 +31,13 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |
-| `src/wallet.rs` | Payment cards and addresses, in the keyring like logins |
+| `src/wallet.rs` | Payment cards and addresses, in the keyring like logins. `countries.txt` names the countries |
 | `src/dialogs.rs` | Smaller secondary windows |
 | `src/preferences.rs` | The settings window, its search, and the General, Appearance and About pages |
 | `src/shortcuts.rs` | Reading key presses, shortcut conflicts, and their settings page |
 | `src/privacy.rs` | Site permissions, cookies, clearing data, and the Privacy & Ads page |
-| `src/password_manager.rs` | The Passwords page. Holds no passwords; reads one when it is needed |
+| `src/password_manager.rs` | The Passwords & Autofill page. Holds no passwords; reads one when it is needed |
+| `src/wallet_page.rs` | The cards and addresses on that page |
 | `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
@@ -62,4 +63,6 @@ pages. Anything that opens a window must go through `scripts/headless.sh`, which
 card and uses a throwaway profile. Never run the browser on the desktop or against the real profile
 in `~/.local/share/r3dbrowser`, and never read real browser profiles or the real keyring.
 Tests of real pages start with `testing::app` and run one per process, as `scripts/test.sh` does.
+The keyring in tests is libsecret's file backend, which locks up when something is stored while
+something else is being read: let a page finish its first read before saving in a test.
 Look at a screenshot of any interface you change.

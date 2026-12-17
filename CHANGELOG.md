@@ -5,6 +5,11 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Payment cards and addresses: added, edited and deleted under Settings > Passwords & Autofill, kept
+  in the system keyring, and imported from Brave, Chrome, Chromium and Firefox. Security codes are
+  never saved.
+- The import, its result and an extension's options open over Settings when asked for there, not
+  behind it, and the list of logins shows what was imported at once.
 - "Make Default Browser" works on desktops other than Plasma.
 
 ## 0.1.0 (17 December 2026)

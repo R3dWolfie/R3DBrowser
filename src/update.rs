@@ -291,6 +291,9 @@ fn offer_restart(app: &Rc<App>, new: Version) {
             app.quit();
         }
     ));
+    if let Some(overlay) = crate::preferences::toasts() {
+        return overlay.add_toast(toast);
+    }
     let active = app.gtk.active_window();
     let windows = app.windows.borrow();
     let window = windows.iter().find(|w| Some(w.window.upcast_ref()) == active.as_ref()).or(windows.first());

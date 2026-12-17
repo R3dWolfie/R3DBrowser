@@ -118,10 +118,10 @@ fn refresh(app: &Rc<App>, list: &gtk::ListBox) {
                 app,
                 #[weak]
                 p,
-                move |_| {
+                move |options| {
                     let rt = app.extensions.active.borrow().get(&p.id).cloned();
                     if let Some(rt) = rt
-                        && let Err(error) = rt.options_page(&app)
+                        && let Err(error) = rt.options_page(&app, options)
                     {
                         app.toast(&error.to_string());
                     }

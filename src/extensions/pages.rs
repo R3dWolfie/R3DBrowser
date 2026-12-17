@@ -202,13 +202,14 @@ impl Runtime {
         Ok(view)
     }
 
-    pub fn options_page(self: &Rc<Self>, app: &Rc<App>) -> Result<()> {
+    /// Shows the extension's options in the window that `parent` is in.
+    pub fn options_page(self: &Rc<Self>, app: &Rc<App>, parent: &impl IsA<gtk::Widget>) -> Result<()> {
         let view = self.page_view(app, self.options().context("No options page")?)?;
         let bar = adw::ToolbarView::builder().content(&view).build();
         bar.add_top_bar(&adw::HeaderBar::new());
         let dialog =
             adw::Dialog::builder().title(&self.name).content_width(760).content_height(600).child(&bar).build();
-        dialog.present(Some(&app.front().window));
+        dialog.present(Some(parent));
         Ok(())
     }
 

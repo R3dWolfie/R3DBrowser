@@ -24,6 +24,8 @@ pub struct Card {
 pub struct CardEntry {
     pub id: String,
     pub name: String,
+    /// "Visa", or "Card" if the number does not say.
+    pub brand: &'static str,
     pub last4: String,
     pub month: u8,
     pub year: u16,
@@ -91,7 +93,7 @@ pub async fn cards() -> Result<Vec<CardEntry>> {
     let mut cards: Vec<CardEntry> = all::<Card>(CARD)
         .await?
         .into_iter()
-        .map(|c| CardEntry { last4: last4(&c.number), id: c.id, name: c.name, month: c.month, year: c.year })
+        .map(|c| CardEntry { brand: brand(&c.number), last4: last4(&c.number), id: c.id, name: c.name, month: c.month, year: c.year })
         .collect();
     cards.sort_by(|a, b| (&a.name, &a.last4).cmp(&(&b.name, &b.last4)));
     Ok(cards)
@@ -151,6 +153,46 @@ pub fn valid_number(number: &str) -> bool {
     (12..=19).contains(&digits.len()) && sum % 10 == 0 && sum > 0 && number.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
 }
 
+/// Who issues cards with this number, going by its first digits.
+pub fn brand(number: &str) -> &'static str {
+    let start = |digits: usize| number.get(..digits).and_then(|s| s.parse::<u32>().ok()).unwrap_or_default();
+    match (start(2), start(3), start(4)) {
+        (40..=49, ..) => "Visa",
+        (51..=55, ..) | (_, _, 2221..=2720) => "Mastercard",
+        (34 | 37, ..) => "American Express",
+        (65, ..) | (_, 644..=649, _) | (_, _, 6011) => "Discover",
+        (36 | 38 | 39, ..) | (_, 300..=305, _) => "Diners Club",
+        (_, _, 3528..=3589) => "JCB",
+        (62, ..) => "UnionPay",
+        (50 | 56..=58 | 63 | 67, ..) => "Maestro",
+        _ => "Card",
+    }
+}
+
+/// `4/30`, `04 / 2030` or `0430` as month and year.
+pub fn expiry(text: &str) -> Option<(u8, u16)> {
+    let text = text.trim();
+    let (month, year) = match text.split_once(['/', '-', ' ', '.']) {
+        Some((month, year)) => (month.trim(), year.trim_matches(['/', '-', ' ', '.'])),
+        None if [4, 6].contains(&text.len()) => text.split_at_checked(2)?,
+        None => return None,
+    };
+    let year: u16 = year.parse().ok().filter(|_| [2, 4].contains(&year.len()))?;
+    let year = if year < 100 { year + 2000 } else { year };
+    month.parse().ok().filter(|m| (1..=12).contains(m) && (2000..2100).contains(&year)).map(|m| (m, year))
+}
+
+/// Cards are good until the end of the month on them. One without a date never expires here.
+pub fn expired(month: u8, year: u16) -> bool {
+    let now = glib::DateTime::now_local().expect("the clock works");
+    month > 0 && (year as i32, month as i32) < (now.year(), now.month())
+}
+
+/// Every country's code and English name, sorted by name.
+pub fn countries() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("countries.txt").lines().filter_map(|line| line.split_once(' '))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +206,40 @@ mod tests {
             assert!(!valid_number(bad), "{bad}");
         }
         assert_eq!((last4("4111111111111234"), last4("12")), ("1234".into(), "12".into()));
+        for (number, name) in [
+            ("4111111111111111", "Visa"),
+            ("5555555555554444", "Mastercard"),
+            ("2223003122003222", "Mastercard"),
+            ("378282246310005", "American Express"),
+            ("6011111111111117", "Discover"),
+            ("3566002020360505", "JCB"),
+            ("30569309025904", "Diners Club"),
+            ("6200000000000005", "UnionPay"),
+            ("9999", "Card"),
+            ("", "Card"),
+        ] {
+            assert_eq!(brand(number), name, "{number}");
+        }
+    }
+
+    #[test]
+    fn expiry_dates_are_read_as_people_write_them() {
+        for text in ["4/30", "04/30", " 04 / 2030 ", "0430", "042030", "04-30"] {
+            assert_eq!(expiry(text), Some((4, 2030)), "{text}");
+        }
+        for text in ["", "13/30", "0/30", "4", "4/3", "430", "ab/cd", "4/1930", "4/30/1", "äö30"] {
+            assert_eq!(expiry(text), None, "{text}");
+        }
+        assert!(expired(12, 2020) && !expired(1, 2099) && !expired(0, 0));
+        let now = glib::DateTime::now_local().unwrap();
+        assert!(!expired(now.month() as u8, now.year() as u16), "good to the end of the month");
+    }
+
+    #[test]
+    fn countries_are_complete_and_well_formed() {
+        let all: Vec<_> = countries().collect();
+        assert!(all.len() > 240 && all.contains(&("IE", "Ireland")) && all.contains(&("US", "United States")));
+        assert!(all.iter().all(|(code, name)| code.len() == 2 && code.chars().all(|c| c.is_ascii_uppercase()) && !name.is_empty()));
     }
 
     /// Runs against libsecret's file backend: `scripts/headless.sh 60 cargo test wallet -- --ignored`.
@@ -176,7 +252,7 @@ mod tests {
             save_card(&card).await.unwrap();
             save_card(&Card { year: 2031, ..card }).await.unwrap();
             let cards_now = cards().await.unwrap();
-            assert_eq!((cards_now.len(), cards_now[0].last4.as_str(), cards_now[0].year), (1, "1111", 2031), "the same number replaces");
+            assert_eq!((cards_now.len(), cards_now[0].brand, cards_now[0].last4.as_str(), cards_now[0].year), (1, "Visa", "1111", 2031), "the same number replaces");
             assert_eq!(super::card(&cards_now[0].id).await.unwrap().unwrap().number, "4111111111111111");
             delete_card(&cards_now[0].id).await.unwrap();
             assert!(cards().await.unwrap().is_empty());

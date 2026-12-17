@@ -3,6 +3,7 @@ use crate::browser::{Browser, fill};
 use crate::import::{self, Cookie, Data, Kind, Wanted};
 use crate::passwords::{self, Login};
 use crate::store::{Bookmark, Store};
+use crate::wallet;
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib, pango};
@@ -91,10 +92,16 @@ pub fn choose_login(button: &gtk::Button, view: WebView, logins: Vec<Login>) {
 }
 
 pub fn import(browser: &Rc<Browser>) {
+    import_over(browser, &browser.window, || {});
+}
+
+/// Offers an import in the window it was asked from, which need not be the browser's. Runs `done`
+/// once something was imported.
+pub fn import_over(browser: &Rc<Browser>, window: &impl IsA<gtk::Window>, done: impl Fn() + 'static) {
+    let window = window.clone().upcast::<gtk::Window>();
     let profiles = import::profiles(&glib::home_dir());
     if profiles.is_empty() {
-        browser.toast("No Brave, Chrome, Chromium or Firefox profiles found");
-        return;
+        return tell(&window, "Nothing to Import", "No Brave, Chrome, Chromium or Firefox profiles found.");
     }
     let names: Vec<_> = profiles.iter().map(|p| format!("{} — {}", p.browser, p.name)).collect();
     let names: Vec<_> = names.iter().map(String::as_str).collect();
@@ -105,13 +112,14 @@ pub fn import(browser: &Rc<Browser>) {
     let marks = switch("Bookmarks", "");
     let history = switch("History", "");
     let passwords = switch("Passwords", "Saved to your system keyring");
+    let wallet = switch("Cards and Addresses", "To your system keyring, without security codes");
     let cookies = switch("Cookies", "Keeps you signed in to most sites");
     let primary = adw::PasswordEntryRow::builder().title("Firefox primary password, if you set one").build();
 
     let group = adw::PreferencesGroup::new();
-    let rows: [&gtk::Widget; 6] = [
-        source.upcast_ref(), marks.upcast_ref(), history.upcast_ref(), passwords.upcast_ref(), cookies.upcast_ref(),
-        primary.upcast_ref(),
+    let rows: [&gtk::Widget; 7] = [
+        source.upcast_ref(), marks.upcast_ref(), history.upcast_ref(), passwords.upcast_ref(), wallet.upcast_ref(),
+        cookies.upcast_ref(), primary.upcast_ref(),
     ];
     rows.iter().for_each(|row| group.add(*row));
     let start = gtk::Button::builder().label("Import").css_classes(["suggested-action"]).build();
@@ -133,17 +141,22 @@ pub fn import(browser: &Rc<Browser>) {
         primary,
         move |row| primary.set_visible(is_firefox(row))
     ));
+    let done = Rc::new(done);
     start.connect_clicked(clone!(
         #[weak]
         browser,
         #[weak]
         dialog,
+        #[weak]
+        window,
         move |start| {
+            let done = done.clone();
             let profile = profiles[source.selected() as usize].clone();
             let wanted = Wanted {
                 bookmarks: marks.is_active(),
                 history: history.is_active(),
                 passwords: passwords.is_active(),
+                wallet: wallet.is_active(),
                 cookies: cookies.is_active(),
             };
             let primary = primary.text().to_string();
@@ -156,18 +169,25 @@ pub fn import(browser: &Rc<Browser>) {
                     Err(_) => "The import stopped unexpectedly.".into(),
                 };
                 dialog.close();
-                let done = adw::AlertDialog::new(Some("Import Finished"), Some(&report));
-                done.add_response("ok", "OK");
-                done.present(Some(&browser.window));
+                done();
+                // The window may have been closed while the import went on.
+                let window = if window.is_visible() { window } else { browser.window.clone().upcast() };
+                tell(&window, "Import Finished", &report);
             });
         }
     ));
-    dialog.present(Some(&browser.window));
+    dialog.present(Some(&window));
+}
+
+fn tell(window: &gtk::Window, heading: &str, text: &str) {
+    let dialog = adw::AlertDialog::new(Some(heading), Some(text));
+    dialog.add_response("ok", "OK");
+    dialog.present(Some(window));
 }
 
 /// Stores imported data and describes what happened.
 pub async fn apply(browser: &Browser, data: Data) -> String {
-    let Data { bookmarks, history, logins, cookies, mut problems } = data;
+    let Data { bookmarks, history, logins, cards, addresses, cookies, mut problems } = data;
     let mut lines = vec![];
     let path = browser.app.data_dir.join("browser.db");
     let counts = [(bookmarks.len(), "bookmarks"), (history.len(), "history entries")];
@@ -197,6 +217,27 @@ pub async fn apply(browser: &Browser, data: Data) -> String {
     if saved > 0 {
         lines.push(format!("{saved} passwords"));
     }
+
+    let (cards, wrong): (Vec<_>, Vec<_>) = cards.into_iter().partition(|c| wallet::valid_number(&c.number));
+    if !wrong.is_empty() {
+        problems.push(format!("Cards: {} have a number that cannot be right", wrong.len()));
+    }
+    let mut saved = (0, 0);
+    let stored = async {
+        for card in &cards {
+            wallet::save_card(card).await?;
+            saved.0 += 1;
+        }
+        for address in &addresses {
+            wallet::save_address(address).await?;
+            saved.1 += 1;
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = stored.await {
+        problems.push(format!("Cards and addresses: {e:#}"));
+    }
+    lines.extend([(saved.0, "cards"), (saved.1, "addresses")].iter().filter(|c| c.0 > 0).map(|(n, what)| format!("{n} {what}")));
 
     let mut kept = 0;
     if let Some(manager) = browser.session.cookie_manager() {

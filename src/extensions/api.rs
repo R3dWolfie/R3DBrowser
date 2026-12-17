@@ -317,7 +317,7 @@ impl Runtime {
                 Ok(Value::Null)
             }
             "runtime.openOptionsPage" => {
-                self.options_page(app)?;
+                self.options_page(app, &app.front().window)?;
                 Ok(Value::Null)
             }
             "permissions.getAll" | "permissions.request" | "permissions.contains" | "permissions.remove" => {

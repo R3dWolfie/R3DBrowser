@@ -2,6 +2,7 @@
 //! a time, when one is shown, copied, checked or exported; the list itself holds none.
 use crate::passwords::{self, Entry, Login};
 use crate::preferences::{Prefs, Removable, keep, switch};
+use crate::wallet_page::Wallet;
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
@@ -19,6 +20,7 @@ pub struct Manager {
     entries: RefCell<Vec<Entry>>,
     /// What "Check Passwords" found wrong, by login.
     problems: RefCell<HashMap<Entry, String>>,
+    wallet: Rc<Wallet>,
     search: gtk::SearchEntry,
     /// One group per site.
     list: gtk::Box,
@@ -41,7 +43,7 @@ pub fn copy_secret(clipboard: &gdk::Clipboard, secret: &str) {
     });
 }
 
-fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
+pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tooltip).valign(gtk::Align::Center).css_classes(["flat"]).build()
 }
 
@@ -55,12 +57,17 @@ pub fn manager(prefs: &Rc<Prefs>) -> (adw::PreferencesPage, Rc<Manager>) {
     let page = adw::PreferencesPage::new();
     let group = prefs.group(&page, "", "");
     group.add(&switch(app, "Offer to save passwords", "When you sign in somewhere. They are kept in your system keyring", |s| s.offer_passwords, |s, on| s.offer_passwords = on));
+    group.add(&switch(app, "Fill in passwords", "As a page opens, if you have one login for the site. With more, you choose", |s| s.fill_logins, |s, on| s.fill_logins = on));
+    group.add(&switch(app, "Fill in payment cards", "Offers your cards when you pay, and to save new ones", |s| s.fill_cards, |s, on| s.fill_cards = on));
+    group.add(&switch(app, "Fill in addresses", "Offers your addresses in forms, and to save new ones", |s| s.fill_addresses, |s, on| s.fill_addresses = on));
+    let wallet = Wallet::new(prefs, &page);
 
     let group = prefs.group(&page, "Saved Logins", "");
     let this = Rc::new(Manager {
         prefs: Rc::downgrade(prefs),
         entries: RefCell::default(),
         problems: RefCell::default(),
+        wallet,
         search: gtk::SearchEntry::builder().placeholder_text("Search logins").hexpand(true).build(),
         list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(12).build(),
     });
@@ -87,11 +94,7 @@ pub fn manager(prefs: &Rc<Prefs>) -> (adw::PreferencesPage, Rc<Manager>) {
     add_action("check", |this| {
         glib::spawn_future_local(async move { this.check().await });
     });
-    add_action("import-browser", |this| {
-        if let Some(prefs) = this.prefs.upgrade() {
-            let _ = WidgetExt::activate_action(&prefs.app.front().window, "win.import", None);
-        }
-    });
+    add_action("import-browser", |this| import_browser(&this));
     add_action("import-file", |this| {
         glib::spawn_future_local(async move { this.import_file().await });
     });
@@ -168,6 +171,19 @@ fn typed_origin(text: &str) -> Option<String> {
     passwords::origin(&address).filter(|origin| origin.contains('.') || origin.contains("localhost"))
 }
 
+/// Offers to import from another browser, here rather than on the window behind this one.
+fn import_browser(this: &Rc<Manager>) {
+    let Some(prefs) = this.prefs.upgrade() else { return };
+    let this = Rc::downgrade(this);
+    crate::dialogs::import_over(&prefs.app.front(), &prefs.window, move || {
+        let Some(this) = this.upgrade() else { return };
+        glib::spawn_future_local(async move {
+            this.reload().await;
+            this.wallet.reload().await;
+        });
+    });
+}
+
 impl Manager {
     fn toast(&self, text: &str) {
         if let Some(prefs) = self.prefs.upgrade() {
@@ -185,6 +201,11 @@ impl Manager {
             Err(e) => self.toast(&format!("Cannot read the system keyring: {e:#}")),
         }
         self.render();
+    }
+
+    #[cfg(test)]
+    pub fn wallet(&self) -> &Rc<Wallet> {
+        &self.wallet
     }
 
     #[cfg(test)]
