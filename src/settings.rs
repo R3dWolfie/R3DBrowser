@@ -68,6 +68,9 @@ pub struct Settings {
     /// The new tab page has made its first offers (import, vertical tabs, default browser) and
     /// the user has put them away.
     pub welcomed: bool,
+    /// The size of the window used last, and whether it filled the screen.
+    pub window_size: (i32, i32),
+    pub maximized: bool,
 }
 
 pub const SEARCH_ENGINES: &[(&str, &str)] = &[
@@ -117,6 +120,8 @@ impl Default for Settings {
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),
             welcomed: false,
+            window_size: (1200, 800),
+            maximized: false,
         }
     }
 }

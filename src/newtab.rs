@@ -374,6 +374,12 @@ mod tests {
             assert!(app.settings.borrow().welcomed);
             browser.new_tab();
             assert!(button(&page(&browser), "Vertical Tabs").is_none(), "offered again after it was put away");
+
+            // The size of the window is kept for the next one.
+            browser.window.set_default_size(900, 700);
+            browser.remember_size();
+            assert_eq!(app.settings.borrow().window_size, (900, 700));
+            assert_eq!(app.open_window(false).window.default_size(), (900, 700));
         });
     }
 }

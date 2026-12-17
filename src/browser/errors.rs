@@ -106,12 +106,18 @@ fn pill(label: &str, suggested: bool) -> gtk::Button {
 impl Browser {
     /// A page failed to load. Returns whether that is shown here; if not, WebKit handles it.
     pub(super) fn load_failed(self: &Rc<Self>, tab: &Rc<Tab>, uri: &str, error: &glib::Error) -> bool {
-        // Stopped by the user, replaced by another load, or turned into a download: not failures.
-        // An agent reads what WebKit itself shows.
+        // Stopped by the user, replaced by another load, turned into a download, or a video that
+        // WebKit plays in place of a page: not failures. An agent reads what WebKit itself shows.
         if error.matches(webkit6::NetworkError::Cancelled)
             || error.matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange)
-            || tab.controlled() {
+            || error.domain().as_str() == "WebKitPluginError"
+            || tab.controlled()
+        {
             return false;
+        }
+        // The connection broke after the page began to arrive: what came stays on screen.
+        if !tab.provisional.get() {
+            return true;
         }
         let problem = Problem::of(error, gio::NetworkMonitor::default().is_network_available());
         let site = Some(host(uri)).filter(|h| !h.is_empty()).unwrap_or_else(|| uri.into());
@@ -310,9 +316,16 @@ mod tests {
         });
         let secure = soup::Server::builder().build();
         secure.set_tls_certificate(&gio::TlsCertificate::from_pem(include_str!("test-certificate.pem")).unwrap());
-        secure.add_handler(None, |_, message, _, _| {
+        secure.add_handler(None, |_, message, path, _| {
             message.set_status(200, None);
-            page(message, "<!doctype html><title>Router</title>router");
+            if path == "/sound.wav" {
+                // A tenth of a second of silence.
+                let mut wav = b"RIFF\x64\x03\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x03\0\0".to_vec();
+                wav.resize(44 + 832, 128);
+                message.set_response(Some("audio/wav"), soup::MemoryUse::Copy, &wav);
+            } else {
+                page(message, "<!doctype html><title>Router</title>router");
+            }
         });
         secure.listen_local(0, soup::ServerListenOptions::IPV4_ONLY | soup::ServerListenOptions::HTTPS).unwrap();
         // A port that was free a moment ago: nothing listens there.
@@ -342,6 +355,15 @@ mod tests {
             let saved = app.store.certificates().unwrap();
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0].0, "127.0.0.1");
+
+            // A sound or video opened by itself is played by WebKit, which reports that as a failed
+            // load. It is not one.
+            browser.navigate(&format!("{router}sound.wav"));
+            until("the sound", || view.uri().is_some_and(|u| u.ends_with(".wav"))).await;
+            pause(1500).await;
+            assert!(tab.failed.borrow().is_none() && tab.covering.borrow().is_none(), "playing a sound was shown as an error");
+            browser.navigate(&router);
+            until("the router's page once more", || view.title().is_some_and(|t| t == "Router") && !view.is_loading()).await;
 
             // Nothing listens here. The error names the address; the page before it is still there.
             browser.navigate(&dead("http", ""));

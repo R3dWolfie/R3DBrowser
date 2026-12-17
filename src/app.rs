@@ -218,6 +218,10 @@ impl App {
     }
 
     pub fn quit(&self) {
+        let front = self.windows.borrow().iter().find(|w| w.window.is_active()).or(self.windows.borrow().first()).cloned();
+        if let Some(front) = front {
+            front.remember_size();
+        }
         self.save_session();
         self.gtk.quit();
     }

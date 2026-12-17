@@ -183,8 +183,9 @@ impl Browser {
         let window = adw::ApplicationWindow::builder()
             .application(&app.gtk)
             .title("R3DBrowser")
-            .default_width(1200)
-            .default_height(800)
+            .default_width(app.settings.borrow().window_size.0.max(400))
+            .default_height(app.settings.borrow().window_size.1.max(300))
+            .maximized(app.settings.borrow().maximized)
             .content(&ui.toasts)
             .build();
         if private {
@@ -235,6 +236,19 @@ impl Browser {
             }
         ));
         this
+    }
+
+    /// Notes the window's size for the next one. Called when it closes and when the browser quits.
+    pub fn remember_size(&self) {
+        let (maximized, size) = (self.window.is_maximized(), self.window.default_size());
+        if !self.private && !self.window.is_fullscreen() {
+            self.app.change(|s| {
+                s.maximized = maximized;
+                if !maximized {
+                    s.window_size = size;
+                }
+            });
+        }
     }
 
     pub fn apply_settings(&self) {
@@ -973,6 +987,7 @@ impl Browser {
                 let tabs = this.tabs.borrow().clone();
                 for tab in tabs { agent::detach(&tab); }
                 extensions::window_event(&this, "windows.onRemoved");
+                this.remember_size();
                 this.app.closed(&this);
                 glib::Propagation::Proceed
             }
