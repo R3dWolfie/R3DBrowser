@@ -5,6 +5,9 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- The main process hands memory it no longer needs back to the system whenever it has grown, as
+  after starting, a search through a long history, or closing Settings: often 50 to 80 MB.
+
 ## 0.1.1 (17 December 2026)
 
 - Much less memory: with a new tab open, about half of what 0.1.0 took. The browser no longer loads a

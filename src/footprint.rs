@@ -3,6 +3,7 @@
 //! change with `scripts/bench-memory.sh`, several times: pages differ by 5% from run to run.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where the EGL loader finds its drivers, in the order it looks.
 const VENDORS: [&str; 2] = ["/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d"];
@@ -58,12 +59,36 @@ pub fn trim() {
 
 /// Hands memory this process has freed back to the system. glibc would keep most of it for later.
 pub async fn give_back() {
+    let _ = gtk::gio::spawn_blocking(trim_heap).await;
+}
+
+/// The same, if the process has grown noticeably since the last time: after a start, a visit to the
+/// settings or a search through a long history, half of what it holds can be freed memory.
+pub async fn give_back_if_grown() {
+    const GROWN: u64 = 12 << 20;
+    if own_memory() > KEPT.load(Ordering::Relaxed) + GROWN {
+        give_back().await;
+    }
+}
+
+/// What was left after the last time, in bytes.
+static KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// Takes a few milliseconds, which is most of a frame, so it has a thread of its own.
+fn trim_heap() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> std::ffi::c_int;
     }
-    // It takes a few milliseconds, which is a frame, so not here.
     // SAFETY: malloc_trim has no preconditions and may run beside other threads.
-    let _ = gtk::gio::spawn_blocking(|| unsafe { malloc_trim(0) }).await;
+    unsafe { malloc_trim(0) };
+    KEPT.store(own_memory(), Ordering::Relaxed);
+}
+
+/// What this process has in memory that belongs to it alone, in bytes. Quick enough for any thread.
+fn own_memory() -> u64 {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    let pages: Vec<u64> = statm.split(' ').filter_map(|n| n.parse().ok()).collect();
+    pages.get(1).zip(pages.get(2)).map_or(0, |(resident, shared)| (resident - shared) * 4096)
 }
 
 #[cfg(test)]
@@ -77,5 +102,17 @@ mod tests {
         assert_eq!(without_nvidia(files(&["/a/50_mesa.json"])), None, "nothing to leave out");
         assert_eq!(without_nvidia(files(&["/a/10_nvidia.json"])), None, "better than no driver at all");
         assert_eq!(without_nvidia(Vec::new()), None);
+    }
+
+    #[test]
+    fn freed_memory_goes_back() {
+        // Small pieces with one kept now and then, which is what keeps glibc from returning the rest.
+        let mut pieces: Vec<Vec<u8>> = (0..400_000).map(|_| vec![1; 300]).collect();
+        let full = own_memory();
+        let mut i = 0;
+        pieces.retain(|_| { i += 1; i % 500 == 0 });
+        trim_heap();
+        assert!(full - own_memory() > 80 << 20, "{} of {} MB left", own_memory() >> 20, full >> 20);
+        assert_eq!(pieces.len(), 800);
     }
 }

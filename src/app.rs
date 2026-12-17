@@ -200,6 +200,7 @@ impl App {
             );
         };
         every(5, |this| this.save_memory());
+        every(10, |_| drop(glib::spawn_future_local(crate::footprint::give_back_if_grown())));
         every(30, |this| this.save_session());
         this
     }
