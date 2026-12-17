@@ -1,38 +1,36 @@
+mod actions;
+mod app;
 mod blocker;
 mod browser;
 mod dialogs;
 mod import;
 mod passwords;
+mod settings;
 mod store;
 
 use adw::prelude::*;
-use browser::Browser;
+use app::App;
 use gtk::{gio, glib};
 use std::cell::OnceCell;
 use std::rc::Rc;
 
+pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
+
 fn main() -> glib::ExitCode {
-    let app = adw::Application::builder()
-        .application_id("com.r3dwolfie.r3dbrowser")
-        .flags(gio::ApplicationFlags::HANDLES_OPEN)
-        .build();
-    let browser: Rc<OnceCell<Rc<Browser>>> = Rc::default();
-    let start = move |app: &adw::Application| {
-        let browser = browser.get_or_init(|| Browser::new(app, &store::data_dir()));
-        browser.window.present();
-        browser.clone()
-    };
-    app.connect_activate({
+    let gtk =
+        adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
+    let app: Rc<OnceCell<Rc<App>>> = Rc::default();
+    let start = move |gtk: &adw::Application| app.get_or_init(|| App::new(gtk, &store::data_dir())).front();
+    gtk.connect_activate({
         let start = start.clone();
-        move |app| {
-            start(app);
-        }
+        move |gtk| start(gtk).window.present()
     });
-    app.connect_open(move |app, files, _| {
-        let browser = start(app);
+    gtk.connect_open(move |gtk, files, _| {
+        let browser = start(gtk);
         for file in files {
             browser.open(&file.uri(), true);
         }
+        browser.window.present();
     });
-    app.run()
+    gtk.run()
 }

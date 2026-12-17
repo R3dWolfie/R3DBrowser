@@ -1,7 +1,8 @@
 //! The window: tabs, address bar, and everything that hooks into a page.
-use crate::blocker::Blocker;
+use crate::actions::ACTIONS;
+use crate::app::App;
 use crate::passwords::{self, Login};
-use crate::store::Store;
+use crate::settings::Startup;
 use crate::dialogs;
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -13,40 +14,27 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use webkit6::prelude::*;
 use webkit6::{
-    CookiePersistentStorage, Download, LoadEvent, MemoryPressureSettings, NavigationPolicyDecision, NetworkSession,
+    Download, LoadEvent, NavigationPolicyDecision, NetworkSession,
     PolicyDecision, PolicyDecisionType, ResponsePolicyDecision, UserContentInjectedFrames, UserContentManager,
-    UserScript, UserScriptInjectionTime, WebContext, WebView, WebViewSessionState,
+    UserScript, UserScriptInjectionTime, WebView, WebViewSessionState,
 };
 
-/// Background tabs are unloaded after this long and reload when opened again. The one used last
-/// gets more time, since switching back to it is common. Pinned tabs always stay loaded.
-const SLEEP_AFTER: Duration = Duration::from_secs(60);
-const SLEEP_LAST_USED_AFTER: Duration = Duration::from_secs(5 * 60);
-/// Per web process, in MB. WebKit starts dropping caches at a third of this.
-const MEMORY_LIMIT: u32 = 1536;
 /// Isolated script world, so pages cannot reach the password code.
 const WORLD: &str = "r3dbrowser";
-const SEARCH: &str = "https://duckduckgo.com/?q=";
 
+/// One window.
 pub struct Browser {
+    pub app: Rc<App>,
     pub window: adw::ApplicationWindow,
-    pub store: Store,
+    /// Nothing done in a private window is remembered.
+    pub private: bool,
     pub session: NetworkSession,
-    pub data_dir: PathBuf,
-    blocker: Blocker,
-    context: WebContext,
-    settings: webkit6::Settings,
     tabs: RefCell<Vec<Rc<Tab>>>,
     closed: RefCell<Vec<String>>,
     /// The tab in front, to note when the user leaves it.
     front: RefCell<Weak<Tab>>,
     /// The tab whose context menu is open.
     menu_tab: RefCell<Weak<Tab>>,
-    /// WebKit may be holding on to page processes that no tab uses any more.
-    spare_processes: Cell<bool>,
-    logo: gdk::Texture,
-    /// Set once the ad filters are loaded. Until then every tab stays asleep.
-    ready: Cell<bool>,
     ui: Ui,
 }
 
@@ -57,6 +45,7 @@ struct Ui {
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
+    home: gtk::Button,
     entry: gtk::Entry,
     /// Set while the address bar is changed by code rather than by typing.
     updating: Cell<bool>,
@@ -121,87 +110,57 @@ fn new_tab_page(logo: &gdk::Texture) -> gtk::Box {
 }
 
 impl Browser {
-    pub fn new(app: &adw::Application, data_dir: &Path) -> Rc<Self> {
-        let dir = |name: &str| data_dir.join(name).to_str().expect("data path is not UTF-8").to_string();
-        let cache = glib::user_cache_dir().join("r3dbrowser");
-        let session = NetworkSession::new(Some(&dir("web")), cache.to_str());
-        if let Some(cookies) = session.cookie_manager() {
-            cookies.set_persistent_storage(&dir("cookies.sqlite"), CookiePersistentStorage::Sqlite);
-        }
-        if let Some(manager) = session.website_data_manager() {
-            manager.set_favicons_enabled(true);
-        }
-        let mut memory = MemoryPressureSettings::new();
-        memory.set_memory_limit(MEMORY_LIMIT);
-
-        let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("style.css"));
-        let display = gdk::Display::default().expect("no display");
-        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
-
+    pub fn new(app: &Rc<App>, private: bool) -> Rc<Self> {
         let ui = Ui::new();
         let window = adw::ApplicationWindow::builder()
-            .application(app)
+            .application(&app.gtk)
             .title("R3DBrowser")
             .default_width(1200)
             .default_height(800)
             .content(&ui.toasts)
             .build();
+        if private {
+            window.add_css_class("private");
+        }
         let this = Rc::new(Self {
+            app: app.clone(),
             window,
-            store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
-            session,
-            data_dir: data_dir.into(),
-            blocker: Blocker::new(data_dir.join("filters")),
-            context: WebContext::builder().memory_pressure_settings(&memory).build(),
-            settings: webkit6::Settings::builder()
-                .enable_developer_extras(true)
-                .enable_back_forward_navigation_gestures(true)
-                .build(),
+            private,
+            session: if private { NetworkSession::new_ephemeral() } else { app.session.clone() },
             tabs: RefCell::default(),
             closed: RefCell::default(),
             front: RefCell::default(),
             menu_tab: RefCell::default(),
-            spare_processes: Cell::default(),
-            logo: gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../data/logo.png")))
-                .expect("the bundled logo is a valid PNG"),
-            ready: Cell::default(),
             ui,
         });
         this.connect_ui();
-        this.add_actions(app);
+        for action in ACTIONS {
+            let entry = gio::SimpleAction::new(action.name, None);
+            entry.connect_activate(clone!(
+                #[weak]
+                this,
+                move |_, _| (action.run)(&this)
+            ));
+            this.window.add_action(&entry);
+        }
+        this.apply_settings();
         this.session.connect_download_started(clone!(
             #[weak]
             this,
-            move |_, download| this.download(download)
-        ));
-        glib::spawn_future_local(clone!(
-            #[weak]
-            this,
-            async move {
-                this.blocker.load().await;
-                this.ready.set(true);
-                this.restore_session();
-                this.update_filters(false).await;
+            move |_, download| {
+                // Normal windows share one session; only the window the download began in handles it.
+                let view = download.web_view();
+                let ours = view.is_some() && this.tabs.borrow().iter().any(|t| *t.view.borrow() == view);
+                if ours || (view.is_none() && Rc::ptr_eq(&this.app.front(), &this)) {
+                    this.download(download);
+                }
             }
         ));
-        glib::timeout_add_seconds_local(
-            30,
-            clone!(
-                #[weak]
-                this,
-                #[upgrade_or]
-                glib::ControlFlow::Break,
-                move || {
-                    this.sleep_idle_tabs(SLEEP_LAST_USED_AFTER, SLEEP_AFTER);
-                    this.free_spare_processes();
-                    this.save_session();
-                    glib::ControlFlow::Continue
-                }
-            ),
-        );
         this
+    }
+
+    pub fn apply_settings(&self) {
+        self.ui.home.set_visible(self.app.settings.borrow().home_button);
     }
 
     // ---- Tabs ----
@@ -222,7 +181,7 @@ impl Browser {
     fn add_tab(&self, uri: &str, title: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let bin = adw::Bin::new();
         if uri.is_empty() {
-            bin.set_child(Some(&new_tab_page(&self.logo)));
+            bin.set_child(Some(&new_tab_page(&self.app.logo)));
         }
         let page = self.ui.tab_view.add_page(&bin, parent);
         page.set_title(if title.is_empty() { "New Tab" } else { title });
@@ -256,7 +215,7 @@ impl Browser {
 
     /// Loads whatever is in the address bar into the current tab.
     pub fn navigate(self: &Rc<Self>, text: &str) {
-        let (Some(tab), Some(uri)) = (self.current(), to_uri(text)) else { return };
+        let (Some(tab), Some(uri)) = (self.current(), to_uri(text, &self.app.settings.borrow().search)) else { return };
         self.ui.suggestions.popdown();
         self.ui.typed.set(false);
         let view = tab.view.borrow().clone(); // Ends the borrow: `make_view` replaces the value.
@@ -266,7 +225,7 @@ impl Browser {
     }
 
     fn wake(self: &Rc<Self>, tab: &Rc<Tab>) {
-        if !self.ready.get() || tab.view.borrow().is_some() || tab.asleep.borrow().uri.is_empty() {
+        if !self.app.ready.get() || tab.view.borrow().is_some() || tab.asleep.borrow().uri.is_empty() {
             return;
         }
         let Asleep { uri, state } = tab.asleep.take();
@@ -288,22 +247,10 @@ impl Browser {
         tab.asleep.replace(Asleep { uri: view.uri().unwrap_or_default().into(), state });
         tab.blocking.set(None);
         tab.bin.set_child(gtk::Widget::NONE);
-        self.spare_processes.set(true);
+        self.app.spare_processes.set(true);
     }
 
-    /// WebKit keeps the processes of closed tabs and of sites navigated away from, for reuse. Each
-    /// costs as much as an open tab. Clearing its memory cache is the one public way to end them;
-    /// the disk cache stays, so going back is still quick.
-    fn free_spare_processes(&self) {
-        if self.spare_processes.take()
-            && let Some(manager) = self.session.website_data_manager()
-        {
-            let everything = glib::TimeSpan::from_seconds(0);
-            manager.clear(webkit6::WebsiteDataTypes::MEMORY_CACHE, everything, gio::Cancellable::NONE, |_| {});
-        }
-    }
-
-    fn sleep_idle_tabs(&self, last_used_after: Duration, after: Duration) {
+    pub fn sleep_idle_tabs(&self, last_used_after: Duration, after: Duration) {
         let selected = self.ui.tab_view.selected_page();
         let mut tabs = self.tabs.borrow().clone();
         tabs.retain(|t| t.view.borrow().is_some() && Some(&t.page) != selected.as_ref());
@@ -349,13 +296,14 @@ impl Browser {
                 }
             ),
         );
-        let view = WebView::builder().user_content_manager(&content).settings(&self.settings);
+        let view = WebView::builder().user_content_manager(&content).settings(&self.app.web_settings);
         let view = match opener {
             Some(opener) => view.related_view(opener),
-            None => view.web_context(&self.context).network_session(&self.session),
+            None => view.web_context(&self.app.context).network_session(&self.session),
         }
         .vexpand(true)
         .build();
+        view.set_zoom_level(self.app.settings.borrow().zoom);
         tab.bin.set_child(Some(&view));
         tab.view.replace(Some(view.clone()));
         tab.blocking.set(None);
@@ -404,7 +352,7 @@ impl Browser {
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
-                        this.spare_processes.set(true); // Another site means another process.
+                        this.app.spare_processes.set(true); // Another site means another process.
                     }
                 }
                 LoadEvent::Finished => {
@@ -505,9 +453,9 @@ impl Browser {
     fn record(&self, tab: &Tab, view: &WebView) {
         let uri = view.uri().unwrap_or_default();
         // Single-page sites change address without loading; their title change is the visit.
-        if uri.starts_with("http") && !view.is_loading() && *tab.recorded.borrow() != uri {
+        if !self.private && uri.starts_with("http") && !view.is_loading() && *tab.recorded.borrow() != uri {
             tab.recorded.replace(uri.to_string());
-            let _ = self.store.visit(&uri, &view.title().unwrap_or_default());
+            let _ = self.app.store.visit(&uri, &view.title().unwrap_or_default());
         }
     }
 
@@ -516,34 +464,21 @@ impl Browser {
     fn apply_filters(&self, tab: &Tab) {
         let view = tab.view.borrow();
         let Some(view) = &*view else { return };
-        let on = !self.store.is_unblocked(&host(&view.uri().unwrap_or_default()));
+        let on = self.app.settings.borrow().block_ads && !self.app.store.is_unblocked(&host(&view.uri().unwrap_or_default()));
         if tab.blocking.replace(Some(on)) == Some(on) {
             return;
         }
         let Some(content) = view.user_content_manager() else { return };
         content.remove_all_filters();
         if on {
-            self.blocker.filters.borrow().iter().for_each(|f| content.add_filter(f));
+            self.app.blocker.filters.borrow().iter().for_each(|f| content.add_filter(f));
         }
     }
 
-    async fn update_filters(&self, force: bool) {
-        if !force && !self.blocker.is_stale() {
-            return;
-        }
-        let first_run = self.blocker.filters.borrow().is_empty();
-        match self.blocker.update().await {
-            Ok(()) => {
-                for tab in self.tabs.borrow().iter() {
-                    tab.blocking.set(None);
-                    self.apply_filters(tab);
-                }
-                if first_run || force {
-                    self.toast("Ad blocker is ready");
-                }
-            }
-            Err(e) if first_run || force => self.toast(&format!("Could not update the ad blocker: {e:#}")),
-            Err(_) => {} // The previous filters keep working; the next start tries again.
+    pub fn reapply_filters(&self) {
+        for tab in self.tabs.borrow().iter() {
+            tab.blocking.set(None);
+            self.apply_filters(tab);
         }
     }
 
@@ -553,7 +488,7 @@ impl Browser {
         if host.is_empty() {
             return;
         }
-        let _ = self.store.set_unblocked(&host, !self.store.is_unblocked(&host));
+        let _ = self.app.store.set_unblocked(&host, !self.app.store.is_unblocked(&host));
         self.apply_filters(&tab);
         if let Some(view) = &*tab.view.borrow() {
             view.reload();
@@ -582,6 +517,9 @@ impl Browser {
     }
 
     async fn offer_to_save(self: Rc<Self>, login: Login) {
+        if self.private || !self.app.settings.borrow().offer_passwords {
+            return;
+        }
         let known = passwords::find(&login.origin).await.unwrap_or_default();
         if known.iter().any(|k| k.username == login.username && k.password == login.password) {
             return;
@@ -662,45 +600,45 @@ impl Browser {
 
     // ---- Session ----
 
-    fn save_session(&self) {
+    pub fn session_json(&self) -> Value {
         let pages = self.ui.tab_view.pages();
         let tabs: Vec<_> = (0..pages.n_items())
             .filter_map(|i| self.tab_of(&pages.item(i)?.downcast().ok()?))
             .filter(|t| !t.uri().is_empty())
             .collect();
         let selected = self.ui.tab_view.selected_page();
-        let json = json!({
+        json!({
             "selected": tabs.iter().position(|t| Some(&t.page) == selected.as_ref()),
-            "tabs": tabs.iter().map(|t| json!({"uri": t.uri(), "title": t.page.title().as_str(), "pinned": t.page.is_pinned()})).collect::<Vec<_>>(),
-        });
-        // Write, then rename: a crash midway must not lose the previous session.
-        let path = self.data_dir.join("session.json");
-        let new = self.data_dir.join("session.json.new");
-        if std::fs::write(&new, json.to_string()).is_ok() {
-            let _ = std::fs::rename(new, path);
-        }
+            "tabs": tabs.iter().map(|t| json!({
+                "uri": t.uri(), "title": t.page.title().as_str(), "pinned": t.page.is_pinned(),
+            })).collect::<Vec<_>>(),
+        })
     }
 
-    fn restore_session(self: &Rc<Self>) {
-        // Links passed on the command line may already have opened tabs.
+    /// Adds the tabs of a saved window, asleep.
+    pub fn restore(&self, json: &Value) {
+        // A link from another program may have opened a tab already; that one stays in front.
         let already_open = self.ui.tab_view.n_pages() > 0;
-        let json = std::fs::read(self.data_dir.join("session.json")).unwrap_or_default();
-        let json: Value = serde_json::from_slice(&json).unwrap_or_default();
         let tabs = json["tabs"].as_array().into_iter().flatten().map(|t| {
             let tab = self.add_tab(t["uri"].as_str().unwrap_or_default(), t["title"].as_str().unwrap_or_default(), None);
             self.ui.tab_view.set_page_pinned(&tab.page, t["pinned"] == true);
             tab
         });
         let tabs: Vec<_> = tabs.collect();
-        if already_open {
-            return self.selected();
+        if let Some(tab) = tabs.get(json["selected"].as_u64().unwrap_or(0) as usize).filter(|_| !already_open) {
+            self.ui.tab_view.set_selected_page(&tab.page);
         }
-        match tabs.get(json["selected"].as_u64().unwrap_or(0) as usize) {
-            Some(tab) => {
-                self.ui.tab_view.set_selected_page(&tab.page);
-                self.selected();
-            }
-            None => self.open("", true),
+    }
+
+    /// Runs once the browser is ready to load pages.
+    pub fn start(self: &Rc<Self>, startup: Startup) {
+        if self.ui.tab_view.n_pages() > 0 {
+            self.selected();
+        } else if startup == Startup::Homepage {
+            let homepage = self.app.settings.borrow().homepage.clone();
+            self.open(&homepage, true);
+        } else {
+            self.open("", true);
         }
     }
 
@@ -755,7 +693,7 @@ impl Browser {
         ui.key.set_visible(tab.login_form.get());
         ui.star.set_sensitive(!uri.is_empty());
         let host = host(&uri);
-        let blocking = !self.store.is_unblocked(&host);
+        let blocking = !self.app.store.is_unblocked(&host);
         ui.shield.set_sensitive(!host.is_empty());
         ui.shield.set_css_classes(if blocking { &["flat", "accent"] } else { &["flat"] });
         ui.shield.set_icon_name(if blocking { "security-high-symbolic" } else { "security-low-symbolic" });
@@ -771,7 +709,7 @@ impl Browser {
         let ui = &self.ui;
         let text = ui.entry.text();
         ui.suggestion_list.remove_all();
-        let found = if text.trim().is_empty() { vec![] } else { self.store.suggest(text.trim()).unwrap_or_default() };
+        let found = if text.trim().is_empty() { vec![] } else { self.app.store.suggest(text.trim()).unwrap_or_default() };
         for item in &found {
             ui.suggestion_list.append(&dialogs::link_row(item));
         }
@@ -803,7 +741,7 @@ impl Browser {
                         this.closed.borrow_mut().push(tab.uri());
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
-                    this.spare_processes.set(true);
+                    this.app.spare_processes.set(true);
                 }
                 tab_view.close_page_finish(page, true);
                 if tab_view.n_pages() == 0 {
@@ -897,82 +835,95 @@ impl Browser {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_| {
-                this.save_session();
+                this.app.closed(&this);
                 this.ui.suggestions.unparent();
                 glib::Propagation::Proceed
             }
         ));
     }
 
-    fn with_view(&self, f: impl FnOnce(&WebView)) {
+    pub fn with_view(&self, f: impl FnOnce(&WebView)) {
         if let Some(view) = self.current_view() {
             f(&view);
         }
     }
 
-    fn toggle_bookmark(&self) {
+    pub fn toggle_bookmark(&self) {
         let Some(tab) = self.current().filter(|t| !t.uri().is_empty()) else { return };
-        match self.store.toggle_bookmark(&tab.uri(), &tab.page.title()) {
+        match self.app.store.toggle_bookmark(&tab.uri(), &tab.page.title()) {
             Ok(true) => self.toast("Bookmark added"),
             Ok(false) => self.toast("Bookmark removed"),
             Err(e) => self.toast(&format!("Could not save the bookmark: {e:#}")),
         }
     }
 
-    fn add_actions(self: &Rc<Self>, app: &adw::Application) {
-        let add = |name: &str, keys: &[&str], run: fn(&Rc<Self>)| {
-            let action = gio::SimpleAction::new(name, None);
-            action.connect_activate(clone!(
-                #[weak(rename_to = this)]
-                self,
-                move |_, _| run(&this)
-            ));
-            self.window.add_action(&action);
-            app.set_accels_for_action(&format!("win.{name}"), keys);
-        };
-        add("new-tab", &["<Ctrl>t"], |b| b.open("", true));
-        add("close-tab", &["<Ctrl>w"], |b| {
-            if let Some(tab) = b.current() {
-                b.ui.tab_view.close_page(&tab.page);
+    // ---- Actions ----
+
+    pub fn new_tab(self: &Rc<Self>) {
+        let settings = self.app.settings.borrow();
+        let uri = if settings.new_tab_is_homepage { settings.homepage.clone() } else { String::new() };
+        drop(settings);
+        self.open(&uri, true);
+    }
+
+    pub fn go_home(self: &Rc<Self>) {
+        let homepage = self.app.settings.borrow().homepage.clone();
+        if homepage.is_empty() { self.open("", true) } else { self.navigate(&homepage) }
+    }
+
+    pub fn close_current(&self) {
+        if let Some(tab) = self.current() {
+            self.ui.tab_view.close_page(&tab.page);
+        }
+    }
+
+    pub fn reopen_closed(self: &Rc<Self>) {
+        let uri = self.closed.borrow_mut().pop();
+        if let Some(uri) = uri {
+            self.open(&uri, true);
+        }
+    }
+
+    /// Acts on the tab whose context menu is open, or else on the current one.
+    pub fn toggle_pin(&self) {
+        let tab = self.menu_tab.take().upgrade().or(self.current());
+        if let Some(tab) = tab {
+            self.ui.tab_view.set_page_pinned(&tab.page, !tab.page.is_pinned());
+        }
+    }
+
+    pub fn focus_address(&self) {
+        self.ui.entry.grab_focus();
+    }
+
+    pub fn show_find(&self) {
+        self.ui.find.set_search_mode(true);
+        self.ui.find_entry.grab_focus();
+    }
+
+    /// Multiplies the zoom of the current page, or resets it to the default.
+    pub fn zoom(&self, factor: Option<f64>) {
+        let default = self.app.settings.borrow().zoom;
+        self.with_view(|v| v.set_zoom_level(factor.map_or(default, |f| (v.zoom_level() * f).clamp(0.25, 5.0))));
+    }
+
+    pub fn print(&self) {
+        self.with_view(|v| {
+            webkit6::PrintOperation::new(v).run_dialog(Some(&self.window));
+        });
+    }
+
+    pub fn save_page(self: &Rc<Self>) {
+        let (Some(view), Some(tab)) = (self.current_view(), self.current()) else { return };
+        let name = format!("{}.mhtml", tab.page.title().replace('/', "-"));
+        let dialog = gtk::FileDialog::builder().title("Save Page").initial_name(name).build();
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let Ok(file) = dialog.save_future(Some(&this.window)).await else { return };
+            match view.save_to_file_future(&file, webkit6::SaveMode::Mhtml).await {
+                Ok(()) => this.toast("Page saved"),
+                Err(e) => this.toast(&format!("Could not save the page: {}", e.message())),
             }
-        });
-        add("pin-tab", &[], |b| {
-            if let Some(tab) = b.menu_tab.borrow().upgrade() {
-                b.ui.tab_view.set_page_pinned(&tab.page, !tab.page.is_pinned());
-            }
-        });
-        add("reopen-tab", &["<Ctrl><Shift>t"], |b| {
-            let uri = b.closed.borrow_mut().pop();
-            if let Some(uri) = uri {
-                b.open(&uri, true);
-            }
-        });
-        add("address", &["<Ctrl>l", "F6"], |b| {
-            b.ui.entry.grab_focus();
-        });
-        add("back", &["<Alt>Left"], |b| b.with_view(|v| v.go_back()));
-        add("forward", &["<Alt>Right"], |b| b.with_view(|v| v.go_forward()));
-        add("reload", &["<Ctrl>r", "F5"], |b| b.with_view(|v| v.reload()));
-        add("find", &["<Ctrl>f"], |b| {
-            b.ui.find.set_search_mode(true);
-            b.ui.find_entry.grab_focus();
-        });
-        add("bookmark", &["<Ctrl>d"], |b| b.toggle_bookmark());
-        add("bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks);
-        add("import", &[], dialogs::import);
-        add("update-filters", &[], |b| {
-            let b = b.clone();
-            glib::spawn_future_local(async move { b.update_filters(true).await });
-        });
-        add("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom_level(v.zoom_level() * 1.1)));
-        add("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom_level(v.zoom_level() / 1.1)));
-        add("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom_level(1.0)));
-        add("inspect", &["F12", "<Ctrl><Shift>i"], |b| {
-            b.with_view(|v| {
-                if let Some(inspector) = v.inspector() {
-                    inspector.show();
-                }
-            })
         });
     }
 }
@@ -983,6 +934,8 @@ impl Ui {
         let back = button("go-previous-symbolic", "Back");
         let forward = button("go-next-symbolic", "Forward");
         let reload = button("view-refresh-symbolic", "Reload");
+        let home = button("go-home-symbolic", "Homepage");
+        home.set_action_name(Some("win.home"));
         let key = button("dialog-password-symbolic", "Fill in a saved password");
         let star = button("bookmark-new-symbolic", "Bookmark this page");
         let shield = button("security-high-symbolic", "");
@@ -1012,6 +965,7 @@ impl Ui {
         header.pack_start(&back);
         header.pack_start(&forward);
         header.pack_start(&reload);
+        header.pack_start(&home);
         header.pack_end(&menu);
         header.pack_end(&new_tab);
         header.pack_end(&shield);
@@ -1045,7 +999,7 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&toolbar));
         Self {
-            tab_view, toolbar, toasts, back, forward, reload, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
+            tab_view, toolbar, toasts, back, forward, reload, home, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
             suggestion_list, key, star, shield, find, find_entry, link,
         }
     }
@@ -1067,7 +1021,7 @@ fn host(uri: &str) -> String {
 }
 
 /// Turns address bar text into something to load: an address if it looks like one, else a search.
-fn to_uri(text: &str) -> Option<String> {
+fn to_uri(text: &str, search: &str) -> Option<String> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -1095,7 +1049,7 @@ fn to_uri(text: &str) -> Option<String> {
             return Some(format!("https://{text}"));
         }
     }
-    Some(format!("{SEARCH}{}", glib::Uri::escape_string(text, None, false)))
+    Some(search.replace("%s", &glib::Uri::escape_string(text, None, false)))
 }
 
 /// A path in `folder` that does not exist yet, using only the last component of `name`.
@@ -1114,7 +1068,9 @@ fn free_path(folder: &Path, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blocker::Blocker;
     use crate::import::{Cookie, Data};
+    use crate::settings::SEARCH_ENGINES;
 
     #[test]
     fn address_bar() {
@@ -1130,9 +1086,9 @@ mod tests {
             ("me@example.com", "https://duckduckgo.com/?q=me%40example.com"),
             ("javascript:alert(1)", "https://duckduckgo.com/?q=javascript%3Aalert%281%29"),
         ] {
-            assert_eq!(to_uri(text).as_deref(), Some(uri), "{text}");
+            assert_eq!(to_uri(text, SEARCH_ENGINES[0].1).as_deref(), Some(uri), "{text}");
         }
-        assert_eq!(to_uri("  "), None);
+        assert_eq!(to_uri("  ", ""), None);
     }
 
     #[test]
@@ -1185,8 +1141,8 @@ mod tests {
     fn real_pages() {
         let data = tempfile::tempdir().unwrap();
         adw::init().unwrap();
-        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
-        app.register(gio::Cancellable::NONE).unwrap();
+        let gtk_app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        gtk_app.register(gio::Cancellable::NONE).unwrap();
 
         let requests: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
         let server = soup::Server::builder().build();
@@ -1207,7 +1163,8 @@ mod tests {
             let dir = data.path().to_path_buf();
             let blocker = Blocker::new(dir.join("filters"));
             blocker.install(vec!["/adbanner/*$image\n###sponsor\nother.test#@#body\n".into()]).await.unwrap();
-            let browser = Browser::new(&app, &dir);
+            let app = App::new(&gtk_app, &dir);
+            let browser = app.front();
             browser.window.present();
             until("the first tab", || browser.current().is_some()).await;
             assert!(browser.current_view().is_none(), "a blank tab must not start a web process");
@@ -1277,7 +1234,7 @@ mod tests {
             browser.sleep_idle_tabs(now, now);
             assert!(tab.view.borrow().is_none());
             until("the view to be freed", || weak.upgrade().is_none()).await;
-            browser.free_spare_processes();
+            app.free_spare_processes();
             until("its process to end", || page_processes() <= 1).await; // WebKit keeps one ready.
             browser.ui.tab_view.set_selected_page(&tab.page);
             let view = tab.view.borrow().clone().expect("selecting a sleeping tab wakes it");
@@ -1290,20 +1247,20 @@ mod tests {
             browser.navigate(&format!("{}/other", base.replace("127.0.0.1", "localhost")));
             until("the other site", || !view.is_loading() && view.uri().unwrap().ends_with("/other")).await;
             assert!(page_processes() > 2, "expected WebKit to hoard processes; is the workaround still needed?");
-            browser.free_spare_processes();
+            app.free_spare_processes();
             until("the old process to end", || page_processes() <= 2).await;
             view.go_back();
             until("going back", || !view.is_loading() && view.uri().unwrap().ends_with("/two")).await;
 
             // The session and history are on disk.
-            browser.save_session();
+            app.save_session();
             let saved: Value = serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
-            assert_eq!(saved["tabs"], json!([{"uri": format!("{base}/two"), "title": "Shop", "pinned": false}]));
-            assert_eq!(browser.store.suggest("/one").unwrap().len(), 1);
+            assert_eq!(saved["windows"][0]["tabs"], json!([{"uri": format!("{base}/two"), "title": "Shop", "pinned": false}]));
+            assert_eq!(app.store.suggest("/one").unwrap().len(), 1);
 
             // A link that starts the browser waits for the filters.
             let (ads, photos) = (hits("/adbanner/1.png"), hits("/photo.png"));
-            let browser = Browser::new(&app, &dir);
+            let browser = App::new(&gtk_app, &dir).front();
             browser.open(&format!("{base}/link"), true);
             until("the link to load", || hits("/photo.png") > photos).await;
             assert_eq!(hits("/adbanner/1.png"), ads, "a page loaded before the filters");

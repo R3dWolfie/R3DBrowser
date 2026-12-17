@@ -47,7 +47,7 @@ pub fn bookmarks(browser: &Rc<Browser>) {
         list,
         move |text: &str| {
             list.remove_all();
-            for item in browser.store.bookmarks(text).unwrap_or_default() {
+            for item in browser.app.store.bookmarks(text).unwrap_or_default() {
                 list.append(&link_row(&item));
             }
         }
@@ -203,7 +203,7 @@ pub fn import(browser: &Rc<Browser>) {
 pub async fn apply(browser: &Browser, data: Data) -> String {
     let Data { bookmarks, history, logins, cookies, mut problems } = data;
     let mut lines = vec![];
-    let path = browser.data_dir.join("browser.db");
+    let path = browser.app.data_dir.join("browser.db");
     let counts = [(bookmarks.len(), "bookmarks"), (history.len(), "history entries")];
     let stored = gio::spawn_blocking(move || {
         let mut store = Store::open(&path)?;

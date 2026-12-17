@@ -1,0 +1,292 @@
+//! What all windows share: settings, stored data, the ad blocker, and the WebKit context.
+use crate::actions::ACTIONS;
+use crate::blocker::Blocker;
+use crate::browser::Browser;
+use crate::settings::{Scheme, Settings, Startup};
+use crate::store::Store;
+use adw::prelude::*;
+use gtk::glib::clone;
+use gtk::{gdk, gio, glib};
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+use webkit6::{CookiePersistentStorage, MemoryPressureSettings, NetworkSession, WebContext};
+
+/// Per web process, in MB. WebKit starts dropping caches at a third of this.
+const MEMORY_LIMIT: u32 = 1536;
+
+pub struct App {
+    pub gtk: adw::Application,
+    pub data_dir: PathBuf,
+    pub settings: RefCell<Settings>,
+    pub store: Store,
+    pub blocker: Blocker,
+    pub context: WebContext,
+    /// For normal windows. Each private window has its own, kept in memory only.
+    pub session: NetworkSession,
+    pub web_settings: webkit6::Settings,
+    pub logo: gdk::Texture,
+    pub windows: RefCell<Vec<Rc<Browser>>>,
+    /// Set once the ad filters are loaded. Until then every tab stays asleep.
+    pub ready: Cell<bool>,
+    /// WebKit may be holding on to page processes that no tab uses any more.
+    pub spare_processes: Cell<bool>,
+    css: gtk::CssProvider,
+}
+
+impl App {
+    pub fn new(gtk: &adw::Application, data_dir: &Path) -> Rc<Self> {
+        let dir = |name: &str| data_dir.join(name).to_str().expect("data path is not UTF-8").to_string();
+        let cache = glib::user_cache_dir().join("r3dbrowser");
+        let session = NetworkSession::new(Some(&dir("web")), cache.to_str());
+        if let Some(cookies) = session.cookie_manager() {
+            cookies.set_persistent_storage(&dir("cookies.sqlite"), CookiePersistentStorage::Sqlite);
+        }
+        if let Some(manager) = session.website_data_manager() {
+            manager.set_favicons_enabled(true);
+        }
+        let mut memory = MemoryPressureSettings::new();
+        memory.set_memory_limit(MEMORY_LIMIT);
+        let css = gtk::CssProvider::new();
+        let display = gdk::Display::default().expect("no display");
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+        let this = Rc::new(Self {
+            gtk: gtk.clone(),
+            data_dir: data_dir.into(),
+            settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
+            store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
+            blocker: Blocker::new(data_dir.join("filters")),
+            context: WebContext::builder().memory_pressure_settings(&memory).build(),
+            session,
+            web_settings: webkit6::Settings::builder()
+                .enable_developer_extras(true)
+                .enable_back_forward_navigation_gestures(true)
+                .build(),
+            logo: gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../data/logo.png")))
+                .expect("the bundled logo is a valid PNG"),
+            windows: RefCell::default(),
+            ready: Cell::default(),
+            spare_processes: Cell::default(),
+            css,
+        });
+        this.apply_settings();
+        adw::StyleManager::default().connect_dark_notify(clone!(
+            #[weak]
+            this,
+            move |_| this.apply_theme()
+        ));
+        this.open_window(false);
+        glib::spawn_future_local(clone!(
+            #[weak]
+            this,
+            async move {
+                this.blocker.load().await;
+                this.ready.set(true);
+                this.restore_session();
+                this.update_filters(false).await;
+            }
+        ));
+        glib::timeout_add_seconds_local(
+            30,
+            clone!(
+                #[weak]
+                this,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    this.tick();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+        this
+    }
+
+    fn tick(&self) {
+        let after = Duration::from_secs(60 * self.settings.borrow().sleep_minutes as u64);
+        if !after.is_zero() {
+            for window in self.windows.borrow().iter() {
+                window.sleep_idle_tabs(after * 5, after);
+            }
+        }
+        self.free_spare_processes();
+        self.save_session();
+    }
+
+    // ---- Windows ----
+
+    pub fn open_window(self: &Rc<Self>, private: bool) -> Rc<Browser> {
+        let window = Browser::new(self, private);
+        self.windows.borrow_mut().push(window.clone());
+        window
+    }
+
+    /// The window used last, for links from other programs. Never a private one.
+    pub fn front(self: &Rc<Self>) -> Rc<Browser> {
+        let active = self.gtk.active_window();
+        let windows = self.windows.borrow().clone();
+        let mut normal = windows.iter().filter(|w| !w.private);
+        let front = normal.clone().find(|w| Some(w.window.upcast_ref()) == active.as_ref()).or(normal.next());
+        front.cloned().unwrap_or_else(|| self.open_window(false))
+    }
+
+    /// Called while a window closes.
+    pub fn closed(self: &Rc<Self>, window: &Rc<Browser>) {
+        // The last window's tabs come back at the next start; those of earlier ones are done with.
+        if self.windows.borrow().iter().filter(|w| !w.private).count() == 1 && !window.private {
+            self.save_session();
+        }
+        let (this, window) = (self.clone(), window.clone());
+        glib::idle_add_local_once(move || {
+            this.windows.borrow_mut().retain(|w| !Rc::ptr_eq(w, &window));
+            this.spare_processes.set(true);
+        });
+    }
+
+    pub fn quit(&self) {
+        self.save_session();
+        self.gtk.quit();
+    }
+
+    // ---- Settings ----
+
+    /// Changes settings, saves them, and applies them everywhere.
+    pub fn change(&self, edit: impl FnOnce(&mut Settings)) {
+        let old = self.settings.borrow().clone();
+        edit(&mut self.settings.borrow_mut());
+        if *self.settings.borrow() == old {
+            return;
+        }
+        if let Err(e) = self.settings.borrow().save(&self.data_dir.join("settings.json")) {
+            self.toast(&format!("Could not save the settings: {e}"));
+        }
+        self.apply_settings();
+    }
+
+    fn apply_settings(&self) {
+        let scheme = self.settings.borrow().scheme;
+        adw::StyleManager::default().set_color_scheme(match scheme {
+            Scheme::Dark => adw::ColorScheme::ForceDark,
+            Scheme::Light => adw::ColorScheme::ForceLight,
+            Scheme::System => adw::ColorScheme::Default,
+        });
+        self.apply_theme();
+        self.apply_keys();
+        for window in self.windows.borrow().iter() {
+            window.apply_settings();
+        }
+    }
+
+    fn apply_theme(&self) {
+        self.css.load_from_string(&self.settings.borrow().css(adw::StyleManager::default().is_dark()));
+    }
+
+    pub fn apply_keys(&self) {
+        for action in ACTIONS {
+            let keys = self.keys(action.name);
+            let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+            self.gtk.set_accels_for_action(&format!("win.{}", action.name), &keys);
+        }
+    }
+
+    /// The shortcuts of an action: the user's own, or the defaults.
+    pub fn keys(&self, action: &str) -> Vec<String> {
+        if let Some(keys) = self.settings.borrow().keys.get(action) {
+            return keys.clone();
+        }
+        let action = ACTIONS.iter().find(|a| a.name == action);
+        action.into_iter().flat_map(|a| a.keys).map(|k| k.to_string()).collect()
+    }
+
+    /// Shows a message in the front window.
+    pub fn toast(&self, text: &str) {
+        let active = self.gtk.active_window();
+        let windows = self.windows.borrow();
+        let window = windows.iter().find(|w| Some(w.window.upcast_ref()) == active.as_ref()).or(windows.first());
+        if let Some(window) = window {
+            window.toast(text);
+        }
+    }
+
+    // ---- Ad blocker and memory ----
+
+    pub async fn update_filters(&self, force: bool) {
+        if !force && !self.blocker.is_stale() {
+            return;
+        }
+        let first_run = self.blocker.filters.borrow().is_empty();
+        match self.blocker.update().await {
+            Ok(()) => {
+                self.reapply_filters();
+                if first_run || force {
+                    self.toast("Ad blocker is ready");
+                }
+            }
+            Err(e) if first_run || force => self.toast(&format!("Could not update the ad blocker: {e:#}")),
+            Err(_) => {} // The previous filters keep working; the next start tries again.
+        }
+    }
+
+    pub fn reapply_filters(&self) {
+        for window in self.windows.borrow().iter() {
+            window.reapply_filters();
+        }
+    }
+
+    /// WebKit keeps the processes of closed tabs and of sites navigated away from, for reuse. Each
+    /// costs as much as an open tab. Clearing its memory cache is the one public way to end them;
+    /// the disk cache stays, so going back is still quick.
+    pub fn free_spare_processes(&self) {
+        if !self.spare_processes.take() {
+            return;
+        }
+        let mut sessions = vec![self.session.clone()];
+        sessions.extend(self.windows.borrow().iter().filter(|w| w.private).map(|w| w.session.clone()));
+        for manager in sessions.iter().filter_map(|s| s.website_data_manager()) {
+            let everything = glib::TimeSpan::from_seconds(0);
+            manager.clear(webkit6::WebsiteDataTypes::MEMORY_CACHE, everything, gio::Cancellable::NONE, |_| {});
+        }
+    }
+
+    // ---- Session ----
+
+    pub fn save_session(&self) {
+        let windows: Vec<Value> =
+            self.windows.borrow().iter().filter(|w| !w.private).map(|w| w.session_json()).collect();
+        if !self.ready.get() || windows.is_empty() {
+            return; // Nothing has been restored yet, or only private windows are left.
+        }
+        // Write, then rename: a crash midway must not lose the previous session.
+        let new = self.data_dir.join("session.json.new");
+        if std::fs::write(&new, json!({ "windows": windows }).to_string()).is_ok() {
+            let _ = std::fs::rename(new, self.data_dir.join("session.json"));
+        }
+    }
+
+    fn restore_session(self: &Rc<Self>) {
+        let first = self.windows.borrow().iter().find(|w| !w.private).cloned();
+        let Some(first) = first else { return };
+        let startup = self.settings.borrow().startup;
+        if startup == Startup::RestoreTabs {
+            let json = std::fs::read(self.data_dir.join("session.json")).unwrap_or_default();
+            let json: Value = serde_json::from_slice(&json).unwrap_or_default();
+            // Version 0.1 saved a single window without the list around it.
+            let windows = json["windows"].as_array().cloned().unwrap_or_else(|| vec![json]);
+            for (i, window) in windows.iter().enumerate() {
+                if i == 0 {
+                    first.restore(window);
+                } else {
+                    let next = self.open_window(false);
+                    next.restore(window);
+                    next.window.present();
+                }
+            }
+        }
+        for window in self.windows.borrow().clone() {
+            window.start(startup);
+        }
+    }
+}

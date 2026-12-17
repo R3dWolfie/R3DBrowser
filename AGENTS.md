@@ -1,0 +1,41 @@
+# Working on R3DBrowser
+
+A fast, light web browser in R3D colours. Rust, GTK 4, libadwaita and WebKitGTK. Never Chromium.
+Priorities, in order: pages work, it feels fast, it uses little memory, it looks like one product.
+
+## Layout
+
+| File | Holds |
+|---|---|
+| `src/app.rs` | `App`: what all windows share (settings, store, ad blocker, WebKit context, session) |
+| `src/browser.rs` | `Browser`: one window, its tabs, and the hooks into a page |
+| `src/actions.rs` | `ACTIONS`: every command, once. Menus, shortcuts and their settings come from it |
+| `src/settings.rs` | `Settings` (settings.json) and the theme palette. Change only through `App::change` |
+| `src/store.rs` | SQLite: history, bookmarks, per-site exceptions |
+| `src/blocker.rs` | Filter lists compiled to WebKit's own format |
+| `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
+| `src/passwords.rs` | Logins, in the system keyring through libsecret |
+| `src/dialogs.rs` | Smaller secondary windows |
+| `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
+
+## Rules
+
+- A page must never reach browser internals. Code injected into pages runs in its own script world;
+  decide what a page may do from the view's real address, never from what the page says.
+- Nothing done in a private window (`Browser::private`) is written to disk.
+- Signal handlers hold weak references (`clone!(#[weak] ...)`), or closed tabs never free memory.
+  Never hold a `RefCell` borrow across a GTK or WebKit call that can re-enter.
+- Nothing slow on the main thread: no blocking I/O, no large queries per keystroke.
+- A background tab or a blank tab must not own a web process. Do not add work to every page load.
+- Passwords never go to logs, the clipboard history, or an automation client.
+- Plain code over clever code. No speculative options. Comments say why, not what. User-visible text
+  is short, plain and in sentence case with title-case headings, like the existing dialogs.
+- Every bug fix and feature comes with a test that fails without it, where one can be written.
+
+## Testing
+
+`cargo test` runs the fast tests. `scripts/test.sh` also runs the `#[ignore]`d ones that drive real
+pages. Anything that opens a window must go through `scripts/headless.sh`, which hides the graphics
+card and uses a throwaway profile. Never run the browser on the desktop or against the real profile
+in `~/.local/share/r3dbrowser`, and never read real browser profiles or the real keyring.
+Look at a screenshot of any interface you change.

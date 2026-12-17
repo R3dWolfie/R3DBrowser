@@ -3,7 +3,7 @@
 A small, web browser in R3D colours for Linux. Rust, GTK 4 and WebKitGTK; no Chromium.
 
     cargo run --release          # start it
-    ./run-tests.sh               # all tests, including real pages on a virtual display
+    scripts/test.sh              # all tests, including real pages on a virtual display
 
 Needs `webkitgtk-6.0` (2.52+), `libadwaita`, `libsecret`, `nss` and `sqlite`.
 

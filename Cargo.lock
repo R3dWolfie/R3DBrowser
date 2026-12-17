@@ -1074,6 +1074,7 @@ dependencies = [
  "libsecret",
  "pbkdf2",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha1",
  "sha2",
