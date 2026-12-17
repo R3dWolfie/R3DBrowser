@@ -22,10 +22,13 @@
     const username = inputs
       .slice(0, inputs.indexOf(e.target))
       .findLast((i) => ["text", "email", "tel"].includes(i.type) && i.value);
-    login = { type: "save-login", url: location.href, username: username?.value ?? "", password: e.target.value };
+    // Told at once, while this document is certainly the one in the tab; the offer to save
+    // comes when the form is sent.
+    login = true;
+    post({ type: "login-typed", username: username?.value ?? "", password: e.target.value });
   }, true);
   const offer = () => {
-    if (login) post(login);
+    if (login) post({ type: "login-sent" });
     login = null;
   };
   document.addEventListener("submit", offer, true);

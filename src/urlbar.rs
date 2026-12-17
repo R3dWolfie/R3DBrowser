@@ -912,7 +912,7 @@ impl UrlBar {
 }
 
 /// The name of the search engine an address template belongs to.
-fn engine(template: &str) -> String {
+pub(crate) fn engine(template: &str) -> String {
     match SEARCH_ENGINES.iter().find(|e| e.1 == template) {
         Some(known) => known.0.into(),
         None => history::site(template).into(),

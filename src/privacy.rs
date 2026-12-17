@@ -15,7 +15,7 @@ use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
 
 /// What a site can be allowed for good: the name in the settings file, and the one people see.
 const KINDS: &[(&str, &str)] =
-    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications")];
+    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups")];
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {

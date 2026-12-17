@@ -37,7 +37,8 @@ impl Store {
                  url TEXT PRIMARY KEY, title TEXT NOT NULL, visits INTEGER NOT NULL, last INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY, title TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS unblocked(host TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS certificates(host TEXT PRIMARY KEY, pem TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS certificates(host TEXT PRIMARY KEY, pem TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS zoom(host TEXT PRIMARY KEY, level REAL NOT NULL);",
         )?;
         crate::history::migrate(&db)?;
         Ok(Self { db })
@@ -139,6 +140,21 @@ impl Store {
         Ok(())
     }
 
+    /// The zoom the user chose for a site, if it is not the default.
+    pub fn zoom(&self, host: &str) -> Option<f64> {
+        let mut q = self.db.prepare_cached("SELECT level FROM zoom WHERE host=?1").ok()?;
+        q.query_row([host], |r| r.get(0)).ok()
+    }
+
+    /// Remembers a site's zoom; `None` puts it back on the default.
+    pub fn set_zoom(&self, host: &str, level: Option<f64>) -> Result<()> {
+        match level {
+            Some(level) => self.db.execute("INSERT OR REPLACE INTO zoom VALUES(?1, ?2)", params![host, level])?,
+            None => self.db.execute("DELETE FROM zoom WHERE host=?1", [host])?,
+        };
+        Ok(())
+    }
+
     pub fn is_unblocked(&self, host: &str) -> bool {
         self.db
             .query_row("SELECT 1 FROM unblocked WHERE host=?1", [host], |_| Ok(()))
@@ -180,6 +196,11 @@ mod tests {
         s.set_unblocked("a.test", true).unwrap();
         assert_eq!(s.unblocked().unwrap(), ["a.test", "b.test"]);
         assert_eq!(s.visited_since(5).unwrap().len(), 2);
+        s.set_zoom("a.test", Some(1.5)).unwrap();
+        s.set_zoom("a.test", Some(1.25)).unwrap();
+        assert_eq!((s.zoom("a.test"), s.zoom("b.test")), (Some(1.25), None));
+        s.set_zoom("a.test", None).unwrap();
+        assert_eq!(s.zoom("a.test"), None);
         s.set_certificate("router.test", Some("old")).unwrap();
         s.set_certificate("router.test", Some("new")).unwrap();
         assert_eq!(s.certificates().unwrap(), [("router.test".to_string(), "new".to_string())]);

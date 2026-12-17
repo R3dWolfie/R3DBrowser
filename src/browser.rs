@@ -26,7 +26,9 @@ use webkit6::{
     UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebView, WebViewSessionState,
 };
 
+mod context;
 mod errors;
+mod panels;
 mod tabs;
 
 /// Isolated script world, so pages cannot reach the password code.
@@ -71,6 +73,7 @@ struct Ui {
     shield: gtk::Button,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
+    find_count: gtk::Label,
     link: gtk::Label,
     agent_bar: adw::Banner,
 }
@@ -99,6 +102,12 @@ pub struct Tab {
     last_used: Cell<Instant>,
     edited: Cell<bool>,
     login_form: Cell<bool>,
+    /// What was typed into a login form, until the form is sent. Its origin is that of the
+    /// document it was typed into.
+    typed_login: RefCell<Option<Login>>,
+    /// Small windows in the page's corner that wait for an answer, such as the offer to save a
+    /// password. Each is named after its kind.
+    panels: gtk::Box,
     recorded: RefCell<String>,
     host: RefCell<String>,
     /// Whether ad blocking is on in `view`; `None` if its filters need to be set again.
@@ -269,6 +278,8 @@ impl Browser {
             bin.set_child(Some(&newtab::page(&self.app, self.private)));
         }
         let cover = gtk::Overlay::builder().child(&bin).build();
+        let panels = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::End).valign(gtk::Align::Start).build();
+        cover.add_overlay(&panels);
         let page = self.ui.tab_view.add_page(&cover, parent);
         if !uri.is_empty() {
             // A restored tab sleeps, so the icon cannot come from its page yet.
@@ -300,6 +311,8 @@ impl Browser {
             last_used: Cell::new(Instant::now()),
             edited: Cell::default(),
             login_form: Cell::default(),
+            typed_login: RefCell::default(),
+            panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
             blocking: Cell::default(),
@@ -491,7 +504,7 @@ impl Browser {
             this.refresh();
         }));
         view.connect_favicon_notify(on!(|this, tab, view| {
-            let icon = view.favicon();
+            let icon = view.favicon().map(|icon| crate::favicons::visible(&icon));
             tab.page.set_icon(icon.as_ref());
             if let (Some(icon), false) = (icon, this.private) {
                 this.app.icons.remember(&view.uri().unwrap_or_default(), &icon);
@@ -512,6 +525,10 @@ impl Browser {
                     this.app.last_load.set(Instant::now());
                     tab.page.set_loading(true);
                     tab.provisional.set(true);
+                    // A tab with no page yet is named after where it is going.
+                    if tab.committed.borrow().is_empty() && let Some(uri) = view.uri() {
+                        tab.page.set_title(&crate::history::shown(&uri).0);
+                    }
                     // The error stays until the next page arrives, under that page's address.
                     if tab.failed.borrow().is_some() {
                         tab.failed.replace(view.uri().map(Into::into));
@@ -522,12 +539,21 @@ impl Browser {
                 LoadEvent::Committed => {
                     let uri = view.uri().unwrap_or_default();
                     tab.committed.replace(passwords::origin(&uri).unwrap_or_else(|| uri.into()));
+                    tab.close_panel("popup"); // It was about the page that is gone.
                     tab.provisional.set(false);
                     this.clear_failure(&tab);
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
                         this.app.spare_processes.update(|n| n + 1); // Another site means another process.
+                    }
+                    // Zoom belongs to the site. A private window neither reads nor writes it.
+                    if old != host || !this.private {
+                        let chosen = if this.private { None } else { this.app.store.zoom(&host) };
+                        let level = chosen.unwrap_or(this.app.settings.borrow().zoom);
+                        if (view.zoom_level() - level).abs() > 0.001 {
+                            view.set_zoom_level(level);
+                        }
                     }
                 }
                 LoadEvent::Finished => {
@@ -562,14 +588,33 @@ impl Browser {
             tab.bin.set_child(Some(&status));
             this.refresh();
         }));
-        view.connect_create(on!(None, |this, tab, view, _| {
+        view.connect_create(on!(None, |this, tab, view, action| {
             if tab.control.borrow().is_some() { return None }
+            // A window the user did not ask for with a click or a key.
+            if !action.is_user_gesture() && !this.allows_popups(&tab) {
+                this.popup_blocked(&tab, action.request().and_then(|r| r.uri()).map(Into::into).filter(|u: &String| u.starts_with("http")));
+                return None;
+            }
             let new = this.add_tab("", "", Some(&tab.page));
             let child = this.make_view(&new, Some(view));
             this.ui.tab_view.set_selected_page(&new.page);
             Some(child.upcast())
         }));
         view.connect_close(on!(|this, tab, _| this.ui.tab_view.close_page(&tab.page)));
+        view.connect_context_menu(on!(false, |this, tab, _, menu, hit| {
+            if !tab.controlled() {
+                this.fill_context_menu(&tab, menu, hit);
+            }
+            false
+        }));
+        view.connect_show_notification(on!(false, |this, tab, _, notification| {
+            this.app.show_notification(tab.id, notification);
+            true
+        }));
+        if let Some(finder) = view.find_controller() {
+            finder.connect_found_text(on!(|this, tab, _, count| this.show_find_count(&tab, count)));
+            finder.connect_failed_to_find_text(on!(|this, tab, _| this.show_find_count(&tab, 0)));
+        }
         view.connect_decide_policy(on!(false, |this, tab, _, decision, kind| {
             if tab.control.borrow().is_some() && agent::blocked(decision, kind) {
                 decision.ignore();
@@ -611,13 +656,22 @@ impl Browser {
                 decision.ignore();
                 return true;
             }
-            let ctrl = action.modifiers() & gdk::ModifierType::CONTROL_MASK.bits() != 0;
+            let held = |key: gdk::ModifierType| action.modifiers() & key.bits() != 0;
+            let (ctrl, shift) = (held(gdk::ModifierType::CONTROL_MASK), held(gdk::ModifierType::SHIFT_MASK));
             let link = action.navigation_type() == webkit6::NavigationType::LinkClicked;
+            // As everywhere: middle or Ctrl for a tab behind this one, with Shift to go there;
+            // Shift alone for a window.
             if link && (action.mouse_button() == gdk::BUTTON_MIDDLE || ctrl) {
-                self.open(&uri, false);
-                decision.ignore();
-                return true;
+                self.open(&uri, shift);
+            } else if link && shift {
+                let window = self.app.open_window(self.private);
+                window.open(&uri, true);
+                window.window.present();
+            } else {
+                return false;
             }
+            decision.ignore();
+            return true;
         } else if kind == PolicyDecisionType::Response
             && let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>()
         {
@@ -720,47 +774,19 @@ impl Browser {
                 tab.login_form.set(true);
                 self.refresh();
             }
-            Some("save-login") => {
-                let Some(origin) = passwords::origin(&text("url")) else { return };
-                let login = Login { origin, username: text("username"), password: text("password") };
-                let this = self.clone();
-                glib::spawn_future_local(async move { this.offer_to_save(login).await });
+            Some("login-typed") => {
+                // The origin is the view's own, and only of a document that has arrived.
+                let origin = tab.view().filter(|_| !tab.provisional.get()).and_then(|v| passwords::origin(&v.uri()?));
+                let login = origin.map(|origin| Login { origin, username: text("username"), password: text("password") });
+                tab.typed_login.replace(login);
+            }
+            Some("login-sent") => {
+                if let Some(login) = tab.typed_login.take() {
+                    glib::spawn_future_local(self.clone().offer_to_save(tab.clone(), login));
+                }
             }
             _ => {}
         }
-    }
-
-    async fn offer_to_save(self: Rc<Self>, login: Login) {
-        let settings = self.app.settings.borrow();
-        let unwanted = !settings.offer_passwords || settings.never_save.contains(&login.origin);
-        drop(settings);
-        if self.private || unwanted {
-            return;
-        }
-        let known = passwords::find(&login.origin).await.unwrap_or_default();
-        if known.iter().any(|k| k.username == login.username && k.password == login.password) {
-            return;
-        }
-        let toast = adw::Toast::builder()
-            .title(format!("Save password for {} on {}?", login.username, host(&login.origin)))
-            .use_markup(false)
-            .button_label("Save")
-            .timeout(20)
-            .build();
-        let login = Rc::new(login);
-        toast.connect_button_clicked(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_| {
-                let login = login.clone();
-                glib::spawn_future_local(async move {
-                    if let Err(e) = passwords::save(&login).await {
-                        this.toast(&format!("{e:#}"));
-                    }
-                });
-            }
-        ));
-        self.ui.toasts.add_toast(toast);
     }
 
     async fn fill_password(self: Rc<Self>) {
@@ -902,7 +928,13 @@ impl Browser {
         };
         ui.find_entry.connect_search_changed(on!(|this, entry| this.with_view(|v| {
             if let Some(finder) = v.find_controller() {
-                finder.search(&entry.text(), options.bits(), u32::MAX);
+                if entry.text().is_empty() {
+                    finder.search_finish();
+                    this.ui.find_count.set_text("");
+                    entry.remove_css_class("error");
+                } else {
+                    finder.search(&entry.text(), options.bits(), u32::MAX);
+                }
             }
         })));
         ui.find_entry.connect_activate(on!(|this, _| this.with_view(|v| find(v, |f| f.search_next()))));
@@ -997,6 +1029,23 @@ impl Browser {
         self.ui.urlbar.focus();
     }
 
+    /// How many times the text in the find bar is in the page.
+    fn show_find_count(&self, tab: &Rc<Tab>, count: u32) {
+        if self.current().is_none_or(|current| !Rc::ptr_eq(&current, tab)) {
+            return;
+        }
+        self.ui.find_count.set_text(&match count {
+            0 => "No matches".to_string(),
+            1 => "1 match".to_string(),
+            n => format!("{n} matches"),
+        });
+        if count == 0 {
+            self.ui.find_entry.add_css_class("error");
+        } else {
+            self.ui.find_entry.remove_css_class("error");
+        }
+    }
+
     pub fn show_find(&self) {
         self.ui.find.set_search_mode(true);
         self.ui.find_entry.grab_focus();
@@ -1005,7 +1054,13 @@ impl Browser {
     /// Multiplies the zoom of the current page, or resets it to the default.
     pub fn zoom(&self, factor: Option<f64>) {
         let default = self.app.settings.borrow().zoom;
-        self.with_view(|v| v.set_zoom_level(factor.map_or(default, |f| (v.zoom_level() * f).clamp(0.25, 5.0))));
+        let (Some(tab), Some(view)) = (self.current(), self.current_view()) else { return };
+        let level = factor.map_or(default, |f| (view.zoom_level() * f).clamp(0.25, 5.0));
+        view.set_zoom_level(level);
+        let host = tab.host.borrow();
+        if !self.private && !host.is_empty() {
+            let _ = self.app.store.set_zoom(&host, ((level - default).abs() > 0.001).then_some(level));
+        }
     }
 
     pub fn print(&self) {
@@ -1052,8 +1107,21 @@ impl Ui {
         header.pack_end(&shield);
         header.pack_end(&key);
 
-        let find_entry = gtk::SearchEntry::new();
-        let find = gtk::SearchBar::builder().child(&find_entry).show_close_button(true).build();
+        let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
+        let find_count = gtk::Label::builder().width_chars(11).xalign(0.0).css_classes(["dim-label", "numeric"]).build();
+        let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        find_row.append(&find_entry);
+        for (icon, tip, signal) in [("go-up-symbolic", "Previous match", "previous-match"), ("go-down-symbolic", "Next match", "next-match")] {
+            let step = button(icon, tip);
+            step.connect_clicked(clone!(
+                #[weak]
+                find_entry,
+                move |_| find_entry.emit_by_name::<()>(signal, &[])
+            ));
+            find_row.append(&step);
+        }
+        find_row.append(&find_count);
+        let find = gtk::SearchBar::builder().child(&find_row).show_close_button(true).build();
         find.connect_entry(&find_entry);
 
         let link = gtk::Label::builder()
@@ -1083,7 +1151,7 @@ impl Ui {
         toasts.set_child(Some(&layer));
         Self {
             tab_view, toolbar, toasts, back, forward, reload, home, urlbar, header, tab_bar, body, menu, key, shield, find,
-            find_entry, link, agent_bar,
+            find_entry, find_count, link, agent_bar,
         }
     }
 }
