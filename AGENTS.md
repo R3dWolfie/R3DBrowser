@@ -38,6 +38,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/privacy.rs` | Site permissions, cookies, clearing data, and the Privacy & Ads page |
 | `src/password_manager.rs` | The Passwords page. Holds no passwords; reads one when it is needed |
 | `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
+| `src/scope.rs` | Moves the browser out of its launcher's systemd service |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
 ## Rules

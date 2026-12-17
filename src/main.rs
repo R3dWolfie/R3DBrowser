@@ -18,6 +18,7 @@ mod password_manager;
 mod passwords;
 mod preferences;
 mod privacy;
+mod scope;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -55,6 +56,9 @@ fn main() -> glib::ExitCode {
     let gtk = adw::Application::builder().application_id(APP_ID).flags(flags).build();
     if browser::agent::headless() {
         browser::agent::watch_parent(&gtk);
+    } else {
+        // Only the copy that stays gets here, not one that hands its links to a running browser.
+        gtk.connect_startup(|_| scope::claim());
     }
     let app: Rc<OnceCell<Rc<App>>> = Rc::default();
     let start = move |gtk: &adw::Application| app.get_or_init(|| App::new(gtk, &store::data_dir())).front();
