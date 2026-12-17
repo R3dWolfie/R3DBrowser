@@ -50,6 +50,9 @@ pub struct App {
     pub spare_processes: Cell<u32>,
     /// When a page last started loading, in any window.
     pub last_load: Cell<Instant>,
+    /// Notifications of pages that are on the desktop now, by WebKit's number for them.
+    notifications: RefCell<std::collections::HashMap<u64, webkit6::Notification>>,
+    save_queued: Cell<bool>,
     css: gtk::CssProvider,
 }
 
@@ -87,6 +90,9 @@ impl App {
             web_settings: webkit6::Settings::builder()
                 .enable_developer_extras(true)
                 .enable_back_forward_navigation_gestures(true)
+                // Every wish for a new window is put to `Browser`, which blocks the unasked ones
+                // and says so. WebKit would block them without a word.
+                .javascript_can_open_windows_automatically(true)
                 .build(),
             youtube_script: UserScript::new(
                 include_str!("youtube.js"),
@@ -101,9 +107,34 @@ impl App {
             ready: Cell::default(),
             spare_processes: Cell::default(),
             last_load: Cell::new(Instant::now()),
+            notifications: RefCell::default(),
+            save_queued: Cell::default(),
             css,
         });
         this.apply_settings();
+        // Spelling is checked in the languages the system is set to; WebKit skips those it has
+        // no dictionary for.
+        let names = glib::language_names();
+        let mut languages: Vec<&str> = names.iter().filter_map(|n| n.split(['.', '@']).next()).filter(|n| n.len() == 5).collect();
+        languages.dedup();
+        this.context.set_spell_checking_languages(&languages);
+        this.context.set_spell_checking_enabled(true);
+        let clicked = gio::SimpleAction::new("notification", Some(glib::VariantTy::new("(ut)").expect("a valid type")));
+        clicked.connect_activate(clone!(
+            #[weak]
+            this,
+            move |_, target| {
+                if let Some((tab, id)) = target.and_then(|t| t.get::<(u32, u64)>()) {
+                    this.notification_clicked(tab, id);
+                }
+            }
+        ));
+        gtk.add_action(&clicked);
+        for (host, pem) in this.store.certificates().unwrap_or_default() {
+            if let Ok(certificate) = gio::TlsCertificate::from_pem(&pem) {
+                this.session.allow_tls_certificate_for_host(&certificate, &host);
+            }
+        }
         gtk.connect_shutdown(clone!(#[weak] this, move |_| {
             this.agent.take();
         }));
@@ -190,6 +221,10 @@ impl App {
     }
 
     pub fn quit(&self) {
+        let front = self.windows.borrow().iter().find(|w| w.window.is_active()).or(self.windows.borrow().first()).cloned();
+        if let Some(front) = front {
+            front.remember_size();
+        }
         self.save_session();
         self.gtk.quit();
     }
@@ -262,6 +297,53 @@ impl App {
         }
     }
 
+    /// Puts a page's notification on the desktop. Clicking it goes to the tab it came from.
+    pub fn show_notification(self: &Rc<Self>, tab: u32, notification: &webkit6::Notification) {
+        let id = notification.id();
+        let shown = gio::Notification::new(&notification.title().unwrap_or_default());
+        shown.set_body(notification.body().as_deref());
+        shown.set_default_action_and_target_value("app.notification", Some(&(tab, id).to_variant()));
+        self.gtk.send_notification(Some(&format!("page-{id}")), &shown);
+        self.notifications.borrow_mut().insert(id, notification.clone());
+        notification.connect_closed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |notification| {
+                let id = notification.id();
+                if this.notifications.borrow_mut().remove(&id).is_some() {
+                    this.gtk.withdraw_notification(&format!("page-{id}"));
+                }
+            }
+        ));
+    }
+
+    fn notification_clicked(&self, tab: u32, id: u64) {
+        let windows = self.windows.borrow().clone();
+        for window in windows {
+            let found = window.tabs.borrow().iter().find(|t| t.id == tab).cloned();
+            if let Some(found) = found {
+                window.tab_view().set_selected_page(found.page());
+                window.window.present();
+            }
+        }
+        let notification = self.notifications.borrow_mut().remove(&id);
+        if let Some(notification) = notification {
+            notification.clicked();
+        }
+    }
+
+    /// Accepts a certificate that could not be verified, for this host only. A private window
+    /// forgets it when it closes; otherwise it holds until the user takes it back.
+    pub fn trust_certificate(&self, window: &Browser, host: &str, certificate: &gio::TlsCertificate) {
+        window.session.allow_tls_certificate_for_host(certificate, host);
+        if !window.private
+            && let Some(pem) = certificate.certificate_pem()
+            && let Err(e) = self.store.set_certificate(host, Some(&pem))
+        {
+            self.toast(&format!("Could not remember the certificate: {e:#}"));
+        }
+    }
+
     // ---- Ad blocker and memory ----
 
     pub async fn update_filters(&self, force: bool) {
@@ -307,6 +389,21 @@ impl App {
     }
 
     // ---- Session ----
+
+    /// Saves the session in a moment. Called when a tab opens, closes or goes elsewhere, so that
+    /// being killed, as at the end of a desktop session, loses next to nothing.
+    pub fn save_session_soon(self: &Rc<Self>) {
+        if !self.save_queued.replace(true) {
+            glib::timeout_add_seconds_local_once(2, clone!(
+                #[weak(rename_to = this)]
+                self,
+                move || {
+                    this.save_queued.set(false);
+                    this.save_session();
+                }
+            ));
+        }
+    }
 
     pub fn save_session(&self) {
         let windows: Vec<Value> =

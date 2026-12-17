@@ -140,6 +140,9 @@ button.tile.add > box > label { color: var(--ink-500); }
 .tile-box:hover menubutton.tile-menu, .tile-box:focus-within menubutton.tile-menu { opacity: 1; }
 .tile-box .tile-pin { margin: 6px 12px; padding: 3px; border-radius: 99px; color: var(--ink-800); background: var(--ink-300); }
 .new-tab label.section { font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: var(--ink-500); }
+button.offer { padding: 6px 14px; border: 1px solid var(--ink-200); border-radius: 99px; font-weight: 400; background: var(--ink-100); }
+button.offer:hover { border-color: var(--ink-300); background: var(--ink-200); }
+button.offer:checked { border-color: var(--red-500); }
 button.chip { padding: 6px 14px 6px 10px; border: 1px solid var(--ink-200); border-radius: 99px; font-weight: 400; background: var(--ink-100); }
 button.chip:hover { border-color: var(--ink-300); background: var(--ink-200); }
 
@@ -297,3 +300,16 @@ popover.downloads-panel > contents { padding: 8px; }
 /* ---- Task manager ---- */
 window.task-manager { background: var(--ink-0); color: var(--ink-800); }
 .task-manager .title-1 { color: var(--red-400); }
+
+/* Shown in front of a page that did not load. Opaque: the page is still underneath. */
+.error-page { background: var(--ink-0); }
+
+/* A question in the corner of a page: saving a password, a blocked pop-up. */
+.page-panel {
+  margin: 10px 10px 0;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--ink-300);
+  border-radius: 12px;
+  background: var(--ink-100);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 40%);
+}

@@ -673,7 +673,7 @@ pub fn decide_destination(browser: &Rc<Browser>, download: &webkit6::Download, s
         download.set_destination(&crate::browser::free_path(&folder, suggested).to_string_lossy());
         return;
     }
-    let name = std::path::Path::new(suggested).file_name().and_then(|n| n.to_str()).unwrap_or("download");
+    let name = crate::browser::safe_name(suggested);
     let dialog = gtk::FileDialog::builder().title("Save File").initial_folder(&gio::File::for_path(folder)).initial_name(name).build();
     let (download, window) = (download.clone(), browser.window.clone());
     glib::spawn_future_local(async move {

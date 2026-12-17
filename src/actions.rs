@@ -70,10 +70,8 @@ pub const ACTIONS: &[Action] = &[
     action("address", "Go to Address Bar", &["<Ctrl>l", "F6"], |b| b.focus_address()),
     action("back", "Back", &["<Alt>Left"], |b| b.with_view(|v| v.go_back())),
     action("forward", "Forward", &["<Alt>Right"], |b| b.with_view(|v| v.go_forward())),
-    action("reload", "Reload", &["<Ctrl>r", "F5"], |b| b.with_view(|v| v.reload())),
-    action("reload-all", "Reload Without Cache", &["<Ctrl><Shift>r", "<Ctrl>F5"], |b| {
-        b.with_view(|v| v.reload_bypass_cache())
-    }),
+    action("reload", "Reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
+    action("reload-all", "Reload Without Cache", &["<Ctrl><Shift>r", "<Ctrl>F5"], |b| b.reload(true)),
     action("find", "Find in Page", &["<Ctrl>f"], |b| b.show_find()),
     action("print", "Print", &["<Ctrl>p"], |b| b.print()),
     action("save-page", "Save Page As", &["<Ctrl>s"], |b| b.save_page()),

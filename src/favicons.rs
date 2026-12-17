@@ -35,6 +35,7 @@ impl Icons {
         if site(url).is_empty() {
             return;
         }
+        let icon = &visible(icon);
         let old = self.known.borrow_mut().insert(site(url).into(), Known::Icon(icon.clone()));
         if let Some(Known::Wanted(widgets)) = old {
             widgets.iter().filter_map(|w| w.upgrade()).for_each(|w| show(&w, icon));
@@ -100,10 +101,57 @@ impl Icons {
 /// Asks WebKit for the icon of a page, or else of its site's front page.
 async fn look_up(database: &FaviconDatabase, url: &str, site: &str) -> Option<gdk::Texture> {
     if let Ok(icon) = database.favicon_future(url).await {
-        return Some(icon);
+        return Some(visible(&icon));
     }
     let front = format!("{}/", &url[..url.find(site)? + site.len()]);
-    if front == url { None } else { database.favicon_future(&front).await.ok() }
+    if front == url { None } else { database.favicon_future(&front).await.ok().map(|icon| visible(&icon)) }
+}
+
+/// An icon that can be seen on a dark background. One drawn in black or nearly so on nothing,
+/// as GitHub's is, comes back on a light plate; any other comes back as it is.
+pub fn visible(icon: &gdk::Texture) -> gdk::Texture {
+    let (width, height) = (icon.width() as usize, icon.height() as usize);
+    if width == 0 || height == 0 || width > 256 || height > 256 {
+        return icon.clone();
+    }
+    // Blue, green, red, alpha, with the colours already multiplied by the alpha.
+    let mut pixels = vec![0u8; width * height * 4];
+    icon.download(&mut pixels, width * 4);
+    let (mut covered, mut light) = (0.0, 0.0);
+    for pixel in pixels.chunks_exact(4) {
+        let alpha = pixel[3] as f64 / 255.0;
+        covered += alpha;
+        light += (0.114 * pixel[0] as f64 + 0.587 * pixel[1] as f64 + 0.299 * pixel[2] as f64) / 255.0;
+    }
+    let area = (width * height) as f64;
+    // Mostly see-through or filling its square: a filled square shows whatever its colour.
+    if covered < area * 0.03 || covered > area * 0.85 || light / covered > 0.22 {
+        return icon.clone();
+    }
+    // The plate is a third larger than the icon, which keeps its own pixels in the middle.
+    let size = width.max(height) * 4 / 3;
+    let (left, top) = ((size - width) / 2, (size - height) / 2);
+    let radius = size as f64 * 0.22;
+    let mut plated = vec![0u8; size * size * 4];
+    for (i, out) in plated.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % size, i / size);
+        // How far into a rounded corner the pixel is.
+        let inset = |v: usize| (radius - v.min(size - 1 - v) as f64 - 0.5).max(0.0);
+        let plate = (radius - (inset(x).powi(2) + inset(y).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0) * 0.92;
+        let inside = (left..left + width).contains(&x) && (top..top + height).contains(&y);
+        let over: [u8; 4] = if inside {
+            let at = ((y - top) * width + (x - left)) * 4;
+            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
+        } else {
+            [0; 4]
+        };
+        let under = plate * (1.0 - over[3] as f64 / 255.0) * 255.0;
+        for channel in 0..4 {
+            out[channel] = (over[channel] as f64 + under).min(255.0) as u8;
+        }
+    }
+    let bytes = glib::Bytes::from_owned(plated);
+    gdk::MemoryTexture::new(size as i32, size as i32, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, size * 4).upcast()
 }
 
 fn show(stack: &gtk::Stack, icon: &gdk::Texture) {
@@ -123,4 +171,40 @@ fn letter(site: &str, size: i32) -> gtk::Label {
         .height_request(size)
         .css_classes(["letter", &format!("hue-{hue}"), if size > 20 { "large" } else { "small" }])
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 16 pixel icon: a centred square of `side` pixels in one colour on nothing.
+    fn icon(side: usize, [r, g, b]: [u8; 3]) -> gdk::Texture {
+        let mut pixels = vec![0u8; 16 * 16 * 4];
+        let edge = (16 - side) / 2;
+        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            if (edge..edge + side).contains(&(i % 16)) && (edge..edge + side).contains(&(i / 16)) {
+                pixel.copy_from_slice(&[b, g, r, 255]);
+            }
+        }
+        let bytes = glib::Bytes::from_owned(pixels);
+        gdk::MemoryTexture::new(16, 16, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, 64).upcast()
+    }
+
+    #[test]
+    fn dark_icons_get_a_light_plate() {
+        let dark = icon(10, [36, 41, 47]);
+        let plated = visible(&dark);
+        assert_eq!((plated.width(), plated.height()), (21, 21));
+        let mut pixels = vec![0u8; 21 * 21 * 4];
+        plated.download(&mut pixels, 21 * 4);
+        let at = |x: usize, y: usize| pixels[(y * 21 + x) * 4..][..4].to_vec();
+        assert_eq!(at(10, 10), [47, 41, 36, 255], "the icon itself is unchanged");
+        assert!(at(4, 10)[0] > 220 && at(4, 10)[3] > 220, "the plate shows beside the icon");
+        assert_eq!(at(0, 0)[3], 0, "the plate's corners are round");
+
+        // Bright icons, and dark ones that fill their square, are left alone.
+        for other in [icon(10, [240, 80, 60]), icon(16, [10, 10, 10]), icon(0, [0, 0, 0])] {
+            assert_eq!(visible(&other), other);
+        }
+    }
 }

@@ -10,6 +10,10 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/app.rs` | `App`: what all windows share (settings, store, ad blocker, WebKit context, session) |
 | `src/browser.rs` | `Browser`: one window, its tabs, and the hooks into a page |
 | `src/browser/tabs.rs` | The rest of `Browser`: tab commands, groups, the tab menu, tabs in the session file |
+| `src/browser/errors.rs` | What a tab shows when a page fails to load or its certificate is not trusted |
+| `src/browser/panels.rs` | Panels in a page's corner that wait for an answer: saving a password, a blocked pop-up |
+| `src/browser/context.rs` | The right-click menu of a page |
+| `src/browser/bench.rs` | A test that times everyday actions |
 | `src/sidebar.rs` | Vertical tabs. Shows what the tab view holds; owns no tabs |
 | `src/groups.rs` | The rules of tab groups. No GTK widgets here |
 | `src/menu.rs` | The main menu, built each time it opens |

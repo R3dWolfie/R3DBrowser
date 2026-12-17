@@ -27,6 +27,11 @@ use webkit6::{
     UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebView, WebViewSessionState,
 };
 
+#[cfg(test)]
+mod bench;
+mod context;
+mod errors;
+mod panels;
 mod tabs;
 
 /// Isolated script world, so pages cannot reach the password code.
@@ -73,6 +78,7 @@ struct Ui {
     shield: gtk::Button,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
+    find_count: gtk::Label,
     link: gtk::Label,
     agent_bar: adw::Banner,
 }
@@ -83,12 +89,31 @@ pub struct Tab {
     pub(crate) extension: RefCell<Option<String>>,
     pub(crate) page: adw::TabPage,
     bin: adw::Bin,
+    /// Holds `bin`, and in front of it whatever stands in for the page: an error, for one. The
+    /// view stays where it is underneath; WebKit crashes if a view is taken out while it loads.
+    cover: gtk::Overlay,
+    covering: RefCell<Option<gtk::Widget>>,
     /// `None` while the tab sleeps or has nothing loaded yet; such tabs have no web process.
     pub(crate) view: RefCell<Option<WebView>>,
     asleep: RefCell<Asleep>,
+    /// The address that failed to load; its error is shown where the page would be.
+    failed: RefCell<Option<String>>,
+    /// The address last typed without "https://" in front, which was added as a guess.
+    guessed: RefCell<String>,
+    /// The origin of the document the view holds; empty until it has shown one.
+    committed: RefCell<String>,
+    /// A load has started and its page has not arrived: the view's address is not yet that of
+    /// the document it holds.
+    provisional: Cell<bool>,
     last_used: Cell<Instant>,
     edited: Cell<bool>,
     login_form: Cell<bool>,
+    /// What was typed into a login form, until the form is sent. Its origin is that of the
+    /// document it was typed into.
+    typed_login: RefCell<Option<Login>>,
+    /// Small windows in the page's corner that wait for an answer, such as the offer to save a
+    /// password. Each is named after its kind.
+    panels: gtk::Box,
     recorded: RefCell<String>,
     host: RefCell<String>,
     /// Whether ad blocking is on in `view`; `None` if its filters need to be set again.
@@ -119,10 +144,23 @@ impl Tab {
     }
 
     pub(crate) fn uri(&self) -> String {
+        if let Some(failed) = &*self.failed.borrow() {
+            return failed.clone();
+        }
         let view = self.view.borrow().clone();
         match view {
             Some(view) => view.uri().unwrap_or_default().into(),
             None => self.asleep.borrow().uri.clone(),
+        }
+    }
+
+    /// Shows `widget` in place of the page, or the page again.
+    fn cover_with(&self, widget: Option<&gtk::Widget>) {
+        if let Some(old) = self.covering.replace(widget.cloned()) {
+            self.cover.remove_overlay(&old);
+        }
+        if let Some(widget) = widget {
+            self.cover.add_overlay(widget);
         }
     }
 
@@ -149,8 +187,9 @@ impl Browser {
         let window = adw::ApplicationWindow::builder()
             .application(&app.gtk)
             .title("R3DBrowser")
-            .default_width(1200)
-            .default_height(800)
+            .default_width(app.settings.borrow().window_size.0.max(400))
+            .default_height(app.settings.borrow().window_size.1.max(300))
+            .maximized(app.settings.borrow().maximized)
             .content(&ui.toasts)
             .build();
         if private {
@@ -204,6 +243,19 @@ impl Browser {
         this
     }
 
+    /// Notes the window's size for the next one. Called when it closes and when the browser quits.
+    pub fn remember_size(&self) {
+        let (maximized, size) = (self.window.is_maximized(), self.window.default_size());
+        if !self.private && !self.window.is_fullscreen() {
+            self.app.change(|s| {
+                s.maximized = maximized;
+                if !maximized {
+                    s.window_size = size;
+                }
+            });
+        }
+    }
+
     pub fn apply_settings(&self) {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
         self.apply_tab_layout();
@@ -246,7 +298,10 @@ impl Browser {
         if uri.is_empty() {
             bin.set_child(Some(&newtab::page(&self.app, self.private)));
         }
-        let page = self.ui.tab_view.add_page(&bin, parent);
+        let cover = gtk::Overlay::builder().child(&bin).build();
+        let panels = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::End).valign(gtk::Align::Start).build();
+        cover.add_overlay(&panels);
+        let page = self.ui.tab_view.add_page(&cover, parent);
         if !uri.is_empty() {
             // A restored tab sleeps, so the icon cannot come from its page yet.
             let (icons, uri, page) = (self.app.icons.clone(), uri.to_string(), page.downgrade());
@@ -259,7 +314,9 @@ impl Browser {
                 }
             });
         }
-        page.set_title(if title.is_empty() { "New Tab" } else { title });
+        // An address is shown as the address bar shows it, until the page says what it is called.
+        let shown = crate::history::shown(title).0;
+        page.set_title(if title.is_empty() { "New Tab" } else { &shown });
         static NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let tab = Rc::new(Tab {
             control: RefCell::default(),
@@ -267,11 +324,19 @@ impl Browser {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             page,
             bin,
+            cover,
+            covering: RefCell::default(),
             view: RefCell::default(),
             asleep: RefCell::new(Asleep { uri: uri.into(), state: None }),
+            failed: RefCell::default(),
+            guessed: RefCell::default(),
+            committed: RefCell::default(),
+            provisional: Cell::default(),
             last_used: Cell::new(Instant::now()),
             edited: Cell::default(),
             login_form: Cell::default(),
+            typed_login: RefCell::default(),
+            panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
             blocking: Cell::default(),
@@ -307,6 +372,8 @@ impl Browser {
         if tab.extension.take().is_some() {
             tab.view.take();
         }
+        let guessed = !text.trim().to_lowercase().starts_with("https://") && uri.starts_with("https://");
+        tab.guessed.replace(if guessed { uri.clone() } else { String::new() });
         let view = tab.view.borrow().clone(); // Ends the borrow: `make_view` replaces the value.
         let view = view.unwrap_or_else(|| self.make_view(&tab, None));
         view.load_uri(&uri);
@@ -363,9 +430,12 @@ impl Browser {
 
     /// Drops the tab's web process, keeping its history and scroll position.
     fn sleep(&self, tab: &Tab) {
+        let uri = tab.uri();
         let Some(view) = tab.view.take() else { return };
+        tab.failed.take();
+        tab.cover_with(None);
         let state = view.session_state().and_then(|s| s.serialize());
-        tab.asleep.replace(Asleep { uri: view.uri().unwrap_or_default().into(), state });
+        tab.asleep.replace(Asleep { uri, state });
         tab.blocking.set(None);
         tab.bin.set_child(gtk::Widget::NONE);
         self.app.spare_processes.update(|n| n + 1);
@@ -433,11 +503,21 @@ impl Browser {
         .build();
         view.set_zoom_level(self.app.settings.borrow().zoom);
         view.set_is_muted(tab.muted.get());
+        // Until its first page arrives a view shows this colour: the window's, so that a tab
+        // opening or waking in a dark window does not flash white. Pages expect white behind them
+        // and get it when they arrive.
+        if adw::StyleManager::default().is_dark() {
+            view.set_background_color(&gdk::RGBA::new(0.07, 0.06, 0.06, 1.0));
+        }
         tab.bin.set_child(Some(&view));
         tab.view.replace(Some(view.clone()));
         tab.owner.replace(Rc::downgrade(self));
         tab.blocking.set(None);
         tab.hiding.take();
+        tab.failed.take();
+        tab.cover_with(None);
+        tab.committed.take();
+        tab.provisional.set(false);
         self.apply_filters(tab);
         agent::attach(tab, &view);
         self.connect_view(tab, &view);
@@ -445,6 +525,23 @@ impl Browser {
         if tab.control.borrow().is_none() {
             extensions::attach(self, tab, &view);
         }
+        // Last, because these end the handling of a failure: agents and extensions hear of it first.
+        view.connect_load_failed(clone!(
+            #[weak]
+            tab,
+            #[upgrade_or]
+            false,
+            move |_, _, uri, error| tab.owner().is_some_and(|this| this.load_failed(&tab, uri, error))
+        ));
+        view.connect_load_failed_with_tls_errors(clone!(
+            #[weak]
+            tab,
+            #[upgrade_or]
+            false,
+            move |_, uri, certificate, errors| {
+                tab.owner().is_some_and(|this| this.certificate_failed(&tab, uri, certificate, errors))
+            }
+        ));
         self.tab_changed(tab);
         view
     }
@@ -473,9 +570,11 @@ impl Browser {
             this.refresh();
         }));
         view.connect_favicon_notify(on!(|this, tab, view| {
-            let icon = view.favicon();
-            tab.page.set_icon(icon.as_ref());
-            if let (Some(icon), false) = (icon, this.private) {
+            // Having none yet is no news: a tab that wakes keeps the icon it had. Leaving the
+            // site is what takes an icon away.
+            let Some(icon) = view.favicon().map(|icon| crate::favicons::visible(&icon)) else { return };
+            tab.page.set_icon(Some(&icon));
+            if !this.private {
                 this.app.icons.remember(&view.uri().unwrap_or_default(), &icon);
             }
         }));
@@ -493,17 +592,43 @@ impl Browser {
                 LoadEvent::Started => {
                     this.app.last_load.set(Instant::now());
                     tab.page.set_loading(true);
+                    tab.provisional.set(true);
+                    // A blank tab is named after where it is going. One that wakes keeps its name.
+                    if tab.page.title() == "New Tab" && let Some(uri) = view.uri() {
+                        tab.page.set_title(&crate::history::shown(&uri).0);
+                    }
+                    // The error stays until the next page arrives, under that page's address.
+                    if tab.failed.borrow().is_some() {
+                        tab.failed.replace(view.uri().map(Into::into));
+                    }
                     tab.edited.set(false);
                     tab.login_form.set(false);
                 }
                 LoadEvent::Committed => {
+                    let uri = view.uri().unwrap_or_default();
+                    tab.committed.replace(passwords::origin(&uri).unwrap_or_else(|| uri.into()));
+                    tab.close_panel("popup"); // It was about the page that is gone.
+                    this.app.save_session_soon();
+                    view.set_background_color(&gdk::RGBA::WHITE);
+                    tab.provisional.set(false);
+                    this.clear_failure(&tab);
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
                         this.app.spare_processes.update(|n| n + 1); // Another site means another process.
+                        tab.page.set_icon(gio::Icon::NONE);
+                    }
+                    // Zoom belongs to the site. A private window neither reads nor writes it.
+                    if old != host || !this.private {
+                        let chosen = if this.private { None } else { this.app.store.zoom(&host) };
+                        let level = chosen.unwrap_or(this.app.settings.borrow().zoom);
+                        if (view.zoom_level() - level).abs() > 0.001 {
+                            view.set_zoom_level(level);
+                        }
                     }
                 }
                 LoadEvent::Finished => {
+                    tab.provisional.set(false);
                     tab.page.set_loading(false);
                     this.record(&tab, view);
                 }
@@ -534,14 +659,33 @@ impl Browser {
             tab.bin.set_child(Some(&status));
             this.refresh();
         }));
-        view.connect_create(on!(None, |this, tab, view, _| {
+        view.connect_create(on!(None, |this, tab, view, action| {
             if tab.control.borrow().is_some() { return None }
+            // A window the user did not ask for with a click or a key.
+            if !action.is_user_gesture() && !this.allows_popups(&tab) {
+                this.popup_blocked(&tab, action.request().and_then(|r| r.uri()).map(Into::into).filter(|u: &String| u.starts_with("http")));
+                return None;
+            }
             let new = this.add_tab("", "", Some(&tab.page));
             let child = this.make_view(&new, Some(view));
             this.ui.tab_view.set_selected_page(&new.page);
             Some(child.upcast())
         }));
         view.connect_close(on!(|this, tab, _| this.ui.tab_view.close_page(&tab.page)));
+        view.connect_context_menu(on!(false, |this, tab, _, menu, hit| {
+            if !tab.controlled() {
+                this.fill_context_menu(&tab, menu, hit);
+            }
+            false
+        }));
+        view.connect_show_notification(on!(false, |this, tab, _, notification| {
+            this.app.show_notification(tab.id, notification);
+            true
+        }));
+        if let Some(finder) = view.find_controller() {
+            finder.connect_found_text(on!(|this, tab, _, count| this.show_find_count(&tab, count)));
+            finder.connect_failed_to_find_text(on!(|this, tab, _| this.show_find_count(&tab, 0)));
+        }
         view.connect_decide_policy(on!(false, |this, tab, _, decision, kind| {
             if tab.control.borrow().is_some() && agent::blocked(decision, kind) {
                 decision.ignore();
@@ -583,13 +727,22 @@ impl Browser {
                 decision.ignore();
                 return true;
             }
-            let ctrl = action.modifiers() & gdk::ModifierType::CONTROL_MASK.bits() != 0;
+            let held = |key: gdk::ModifierType| action.modifiers() & key.bits() != 0;
+            let (ctrl, shift) = (held(gdk::ModifierType::CONTROL_MASK), held(gdk::ModifierType::SHIFT_MASK));
             let link = action.navigation_type() == webkit6::NavigationType::LinkClicked;
+            // As everywhere: middle or Ctrl for a tab behind this one, with Shift to go there;
+            // Shift alone for a window.
             if link && (action.mouse_button() == gdk::BUTTON_MIDDLE || ctrl) {
-                self.open(&uri, false);
-                decision.ignore();
-                return true;
+                self.open(&uri, shift);
+            } else if link && shift {
+                let window = self.app.open_window(self.private);
+                window.open(&uri, true);
+                window.window.present();
+            } else {
+                return false;
             }
+            decision.ignore();
+            return true;
         } else if kind == PolicyDecisionType::Response
             && let Some(response) = decision.downcast_ref::<ResponsePolicyDecision>()
         {
@@ -702,47 +855,19 @@ impl Browser {
                 tab.login_form.set(true);
                 self.refresh();
             }
-            Some("save-login") => {
-                let Some(origin) = passwords::origin(&text("url")) else { return };
-                let login = Login { origin, username: text("username"), password: text("password") };
-                let this = self.clone();
-                glib::spawn_future_local(async move { this.offer_to_save(login).await });
+            Some("login-typed") => {
+                // The origin is the view's own, and only of a document that has arrived.
+                let origin = tab.view().filter(|_| !tab.provisional.get()).and_then(|v| passwords::origin(&v.uri()?));
+                let login = origin.map(|origin| Login { origin, username: text("username"), password: text("password") });
+                tab.typed_login.replace(login);
+            }
+            Some("login-sent") => {
+                if let Some(login) = tab.typed_login.take() {
+                    glib::spawn_future_local(self.clone().offer_to_save(tab.clone(), login));
+                }
             }
             _ => {}
         }
-    }
-
-    async fn offer_to_save(self: Rc<Self>, login: Login) {
-        let settings = self.app.settings.borrow();
-        let unwanted = !settings.offer_passwords || settings.never_save.contains(&login.origin);
-        drop(settings);
-        if self.private || unwanted {
-            return;
-        }
-        let known = passwords::find(&login.origin).await.unwrap_or_default();
-        if known.iter().any(|k| k.username == login.username && k.password == login.password) {
-            return;
-        }
-        let toast = adw::Toast::builder()
-            .title(format!("Save password for {} on {}?", login.username, host(&login.origin)))
-            .use_markup(false)
-            .button_label("Save")
-            .timeout(20)
-            .build();
-        let login = Rc::new(login);
-        toast.connect_button_clicked(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_| {
-                let login = login.clone();
-                glib::spawn_future_local(async move {
-                    if let Err(e) = passwords::save(&login).await {
-                        this.toast(&format!("{e:#}"));
-                    }
-                });
-            }
-        ));
-        self.ui.toasts.add_toast(toast);
     }
 
     async fn fill_password(self: Rc<Self>) {
@@ -807,13 +932,12 @@ impl Browser {
         let view = view.as_ref();
         let uri = tab.uri();
         let ui = &self.ui;
-        let security = match uri.split(':').next() {
-            _ if uri.is_empty() => Security::Blank,
-            // A sleeping tab was loaded without complaint before; a waking one shows what it finds.
-            Some("https") if view.and_then(|v| v.tls_info()).is_none_or(|(_, errors)| errors.is_empty()) => Security::Secure,
-            Some("http" | "https") => Security::Insecure,
-            _ => Security::Local,
-        };
+        // What WebKit knows belongs to the document it holds, not to an address still being loaded.
+        // An address can change before the load it belongs to is announced, so the origin counts too.
+        let same_site = *tab.committed.borrow() == passwords::origin(&uri).unwrap_or_else(|| uri.clone());
+        let settled = same_site && !tab.provisional.get() && tab.failed.borrow().is_none();
+        let verified = view.filter(|_| settled).and_then(|v| v.tls_info()).map(|(_, errors)| errors.is_empty());
+        let security = security(&uri, verified);
         ui.urlbar.show(&uri, security, !uri.is_empty() && self.app.store.is_bookmarked(&uri));
         let loading = view.is_some_and(|v| v.is_loading());
         ui.urlbar.entry.set_progress_fraction(if loading { view.map_or(0.0, |v| v.estimated_load_progress()) } else { 0.0 });
@@ -865,9 +989,13 @@ impl Browser {
         ));
         ui.back.connect_clicked(on!(|this, _| this.with_view(|v| v.go_back())));
         ui.forward.connect_clicked(on!(|this, _| this.with_view(|v| v.go_forward())));
-        ui.reload.connect_clicked(on!(|this, _| this.with_view(|v| {
-            if v.is_loading() { v.stop_loading() } else { v.reload() }
-        })));
+        ui.reload.connect_clicked(on!(|this, _| {
+            let Some(tab) = this.current() else { return };
+            match tab.view().filter(|v| v.is_loading()) {
+                Some(view) => view.stop_loading(),
+                None => this.reload_tab(&tab, false),
+            }
+        }));
         ui.shield.connect_clicked(on!(|this, _| this.toggle_blocking()));
         ui.key.connect_clicked(on!(|this, _| glib::spawn_future_local(this.fill_password())));
 
@@ -881,7 +1009,13 @@ impl Browser {
         };
         ui.find_entry.connect_search_changed(on!(|this, entry| this.with_view(|v| {
             if let Some(finder) = v.find_controller() {
-                finder.search(&entry.text(), options.bits(), u32::MAX);
+                if entry.text().is_empty() {
+                    finder.search_finish();
+                    this.ui.find_count.set_text("");
+                    entry.remove_css_class("error");
+                } else {
+                    finder.search(&entry.text(), options.bits(), u32::MAX);
+                }
             }
         })));
         ui.find_entry.connect_activate(on!(|this, _| this.with_view(|v| find(v, |f| f.search_next()))));
@@ -905,6 +1039,7 @@ impl Browser {
                 let tabs = this.tabs.borrow().clone();
                 for tab in tabs { agent::detach(&tab); }
                 extensions::window_event(&this, "windows.onRemoved");
+                this.remember_size();
                 this.app.closed(&this);
                 glib::Propagation::Proceed
             }
@@ -977,6 +1112,23 @@ impl Browser {
         self.ui.urlbar.focus();
     }
 
+    /// How many times the text in the find bar is in the page.
+    fn show_find_count(&self, tab: &Rc<Tab>, count: u32) {
+        if self.current().is_none_or(|current| !Rc::ptr_eq(&current, tab)) {
+            return;
+        }
+        self.ui.find_count.set_text(&match count {
+            0 => "No matches".to_string(),
+            1 => "1 match".to_string(),
+            n => format!("{n} matches"),
+        });
+        if count == 0 {
+            self.ui.find_entry.add_css_class("error");
+        } else {
+            self.ui.find_entry.remove_css_class("error");
+        }
+    }
+
     pub fn show_find(&self) {
         self.ui.find.set_search_mode(true);
         self.ui.find_entry.grab_focus();
@@ -985,7 +1137,13 @@ impl Browser {
     /// Multiplies the zoom of the current page, or resets it to the default.
     pub fn zoom(&self, factor: Option<f64>) {
         let default = self.app.settings.borrow().zoom;
-        self.with_view(|v| v.set_zoom_level(factor.map_or(default, |f| (v.zoom_level() * f).clamp(0.25, 5.0))));
+        let (Some(tab), Some(view)) = (self.current(), self.current_view()) else { return };
+        let level = factor.map_or(default, |f| (view.zoom_level() * f).clamp(0.25, 5.0));
+        view.set_zoom_level(level);
+        let host = tab.host.borrow();
+        if !self.private && !host.is_empty() {
+            let _ = self.app.store.set_zoom(&host, ((level - default).abs() > 0.001).then_some(level));
+        }
     }
 
     pub fn print(&self) {
@@ -1032,8 +1190,21 @@ impl Ui {
         header.pack_end(&shield);
         header.pack_end(&key);
 
-        let find_entry = gtk::SearchEntry::new();
-        let find = gtk::SearchBar::builder().child(&find_entry).show_close_button(true).build();
+        let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
+        let find_count = gtk::Label::builder().width_chars(11).xalign(0.0).css_classes(["dim-label", "numeric"]).build();
+        let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        find_row.append(&find_entry);
+        for (icon, tip, signal) in [("go-up-symbolic", "Previous match", "previous-match"), ("go-down-symbolic", "Next match", "next-match")] {
+            let step = button(icon, tip);
+            step.connect_clicked(clone!(
+                #[weak]
+                find_entry,
+                move |_| find_entry.emit_by_name::<()>(signal, &[])
+            ));
+            find_row.append(&step);
+        }
+        find_row.append(&find_count);
+        let find = gtk::SearchBar::builder().child(&find_row).show_close_button(true).build();
         find.connect_entry(&find_entry);
 
         let link = gtk::Label::builder()
@@ -1063,7 +1234,7 @@ impl Ui {
         toasts.set_child(Some(&layer));
         Self {
             tab_view, toolbar, toasts, back, forward, reload, home, urlbar, header, tab_bar, body, menu, key, shield, find,
-            find_entry, link, agent_bar,
+            find_entry, find_count, link, agent_bar,
         }
     }
 }
@@ -1076,6 +1247,19 @@ pub async fn fill(view: &WebView, login: &Login) -> bool {
     view.call_async_javascript_function_future(include_str!("fill.js"), Some(&args.end()), Some(WORLD), None)
         .await
         .is_ok_and(|filled| filled.to_boolean())
+}
+
+/// What the address bar says about the connection. `verified` is what WebKit found for the
+/// document shown at `uri`: `None` while there is none, as in a tab that sleeps, loads or failed.
+fn security(uri: &str, verified: Option<bool>) -> Security {
+    match (uri.split(':').next(), verified) {
+        _ if uri.is_empty() => Security::Blank,
+        (Some("https"), Some(true)) => Security::Secure,
+        (Some("https"), Some(false)) => Security::Untrusted,
+        (Some("https"), None) => Security::Unknown,
+        (Some("http"), _) => Security::Insecure,
+        _ => Security::Local,
+    }
 }
 
 pub fn host(uri: &str) -> String {
@@ -1123,9 +1307,22 @@ pub fn address(text: &str) -> Option<String> {
     is_domain.then(|| format!("https://{text}"))
 }
 
-/// A path in `folder` that does not exist yet, using only the last component of `name`.
+/// The last component of a file name a site suggested, without the characters that can make it
+/// read as something else: control characters, and the invisible ones that reorder text, with
+/// which "exe.pdf" hides in front of a real ".exe".
+pub(crate) fn safe_name(name: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    };
+    let name: String = name.chars().filter(|c| !hidden(*c)).collect();
+    let name = Path::new(name.trim()).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.is_empty() { "download".into() } else { name.into() }
+}
+
+/// A path in `folder` that does not exist yet, named after the safe form of `name`.
 pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
-    let name = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("download");
+    let name = safe_name(name);
+    let name = name.as_str();
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name, String::new()),
@@ -1165,12 +1362,29 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_needs_a_verified_document() {
+        assert_eq!(security("https://a.test/", Some(true)), Security::Secure);
+        assert_eq!(security("https://a.test/", Some(false)), Security::Untrusted);
+        // Loading, failed, or asleep: nothing was verified for this address.
+        assert_eq!(security("https://a.test/", None), Security::Unknown);
+        assert_eq!(security("http://a.test/", None), Security::Insecure);
+        assert_eq!(security("http://a.test/", Some(true)), Security::Insecure);
+        assert_eq!(security("", Some(true)), Security::Blank);
+        assert_eq!(security("file:///x", None), Security::Local);
+    }
+
+    #[test]
     fn downloads_stay_in_their_folder_and_never_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "").unwrap();
         assert_eq!(free_path(dir.path(), "a.txt"), dir.path().join("a (1).txt"));
         assert_eq!(free_path(dir.path(), "../../.bashrc"), dir.path().join(".bashrc"));
         assert_eq!(free_path(dir.path(), ".."), dir.path().join("download"));
+        // "invoice\u{202e}fdp.exe" would be shown as "invoiceexe.pdf".
+        assert_eq!(safe_name("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(safe_name("a\u{2066}b\u{2069}\u{200f}\n\t.txt\u{0}"), "ab.txt");
+        assert_eq!(safe_name("\u{202e}\u{200b}"), "download");
+        assert_eq!(safe_name("Größe 日本.pdf"), "Größe 日本.pdf");
     }
 
     const PAGE: &str = r#"<!doctype html><title>Shop</title>

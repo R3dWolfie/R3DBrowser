@@ -64,7 +64,8 @@ impl Item {
     pub fn name(&self) -> String {
         let path = self.path.borrow();
         let name = Path::new(&*path).file_name().map(|n| n.to_string_lossy().into_owned());
-        name.unwrap_or_else(|| self.uri.rsplit('/').next().unwrap_or_default().to_string())
+        // A file name on disk can hold anything, and so can an address.
+        crate::browser::safe_name(&name.unwrap_or_else(|| self.uri.rsplit('/').next().unwrap_or_default().to_string()))
     }
 
     fn active(&self) -> bool {

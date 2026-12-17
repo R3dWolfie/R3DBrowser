@@ -52,6 +52,9 @@ never replaces itself; at most it says that a newer version exists.
   and Firefox, including Flatpak and Snap installs. Source profiles are copied, never modified.
 - **Passwords** (`src/passwords.rs`): kept in the system keyring. Pages cannot reach the code that fills
   them in, and a login is only filled on the exact site it was saved for.
+- **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
+  with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
+  site and certificate, and the address bar shows a warning instead of a lock from then on.
 - **Low memory** (`src/browser.rs`): background tabs sleep after a minute (five for the one used last) and
   reload when opened. Tabs that are pinned, playing sound, or hold typed text stay loaded.
 - **Signed updates** (`src/update.rs`): see [SECURITY.md](SECURITY.md).
@@ -67,6 +70,8 @@ Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
   and only simple static network blocking rules work.
 - A few sites' ads need injected scripts to remove. Only YouTube's are handled.
 - Firefox container cookies and partitioned cookies are not imported.
+- No picture-in-picture: WebKitGTK does not offer it. Media keys and the desktop's media controls work.
+- Sites see WebKitGTK's own user agent (Safari on Linux). Of 27 popular sites tried, none refused it.
 - Security fixes for the engine come from your distribution's WebKitGTK package, not from us.
   Keep your system updated.
 - Only x86-64 builds are published.
