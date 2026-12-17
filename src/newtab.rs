@@ -97,11 +97,11 @@ pub fn page(app: &Rc<App>, private: bool) -> gtk::Widget {
 /// Offered once, until put away: what someone coming from another browser wants first.
 fn welcome(app: &Rc<App>) -> gtk::Widget {
     let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).css_classes(["welcome"]).build();
-    let chip = |label: &str| gtk::Button::builder().label(label).css_classes(["chip"]).build();
+    let chip = |label: &str| gtk::Button::builder().label(label).css_classes(["offer"]).build();
     let import = chip("Import from Another Browser");
     import.set_action_name(Some("win.import"));
     row.append(&import);
-    let vertical = gtk::ToggleButton::builder().label("Vertical Tabs").css_classes(["chip"]).build();
+    let vertical = gtk::ToggleButton::builder().label("Vertical Tabs").css_classes(["offer"]).build();
     vertical.set_active(app.settings.borrow().vertical_tabs);
     vertical.connect_toggled(clone!(
         #[weak]

@@ -140,6 +140,9 @@ button.tile.add > box > label { color: var(--ink-500); }
 .tile-box:hover menubutton.tile-menu, .tile-box:focus-within menubutton.tile-menu { opacity: 1; }
 .tile-box .tile-pin { margin: 6px 12px; padding: 3px; border-radius: 99px; color: var(--ink-800); background: var(--ink-300); }
 .new-tab label.section { font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: var(--ink-500); }
+button.offer { padding: 6px 14px; border: 1px solid var(--ink-200); border-radius: 99px; font-weight: 400; background: var(--ink-100); }
+button.offer:hover { border-color: var(--ink-300); background: var(--ink-200); }
+button.offer:checked { border-color: var(--red-500); }
 button.chip { padding: 6px 14px 6px 10px; border: 1px solid var(--ink-200); border-radius: 99px; font-weight: 400; background: var(--ink-100); }
 button.chip:hover { border-color: var(--ink-300); background: var(--ink-200); }
 
