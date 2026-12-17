@@ -5,6 +5,8 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Feeds of short videos (YouTube Shorts, Instagram Reels and others that snap): one notch of the
+  wheel is one video. Notches were lost, and quick ones left the feed between two videos.
 - Much less memory with many tabs: tabs of one site share a process, closed and sleeping tabs give
   theirs up within seconds, pages trim themselves earlier, and the background tabs used longest ago
   sleep early when the whole browser passes 1 to 2 GB, depending on the computer's memory.

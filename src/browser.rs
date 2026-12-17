@@ -525,6 +525,14 @@ impl Browser {
             &[],
             &[],
         ));
+        content.add_script(&UserScript::for_world(
+            include_str!("feed.js"),
+            UserContentInjectedFrames::TopFrame,
+            UserScriptInjectionTime::End,
+            WORLD,
+            &[],
+            &[],
+        ));
         content.connect_script_message_received(
             Some(WORLD),
             clone!(
@@ -1535,6 +1543,55 @@ mod tests {
                 }
             }
             panic!("{} page processes are left", page_processes());
+        });
+    }
+
+    /// Feeds such as YouTube Shorts: one notch of the wheel is one video, however fast they come.
+    #[gtk::test]
+    #[ignore]
+    fn a_notch_of_the_wheel_is_one_video() {
+        const FEED: &str = "<!doctype html><title>feed</title><style>body{margin:0}
+            #feed{height:600px;overflow-y:scroll;scroll-snap-type:y mandatory} section{height:100%;scroll-snap-align:start;scroll-snap-stop:always}
+            #plain{height:600px;overflow-y:scroll} #plain div{height:9000px} #notes{height:200px;overflow-y:scroll} #notes p{height:4000px}</style>
+            <div id=feed></div><div id=plain><div>text</div></div><script>
+            feed.innerHTML = '<section><div id=notes><p>comments</p></div></section>' + '<section>video</section>'.repeat(30);
+            // As YouTube does while the first scroll is on its way.
+            feed.addEventListener('scroll', () => setTimeout(() => feed.scrollTop = 0, 20), { once: true });</script>";
+        let data = tempfile::tempdir().unwrap();
+        let (_server, base, _) = crate::testing::serve(|_, message| crate::testing::page(message, FEED));
+        glib::MainContext::default().block_on(async {
+            let app = crate::testing::app(data.path()).await;
+            let browser = app.front();
+            browser.navigate(&base);
+            let view = browser.current_view().unwrap();
+            until("the feed", || !view.is_loading() && view.title().is_some_and(|t| t == "feed")).await;
+            crate::testing::pause(500).await;
+            let mouse = crate::testing::Input::new();
+            let (dx, dy) = browser.window.surface_transform();
+            let at = view.compute_point(&browser.window, &gtk::graphene::Point::new(400.0, 0.0)).unwrap();
+            let point = |y: f32| mouse.move_to(at.x() + dx as f32, at.y() + dy as f32 + y);
+            let notches = async |button: u32, count: u32, apart: u64| {
+                for _ in 0..count {
+                    mouse.send_button(button, true);
+                    mouse.send_button(button, false);
+                    crate::testing::pause(apart).await;
+                }
+                crate::testing::pause(1500).await;
+            };
+            point(450.0);
+            crate::testing::pause(400).await;
+            for (button, count, apart, rests_at) in [(5, 1, 0, 1), (5, 4, 120, 5), (5, 6, 30, 11), (4, 3, 60, 8), (5, 1, 0, 9), (4, 9, 40, 0)] {
+                notches(button, count, apart).await;
+                assert_eq!(js(&view, "feed.scrollTop / 600").await, rests_at.to_string(), "after {count} notches {apart} ms apart");
+            }
+            // Comments over a video, and everything that is no feed, scroll as ever.
+            point(100.0);
+            notches(5, 1, 0).await;
+            assert_eq!(js(&view, "[notes.scrollTop > 20, notes.scrollTop < 200, feed.scrollTop].join()").await, "true,true,0");
+            js(&view, "document.querySelector('#plain').scrollIntoView()").await;
+            point(400.0);
+            notches(5, 1, 0).await;
+            assert_eq!(js(&view, "[plain.scrollTop > 20, plain.scrollTop < 300].join()").await, "true,true");
         });
     }
 

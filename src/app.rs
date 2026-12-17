@@ -68,13 +68,14 @@ fn too_many(used: u64, budget: u64, tabs: u64) -> usize {
 }
 
 /// Page processes drop what they can make again (compiled scripts, decoded images, finished
-/// styles) well before they are large. WebKit by itself starts at 1 GB, for each of them.
+/// styles) well before they are large. WebKit by itself starts at 1 GB, for each of them. Not more
+/// often or sooner than this: every ten seconds from 500 MB on made videos in YouTube's Shorts stutter.
 fn web_context() -> WebContext {
     let mut memory = webkit6::MemoryPressureSettings::new();
     memory.set_memory_limit(1024);
-    memory.set_conservative_threshold(0.2);
-    memory.set_strict_threshold(0.5);
-    memory.set_poll_interval(10.0);
+    memory.set_conservative_threshold(0.4);
+    memory.set_strict_threshold(0.9);
+    memory.set_poll_interval(30.0);
     WebContext::builder().memory_pressure_settings(&memory).build()
 }
 
