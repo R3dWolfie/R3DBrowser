@@ -717,27 +717,38 @@ mod tests {
             assert!(failed.status().starts_with("Failed — "));
             assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
 
+            // One that is cancelled, here while the server keeps silent.
+            let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            browser.session.download_uri(&format!("http://{}/never.bin", silent.local_addr().unwrap()));
+            until("the slow download to start", || app.downloads.items(&browser).len() == 4).await;
+            let slow = app.downloads.items(&browser)[0].clone();
+            assert!(slow.active() && button.root.has_css_class("downloading"));
+            let download = slow.download.borrow().clone().expect("a running download can be cancelled");
+            download.cancel();
+            until("the cancelled download", || *slow.state.borrow() == State::Cancelled).await;
+            assert!(!button.root.has_css_class("downloading"));
+
             // A private window's download is its own, and is never written down.
             let private = browser.app.open_window(true);
             private.open("", true);
             private.window.present();
             private.navigate(&format!("{base}/file/secret.txt"));
             until("the private download", || done(&private, 1)).await;
-            assert_eq!(app.downloads.items(&browser).len(), 3);
+            assert_eq!(app.downloads.items(&browser).len(), 4);
             assert!(private.downloads_button().unwrap().root.is_visible());
             let file = data.path().join("downloads.json");
-            until("the list to be saved", || std::fs::read_to_string(&file).is_ok_and(|s| s.contains("gone.zip"))).await;
+            until("the list to be saved", || std::fs::read_to_string(&file).is_ok_and(|s| s.contains("never.bin"))).await;
             testing::pause(300).await;
             let saved = std::fs::read_to_string(&file).unwrap();
             assert!(saved.contains("report (1).pdf") && !saved.contains("secret"), "{saved}");
-            assert_eq!(Downloads::load(&file).items.borrow().len(), 3);
+            assert_eq!(Downloads::load(&file).items.borrow().len(), 4);
 
             // The panel lists them, newest first, and can forget them.
             button.show();
-            assert_eq!(button.rows.borrow().len(), 3);
-            assert_eq!(button.rows.borrow()[2].item.name(), "report.pdf");
+            assert_eq!(button.rows.borrow().len(), 4);
+            assert_eq!(button.rows.borrow()[3].item.name(), "report.pdf");
             app.downloads.remove(&item);
-            assert_eq!(button.rows.borrow().len(), 2);
+            assert_eq!(button.rows.borrow().len(), 3);
             assert!(folder.path().join("report.pdf").exists(), "removing from the list deleted the file");
             app.downloads.clear_finished(&browser);
             assert!(app.downloads.items(&browser).is_empty() && app.downloads.items(&private).len() == 1);
