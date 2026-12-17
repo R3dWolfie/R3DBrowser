@@ -2,6 +2,8 @@
 use crate::actions::ACTIONS;
 use crate::blocker::Blocker;
 use crate::browser::Browser;
+use crate::favicons::Icons;
+use crate::history::Places;
 use crate::settings::{Scheme, Settings, Startup};
 use crate::store::Store;
 use adw::prelude::*;
@@ -22,6 +24,9 @@ pub struct App {
     pub data_dir: PathBuf,
     pub settings: RefCell<Settings>,
     pub store: Store,
+    /// History read off the main thread, and the most used sites.
+    pub places: Rc<Places>,
+    pub icons: Rc<Icons>,
     pub blocker: Blocker,
     pub context: WebContext,
     /// For normal windows. Each private window has its own, kept in memory only.
@@ -58,6 +63,8 @@ impl App {
             data_dir: data_dir.into(),
             settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
             store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
+            places: Places::new(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
+            icons: Icons::new(&session),
             blocker: Blocker::new(data_dir.join("filters")),
             context: WebContext::builder().memory_pressure_settings(&memory).build(),
             session,

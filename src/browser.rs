@@ -4,6 +4,8 @@ use crate::app::App;
 use crate::passwords::{self, Login};
 use crate::settings::Startup;
 use crate::dialogs;
+use crate::newtab;
+use crate::urlbar::{Security, UrlBar};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib, pango};
@@ -46,15 +48,8 @@ struct Ui {
     forward: gtk::Button,
     reload: gtk::Button,
     home: gtk::Button,
-    entry: gtk::Entry,
-    /// Set while the address bar is changed by code rather than by typing.
-    updating: Cell<bool>,
-    /// The address bar holds text the user typed and has not submitted.
-    typed: Cell<bool>,
-    suggestions: gtk::Popover,
-    suggestion_list: gtk::ListBox,
+    urlbar: Rc<UrlBar>,
     key: gtk::Button,
-    star: gtk::Button,
     shield: gtk::Button,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
@@ -93,20 +88,6 @@ impl Tab {
 
 fn button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tooltip).css_classes(["flat"]).build()
-}
-
-/// Plain widgets rather than a web page, so a blank tab needs no web process.
-fn new_tab_page(logo: &gdk::Texture) -> gtk::Box {
-    let page = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(20)
-        .css_classes(["new-tab"])
-        .build();
-    let logo = gtk::Image::builder().paintable(logo).pixel_size(112).vexpand(true).valign(gtk::Align::End).build();
-    let hint = gtk::Label::builder().label("Search or enter an address").vexpand(true).valign(gtk::Align::Start).build();
-    page.append(&logo);
-    page.append(&hint);
-    page
 }
 
 impl Browser {
@@ -181,7 +162,7 @@ impl Browser {
     fn add_tab(&self, uri: &str, title: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let bin = adw::Bin::new();
         if uri.is_empty() {
-            bin.set_child(Some(&new_tab_page(&self.app.logo)));
+            bin.set_child(Some(&newtab::page(&self.app, self.private)));
         }
         let page = self.ui.tab_view.add_page(&bin, parent);
         page.set_title(if title.is_empty() { "New Tab" } else { title });
@@ -216,8 +197,7 @@ impl Browser {
     /// Loads whatever is in the address bar into the current tab.
     pub fn navigate(self: &Rc<Self>, text: &str) {
         let (Some(tab), Some(uri)) = (self.current(), to_uri(text, &self.app.settings.borrow().search)) else { return };
-        self.ui.suggestions.popdown();
-        self.ui.typed.set(false);
+        self.ui.urlbar.reset();
         let view = tab.view.borrow().clone(); // Ends the borrow: `make_view` replaces the value.
         let view = view.unwrap_or_else(|| self.make_view(&tab, None));
         view.load_uri(&uri);
@@ -328,7 +308,13 @@ impl Browser {
             this.record(&tab, view);
             this.refresh();
         }));
-        view.connect_favicon_notify(on!(|_this, tab, view| tab.page.set_icon(view.favicon().as_ref())));
+        view.connect_favicon_notify(on!(|this, tab, view| {
+            let icon = view.favicon();
+            tab.page.set_icon(icon.as_ref());
+            if let (Some(icon), false) = (icon, this.private) {
+                this.app.icons.remember(&view.uri().unwrap_or_default(), &icon);
+            }
+        }));
         view.connect_uri_notify(on!(|this, tab, _| {
             let _ = tab;
             this.refresh()
@@ -452,10 +438,18 @@ impl Browser {
 
     fn record(&self, tab: &Tab, view: &WebView) {
         let uri = view.uri().unwrap_or_default();
+        let title = view.title().unwrap_or_default();
+        if self.private || !uri.starts_with("http") || view.is_loading() {
+            return;
+        }
         // Single-page sites change address without loading; their title change is the visit.
-        if !self.private && uri.starts_with("http") && !view.is_loading() && *tab.recorded.borrow() != uri {
+        if *tab.recorded.borrow() != uri {
             tab.recorded.replace(uri.to_string());
-            let _ = self.app.store.visit(&uri, &view.title().unwrap_or_default());
+            let _ = self.app.store.visit(&uri, &title);
+            self.app.places.visited(&uri, &title);
+        } else if !title.is_empty() {
+            // WebKit can report a page as loaded before it reports its title.
+            self.app.places.titled(&self.app.store, &uri, &title);
         }
     }
 
@@ -482,7 +476,7 @@ impl Browser {
         }
     }
 
-    fn toggle_blocking(&self) {
+    pub fn toggle_blocking(&self) {
         let Some(tab) = self.current() else { return };
         let host = host(&tab.uri());
         if host.is_empty() {
@@ -658,20 +652,12 @@ impl Browser {
         }
         tab.last_used.set(Instant::now());
         self.ui.find.set_search_mode(false);
-        self.ui.suggestions.popdown();
+        self.ui.urlbar.reset();
         self.refresh();
-        self.set_address(&tab.uri());
         match &*tab.view.borrow() {
             Some(view) => view.grab_focus(),
-            None => self.ui.entry.grab_focus(),
+            None => self.ui.urlbar.entry.grab_focus(),
         };
-    }
-
-    fn set_address(&self, uri: &str) {
-        self.ui.updating.set(true);
-        self.ui.entry.set_text(uri);
-        self.ui.updating.set(false);
-        self.ui.typed.set(false);
     }
 
     /// Makes the toolbar match the current tab.
@@ -681,17 +667,21 @@ impl Browser {
         let view = view.as_ref();
         let uri = tab.uri();
         let ui = &self.ui;
-        if !ui.typed.get() && ui.entry.text() != uri {
-            self.set_address(&uri);
-        }
+        let security = match uri.split(':').next() {
+            _ if uri.is_empty() => Security::Blank,
+            // A sleeping tab was loaded without complaint before; a waking one shows what it finds.
+            Some("https") if view.and_then(|v| v.tls_info()).is_none_or(|(_, errors)| errors.is_empty()) => Security::Secure,
+            Some("http" | "https") => Security::Insecure,
+            _ => Security::Local,
+        };
+        ui.urlbar.show(&uri, security, !uri.is_empty() && self.app.store.is_bookmarked(&uri));
         let loading = view.is_some_and(|v| v.is_loading());
-        ui.entry.set_progress_fraction(if loading { view.map_or(0.0, |v| v.estimated_load_progress()) } else { 0.0 });
+        ui.urlbar.entry.set_progress_fraction(if loading { view.map_or(0.0, |v| v.estimated_load_progress()) } else { 0.0 });
         ui.back.set_sensitive(view.is_some_and(|v| v.can_go_back()));
         ui.forward.set_sensitive(view.is_some_and(|v| v.can_go_forward()));
         ui.reload.set_sensitive(view.is_some());
         ui.reload.set_icon_name(if loading { "process-stop-symbolic" } else { "view-refresh-symbolic" });
         ui.key.set_visible(tab.login_form.get());
-        ui.star.set_sensitive(!uri.is_empty());
         let host = host(&uri);
         let blocking = !self.app.store.is_unblocked(&host);
         ui.shield.set_sensitive(!host.is_empty());
@@ -703,23 +693,6 @@ impl Browser {
             "Ads are allowed on this site. Click to block them"
         }));
         self.window.set_title(Some(&format!("{} — R3DBrowser", tab.page.title())));
-    }
-
-    fn suggest(&self) {
-        let ui = &self.ui;
-        let text = ui.entry.text();
-        ui.suggestion_list.remove_all();
-        let found = if text.trim().is_empty() { vec![] } else { self.app.store.suggest(text.trim()).unwrap_or_default() };
-        for item in &found {
-            ui.suggestion_list.append(&dialogs::link_row(item));
-        }
-        if found.is_empty() {
-            ui.suggestions.popdown();
-        } else {
-            ui.suggestion_list.unselect_all();
-            ui.suggestions.set_size_request(ui.entry.width(), -1);
-            ui.suggestions.popup();
-        }
     }
 
     fn connect_ui(self: &Rc<Self>) {
@@ -762,54 +735,9 @@ impl Browser {
             if v.is_loading() { v.stop_loading() } else { v.reload() }
         })));
         ui.shield.connect_clicked(on!(|this, _| this.toggle_blocking()));
-        ui.star.connect_clicked(on!(|this, _| this.toggle_bookmark()));
         ui.key.connect_clicked(on!(|this, _| glib::spawn_future_local(this.fill_password())));
 
-        ui.entry.connect_activate(on!(|this, entry| {
-            let row = this.ui.suggestion_list.selected_row().filter(|_| this.ui.suggestions.is_visible());
-            match row {
-                Some(row) => this.navigate(&row.widget_name()),
-                None => this.navigate(&entry.text()),
-            }
-        }));
-        ui.entry.connect_changed(on!(|this, _| if !this.ui.updating.get() {
-            this.ui.typed.set(true);
-            this.suggest()
-        }));
-        ui.suggestion_list.connect_row_activated(on!(|this, _, row| this.navigate(&row.widget_name())));
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(clone!(
-            #[weak(rename_to = this)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, key, _, _| {
-                let (list, popover) = (&this.ui.suggestion_list, &this.ui.suggestions);
-                let step = match key {
-                    gdk::Key::Down => 1,
-                    gdk::Key::Up => -1,
-                    gdk::Key::Escape => {
-                        popover.popdown();
-                        this.set_address(&this.current().map(|t| t.uri()).unwrap_or_default());
-                        this.with_view(|v| {
-                            v.grab_focus();
-                        });
-                        return glib::Propagation::Stop;
-                    }
-                    _ => return glib::Propagation::Proceed,
-                };
-                if popover.is_visible() {
-                    let index = list.selected_row().map_or(-1, |r| r.index()) + step;
-                    list.select_row(list.row_at_index(index).as_ref());
-                }
-                glib::Propagation::Stop
-            }
-        ));
-        ui.entry.add_controller(keys);
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_leave(on!(|this, _| this.ui.suggestions.popdown()));
-        ui.entry.add_controller(focus);
+        ui.urlbar.connect(self);
 
         let options = webkit6::FindOptions::CASE_INSENSITIVE | webkit6::FindOptions::WRAP_AROUND;
         let find = move |view: &WebView, step: fn(&webkit6::FindController)| {
@@ -836,7 +764,6 @@ impl Browser {
             glib::Propagation::Proceed,
             move |_| {
                 this.app.closed(&this);
-                this.ui.suggestions.unparent();
                 glib::Propagation::Proceed
             }
         ));
@@ -855,6 +782,38 @@ impl Browser {
             Ok(false) => self.toast("Bookmark removed"),
             Err(e) => self.toast(&format!("Could not save the bookmark: {e:#}")),
         }
+        self.refresh();
+    }
+
+    // ---- For the address bar ----
+
+    /// The address and title of every tab, blank ones included.
+    pub fn pages(&self) -> Vec<(String, String)> {
+        self.tabs.borrow().iter().map(|t| (t.uri(), t.page.title().into())).collect()
+    }
+
+    /// Brings the tab showing exactly `uri` to the front. Returns whether there is one.
+    pub fn switch_to(self: &Rc<Self>, uri: &str) -> bool {
+        let tab = self.tabs.borrow().iter().find(|t| t.uri() == uri).cloned();
+        let Some(tab) = tab else { return false };
+        self.ui.tab_view.set_selected_page(&tab.page);
+        self.window.present();
+        true
+    }
+
+    /// The tab in front, if it is blank and not the window's only one.
+    pub fn blank_tab(&self) -> Option<adw::TabPage> {
+        let tab = self.current().filter(|t| t.uri().is_empty() && t.view.borrow().is_none())?;
+        (self.ui.tab_view.n_pages() > 1).then(|| tab.page.clone())
+    }
+
+    pub fn close_page(&self, page: &adw::TabPage) {
+        self.ui.tab_view.close_page(page);
+    }
+
+    #[cfg(test)]
+    pub fn urlbar(&self) -> &Rc<UrlBar> {
+        &self.ui.urlbar
     }
 
     // ---- Actions ----
@@ -893,7 +852,7 @@ impl Browser {
     }
 
     pub fn focus_address(&self) {
-        self.ui.entry.grab_focus();
+        self.ui.urlbar.focus();
     }
 
     pub fn show_find(&self) {
@@ -937,20 +896,15 @@ impl Ui {
         let home = button("go-home-symbolic", "Homepage");
         home.set_action_name(Some("win.home"));
         let key = button("dialog-password-symbolic", "Fill in a saved password");
-        let star = button("bookmark-new-symbolic", "Bookmark this page");
         let shield = button("security-high-symbolic", "");
         let new_tab = button("tab-new-symbolic", "New tab");
         new_tab.set_action_name(Some("win.new-tab"));
-        let entry = gtk::Entry::builder()
-            .hexpand(true)
-            .placeholder_text("Search or enter address")
-            .input_purpose(gtk::InputPurpose::Url)
-            .css_classes(["address"])
-            .build();
+        let urlbar = UrlBar::new();
 
         let menu = gio::Menu::new();
         for (label, action) in [
             ("Bookmarks", "win.bookmarks"),
+            ("History", "win.history"),
             ("Find in Page", "win.find"),
             ("Reopen Closed Tab", "win.reopen-tab"),
             ("Import from Another Browser…", "win.import"),
@@ -961,7 +915,7 @@ impl Ui {
         }
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).primary(true).build();
 
-        let header = adw::HeaderBar::builder().title_widget(&entry).build();
+        let header = adw::HeaderBar::builder().title_widget(&urlbar.entry).build();
         header.pack_start(&back);
         header.pack_start(&forward);
         header.pack_start(&reload);
@@ -969,13 +923,7 @@ impl Ui {
         header.pack_end(&menu);
         header.pack_end(&new_tab);
         header.pack_end(&shield);
-        header.pack_end(&star);
         header.pack_end(&key);
-
-        let suggestion_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-        let suggestions =
-            gtk::Popover::builder().autohide(false).has_arrow(false).can_focus(false).child(&suggestion_list).build();
-        suggestions.set_parent(&entry);
 
         let find_entry = gtk::SearchEntry::new();
         let find = gtk::SearchBar::builder().child(&find_entry).show_close_button(true).build();
@@ -996,11 +944,12 @@ impl Ui {
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&adw::TabBar::builder().view(&tab_view).build());
         toolbar.add_top_bar(&find);
+        let layer = gtk::Overlay::builder().child(&toolbar).build();
+        urlbar.attach(&layer);
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&toolbar));
+        toasts.set_child(Some(&layer));
         Self {
-            tab_view, toolbar, toasts, back, forward, reload, home, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
-            suggestion_list, key, star, shield, find, find_entry, link,
+            tab_view, toolbar, toasts, back, forward, reload, home, urlbar, key, shield, find, find_entry, link,
         }
     }
 }
@@ -1015,13 +964,23 @@ pub async fn fill(view: &WebView, login: &Login) -> bool {
         .is_ok_and(|filled| filled.to_boolean())
 }
 
-fn host(uri: &str) -> String {
+pub fn host(uri: &str) -> String {
     let uri = glib::Uri::parse(uri, glib::UriFlags::NONE).ok();
     uri.filter(|u| u.scheme().starts_with("http")).and_then(|u| u.host()).unwrap_or_default().to_lowercase()
 }
 
 /// Turns address bar text into something to load: an address if it looks like one, else a search.
 fn to_uri(text: &str, search: &str) -> Option<String> {
+    address(text).or_else(|| (!text.trim().is_empty()).then(|| search_uri(text, search)))
+}
+
+/// The address to search for `text` with the engine whose template is `search`.
+pub fn search_uri(text: &str, search: &str) -> String {
+    search.replace("%s", &glib::Uri::escape_string(text.trim(), None, false))
+}
+
+/// The address `text` stands for, if it looks like one rather than like words to search for.
+pub fn address(text: &str) -> Option<String> {
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -1035,21 +994,19 @@ fn to_uri(text: &str, search: &str) -> Option<String> {
         if port.parse::<u16>().is_ok() { name } else { authority }
     });
     let is_ip = name.parse::<std::net::Ipv4Addr>().is_ok() || name.starts_with('[');
-    if !text.contains(char::is_whitespace) {
-        if name == "localhost" || is_ip {
-            return Some(format!("http://{text}"));
-        }
-        let top = name.rsplit('.').next().unwrap_or_default();
-        let is_domain = name.contains('.')
-            && !name.starts_with('.')
-            && top.len() > 1
-            && top.chars().all(|c| c.is_alphabetic() || c == '-' || top.starts_with("xn--"))
-            && !name.contains([':', '@', '(']);
-        if is_domain {
-            return Some(format!("https://{text}"));
-        }
+    if text.contains(char::is_whitespace) {
+        return None;
     }
-    Some(search.replace("%s", &glib::Uri::escape_string(text, None, false)))
+    if name == "localhost" || is_ip {
+        return Some(format!("http://{text}"));
+    }
+    let top = name.rsplit('.').next().unwrap_or_default();
+    let is_domain = name.contains('.')
+        && !name.starts_with('.')
+        && top.len() > 1
+        && top.chars().all(|c| c.is_alphabetic() || c == '-' || top.starts_with("xn--"))
+        && !name.contains([':', '@', '(']);
+    is_domain.then(|| format!("https://{text}"))
 }
 
 /// A path in `folder` that does not exist yet, using only the last component of `name`.
@@ -1069,6 +1026,7 @@ fn free_path(folder: &Path, name: &str) -> PathBuf {
 mod tests {
     use super::*;
     use crate::blocker::Blocker;
+    use crate::history;
     use crate::import::{Cookie, Data};
     use crate::settings::SEARCH_ENGINES;
 
@@ -1196,13 +1154,14 @@ mod tests {
             assert_eq!(js(&view, "typeof window.webkit?.messageHandlers?.r3dbrowser").await, "undefined", "pages can reach our handler");
 
             // The address bar follows the page even while focused, unless the user is typing.
-            browser.ui.entry.grab_focus();
+            let entry = &browser.ui.urlbar.entry;
+            browser.focus_address();
             js(&view, "history.pushState(0, '', '/moved')").await;
-            until("the address to follow", || browser.ui.entry.text().ends_with("/moved")).await;
-            browser.ui.entry.set_text("half-typed");
+            until("the address to follow", || entry.text().ends_with("/moved")).await;
+            entry.set_text("half-typed");
             js(&view, "history.pushState(0, '', '/one')").await;
             glib::timeout_future(Duration::from_millis(200)).await;
-            assert_eq!(browser.ui.entry.text(), "half-typed");
+            assert_eq!(entry.text(), "half-typed");
 
             // Allowing ads on one site.
             browser.toggle_blocking();
@@ -1256,7 +1215,7 @@ mod tests {
             app.save_session();
             let saved: Value = serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
             assert_eq!(saved["windows"][0]["tabs"], json!([{"uri": format!("{base}/two"), "title": "Shop", "pinned": false}]));
-            assert_eq!(app.store.suggest("/one").unwrap().len(), 1);
+            assert_eq!(history::list(&app.store.db, "/one", 0, 9).unwrap().len(), 1);
 
             // A link that starts the browser waits for the filters.
             let (ads, photos) = (hits("/adbanner/1.png"), hits("/photo.png"));

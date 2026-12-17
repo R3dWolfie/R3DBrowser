@@ -212,6 +212,7 @@ pub async fn apply(browser: &Browser, data: Data) -> String {
     })
     .await
     .expect("storing the import panicked");
+    browser.app.places.reload();
     match stored {
         Ok(()) => lines.extend(counts.iter().filter(|c| c.0 > 0).map(|(n, what)| format!("{n} {what}"))),
         Err(e) => problems.push(format!("Bookmarks and history: {e:#}")),

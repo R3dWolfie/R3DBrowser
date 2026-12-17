@@ -1,6 +1,7 @@
 //! Every command, in one table: menus, shortcuts and their settings page are all made from it.
 use crate::browser::Browser;
 use crate::dialogs;
+use crate::history_view;
 use gtk::glib;
 use gtk::prelude::*;
 use std::rc::Rc;
@@ -52,6 +53,8 @@ pub const ACTIONS: &[Action] = &[
     action("save-page", "Save Page As", &["<Ctrl>s"], |b| b.save_page()),
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),
+    action("history", "History", &["<Ctrl>h"], history_view::show),
+    action("clear-history", "Clear Recent History", &["<Ctrl><Shift>Delete"], |b| history_view::clear(b, || {})),
     action("import", "Import from Another Browser", &[], dialogs::import),
     action("update-filters", "Update Ad Blocker", &[], |b| {
         let app = b.app.clone();

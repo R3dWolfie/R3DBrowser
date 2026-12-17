@@ -21,17 +21,66 @@
 window, popover, tooltip { font-family: "Sora", sans-serif; }
 
 entry.address {
+  min-height: 34px;
+  padding: 0 4px;
   background: var(--ink-100);
   border: 1px solid var(--ink-300);
   border-radius: 10px;
   outline: none;
 }
 entry.address:focus-within {
+  background: var(--ink-50);
   border-color: var(--red-500);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--red-500) 30%, transparent);
 }
 entry.address progress > trough { background: none; }
 entry.address progress > trough > progress { background: none; border-bottom: 2px solid var(--red-500); }
+entry.address > image { min-width: 26px; min-height: 26px; margin: 0 2px; border-radius: 7px; color: var(--ink-500); }
+entry.address > image:hover { background: var(--ink-300); color: var(--ink-800); }
+entry.address.insecure > image.left { color: var(--red-400); }
+entry.address.bookmarked > image.right { color: var(--red-400); }
+
+/* The list under the address bar. */
+box.suggestions {
+  padding: 6px;
+  border: 1px solid var(--ink-300);
+  border-radius: 12px;
+  background: var(--ink-50);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 40%);
+}
+list.suggestions { background: none; }
+list.suggestions > row { min-height: 36px; padding: 0 6px 0 10px; border-radius: 7px; }
+list.suggestions > row:hover { background: var(--ink-200); }
+list.suggestions > row:selected { background: color-mix(in srgb, var(--red-500) 26%, transparent); }
+list.suggestions > row.section { min-height: 28px; margin-top: 6px; border-top: 1px solid var(--ink-200); border-radius: 0; background: none; }
+list.suggestions label.section { font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: var(--ink-500); }
+list.suggestions label.address { color: var(--red-400); }
+list.suggestions label.dot, list.suggestions label.hint, list.suggestions .symbol { color: var(--ink-500); }
+list.suggestions label.pill {
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 0.82em;
+  font-weight: 600;
+  color: var(--ink-800);
+  background: var(--ink-300);
+}
+list.suggestions button.remove { min-width: 24px; min-height: 24px; padding: 0; opacity: 0; }
+list.suggestions > row:hover button.remove, list.suggestions > row:selected button.remove { opacity: 0.7; }
+list.suggestions > row button.remove:hover { opacity: 1; }
+box.identity { margin: 6px; }
+
+/* Site icons, and the letter that stands in for a missing one. */
+.site-icon image { border-radius: 3px; }
+label.letter { border-radius: 4px; font-size: 10px; font-weight: 700; color: #fff; }
+label.letter.large { border-radius: 8px; font-size: 17px; }
+label.letter.hue-0 { background: oklch(0.56 0.15 25); }
+label.letter.hue-1 { background: oklch(0.56 0.13 70); }
+label.letter.hue-2 { background: oklch(0.56 0.13 140); }
+label.letter.hue-3 { background: oklch(0.56 0.11 190); }
+label.letter.hue-4 { background: oklch(0.56 0.13 240); }
+label.letter.hue-5 { background: oklch(0.56 0.15 285); }
+label.letter.hue-6 { background: oklch(0.56 0.15 325); }
+label.letter.hue-7 { background: oklch(0.50 0.03 260); }
 
 tabbar .box { background: var(--ink-0); box-shadow: none; }
 tabbar tab { color: var(--ink-500); border-radius: 6px; }
@@ -41,7 +90,51 @@ tabbar tab:selected { color: var(--ink-800); background: var(--ink-200); box-sha
 popover contents, toast { border: 1px solid var(--ink-300); border-radius: 10px; }
 row:selected { background: color-mix(in srgb, var(--red-500) 22%, transparent); }
 
+/* The new tab page. */
 .new-tab {
-  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--red-500) 16%, transparent), transparent 45%);
+  background: radial-gradient(ellipse 60% 55% at 50% 0%, color-mix(in srgb, var(--red-500) 14%, transparent), transparent);
 }
-.new-tab label { color: var(--ink-500); }
+.new-tab-column { margin: 48px 24px 72px; }
+button.search-pill {
+  min-height: 48px;
+  padding: 0 20px;
+  border: 1px solid var(--ink-300);
+  border-radius: 14px;
+  font-weight: 400;
+  color: var(--ink-500);
+  background: var(--ink-100);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+}
+button.search-pill:hover { border-color: var(--ink-500); background: var(--ink-100); }
+button.search-pill:focus-visible { border-color: var(--red-500); outline: 3px solid color-mix(in srgb, var(--red-500) 30%, transparent); }
+button.tile { padding: 10px 4px 8px; border-radius: 14px; font-weight: 400; }
+button.tile > box > label { font-size: 0.88em; color: var(--ink-800); }
+button.tile .tile-icon {
+  min-width: 68px;
+  min-height: 68px;
+  border: 1px solid var(--ink-200);
+  border-radius: 16px;
+  background: var(--ink-100);
+  transition: background 120ms, border-color 120ms;
+}
+button.tile:hover { background: none; }
+button.tile:hover .tile-icon { border-color: var(--ink-300); background: var(--ink-200); }
+button.tile.add .tile-icon { border-style: dashed; border-color: var(--ink-300); background: none; color: var(--ink-500); }
+button.tile.add > box > label { color: var(--ink-500); }
+.tile-box .tile-menu { min-width: 24px; min-height: 24px; margin: 4px 6px; padding: 0; opacity: 0; background: var(--ink-300); }
+.tile-box:hover .tile-menu, .tile-box .tile-menu:checked, .tile-box:focus-within .tile-menu { opacity: 1; }
+.tile-box .tile-pin { margin: 6px 12px; padding: 3px; border-radius: 99px; color: var(--ink-800); background: var(--ink-300); }
+.new-tab label.section { font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: var(--ink-500); }
+button.chip { padding: 6px 14px 6px 10px; border: 1px solid var(--ink-200); border-radius: 99px; font-weight: 400; background: var(--ink-100); }
+button.chip:hover { border-color: var(--ink-300); background: var(--ink-200); }
+
+/* The history window. */
+list.history { background: none; margin: 0 12px 12px; }
+list.history > row { padding: 7px 8px 7px 12px; border-radius: 8px; }
+list.history > row:hover { background: var(--ink-200); }
+list.history label.day { margin: 18px 12px 6px; font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: var(--ink-500); }
+list.history label.address, list.history label.time { font-size: 0.86em; color: var(--ink-500); }
+list.history button.row-action { min-width: 28px; min-height: 28px; padding: 0; opacity: 0; }
+list.history > row:hover button.row-action, list.history > row:selected button.row-action,
+list.history > row:focus-within button.row-action { opacity: 0.75; }
+list.history > row button.row-action:hover { opacity: 1; }

@@ -4,7 +4,7 @@ use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 pub struct Visit {
@@ -38,6 +38,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY, title TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS unblocked(host TEXT PRIMARY KEY);",
         )?;
+        crate::history::migrate(&db)?;
         Ok(Self { db })
     }
 
@@ -91,21 +92,6 @@ impl Store {
         )
     }
 
-    /// Address bar suggestions: bookmarks first, then the most used history.
-    pub fn suggest(&self, text: &str) -> Result<Vec<Bookmark>> {
-        self.query(
-            "SELECT url, title FROM (
-                 SELECT b.url, b.title, 1 AS marked, coalesce(h.visits, 0) AS visits, coalesce(h.last, 0) AS last
-                 FROM bookmarks b LEFT JOIN history h ON h.url = b.url
-                 UNION ALL
-                 SELECT url, title, 0, visits, last FROM history
-                 WHERE url NOT IN (SELECT url FROM bookmarks))
-             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
-             ORDER BY marked DESC, visits DESC, last DESC LIMIT 8",
-            text,
-        )
-    }
-
     fn query(&self, sql: &str, text: &str) -> Result<Vec<Bookmark>> {
         let escaped = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         let mut q = self.db.prepare_cached(sql)?;
@@ -137,7 +123,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn import_is_idempotent_and_suggest_ranks_bookmarks_first() {
+    fn import_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Store::open(&dir.path().join("t.db")).unwrap();
         let visit = |url: &str, visits| Visit { url: url.into(), title: "Rust".into(), visits, last: 5 };
@@ -146,10 +132,10 @@ mod tests {
             s.import_history(&history).unwrap();
             s.import_bookmarks(&[Bookmark { url: "https://b.test/rust".into(), title: "Rust".into() }]).unwrap();
         }
-        let urls: Vec<_> = s.suggest("rust").unwrap().into_iter().map(|b| b.url).collect();
-        assert_eq!(urls, ["https://b.test/rust", "https://a.test/rust"]);
+        let urls: Vec<_> = s.bookmarks("rust").unwrap().into_iter().map(|b| b.url).collect();
+        assert_eq!(urls, ["https://b.test/rust"]);
         let visits: i64 = s.db.query_row("SELECT sum(visits) FROM history", [], |r| r.get(0)).unwrap();
         assert_eq!(visits, 53);
-        assert!(s.suggest("100%").unwrap().is_empty(), "LIKE wildcards must be escaped");
+        assert!(s.bookmarks("100%").unwrap().is_empty(), "LIKE wildcards must be escaped");
     }
 }

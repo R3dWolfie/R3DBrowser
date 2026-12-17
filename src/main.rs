@@ -3,10 +3,15 @@ mod app;
 mod blocker;
 mod browser;
 mod dialogs;
+mod favicons;
+mod history;
+mod history_view;
 mod import;
+mod newtab;
 mod passwords;
 mod settings;
 mod store;
+mod urlbar;
 
 use adw::prelude::*;
 use app::App;
