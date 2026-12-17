@@ -1,7 +1,7 @@
 //! What all windows share: settings, stored data, the ad blocker, and the WebKit context.
 use crate::actions::ACTIONS;
 use crate::blocker::Blocker;
-use crate::browser::Browser;
+use crate::browser::{Browser, agent};
 use crate::settings::{Scheme, Settings, Startup};
 use crate::store::Store;
 use adw::prelude::*;
@@ -25,6 +25,7 @@ pub struct App {
     pub gtk: adw::Application,
     pub data_dir: PathBuf,
     pub settings: RefCell<Settings>,
+    pub agent: RefCell<Option<agent::Server>>,
     pub store: Store,
     pub blocker: Blocker,
     pub context: WebContext,
@@ -63,6 +64,7 @@ impl App {
             gtk: gtk.clone(),
             data_dir: data_dir.into(),
             settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
+            agent: RefCell::default(),
             store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
             blocker: Blocker::new(data_dir.join("filters")),
             context: WebContext::new(),
@@ -87,6 +89,9 @@ impl App {
             css,
         });
         this.apply_settings();
+        gtk.connect_shutdown(clone!(#[weak] this, move |_| {
+            this.agent.take();
+        }));
         adw::StyleManager::default().connect_dark_notify(clone!(
             #[weak]
             this,
@@ -100,7 +105,10 @@ impl App {
                 this.blocker.load().await;
                 this.ready.set(true);
                 this.restore_session();
-                this.update_filters(false).await;
+                agent::sync(&this);
+                if !agent::headless() {
+                    this.update_filters(false).await;
+                }
             }
         ));
         glib::timeout_add_seconds_local(
@@ -181,6 +189,10 @@ impl App {
             self.toast(&format!("Could not save the settings: {e}"));
         }
         self.apply_settings();
+        let window = self.windows.borrow().first().cloned();
+        if let Some(window) = window {
+            agent::sync(&window.app);
+        }
     }
 
     fn apply_settings(&self) {
@@ -192,7 +204,8 @@ impl App {
         });
         self.apply_theme();
         self.apply_keys();
-        for window in self.windows.borrow().iter() {
+        let windows = self.windows.borrow().clone();
+        for window in windows {
             window.apply_settings();
         }
     }

@@ -37,6 +37,8 @@ pub struct Settings {
     /// Minutes until background tabs are unloaded; 0 keeps them loaded.
     pub sleep_minutes: u32,
     pub offer_passwords: bool,
+    pub agent_control: bool,
+    pub agent_search: bool,
     /// Shortcuts that differ from the defaults, by action name.
     pub keys: BTreeMap<String, Vec<String>>,
     pub disabled_extensions: BTreeSet<String>,
@@ -70,6 +72,8 @@ impl Default for Settings {
             block_ads: true,
             sleep_minutes: 1,
             offer_passwords: true,
+            agent_control: false,
+            agent_search: false,
             keys: BTreeMap::new(),
             disabled_extensions: BTreeSet::new(),
             auto_update: true,

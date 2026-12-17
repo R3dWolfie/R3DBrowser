@@ -51,6 +51,7 @@ pub const ACTIONS: &[Action] = &[
     action("print", "Print", &["<Ctrl>p"], |b| b.print()),
     action("save-page", "Save Page As", &["<Ctrl>s"], |b| b.save_page()),
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
+    action("agent-control", "Agent Control", &[], crate::browser::agent::preferences),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),
     action("import", "Import from Another Browser", &[], dialogs::import),
     action("update-filters", "Update Ad Blocker", &[], |b| {
