@@ -5,9 +5,22 @@ pub fn window_id(window: &Browser) -> u32 {
     gtk::prelude::ApplicationWindowExt::id(&window.window)
 }
 
+pub(super) fn window_info(window: &Browser) -> Value {
+    let w = &window.window;
+    let state = if w.is_fullscreen() {
+        "fullscreen"
+    } else if w.is_maximized() {
+        "maximized"
+    } else {
+        "normal"
+    };
+    json!({"id":window_id(window),"focused":w.is_active(),"incognito":false,"type":"normal",
+           "width":w.width(),"height":w.height(),"state":state})
+}
+
 pub fn find(app: &App, id: u32) -> Option<(Rc<Browser>, Rc<Tab>)> {
     for browser in normal(app) {
-        let tab = browser.tabs.borrow().iter().find(|tab| tab.id == id).cloned();
+        let tab = browser.tabs.borrow().iter().find(|tab| tab.id == id && !tab.controlled()).cloned();
         if let Some(tab) = tab {
             return Some((browser, tab));
         }
@@ -28,6 +41,9 @@ fn address(value: &Value) -> Result<&str> {
 impl Runtime {
     pub(super) fn access(&self, tab: &Tab) -> bool {
         let uri = tab.uri();
+        if tab.controlled() {
+            return false;
+        }
         self.allows(&uri) || self.grant.borrow().as_ref().is_some_and(|(id, url)| *id == tab.id && url == &uri)
     }
 
@@ -48,11 +64,106 @@ impl Runtime {
         let front = app.front();
         let resolve = |value: &Value| -> Result<(Rc<Browser>, Rc<Tab>)> {
             if value.is_null() {
-                return Ok((front.clone(), front.current().context("No active tab")?));
+                return Ok((front.clone(), front.current().filter(|t| !t.controlled()).context("No active tab")?));
             }
             find(app, id(value)?).context("Unknown tab")
         };
         match method {
+            "windows.update" | "windows.get" | "windows.getCurrent" | "windows.getLastFocused" | "windows.getAll" => {
+                let all = method == "windows.getAll";
+                let explicit = matches!(method, "windows.get" | "windows.update");
+                let opts = if explicit { &args[1] } else { first };
+                let target = if explicit && first != -2 { id(first)? } else { window_id(&front) };
+                let mut windows = vec![];
+                for w in normal(app) {
+                    if (!all && window_id(&w) != target)
+                        || (opts["windowTypes"].is_array() && !strings(&opts["windowTypes"]).any(|s| s == "normal"))
+                    {
+                        continue;
+                    }
+                    if method == "windows.update" {
+                        ensure!(
+                            opts.as_object()
+                                .is_some_and(|m| m.keys().all(|k| matches!(k.as_str(), "state" | "focused")))
+                                && opts["focused"] != false,
+                            "Unsupported window change"
+                        );
+                        match opts["state"].as_str() {
+                            Some("minimized") => w.window.minimize(),
+                            Some("maximized") => w.window.maximize(),
+                            Some("normal") => {
+                                w.window.unfullscreen();
+                                w.window.unmaximize();
+                                w.window.unminimize();
+                            }
+                            Some("fullscreen") => w.window.fullscreen(),
+                            Some(_) => bail!("Unsupported window state"),
+                            None => (),
+                        }
+                        if opts["focused"] == true {
+                            w.window.present()
+                        }
+                    }
+                    let mut value = window_info(&w);
+                    if opts["populate"] == true {
+                        let tabs = w.tabs.borrow().clone();
+                        let mut info: Vec<_> =
+                            tabs.iter().filter(|t| !t.controlled()).map(|t| self.tab_info(&w, t)).collect();
+                        info.sort_by_key(|t| t["index"].as_i64());
+                        value["tabs"] = json!(info);
+                    }
+                    windows.push(value);
+                }
+                if all { Ok(Value::Array(windows)) } else { windows.pop().context("Unknown window") }
+            }
+            "webNavigation.getFrame" | "webNavigation.getAllFrames" => {
+                ensure!(self.has("webNavigation"), "Missing webNavigation permission");
+                let (_, tab) = resolve(&first["tabId"])?;
+                let url = tab.uri();
+                ensure!(self.allows(&url), "Missing host permission");
+                let frame = json!({"frameId":0,"parentFrameId":-1,"url":url,"errorOccurred":false});
+                Ok(if method.ends_with("AllFrames") {
+                    json!([frame])
+                } else if first["frameId"] == 0 {
+                    frame
+                } else {
+                    Value::Null
+                })
+            }
+            "tabs.captureVisibleTab" => {
+                let window = if first.is_object() || first.is_null() || first == -2 {
+                    front.clone()
+                } else {
+                    let target = id(first)?;
+                    normal(app).into_iter().find(|w| window_id(w) == target).context("Unknown window")?
+                };
+                let options = if first.is_object() { first } else { &args[1] };
+                ensure!(options["format"].as_str().is_none_or(|f| f == "png"), "Only PNG is supported");
+                let tab = window.current().context("No active tab")?;
+                let view = tab.view.borrow().clone().context("No page")?;
+                let uri = tab.uri();
+                let allowed = || {
+                    self.enabled.get()
+                        && !tab.controlled()
+                        && !view.is_loading()
+                        && tab.uri() == uri
+                        && matches("<all_urls>", &uri, false)
+                        && window.current_view().as_ref() == Some(&view)
+                        && (self.hosts.iter().any(|s| s == "<all_urls>")
+                            || self.grant.borrow().as_ref().is_some_and(|(t, u)| *t == tab.id && *u == uri))
+                };
+                ensure!(allowed(), "Capture requires all sites or activeTab");
+                let image =
+                    view.snapshot_future(webkit6::SnapshotRegion::Visible, webkit6::SnapshotOptions::empty()).await?;
+                ensure!(allowed(), "Document changed");
+                gio::spawn_blocking(move || -> Result<Value> {
+                    let bytes = image.save_to_png_bytes();
+                    ensure!(bytes.len() <= 8 * 1024 * 1024, "Snapshot too large");
+                    Ok(json!(format!("data:image/png;base64,{}", glib::base64_encode(&bytes))))
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("Snapshot failed"))?
+            }
             "tabs.query" => {
                 let mut found = vec![];
                 for window in normal(app) {
@@ -68,7 +179,9 @@ impl Runtime {
                     let tabs = window.tabs.borrow().clone();
                     for i in 0..pages.n_pages() {
                         let page = pages.nth_page(i);
-                        let Some(tab) = tabs.iter().find(|t| t.page == page) else { continue };
+                        let Some(tab) = tabs.iter().find(|t| t.page == page && !t.controlled()) else {
+                            continue;
+                        };
                         let info = self.tab_info(&window, tab);
                         if ["active", "index", "pinned", "status", "discarded"]
                             .iter()
@@ -167,7 +280,7 @@ impl Runtime {
         let view = tab.view.borrow().clone().context("Tab is asleep")?;
         let mut sources = vec![];
         for file in strings(&details["files"]).chain(details["file"].as_str()) {
-            let (dir, name) = (self.dir.clone(), file.trim_start_matches('/').to_owned());
+            let (dir, name) = (self.dir.clone(), package::relative(file).to_owned());
             let bytes = gio::spawn_blocking(move || package::bytes(&dir, &name))
                 .await
                 .map_err(|_| anyhow::anyhow!("Read failed"))??;
@@ -194,7 +307,7 @@ impl Runtime {
             Ok(result.to_json(0).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
         };
         if !css {
-            run(self.shim(false), false).await?;
+            run(self.shim(false, false), false).await?;
         }
         let mut result = Value::Null;
         for source in sources {

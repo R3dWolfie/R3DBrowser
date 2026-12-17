@@ -1,7 +1,9 @@
 //! Installed packages are shared. Each activation owns its own script world, bindings and event bus.
 mod api;
+mod dynamic;
 mod events;
 mod menus;
+mod navigation;
 pub(crate) mod package;
 mod pages;
 mod rules;
@@ -40,23 +42,100 @@ pub struct Registry {
 struct Binding {
     view: glib::WeakRef<WebView>,
     handler: glib::SignalHandlerId,
-    load: Option<glib::SignalHandlerId>,
+    signals: Vec<glib::SignalHandlerId>,
     menu: Option<glib::SignalHandlerId>,
     tab: Option<u32>,
+}
+
+#[derive(Default, Clone)]
+struct Injection {
+    scripts: Vec<UserScript>,
+    styles: Vec<UserStyleSheet>,
+}
+
+impl Injection {
+    fn new(rt: &Runtime, scripts: &[package::Scripts]) -> Self {
+        let mut out = Self::default();
+        let shim = rt.shim(false, false);
+        for script in scripts {
+            let allow: Vec<_> = script.allow.iter().map(String::as_str).collect();
+            if allow.is_empty() {
+                continue;
+            }
+            let deny: Vec<_> = script.deny.iter().map(String::as_str).collect();
+            let frames = if script.frames { Frames::AllFrames } else { Frames::TopFrame };
+            for css in &script.css {
+                out.styles.push(UserStyleSheet::for_world(
+                    css,
+                    frames,
+                    UserStyleLevel::Author,
+                    &rt.world,
+                    &allow,
+                    &deny,
+                ));
+            }
+            if script.js.is_empty() {
+                continue;
+            }
+            let at = if script.at == "document_start" { Time::Start } else { Time::End };
+            if let Some((include, exclude)) = &script.globs {
+                let body = script.js.join("\n;\n");
+                let code =
+                    if script.at == "document_idle" { format!("setTimeout(()=>{{\n{body}\n}},0)") } else { body };
+                let source = format!(
+                    "(()=>{{{}\nif (({include} === null || ({include}).some(matches)) && !({exclude} ?? []).some(matches)) {{\n{shim}\n{code}\n}}}})()",
+                    include_str!("extensions/globs.js")
+                );
+                out.scripts.push(UserScript::for_world(&source, frames, at, &rt.world, &allow, &deny));
+                continue;
+            }
+            out.scripts.push(UserScript::for_world(&shim, frames, at, &rt.world, &allow, &deny));
+            if script.at == "document_idle" {
+                let source = format!("setTimeout(() => {{\n{}\n}}, 0);", script.js.join("\n;\n"));
+                out.scripts.push(UserScript::for_world(&source, frames, at, &rt.world, &allow, &deny));
+            } else {
+                for js in &script.js {
+                    out.scripts.push(UserScript::for_world(js, frames, at, &rt.world, &allow, &deny));
+                }
+            }
+        }
+        out
+    }
+
+    fn add(&self, manager: &UserContentManager) {
+        for script in &self.scripts {
+            manager.add_script(script);
+        }
+        for style in &self.styles {
+            manager.add_style_sheet(style);
+        }
+    }
+
+    fn remove(&self, manager: &UserContentManager) {
+        for script in &self.scripts {
+            manager.remove_script(script);
+        }
+        for style in &self.styles {
+            manager.remove_style_sheet(style);
+        }
+    }
 }
 
 pub struct Runtime {
     package: Rc<Package>,
     world: String,
     enabled: Cell<bool>,
-    scripts: Vec<UserScript>,
-    styles: Vec<UserStyleSheet>,
+    packaged: Injection,
+    dynamic: dynamic::Dynamic,
     bindings: RefCell<Vec<Binding>>,
     filter: Option<UserContentFilter>,
+    page_session: std::cell::OnceCell<webkit6::NetworkSession>,
     background: RefCell<Option<WebView>>,
     idle: Cell<Instant>,
     listeners: RefCell<HashSet<String>>,
     background_loaded: Cell<bool>,
+    background_ready: Cell<bool>,
+    startup: Cell<bool>,
     bus: events::Bus,
     local: futures_util::lock::Mutex<()>,
     session: RefCell<Value>,
@@ -132,26 +211,42 @@ pub async fn remove(app: &Rc<App>, id: &str) -> Result<()> {
     let _lock = app.extensions.busy.lock().await;
     let dir = app.extensions.installed.borrow().get(id).context("Unknown extension")?.dir.clone();
     let storage = api::storage_path(app, id);
-    let rules = app.extensions.installed.borrow().get(id).is_some_and(|p| p.rules.is_some());
+    let rules =
+        app.extensions.installed.borrow().get(id).is_some_and(|p| p.rules.is_some() || p.has("declarativeNetRequest"));
     let runtime = app.extensions.active.borrow().get(id).cloned();
     let _storage_lock = match &runtime {
         Some(rt) => Some(rt.local.lock().await),
         None => None,
     };
-    gio::spawn_blocking(move || -> Result<()> {
-        if storage.exists() {
-            std::fs::remove_file(storage)?;
+    let uninstall = gio::spawn_blocking(move || -> Result<String> {
+        let url = std::fs::read(storage.with_extension("uninstall"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<String>(&b).ok())
+            .unwrap_or_default();
+        for path in [
+            storage.with_extension("rules"),
+            storage.with_extension("scripts"),
+            storage.with_extension("uninstall"),
+            storage,
+        ] {
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
         }
         std::fs::remove_dir_all(dir)?;
-        Ok(())
+        Ok(url)
     })
     .await
     .map_err(|_| anyhow::anyhow!("Removal failed"))??;
     deactivate(app, id);
+    if package::matches("<all_urls>", &uninstall, false) {
+        app.front().open(&uninstall, true)
+    }
     if rules {
         let dir = app.data_dir.join("extension-rules");
         let store = webkit6::UserContentFilterStore::new(dir.to_str().unwrap());
         let _ = store.remove_future(id).await;
+        let _ = store.remove_future(&format!("{id}-dynamic")).await;
     }
     app.extensions.installed.borrow_mut().remove(id);
     app.change(|s| {
@@ -163,7 +258,9 @@ pub async fn remove(app: &Rc<App>, id: &str) -> Result<()> {
 
 pub async fn enable(app: &Rc<App>, id: &str, on: bool) {
     let _lock = app.extensions.busy.lock().await;
-    let Some(package) = app.extensions.installed.borrow().get(id).cloned() else { return };
+    let Some(package) = app.extensions.installed.borrow().get(id).cloned() else {
+        return;
+    };
     app.change(|s| {
         if on {
             s.disabled_extensions.remove(id);
@@ -204,14 +301,17 @@ async fn start(app: &Rc<App>, package: Rc<Package>) {
         package,
         world: format!("ext_{}", glib::uuid_string_random().replace('-', "")),
         enabled: Cell::new(true),
-        scripts: vec![],
-        styles: vec![],
+        packaged: Default::default(),
+        dynamic: Default::default(),
         bindings: Default::default(),
         filter,
+        page_session: Default::default(),
         background: Default::default(),
         idle: Cell::new(Instant::now()),
         listeners: Default::default(),
         background_loaded: Cell::new(false),
+        background_ready: Cell::new(false),
+        startup: Cell::new(!app.ready.get()),
         bus: Default::default(),
         local: Default::default(),
         session: RefCell::new(json!({})),
@@ -221,43 +321,43 @@ async fn start(app: &Rc<App>, package: Rc<Package>) {
         menus: Default::default(),
         tab_actions: Default::default(),
     };
-    let shim = runtime.shim(false);
-    for script in &runtime.package.scripts {
-        let allow: Vec<_> = script.allow.iter().map(String::as_str).collect();
-        if allow.is_empty() {
-            continue;
-        }
-        let deny: Vec<_> = script.deny.iter().map(String::as_str).collect();
-        let frames = if script.frames { Frames::AllFrames } else { Frames::TopFrame };
-        for css in &script.css {
-            runtime.styles.push(UserStyleSheet::for_world(
-                css,
-                frames,
-                UserStyleLevel::Author,
+    if runtime.has("webNavigation") {
+        let hosts: Vec<_> = runtime
+            .hosts
+            .iter()
+            .flat_map(|p| package::patterns(p))
+            .map(|s| {
+                let (scheme, path) = s.split_once("://").unwrap();
+                format!("{scheme}://{}/*", path.split('/').next().unwrap())
+            })
+            .collect();
+        if !hosts.is_empty() {
+            let code = format!(
+                r#"webkit.messageHandlers.{}.postMessage('["","domReady",[]]').catch(()=>{{}})"#,
+                runtime.world
+            );
+            runtime.packaged.scripts.push(UserScript::for_world(
+                &code,
+                Frames::TopFrame,
+                Time::End,
                 &runtime.world,
-                &allow,
-                &deny,
+                &hosts.iter().map(String::as_str).collect::<Vec<_>>(),
+                &[],
             ));
         }
-        if script.js.is_empty() {
-            continue;
-        }
-        let at = if script.at == "document_start" { Time::Start } else { Time::End };
-        runtime.scripts.push(UserScript::for_world(&shim, frames, at, &runtime.world, &allow, &deny));
-        if script.at == "document_idle" {
-            let source = format!("setTimeout(() => {{\n{}\n}}, 0);", script.js.join("\n;\n"));
-            runtime.scripts.push(UserScript::for_world(&source, frames, at, &runtime.world, &allow, &deny));
-        } else {
-            for js in &script.js {
-                runtime.scripts.push(UserScript::for_world(js, frames, at, &runtime.world, &allow, &deny));
-            }
-        }
     }
+    let packaged = Injection::new(&runtime, &runtime.package.scripts);
+    runtime.packaged.scripts.extend(packaged.scripts);
+    runtime.packaged.styles = packaged.styles;
+    runtime.restore_dynamic(app).await;
     let rt = Rc::new(runtime);
     app.extensions.active.borrow_mut().insert(rt.id.clone(), rt.clone());
     for browser in normal(app) {
         let tabs = browser.tabs.borrow().clone();
         for tab in tabs {
+            if tab.controlled() {
+                continue;
+            }
             let view = tab.view.borrow().clone();
             if let Some(view) = view {
                 rt.bind(app, &view, Some(tab.id));
@@ -276,18 +376,15 @@ fn deactivate(app: &App, id: &str) {
         if let Some(signal) = binding.menu {
             view.disconnect(signal);
         }
-        if let Some(signal) = binding.load {
+        for signal in binding.signals {
             view.disconnect(signal);
         }
         if let Some(manager) = view.user_content_manager() {
             manager.disconnect(binding.handler);
             manager.unregister_script_message_handler(&rt.world, binding.tab.map(|_| rt.world.as_str()));
-            for script in &rt.scripts {
-                manager.remove_script(script);
-            }
-            for style in &rt.styles {
-                manager.remove_style_sheet(style);
-            }
+            rt.packaged.remove(&manager);
+            let current = rt.dynamic.injection.borrow().clone();
+            current.remove(&manager);
         }
         if binding.tab.is_none() {
             view.stop_loading();
@@ -316,7 +413,7 @@ fn refresh(app: &Rc<App>) {
 }
 
 pub fn attach(browser: &Browser, tab: &Tab, view: &WebView) {
-    if browser.private {
+    if browser.private || tab.controlled() {
         return;
     }
     for rt in browser.app.extensions.running() {
@@ -329,18 +426,53 @@ pub fn filters(browser: &Browser, manager: &UserContentManager) {
         return;
     }
     for rt in browser.app.extensions.running() {
+        let dynamic = rt.dynamic.filter.borrow().clone();
+        if let Some(filter) = dynamic {
+            manager.add_filter(&filter);
+        }
         if let Some(filter) = &rt.filter {
             manager.add_filter(filter);
         }
     }
 }
 
-pub fn closed(browser: &Browser, tab: &Tab) {
+pub fn window_event(browser: &Browser, name: &'static str) {
     if browser.private {
         return;
     }
     for rt in browser.app.extensions.running() {
+        if rt.background_loaded.get() && rt.interested(name) {
+            let value =
+                if name == "windows.onCreated" { tabs::window_info(browser) } else { json!(tabs::window_id(browser)) };
+            rt.event(&browser.app, name, json!([value]));
+        }
+    }
+}
+
+pub fn created(browser: &Browser, tab: &Tab) {
+    if browser.private || browser.app.extensions.active.borrow().is_empty() || tab.uri().is_empty() {
+        return;
+    }
+    for rt in browser.app.extensions.running() {
+        if rt.interested("tabs.onCreated") {
+            rt.event(&browser.app, "tabs.onCreated", json!([rt.tab_info(browser, tab)]));
+        }
+    }
+}
+
+pub fn closed(browser: &Browser, tab: &Tab) {
+    if browser.private || tab.controlled() {
+        return;
+    }
+    for rt in browser.app.extensions.running() {
         rt.tab_actions.borrow_mut().remove(&tab.id);
+        if rt.background_loaded.get() && rt.interested("tabs.onRemoved") {
+            rt.event(
+                &browser.app,
+                "tabs.onRemoved",
+                json!([tab.id,{"windowId":tabs::window_id(browser),"isWindowClosing":browser.tab_view().n_pages()==1}]),
+            );
+        }
         let view = tab.view.borrow().clone();
         if let Some(view) = view {
             rt.bus.prune(&view);
@@ -349,7 +481,7 @@ pub fn closed(browser: &Browser, tab: &Tab) {
 }
 
 pub fn activated(browser: &Rc<Browser>, tab: &Tab) {
-    if browser.private {
+    if browser.private || tab.controlled() {
         return;
     }
     let running = browser.app.extensions.running();
@@ -369,21 +501,37 @@ impl Runtime {
         self.rules.is_some() && self.filter.is_none()
     }
 
-    fn shim(&self, page: bool) -> String {
+    fn shim(&self, page: bool, background: bool) -> String {
+        let platform = match std::env::consts::ARCH {
+            "aarch64" => "arm64",
+            "x86" => "x86-32",
+            arch => arch,
+        };
+        let language = glib::language_names()
+            .first()
+            .map(|s| s.as_str())
+            .unwrap_or("en")
+            .split(['.', '@'])
+            .next()
+            .unwrap()
+            .replace('_', "-");
+        let language = if language == "C" || language == "POSIX" { "en" } else { &language };
         let config = json!({"id":self.id, "handler":self.world,"manifest":self.manifest,"messages":self.messages,
-            "page":page,"language":glib::language_names().first().map(|s|s.as_str()).unwrap_or("en").split('.').next().unwrap().replace('_',"-")});
-        format!("({})({config});", include_str!("extensions/shim.js"))
+            "page":page,"background":background,"version":env!("CARGO_PKG_VERSION"),"platform":platform,"language":language});
+        let source = include_str!("extensions/shim.js");
+        #[cfg(test)]
+        if std::env::var_os("R3D_CASE").is_some() {
+            return compat::instrument(source, config);
+        }
+        format!("({source})({config});")
     }
 
     fn bind(self: &Rc<Self>, app: &Rc<App>, view: &WebView, tab: Option<u32>) {
         let manager = view.user_content_manager().unwrap();
         if tab.is_some() {
-            for script in &self.scripts {
-                manager.add_script(script);
-            }
-            for style in &self.styles {
-                manager.add_style_sheet(style);
-            }
+            self.packaged.add(&manager);
+            let current = self.dynamic.injection.borrow().clone();
+            current.add(&manager);
         }
         let world = tab.map(|_| self.world.as_str());
         if !manager.register_script_message_handler_with_reply(&self.world, world) {
@@ -392,9 +540,14 @@ impl Runtime {
         let handler = self.handle(app, view, tab, &manager);
         let weak = Rc::downgrade(self);
         let owner = Rc::downgrade(app);
-        let load = tab.map(|id| {
-            view.connect_load_changed(move |view, event| {
-                let (Some(rt), Some(app)) = (weak.upgrade(), owner.upgrade()) else { return };
+        let mut signals = vec![];
+        if let Some(id) = tab {
+            signals = self.observe(app, view, id);
+            signals.push(view.connect_load_changed(move |view, event| {
+                let (Some(rt), Some(app)) = (weak.upgrade(), owner.upgrade()) else {
+                    return;
+                };
+                rt.navigation_load(&app, view, id, event);
                 if event == webkit6::LoadEvent::Committed {
                     rt.bus.prune(view);
                     if rt.grant.borrow().as_ref().is_some_and(|(t, _)| *t == id) {
@@ -414,13 +567,16 @@ impl Runtime {
                     }
                     rt.tab_event(&app, "tabs.onUpdated", json!([id, change, info]));
                 }
-            })
-        });
+            }));
+        }
         self.bindings.borrow_mut().retain(|b| b.view.upgrade().is_some());
         let menu = tab.and_then(|id| self.attach_menu(app, view, id));
-        self.bindings.borrow_mut().push(Binding { view: view.downgrade(), handler, load, menu, tab });
+        self.bindings.borrow_mut().push(Binding { view: view.downgrade(), handler, signals, menu, tab });
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod compat;

@@ -35,6 +35,15 @@ fn icon_path(icon: &Value) -> Option<&str> {
     })
 }
 
+fn color(value: &Value) -> Result<[u8; 4]> {
+    if let Some(css) = value.as_str() {
+        ensure!(!css.contains('\0'), "Invalid badge color");
+        let c = gdk::RGBA::parse(css)?;
+        return Ok([c.red(), c.green(), c.blue(), c.alpha()].map(|v| (v * 255.).round() as u8));
+    }
+    Ok(serde_json::from_value(value.clone())?)
+}
+
 pub fn toolbar(browser: &Rc<Browser>) {
     if browser.private {
         return;
@@ -59,7 +68,9 @@ pub fn toolbar(browser: &Rc<Browser>) {
     for rt in browser.app.extensions.running() {
         if let Some(commands) = rt.manifest["commands"].as_object() {
             for (name, cmd) in commands {
-                let Some(trigger) = trigger(shortcut(cmd)) else { continue };
+                let Some(trigger) = trigger(shortcut(cmd)) else {
+                    continue;
+                };
                 let name = name.clone();
                 let action = gtk::CallbackAction::new(clone!(
                     #[weak]
@@ -120,6 +131,16 @@ pub fn toolbar(browser: &Rc<Browser>) {
                 .label(text.chars().take(5).collect::<String>())
                 .css_classes(["caption", "accent"])
                 .build();
+            let attrs = gtk::pango::AttrList::new();
+            if let Ok([r, g, b, a]) = color(&props["background"]) {
+                attrs.insert(gtk::pango::AttrColor::new_background(r as u16 * 257, g as u16 * 257, b as u16 * 257));
+                attrs.insert(gtk::pango::AttrInt::new_background_alpha(a as u16 * 257));
+            }
+            if let Ok([r, g, b, a]) = color(&props["foreground"]) {
+                attrs.insert(gtk::pango::AttrColor::new_foreground(r as u16 * 257, g as u16 * 257, b as u16 * 257));
+                attrs.insert(gtk::pango::AttrInt::new_foreground_alpha(a as u16 * 257));
+            }
+            badge.set_attributes(Some(&attrs));
             row.append(&badge);
         }
         button.set_child(Some(&row));
@@ -152,7 +173,7 @@ pub fn toolbar(browser: &Rc<Browser>) {
 }
 
 impl Runtime {
-    fn properties(&self, tab: Option<u32>) -> Value {
+    pub(super) fn properties(&self, tab: Option<u32>) -> Value {
         let action = self.package.action();
         let mut props = json!({"title":action["default_title"],"popup":action["default_popup"],
             "icon":action.get("default_icon").unwrap_or(&self.manifest["icons"]),"text":""});
@@ -174,7 +195,7 @@ impl Runtime {
     }
 
     fn click(self: &Rc<Self>, browser: &Rc<Browser>) {
-        if browser.private || !self.enabled.get() {
+        if browser.private || !self.enabled.get() || browser.current().is_some_and(|t| t.controlled()) {
             return;
         }
         if self.has("activeTab")
@@ -223,6 +244,8 @@ impl Runtime {
             "setTitle" | "getTitle" => "title",
             "setPopup" | "getPopup" => "popup",
             "setBadgeText" | "getBadgeText" => "text",
+            "setBadgeBackgroundColor" | "getBadgeBackgroundColor" => "background",
+            "setBadgeTextColor" | "getBadgeTextColor" => "foreground",
             "setIcon" => "icon",
             "enable" | "disable" => "disabled",
             "openPopup" => {
@@ -246,6 +269,7 @@ impl Runtime {
                 arg["path"].clone()
             }
             "disabled" => json!(op == "disable"),
+            "background" | "foreground" => json!(color(&arg["color"])?),
             _ => json!(arg[key].as_str().context("Missing value")?),
         };
         let changed = self.properties(tab_id)[key] != value;

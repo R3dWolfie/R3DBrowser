@@ -35,6 +35,7 @@ pub struct Scripts {
     pub at: String,
     pub js: Vec<String>,
     pub css: Vec<String>,
+    pub globs: Option<(Value, Value)>,
 }
 
 pub fn strings(value: &Value) -> impl Iterator<Item = &str> {
@@ -63,8 +64,13 @@ pub fn bytes(dir: &Path, path: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn text(dir: &Path, path: &str) -> Result<String> {
-    let source = String::from_utf8(bytes(dir, path.trim_start_matches('/'))?)?;
+// Manifest references are URL paths. Archive entries still have to pass safe() verbatim.
+pub fn relative(path: &str) -> &str {
+    path.trim_start_matches('/').trim_start_matches("./")
+}
+
+pub(super) fn text(dir: &Path, path: &str) -> Result<String> {
+    let source = String::from_utf8(bytes(dir, relative(path))?)?;
     ensure!(!source.contains('\0'), "Invalid text in {path}");
     Ok(source)
 }
@@ -239,8 +245,12 @@ pub async fn download(link: &str) -> Result<Source> {
 // and skip the entire declaration if no valid patterns remain.
 pub fn patterns(pattern: &str) -> Vec<String> {
     let pattern = if pattern == "<all_urls>" { "*://*/*" } else { pattern };
-    let Some((scheme, rest)) = pattern.split_once("://") else { return vec![] };
-    let Some((host, _)) = rest.split_once('/') else { return vec![] };
+    let Some((scheme, rest)) = pattern.split_once("://") else {
+        return vec![];
+    };
+    let Some((host, _)) = rest.split_once('/') else {
+        return vec![];
+    };
     let domain = host.strip_prefix("*.").unwrap_or(host);
     if pattern.contains(['\0', '\\'])
         || pattern.chars().any(char::is_whitespace)
@@ -259,12 +269,18 @@ pub fn patterns(pattern: &str) -> Vec<String> {
 }
 
 fn glob(pattern: &str, text: &str) -> bool {
-    let Some((start, rest)) = pattern.split_once('*') else { return text == pattern };
-    let Some(mut text) = text.strip_prefix(start) else { return false };
+    let Some((start, rest)) = pattern.split_once('*') else {
+        return text == pattern;
+    };
+    let Some(mut text) = text.strip_prefix(start) else {
+        return false;
+    };
     let mut parts = rest.split('*');
     let end = parts.next_back().unwrap();
     for part in parts {
-        let Some((_, tail)) = text.split_once(part) else { return false };
+        let Some((_, tail)) = text.split_once(part) else {
+            return false;
+        };
         text = tail;
     }
     text.ends_with(end)
@@ -343,10 +359,13 @@ impl Package {
             .collect();
         let mut scripts = vec![];
         let mut warnings = vec![];
+        if strings(&m["permissions"]).any(|p| p == "webRequestBlocking") {
+            warnings.push("Can observe requests, but cannot block or change them with webRequest.".into());
+        }
         if !m["background"].is_null() {
             let bg = &m["background"];
             for path in strings(&bg["scripts"]).chain(bg["page"].as_str()).chain(bg["service_worker"].as_str()) {
-                let path = path.trim_start_matches('/');
+                let path = relative(path);
                 ensure!(safe(path) && regular(&dir.join(path)).is_ok(), "Invalid or missing background file");
             }
         }
@@ -354,14 +373,20 @@ impl Package {
         let shim_size = (m.to_string().len() + messages.to_string().len() + 12000) as u64;
         for script in m["content_scripts"].as_array().into_iter().flatten() {
             let allow: Vec<_> = strings(&script["matches"]).flat_map(patterns).collect();
+            let globs = script.get("include_globs").is_some() || script.get("exclude_globs").is_some();
             if allow.is_empty()
-                || !script["include_globs"].is_null()
-                || !script["exclude_globs"].is_null()
+                || (globs
+                    && (script.get("css").is_some()
+                        || ["include_globs", "exclude_globs"].iter().any(|key| {
+                            script
+                                .get(key)
+                                .is_some_and(|v| v.as_array().is_none_or(|a| a.iter().any(|p| !p.is_string())))
+                        })))
                 || script
                     .get("exclude_matches")
                     .is_some_and(|e| e.as_array().is_none_or(|arr| arr.iter().any(|p| !p.is_string())))
                 || script["world"] == "MAIN"
-                || strings(&script["exclude_matches"]).any(|s| patterns(s).is_empty())
+                || strings(&script["exclude_matches"]).any(|s| !s.starts_with("file://") && patterns(s).is_empty())
             {
                 warnings.push("Some page scripts need matching rules or a script world that is unavailable.".into());
                 continue;
@@ -386,14 +411,35 @@ impl Package {
                 at: script["run_at"].as_str().unwrap_or("document_idle").into(),
                 js: files("js")?,
                 css: files("css")?,
+                globs: globs.then(|| (script["include_globs"].clone(), script["exclude_globs"].clone())),
             });
         }
+        warnings.dedup();
         let rules = super::rules::compile(dir, &m, &mut warnings)?;
         Ok(Self { id, name, manifest: m, messages, hosts, scripts, dir: dir.into(), rules, warnings })
     }
 
     pub fn has(&self, key: &str) -> bool {
         strings(&self.manifest["permissions"]).any(|p| p == key)
+    }
+
+    // Permission paths do not restrict host access. Both schemes in a wildcard
+    // request must be covered, and a single named host cannot grant its subdomains.
+    pub fn covers(&self, pattern: &str) -> bool {
+        let requested = patterns(pattern);
+        !requested.is_empty()
+            && requested.iter().all(|r| {
+                let (scheme, rest) = r.split_once("://").unwrap();
+                let host = rest.split('/').next().unwrap();
+                self.hosts.iter().flat_map(|p| patterns(p)).any(|p| {
+                    let (protocol, rest) = p.split_once("://").unwrap();
+                    let grant = rest.split('/').next().unwrap();
+                    protocol == scheme
+                        && (grant == "*"
+                            || grant == host
+                            || grant.strip_prefix("*.").is_some_and(|d| host == d || host.ends_with(&format!(".{d}"))))
+                })
+            })
     }
 
     pub fn allows(&self, uri: &str) -> bool {
@@ -413,7 +459,7 @@ impl Package {
             return false;
         }
         let resources = &self.manifest["web_accessible_resources"];
-        let allowed = |p: &str| glob(p.trim_start_matches('/'), path);
+        let allowed = |p: &str| glob(relative(p), path);
         if self.manifest["manifest_version"] == 2 {
             return strings(resources).any(allowed);
         }

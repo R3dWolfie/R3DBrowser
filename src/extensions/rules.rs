@@ -35,9 +35,10 @@ fn filter(pattern: &str) -> Option<String> {
     Some(regex)
 }
 
-fn convert(rule: &Value) -> Option<Value> {
+pub(super) fn convert(rule: &Value) -> Option<Value> {
     let condition = rule["condition"].as_object()?;
-    if rule["action"]["type"] != "block"
+    if condition.get("isUrlFilterCaseSensitive").is_some_and(|v| !v.is_boolean())
+        || rule["action"]["type"] != "block"
         || condition.keys().any(|key| {
             !matches!(key.as_str(), "urlFilter" | "resourceTypes" | "isUrlFilterCaseSensitive" | "domainType")
         })
@@ -54,7 +55,7 @@ fn convert(rule: &Value) -> Option<Value> {
                 _ => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        if types.is_empty() {
+        if types.is_empty() || types.len() != condition["resourceTypes"].as_array()?.len() {
             return None;
         }
         trigger["resource-type"] = json!(types);

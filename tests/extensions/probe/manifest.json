@@ -4,17 +4,18 @@
   "default_locale": "en",
   "version": "1.0",
   "browser_specific_settings": {"gecko":{"id":"probe@example.org"}},
-  "permissions": ["storage","tabs","cookies","scripting","alarms","notifications","contextMenus","declarativeNetRequest"],
+  "permissions": ["storage","activeTab","tabs","cookies","scripting","alarms","notifications","contextMenus","declarativeNetRequest","webNavigation","webRequest"],
+  "content_security_policy":{"extension_pages":"script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"},
   "host_permissions": ["http://127.0.0.1/*"],
   "action":{"default_title":"Page probe","default_icon":"icon.png","default_popup":"popup.html"},
   "options_ui":{"page":"popup.html"},
   "commands":{"probe":{"suggested_key":{"default":"Ctrl+Shift+Y"},"description":"Run probe"}},
-  "background":{"service_worker":"background.js"},
-  "web_accessible_resources":[{"matches":["<all_urls>"],"resources":["public.txt"]}],
+  "background":{"scripts":["./background.js"],"service_worker":"./background.js","type":"module"},
+  "web_accessible_resources":[{"matches":["<all_urls>"],"resources":["public.txt","public.html","public.js"]}],
   "declarative_net_request":{"rule_resources":[{"id":"test","path":"rules.json","enabled":true}]},
   "content_scripts":[
-    {"matches":["*://127.0.0.1/*"],"exclude_matches":["http://127.0.0.1/excluded*"],"all_frames":true,
-     "run_at":"document_start","js":["first.js","second.js"],"css":["style.css"]},
+    {"matches":["*://127.0.0.1/*"],"exclude_matches":["http://127.0.0.1/excluded*","file:///*.xml"],"all_frames":true,
+     "run_at":"document_start","js":["./first.js","second.js"],"css":["style.css"]},
     {"matches":["bad","file:///*"],"js":["invalid.js"]},
     {"matches":[],"js":["invalid.js"]}
   ]
