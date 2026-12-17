@@ -32,6 +32,7 @@ mod bench;
 mod context;
 mod errors;
 mod panels;
+pub(crate) mod selection;
 mod tabs;
 
 /// Isolated script world, so pages cannot reach the password code.
@@ -55,6 +56,12 @@ pub struct Browser {
     flipped: RefCell<HashSet<String>>,
     /// The tab whose context menu is open.
     menu_tab: RefCell<Weak<Tab>>,
+    /// Set while another tab comes to the front without ending the selection.
+    keep_selection: Cell<bool>,
+    /// Set while tabs arrive from another window: each comes to the front, but only one stays.
+    arriving: Cell<bool>,
+    /// How many tabs `closed` held after several were closed at once, and how many those were.
+    closed_together: Cell<(usize, usize)>,
     ui: Ui,
     /// The tab sidebar, the menus and the downloads button, added by `tabs`.
     chrome: OnceCell<tabs::Chrome>,
@@ -121,6 +128,8 @@ pub struct Tab {
     /// The site whose hiding rules `view` has, and those rules.
     hiding: RefCell<Option<(String, UserStyleSheet)>>,
     group: Cell<Option<u32>>,
+    /// Selected along with the tab in front, which never has this set itself.
+    picked: Cell<bool>,
     muted: Cell<bool>,
     indicator: Cell<tabs::Indicator>,
     /// The window the tab is in now; tabs can be dragged to another one.
@@ -208,6 +217,9 @@ impl Browser {
             front: RefCell::default(),
             flipped: RefCell::default(),
             menu_tab: RefCell::default(),
+            keep_selection: Cell::default(),
+            arriving: Cell::default(),
+            closed_together: Cell::default(),
             ui,
             groups: RefCell::default(),
             chrome: OnceCell::new(),
@@ -345,6 +357,7 @@ impl Browser {
             hiding: RefCell::default(),
             // A tab opened from a grouped tab belongs with it.
             group: Cell::new(parent.and_then(|p| self.tab_of(p)).and_then(|t| t.group.get())),
+            picked: Cell::default(),
             muted: Cell::default(),
             indicator: Cell::default(),
             owner: RefCell::default(),
@@ -912,7 +925,7 @@ impl Browser {
 
     /// Runs whenever another tab comes to the front.
     fn selected(self: &Rc<Self>) {
-        let Some(tab) = self.current() else { return };
+        let Some(tab) = self.current().filter(|_| !self.arriving.get()) else { return };
         let controlled = tab.control.borrow().is_some();
         self.ui.agent_bar.set_revealed(controlled);
         self.wake(&tab);

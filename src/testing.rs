@@ -81,3 +81,83 @@ pub fn button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> 
 pub fn page(message: &soup::ServerMessage, html: &str) {
     message.set_response(Some("text/html"), soup::MemoryUse::Copy, html.as_bytes());
 }
+
+/// The mouse and keyboard of the virtual display, for what only real clicks can show: which
+/// gesture gets one. The window must be at the display's top left corner, where it is without a
+/// window manager.
+pub struct Input {
+    x11: libloading::Library,
+    xtst: libloading::Library,
+    display: *mut std::ffi::c_void,
+}
+
+impl Input {
+    pub fn new() -> Self {
+        assert_eq!(std::env::var("GDK_BACKEND").as_deref(), Ok("x11"), "only on the display of scripts/headless.sh");
+        // SAFETY: both are plain C libraries, and this is how their headers declare the function.
+        unsafe {
+            let x11 = libloading::Library::new("libX11.so.6").unwrap();
+            let xtst = libloading::Library::new("libXtst.so.6").unwrap();
+            let open = x11.get::<unsafe extern "C" fn(*const i8) -> *mut std::ffi::c_void>(b"XOpenDisplay").unwrap();
+            let display = open(std::ptr::null());
+            assert!(!display.is_null(), "no X display");
+            Self { x11, xtst, display }
+        }
+    }
+
+    /// Presses and releases a button of the mouse in the middle of `widget`, with `keys` held.
+    pub fn click(&self, widget: &gtk::Widget, button: u32, keys: &[&str]) {
+        let root = widget.root().expect("the widget is in a window");
+        let middle = gtk::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+        let at = widget.compute_point(&root, &middle).unwrap();
+        let (dx, dy) = root.native().unwrap().surface_transform();
+        self.move_to(at.x() + dx as f32, at.y() + dy as f32);
+        keys.iter().for_each(|key| self.send_key(key, true));
+        self.send_button(button, true);
+        self.send_button(button, false);
+        keys.iter().for_each(|key| self.send_key(key, false));
+    }
+
+    /// Presses and releases a key, with `keys` held.
+    pub fn key(&self, key: &str, keys: &[&str]) {
+        keys.iter().for_each(|key| self.send_key(key, true));
+        self.send_key(key, true);
+        self.send_key(key, false);
+        keys.iter().for_each(|key| self.send_key(key, false));
+    }
+
+    pub fn move_to(&self, x: f32, y: f32) {
+        type Motion = unsafe extern "C" fn(*mut std::ffi::c_void, i32, i32, i32, u64) -> i32;
+        // SAFETY: declared as in XTest.h; the display is open for as long as `self` lives.
+        unsafe { self.xtst.get::<Motion>(b"XTestFakeMotionEvent").unwrap()(self.display, -1, x as i32, y as i32, 0) };
+        self.flush();
+    }
+
+    pub fn send_button(&self, button: u32, down: bool) {
+        type Press = unsafe extern "C" fn(*mut std::ffi::c_void, u32, i32, u64) -> i32;
+        // SAFETY: as above.
+        unsafe { self.xtst.get::<Press>(b"XTestFakeButtonEvent").unwrap()(self.display, button, down as i32, 0) };
+        self.flush();
+    }
+
+    fn send_key(&self, key: &str, down: bool) {
+        type Press = unsafe extern "C" fn(*mut std::ffi::c_void, u32, i32, u64) -> i32;
+        type Code = unsafe extern "C" fn(*mut std::ffi::c_void, u64) -> u8;
+        type Symbol = unsafe extern "C" fn(*const i8) -> u64;
+        let name = std::ffi::CString::new(key).unwrap();
+        // SAFETY: as above, with Xlib.h for the two that find the key's number.
+        unsafe {
+            let symbol = self.x11.get::<Symbol>(b"XStringToKeysym").unwrap()(name.as_ptr());
+            let code = self.x11.get::<Code>(b"XKeysymToKeycode").unwrap()(self.display, symbol);
+            assert_ne!(code, 0, "no key {key}");
+            self.xtst.get::<Press>(b"XTestFakeKeyEvent").unwrap()(self.display, code as u32, down as i32, 0);
+        }
+        self.flush();
+    }
+
+    fn flush(&self) {
+        type Flush = unsafe extern "C" fn(*mut std::ffi::c_void) -> i32;
+        // SAFETY: as above.
+        unsafe { self.x11.get::<Flush>(b"XFlush").unwrap()(self.display) };
+    }
+}
