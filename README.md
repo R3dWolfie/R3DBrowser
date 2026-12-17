@@ -63,7 +63,7 @@ never replaces itself; at most it says that a newer version exists.
 
 Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
 
-- Linux only. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
+- Made for Linux. There is an early, unsandboxed Windows preview in `windows/`. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
 - Extension support is partial ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)). Add them with one click on
   addons.mozilla.org or in the Chrome Web Store, or use the puzzle button for a folder, ZIP, XPI or
   CRX you trust. Signatures are not verified; downloads are checked against the store's digest.

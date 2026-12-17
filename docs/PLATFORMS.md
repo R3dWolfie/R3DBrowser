@@ -211,6 +211,24 @@ read from the official build and WebKit's source. **Nothing has been run yet.**
 - **Still true:** no sandbox, and no Media Source in the official build. Without Media Source most
   streaming sites are limited or do not play.
 
+
+### What running it showed, 17 December 2026
+
+A preview now exists in `windows/`, tried on Windows 10 with build 330696.
+
+- **It works:** GTK 4 and libadwaita with WebKit's window placed inside, tabs, downloads, page dialogs,
+  find, zoom, developer tools. Wikipedia, GitHub and iana.org were drawn correctly. The installer is
+  about 61 MB and needs no administrator.
+- **YouTube's site loads, its videos do not play.** There is no Media Source in this build.
+- **Nothing GTK draws shows above the page.** Bars have to push the page down, and dialogs have to be
+  windows. Menus are windows already and work.
+- **The window of a hidden page stays black when shown again** until WebKit is told to repaint.
+- **`WKPageClose` leaves its window behind**, and the next key press in it crashes. Destroy the window.
+- **The callback tables have fields named "unused".** Missing one makes WebKit call the wrong function.
+- **Pop-ups are allowed unless switched off** in the preferences.
+- **Still missing:** everything in the list above, the sandbox, updates, and the other features of the
+  Linux version.
+
 Order of work: open real sites from a small Rust program on a real Windows machine; check video;
 then GTK with an embedded page; then port the browser feature by feature.
 

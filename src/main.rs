@@ -1,4 +1,5 @@
 mod actions;
+mod address;
 mod app;
 mod blocker;
 mod browser;

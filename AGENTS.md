@@ -7,6 +7,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 
 | File | Holds |
 |---|---|
+| `src/address.rs` | What typed text stands for, and safe names for downloads. Shared with Windows |
 | `src/app.rs` | `App`: what all windows share (settings, store, ad blocker, WebKit context, session) |
 | `src/browser.rs` | `Browser`: one window, its tabs, and the hooks into a page |
 | `src/browser/tabs.rs` | The rest of `Browser`: tab commands, groups, the tab menu, tabs in the session file |
@@ -45,6 +46,18 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/scope.rs` | Moves the browser out of its launcher's systemd service |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
+The Windows version is a crate of its own in `windows/`, around WebKit's Windows build instead of
+WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
+
+| File | Holds |
+|---|---|
+| `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
+| `windows/src/browser.rs` | The window, its commands and menu, the saved tabs, and the test of real pages |
+| `windows/src/tab.rs` | One tab, and where WebKit's own window goes |
+| `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
+| `windows/src/single.rs` | Hands addresses to the copy that is already running |
+| `windows/env.ps1`, `package.ps1` | Setting up a build; building the installer with Inno Setup |
+
 ## Rules
 
 - A page must never reach browser internals. Code injected into pages runs in its own script world;
@@ -70,3 +83,7 @@ Tests of real pages start with `testing::app` and run one per process, as `scrip
 The keyring in tests is libsecret's file backend, which locks up when something is stored while
 something else is being read: let a page finish its first read before saving in a test.
 Look at a screenshot of any interface you change.
+
+On Windows: `. windows\env.ps1`, then `cargo test` in `windows/`. `cargo test -- --ignored real_pages`
+opens a real window for half a minute, with a throwaway profile. To run the program by hand, set
+`R3DBROWSER_DATA` to a throwaway folder first.
