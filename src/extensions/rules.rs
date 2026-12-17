@@ -35,6 +35,40 @@ fn filter(pattern: &str) -> Option<String> {
     Some(regex)
 }
 
+/// A request header to set when a page opens. WebKit's filters cannot do this; see `headers.rs`.
+#[derive(Clone)]
+pub struct Header {
+    pub address: regex::Regex,
+    pub name: String,
+    pub value: String,
+}
+
+/// The headers a rule sets on pages that open, or `None` if it does anything else as well. Rules
+/// are for pages only if they say so. What such a rule says about other requests is left out.
+pub(super) fn headers(rule: &Value) -> Option<Vec<Header>> {
+    let (action, condition) = (rule["action"].as_object()?, rule["condition"].as_object()?);
+    if action["type"] != "modifyHeaders"
+        || action.keys().any(|k| !matches!(k.as_str(), "type" | "requestHeaders"))
+        || condition.keys().any(|k| !matches!(k.as_str(), "urlFilter" | "resourceTypes" | "isUrlFilterCaseSensitive"))
+        || !strings(&condition.get("resourceTypes").cloned().unwrap_or_default()).any(|kind| kind == "main_frame")
+    {
+        return None;
+    }
+    let cased = condition.get("isUrlFilterCaseSensitive").is_some_and(|v| v == true);
+    let address = filter(condition.get("urlFilter")?.as_str()?)?;
+    let address = regex::RegexBuilder::new(&address).case_insensitive(!cased).build().ok()?;
+    let headers: Option<Vec<Header>> = action.get("requestHeaders")?.as_array()?.iter().map(|h| {
+        let (name, value) = (h["header"].as_str()?.to_lowercase(), h["value"].as_str()?);
+        // Those that decide how a request travels or who is asking belong to the browser.
+        let own = ["host", "cookie", "origin", "referer", "connection", "upgrade", "expect", "te", "trailer"].contains(&name.as_str())
+            || ["content-", "transfer-", "proxy-", "sec-", "access-control-"].iter().any(|start| name.starts_with(start));
+        let token = !name.is_empty() && name.len() <= 100 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+        let plain = value.len() <= 8192 && value.bytes().all(|b| (32..127).contains(&b));
+        (h["operation"] == "set" && token && plain && !own).then(|| Header { address: address.clone(), name, value: value.into() })
+    }).collect();
+    headers.filter(|h| !h.is_empty())
+}
+
 pub(super) fn convert(rule: &Value) -> Option<Value> {
     let condition = rule["condition"].as_object()?;
     if condition.get("isUrlFilterCaseSensitive").is_some_and(|v| !v.is_boolean())
@@ -70,15 +104,15 @@ pub(super) fn convert(rule: &Value) -> Option<Value> {
     Some(json!({"trigger":trigger,"action":{"type":"block"}}))
 }
 
-pub fn compile(dir: &Path, manifest: &Value, warnings: &mut Vec<String>) -> Result<Option<Vec<u8>>> {
+pub fn compile(dir: &Path, manifest: &Value, warnings: &mut Vec<String>) -> Result<(Option<Vec<u8>>, Vec<Header>)> {
     let lists = &manifest["declarative_net_request"]["rule_resources"];
+    let mut on_open = vec![];
     if lists.is_null() {
-        return Ok(None);
+        return Ok((None, on_open));
     }
-    if !strings(&manifest["permissions"]).any(|p| p == "declarativeNetRequest") {
-        warnings.push("Needs network rules with site permissions, which are unavailable.".into());
-        return Ok(None);
-    }
+    // Without this permission the rules hold only on sites the extension has access to, which
+    // WebKit's filters cannot express. The headers are checked against that access when set.
+    let everywhere = strings(&manifest["permissions"]).any(|p| p == "declarativeNetRequest");
     let mut rules = vec![];
     let mut skipped = false;
     let mut budget = 32 * 1024 * 1024usize;
@@ -89,9 +123,11 @@ pub fn compile(dir: &Path, manifest: &Value, warnings: &mut Vec<String>) -> Resu
         for rule in serde_json::from_slice::<Vec<Value>>(&data)? {
             if matches!(rule["action"]["type"].as_str(), Some("allow" | "allowAllRequests")) {
                 warnings.push("Needs exceptions to network rules. The rules have been left off.".into());
-                return Ok(None);
+                return Ok((None, on_open));
             }
-            if let Some(converted) = convert(&rule) {
+            if let Some(headers) = headers(&rule) {
+                on_open.extend(headers);
+            } else if let Some(converted) = convert(&rule).filter(|_| everywhere) {
                 rules.push(converted);
                 ensure!(rules.len() <= 150_000, "Too many network rules");
             } else {
@@ -102,7 +138,7 @@ pub fn compile(dir: &Path, manifest: &Value, warnings: &mut Vec<String>) -> Resu
     if skipped {
         warnings.push("Some network rules cannot be applied. Only simple blocking rules work.".into())
     }
-    Ok(if rules.is_empty() { None } else { Some(serde_json::to_vec(&rules)?) })
+    Ok((if rules.is_empty() { None } else { Some(serde_json::to_vec(&rules)?) }, on_open))
 }
 
 #[test]
@@ -196,4 +232,31 @@ fn cancel_rules_keep_scope() {
     assert!(cancel(&json!({"urls":["<all_urls>"]}), &hosts).is_none());
     assert!(cancel(&json!({"urls":["https://cdn.example.org/*"],"tabId":12}), &hosts).is_none());
     assert!(cancel(&json!({"urls":["https://cdn.example.org/*"],"types":["sub_frame"]}), &hosts).is_none());
+}
+
+#[test]
+fn headers_are_set_only_where_a_rule_says_so() {
+    let rule = |action: Value, condition: Value| json!({"id": 1, "action": action, "condition": condition});
+    let set = |name: &str| json!({"type": "modifyHeaders", "requestHeaders": [{"header": name, "operation": "set", "value": "abc"}]});
+    let pages = json!({"urlFilter": "||kagi.com/", "resourceTypes": ["main_frame", "xmlhttprequest"]});
+    let found = headers(&rule(set("X-Kagi-Authorization"), pages.clone())).unwrap();
+    assert_eq!((found.len(), found[0].name.as_str(), found[0].value.as_str()), (1, "x-kagi-authorization", "abc"));
+    for yes in ["https://kagi.com/search?q=a", "https://www.KAGI.com/"] {
+        assert!(found[0].address.is_match(yes), "{yes}");
+    }
+    for no in ["https://notkagi.com/", "https://evil.test/?https://kagi.com/", "https://kagi.com.evil.test/"] {
+        assert!(!found[0].address.is_match(no), "{no}");
+    }
+    for name in ["Cookie", "Host", "Sec-Fetch-Site", "Content-Length", "a b", "X-A\r\nB"] {
+        assert!(headers(&rule(set(name), pages.clone())).is_none(), "{name}");
+    }
+    for condition in [
+        json!({"urlFilter": "||kagi.com/"}),
+        json!({"urlFilter": "||kagi.com/", "resourceTypes": ["script"]}),
+        json!({"urlFilter": "||kagi.com/", "resourceTypes": ["main_frame"], "initiatorDomains": ["a.test"]}),
+        json!({"resourceTypes": ["main_frame"]}),
+    ] {
+        assert!(headers(&rule(set("X-A"), condition.clone())).is_none(), "{condition}");
+    }
+    assert!(headers(&rule(json!({"type": "block"}), pages)).is_none());
 }

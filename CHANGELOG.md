@@ -5,6 +5,15 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Extensions are added with one click on addons.mozilla.org and in the Chrome Web Store: the button
+  there says "Add to R3DBrowser", and one dialog lists what the extension may do, what will not
+  work here, and whether it becomes the search engine or the new tab page. Pages that are open
+  already start using it by themselves.
+- Extensions from a store update themselves once a day. A version that wants more access asks first.
+- Extensions can bring a search engine, open windows (as tabs), and set request headers for pages,
+  such as the one Kagi Search signs in with. The last also works in private windows if allowed.
+- Fixed for extensions: settings read with an empty default were lost, icons named relative to a
+  page were not found, wide popups were cut off, and menus were missing after switching one on.
 - "Make Default Browser" works on desktops other than Plasma.
 
 ## 0.1.0 (17 December 2026)

@@ -10,6 +10,7 @@ pub(super) struct Dynamic {
     pub injection: RefCell<Injection>,
     pub filter: RefCell<Option<UserContentFilter>>,
     pub cancel: RefCell<Option<UserContentFilter>>,
+    pub headers: RefCell<Vec<rules::Header>>,
 }
 
 async fn read(path: PathBuf) -> Result<Value> {
@@ -105,16 +106,22 @@ fn load_scripts(dir: &Path, specs: Vec<Value>) -> Result<Vec<package::Scripts>> 
     Ok(scripts)
 }
 
-fn rule_bytes(rules: &[Value]) -> Result<Vec<u8>> {
+/// What the filter has to block, and the headers to set. `everywhere` is whether the extension may
+/// block on sites it has no access to: a filter cannot be limited to the others.
+fn split(rules: &[Value], everywhere: bool) -> Result<(Option<Vec<u8>>, Vec<rules::Header>)> {
     ensure!(rules.len() <= 5000, "Too many dynamic rules");
     let mut ids = HashSet::new();
-    let mut converted = vec![];
+    let (mut converted, mut headers) = (vec![], vec![]);
     for rule in rules {
         let id = rule["id"].as_u64().context("Missing rule ID")?;
         ensure!((1..=i32::MAX as u64).contains(&id) && ids.insert(id), "Invalid or duplicate rule ID");
-        converted.push(rules::convert(rule).context("Unsupported dynamic rule")?);
+        if let Some(found) = rules::headers(rule) {
+            headers.extend(found);
+        } else {
+            converted.push(rules::convert(rule).filter(|_| everywhere).context("Unsupported dynamic rule")?);
+        }
     }
-    Ok(serde_json::to_vec(&converted)?)
+    Ok((if converted.is_empty() { None } else { Some(serde_json::to_vec(&converted)?) }, headers))
 }
 
 impl Runtime {
@@ -125,7 +132,7 @@ impl Runtime {
         {
             let _ = self.replace_scripts(app, specs, false).await;
         }
-        if self.has("declarativeNetRequest")
+        if self.sets_rules()
             && let Ok(Value::Array(rules)) = read(file.with_extension("rules")).await
         {
             let _ = self.replace_rules(app, rules, false).await;
@@ -133,24 +140,25 @@ impl Runtime {
     }
 
     async fn replace_rules(&self, app: &App, rules: Vec<Value>, persist: bool) -> Result<()> {
-        let filter = if rules.is_empty() {
-            None
-        } else {
+        let (blocked, headers) = gio::spawn_blocking({
+            let (rules, everywhere) = (rules.clone(), self.has("declarativeNetRequest"));
+            move || split(&rules, everywhere)
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Cannot convert rules"))??;
+        let filter = if let Some(bytes) = blocked {
             let dir = app.data_dir.join("extension-rules");
             let store = webkit6::UserContentFilterStore::new(dir.to_str().unwrap());
-            let rules_bytes = gio::spawn_blocking({
-                let rules = rules.clone();
-                move || rule_bytes(&rules)
-            })
-            .await
-            .map_err(|_| anyhow::anyhow!("Cannot convert rules"))??;
-            Some(store.save_future(&format!("{}-dynamic", self.id), &glib::Bytes::from_owned(rules_bytes)).await?)
+            Some(store.save_future(&format!("{}-dynamic", self.id), &glib::Bytes::from_owned(bytes)).await?)
+        } else {
+            None
         };
         if persist {
             save(api::storage_path(app, &self.id).with_extension("rules"), json!(rules)).await?;
         }
         self.dynamic.rules.replace(rules);
         self.dynamic.filter.replace(filter);
+        self.dynamic.headers.replace(headers);
         if persist {
             for window in normal(app) {
                 window.reapply_filters();
@@ -196,7 +204,7 @@ impl Runtime {
         let _lock = self.local.lock().await;
         ensure!(self.enabled.get(), "Extension disabled");
         if method.starts_with("declarativeNetRequest.") {
-            ensure!(self.has("declarativeNetRequest"), "Missing declarativeNetRequest permission");
+            ensure!(self.sets_rules(), "Missing declarativeNetRequest permission");
             let mut rules = self.dynamic.rules.borrow().clone();
             match method {
                 "declarativeNetRequest.getDynamicRules" => {
@@ -264,8 +272,10 @@ impl Runtime {
 #[test]
 fn reject_whole_invalid_batch() {
     let rule = json!({"id":1,"action":{"type":"block"},"condition":{"urlFilter":"tracker"}});
-    assert!(rule_bytes(&[rule.clone(), rule.clone()]).is_err());
-    assert!(rule_bytes(&[rule, json!({"id":2,"action":{"type":"redirect"}})]).is_err());
+    assert!(split(std::slice::from_ref(&rule), true).unwrap().0.is_some());
+    assert!(split(std::slice::from_ref(&rule), false).is_err(), "would block on sites it has no access to");
+    assert!(split(&[rule.clone(), rule.clone()], true).is_err());
+    assert!(split(&[rule, json!({"id":2,"action":{"type":"redirect"}})], true).is_err());
     let dir = Path::new("tests/extensions/probe");
     let spec = json!({"matches":["https://example.org/*"],"js":["./first.js"],"excludeMatches":["invalid"]});
     assert!(load_scripts(dir, vec![spec]).is_err());

@@ -301,6 +301,7 @@ impl Runtime {
             return self.action_call(app, op, first);
         }
         match method {
+            "extension.isAllowedIncognitoAccess" => Ok(json!(app.settings.borrow().private_extensions.contains(&self.id))),
             "browserSettings.homepage" => {
                 ensure!(self.has("browserSettings"), "Missing browserSettings permission");
                 Ok(json!({"value":app.settings.borrow().homepage,"levelOfControl":"not_controllable"}))

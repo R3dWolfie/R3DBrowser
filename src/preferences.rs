@@ -2,7 +2,7 @@
 //! for a file of their own. Every control changes the setting at once, through `App::change`.
 use crate::app::App;
 use crate::browser::Browser;
-use crate::settings::{ACCENTS, SEARCH_ENGINES, Scheme, Settings, Startup, valid_search};
+use crate::settings::{ACCENTS, Scheme, Settings, Startup, valid_search};
 use crate::{default_browser, password_manager, privacy, shortcuts};
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -405,21 +405,22 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     group.add(&switch(app, "Show the home button", "In the toolbar", |s| s.home_button, |s, on| s.home_button = on));
 
     let group = prefs.group(&page, "Search", "");
-    let mut names: Vec<&str> = SEARCH_ENGINES.iter().map(|e| e.0).collect();
+    let engines = settings.engines();
+    let mut names: Vec<&str> = engines.iter().map(|e| e.0.as_str()).collect();
     names.push("Another one");
-    let at = SEARCH_ENGINES.iter().position(|e| e.1 == settings.search).unwrap_or(SEARCH_ENGINES.len());
+    let at = engines.iter().position(|e| e.1 == settings.search).unwrap_or(engines.len());
     let custom = adw::EntryRow::builder()
         .title("Search address, with %s where the words go")
         .text(&settings.search)
         .show_apply_button(true)
-        .visible(at == SEARCH_ENGINES.len())
+        .visible(at == engines.len())
         .build();
     group.add(&choice("Search engine", "Used when you type words in the address bar", &names, at, {
-        let (app, custom) = (app.clone(), custom.clone());
+        let (app, custom, engines) = (app.clone(), custom.clone(), engines.clone());
         move |at| {
-            custom.set_visible(at == SEARCH_ENGINES.len());
-            match SEARCH_ENGINES.get(at) {
-                Some(engine) => app.change(|s| s.search = engine.1.into()),
+            custom.set_visible(at == engines.len());
+            match engines.get(at) {
+                Some(engine) => app.change(|s| s.search = engine.1.clone()),
                 None => {
                     custom.grab_focus();
                 }

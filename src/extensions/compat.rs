@@ -259,8 +259,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
         out["trackerLoaded"] = loaded;
     }
     if slug == "new-tab-override" {
-        super::tests::answer(&browser, "use");
-        crate::extensions_page::offer_new_tab(&app, &browser.window, &rt).await;
+        app.change(|s| s.new_tab_extension = Some(id.clone()));
         browser.open("", true);
         pause(3000).await;
         if let Some(v) = browser.current_view() {

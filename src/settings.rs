@@ -51,6 +51,12 @@ pub struct Settings {
     pub keys: BTreeMap<String, Vec<String>>,
     pub extension_grants: BTreeMap<String, BTreeSet<String>>,
     pub new_tab_extension: Option<String>,
+    /// Search engines that extensions brought along, by extension: name and address.
+    pub extension_search: BTreeMap<String, (String, String)>,
+    /// The extension whose search engine is in use, and the address used before it.
+    pub search_before: Option<(String, String)>,
+    /// Extensions the user lets into private windows.
+    pub private_extensions: BTreeSet<String>,
     pub disabled_extensions: BTreeSet<String>,
     pub auto_update: bool,
     /// Empty for the system's Downloads folder.
@@ -117,6 +123,9 @@ impl Default for Settings {
             keys: BTreeMap::new(),
             extension_grants: BTreeMap::new(),
             new_tab_extension: None,
+            extension_search: BTreeMap::new(),
+            search_before: None,
+            private_extensions: BTreeSet::new(),
             disabled_extensions: BTreeSet::new(),
             auto_update: true,
             download_dir: String::new(),
@@ -146,6 +155,17 @@ pub fn valid_search(address: &str) -> bool {
 }
 
 impl Settings {
+    /// Every search engine there is to choose from: the built-in ones and those of extensions.
+    pub fn engines(&self) -> Vec<(String, String)> {
+        let mut all: Vec<_> = SEARCH_ENGINES.iter().map(|e| (e.0.to_string(), e.1.to_string())).collect();
+        for engine in self.extension_search.values() {
+            if !all.iter().any(|known| known.1 == engine.1) {
+                all.push(engine.clone());
+            }
+        }
+        all
+    }
+
     /// Whether tabs of this host stay loaded however long they are left alone.
     pub fn never_sleeps(&self, host: &str) -> bool {
         self.never_sleep.iter().any(|site| host == site || host.strip_suffix(site.as_str()).is_some_and(|h| h.ends_with('.')))

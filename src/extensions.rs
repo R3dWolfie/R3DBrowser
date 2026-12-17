@@ -2,6 +2,7 @@
 mod api;
 mod dynamic;
 mod events;
+pub(crate) mod headers;
 mod menus;
 mod modules;
 mod navigation;
@@ -9,6 +10,8 @@ pub(crate) mod package;
 mod pages;
 mod permissions;
 mod rules;
+pub(crate) mod search;
+pub(crate) mod store;
 mod tabs;
 mod toolbar;
 
@@ -41,6 +44,13 @@ pub struct Registry {
     pub installed: RefCell<BTreeMap<String, Rc<Package>>>,
     pub active: RefCell<BTreeMap<String, Rc<Runtime>>>,
     busy: futures_util::lock::Mutex<()>,
+    /// The store each extension came from, by its ID here.
+    pub origins: RefCell<BTreeMap<String, store::Origin>>,
+    /// A store page or a package link has an installation going.
+    asking: Cell<bool>,
+    /// Pages being opened without the headers an extension wants there, by tab: the address
+    /// asked for, and the one a redirect led to.
+    opening: RefCell<HashMap<u32, (String, String)>>,
 }
 
 struct Binding {
@@ -192,6 +202,10 @@ pub async fn load(app: &Rc<App>) {
     for package in packages {
         activate(app, package).await;
     }
+    store::load_origins(app).await;
+    if !crate::browser::agent::headless() {
+        store::keep_current(app);
+    }
     refresh(app);
 }
 
@@ -230,6 +244,17 @@ pub async fn install(app: &Rc<App>, staged: Staged) -> Result<()> {
         if let Some(saved) = s.extension_grants.get_mut(&id) {
             *saved = grants;
         }
+        if let Some(old) = s.extension_search.get(&id).cloned() {
+            match search::provider(&package) {
+                Some(new) => {
+                    if s.search == old.1 {
+                        s.search = new.1.clone();
+                    }
+                    s.extension_search.insert(id.clone(), new);
+                }
+                None => search::remove(s, &id),
+            }
+        }
     });
     activate(app, package).await;
     refresh(app);
@@ -253,7 +278,7 @@ pub async fn remove(app: &Rc<App>, id: &str) -> Result<()> {
         .installed
         .borrow()
         .get(id)
-        .is_some_and(|p| p.rules.is_some() || p.has("declarativeNetRequest") || p.has("webRequestBlocking"));
+        .is_some_and(|p| p.rules.is_some() || p.sets_rules() || p.has("webRequestBlocking"));
     let runtime = app.extensions.active.borrow().get(id).cloned();
     let _storage_lock = match &runtime {
         Some(rt) => Some(rt.local.lock().await),
@@ -268,6 +293,7 @@ pub async fn remove(app: &Rc<App>, id: &str) -> Result<()> {
             storage.with_extension("rules"),
             storage.with_extension("scripts"),
             storage.with_extension("uninstall"),
+            storage.with_extension("store"),
             storage,
         ] {
             if path.exists() {
@@ -291,7 +317,10 @@ pub async fn remove(app: &Rc<App>, id: &str) -> Result<()> {
         let _ = store.remove_future(&format!("{id}-cancel")).await;
     }
     app.extensions.installed.borrow_mut().remove(id);
+    app.extensions.origins.borrow_mut().remove(id);
     app.change(|s| {
+        search::remove(s, id);
+        s.private_extensions.remove(id);
         s.disabled_extensions.remove(id);
         s.extension_grants.remove(id);
         if s.new_tab_extension.as_deref() == Some(id) {
@@ -310,15 +339,25 @@ pub async fn enable(app: &Rc<App>, id: &str, on: bool) {
     app.change(|s| {
         if on {
             s.disabled_extensions.remove(id);
+            if let Some(engine) = search::provider(&package) {
+                search::add(s, id, engine, false);
+            }
         } else {
             s.disabled_extensions.insert(id.to_owned());
+            search::remove(s, id);
             if s.new_tab_extension.as_deref() == Some(id) {
                 s.new_tab_extension = None;
             }
         }
     });
     if on && !app.extensions.active.borrow().contains_key(id) {
-        start(app, package).await
+        start(app, package).await;
+        // It sets itself up when it starts: its menus, for one.
+        let rt = app.extensions.active.borrow().get(id).cloned();
+        if let Some(rt) = rt {
+            let app = app.clone();
+            glib::spawn_future_local(async move { rt.wake(&app).await });
+        }
     }
     if !on {
         let rt = app.extensions.active.borrow().get(id).cloned();
@@ -453,12 +492,35 @@ fn refresh(app: &Rc<App>) {
 }
 
 pub fn attach(browser: &Browser, tab: &Tab, view: &WebView) {
-    if browser.private || tab.controlled() {
+    if tab.controlled() {
+        return;
+    }
+    store::attach(browser, tab, view);
+    if browser.private {
         return;
     }
     for rt in browser.app.extensions.running() {
         rt.bind(&browser.app, view, Some(tab.id));
     }
+}
+
+/// Called before anything opens in a tab. Returns whether it is dealt with here.
+pub fn decide(
+    browser: &Rc<Browser>,
+    tab: &Tab,
+    decision: &webkit6::PolicyDecision,
+    kind: webkit6::PolicyDecisionType,
+) -> bool {
+    let action = decision.downcast_ref::<webkit6::NavigationPolicyDecision>().and_then(|d| d.navigation_action());
+    if kind == webkit6::PolicyDecisionType::NavigationAction
+        && let Some(action) = action
+        && action.is_user_gesture()
+        && action.request().and_then(|r| r.uri()).is_some_and(|uri| store::clicked(browser, tab, &uri))
+    {
+        decision.ignore();
+        return true;
+    }
+    headers::decide(browser, tab, decision, kind)
 }
 
 pub fn filters(browser: &Browser, manager: &UserContentManager) {

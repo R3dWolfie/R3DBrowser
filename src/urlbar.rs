@@ -2,7 +2,6 @@
 //! it completes sites, and lists pages, open tabs and past searches that fit what is typed.
 use crate::browser::{self, Browser};
 use crate::history::{self, Completion, Page};
-use crate::settings::SEARCH_ENGINES;
 use gtk::glib::clone;
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
@@ -575,7 +574,7 @@ impl UrlBar {
                 line.append(&symbol(if *past { "document-open-recent-symbolic" } else { "system-search-symbolic" }));
                 line.append(&label(&emphasise(query, if *past { tokens } else { &[] }), "name"));
                 if !past {
-                    let engine = engine(&browser.app.settings.borrow().search);
+                    let engine = engine(&browser.app.settings.borrow());
                     line.append(&label(&glib::markup_escape_text(&format!("Search with {engine}")), "hint"));
                 }
                 removable = *past;
@@ -911,12 +910,10 @@ impl UrlBar {
     }
 }
 
-/// The name of the search engine an address template belongs to.
-pub(crate) fn engine(template: &str) -> String {
-    match SEARCH_ENGINES.iter().find(|e| e.1 == template) {
-        Some(known) => known.0.into(),
-        None => history::site(template).into(),
-    }
+/// The name of the search engine in use.
+pub(crate) fn engine(settings: &crate::settings::Settings) -> String {
+    let known = settings.engines().into_iter().find(|e| e.1 == settings.search);
+    known.map_or_else(|| history::site(&settings.search).into(), |e| e.0)
 }
 
 /// Pango markup of `text` with every typed word in bold.
@@ -958,8 +955,9 @@ mod tests {
         assert_eq!(emphasise("Rust <b&w> trust", &tokens), "<b>Rust</b> &lt;<b>b&amp;</b>w&gt; t<b>rust</b>");
         assert_eq!(emphasise("Überrust", &history::tokens("ü rust")), "Über<b>rust</b>");
         assert_eq!(emphasise("plain", &[]), "plain");
-        assert_eq!(engine("https://duckduckgo.com/?q=%s"), "DuckDuckGo");
-        assert_eq!(engine("https://www.searx.example/search?q=%s"), "searx.example");
+        let named = |search: &str| engine(&crate::settings::Settings { search: search.into(), ..Default::default() });
+        assert_eq!(named("https://duckduckgo.com/?q=%s"), "DuckDuckGo");
+        assert_eq!(named("https://www.searx.example/search?q=%s"), "searx.example");
     }
 
     async fn until(what: &str, mut done: impl FnMut() -> bool) {

@@ -72,7 +72,7 @@ impl Browser {
             ContextMenuItem::from_gaction(&action, label, None)
         };
         let (link, image, media) = (hit.link_uri(), hit.image_uri(), hit.media_uri());
-        let engine = crate::urlbar::engine(&self.app.settings.borrow().search);
+        let engine = crate::urlbar::engine(&self.app.settings.borrow());
         let old = menu.items();
         menu.remove_all();
         let first = first_entries(link.as_deref(), image.as_deref(), media.as_deref(), self.private);

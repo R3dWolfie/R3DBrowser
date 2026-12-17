@@ -179,8 +179,15 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     );
     assert_eq!(run(&bg,"return (await browser.webNavigation.getAllFrames({tabId:(await browser.tabs.query({active:true}))[0].id}))[0].url").await,format!("{base}/history"));
     assert_eq!(run(&bg, "return (await browser.storage.managed.get({enabled:true})).enabled").await, "true");
+    let opened = "const w = await browser.windows.create({url:'popup.html',type:'popup',focused:false}); \
+        await browser.tabs.remove(w.tabs[0].id); return w.id === (await browser.windows.getCurrent()).id && w.tabs[0].url";
+    assert_eq!(run(&bg, opened).await, format!("r3dext://{id}/popup.html"), "a window's page opens in a tab");
     assert!(run(&bg, "await browser.storage.managed.set({enabled:true})").await.contains("read-only"));
     assert_eq!(run(&bg, "return (await browser.storage.local.getKeys()).includes('answer')").await, "true");
+    assert_eq!(
+        run(&bg, "const a = await browser.storage.local.get({answer:undefined,none:undefined,other:3});return [a.answer,a.none,a.other].join()").await,
+        "42,,3"
+    );
     assert_eq!(run(&bg, "return (await browser.runtime.getPlatformInfo()).os").await, "linux");
     assert_eq!(run(&bg, "return browser.runtime.getURL('./popup.html')").await, format!("r3dext://{id}/popup.html"));
     assert_eq!(run(&bg, "return await chrome.extension.isAllowedFileSchemeAccess()").await, "false");
@@ -212,6 +219,8 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     );
     assert_eq!(run(&bg,&format!("await browser.action.setTitle({{tabId:{tab},title:'This tab'}});return await browser.action.getTitle({{tabId:{tab}}})")).await,"This tab");
     assert_eq!(run(&bg, "return await browser.action.getTitle({})").await, "Page probe");
+    assert_eq!(run(&bg, "await browser.action.setIcon({path:{32:'../icon.png'}});return true").await, "true");
+    assert_eq!(rt.action.borrow()["icon"], json!({"32":"icon.png"}), "relative to the page that names it");
     assert_eq!(run(&bg,"await browser.action.setBadgeBackgroundColor({color:'#102030'});return (await browser.action.getBadgeBackgroundColor({})).join(',')").await,"16,32,48,255");
     assert!(run(&bg, "return await browser.tabs.captureVisibleTab({format:'png'})").await.contains("activeTab"));
     assert_eq!(run(&bg, "await browser.alarms.create('clock',{delayInMinutes:0.002});return true").await, "true");
@@ -342,13 +351,10 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     until(&plain, "document.readyState", "complete").await;
     assert_eq!(js(&plain, "typeof browser").await, "undefined");
     browser.tab_view().close_page(&owned.page);
-    answer(&browser, "keep");
-    crate::extensions_page::offer_new_tab(&app, &browser.window, &rt).await;
     browser.new_tab();
     assert!(browser.current_view().is_none());
     browser.close_tab();
-    answer(&browser, "use");
-    crate::extensions_page::offer_new_tab(&app, &browser.window, &rt).await;
+    app.change(|s| s.new_tab_extension = Some(id.clone()));
     browser.new_tab();
     until(&browser.current_view().unwrap(), "document.title", "Answer 42").await;
     browser.close_tab();

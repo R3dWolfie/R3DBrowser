@@ -166,6 +166,10 @@ function install({id, handler, manifest, messages, page, language, platform, ver
                 }
                 if (namespace === "scripting" && args[0]?.func)
                     args[0] = {...args[0], func:String(args[0].func)};
+                // Asking with a default of undefined is asking without one. JSON would lose the question.
+                const defaults = method === "get" && namespace.startsWith("storage.") && args[0];
+                const bare = defaults && typeof defaults === "object" ? Object.keys(defaults).filter(k => defaults[k] === undefined) : [];
+                if (bare.length) return {...await send(namespace+".get",[defaults]), ...await send(namespace+".get",[bare])};
                 return send(namespace+"."+method,args);
             })();
             if (!callback) return promise;
@@ -236,7 +240,7 @@ function install({id, handler, manifest, messages, page, language, platform, ver
     const ext = {runtime,i18n,extension:{getURL:runtime.getURL,inIncognitoContext:false}};
     if (page) {
         ext.extension.isAllowedFileSchemeAccess = cb => localResult(false,cb);
-        ext.extension.isAllowedIncognitoAccess = cb => localResult(false,cb);
+        Object.assign(ext.extension, api("extension",["isAllowedIncognitoAccess"]));
         // Dedicated WebViews cannot share Window objects.
         ext.extension.getBackgroundPage = () => background ? window : null;
         runtime.getBackgroundPage = cb => localResult(ext.extension.getBackgroundPage(),cb);
@@ -271,7 +275,7 @@ function install({id, handler, manifest, messages, page, language, platform, ver
             if (!url.startsWith(runtime.getURL(""))) throw Error("History access unavailable");
         }};
         ext.tabs.TAB_ID_NONE = -1;
-        ext.windows = api("windows",["get","getAll","getCurrent","getLastFocused","update"],["onCreated","onRemoved","onFocusChanged","onBoundsChanged"]);
+        ext.windows = api("windows",["create","get","getAll","getCurrent","getLastFocused","update"],["onCreated","onRemoved","onFocusChanged","onBoundsChanged"]);
         Object.assign(ext.windows,{WINDOW_ID_NONE:-1,WINDOW_ID_CURRENT:-2});
         if (has("webRequest")) {
             ext.webRequest = api("webRequest",[],["onBeforeRequest","onBeforeSendHeaders","onSendHeaders","onHeadersReceived","onResponseStarted","onCompleted","onErrorOccurred"]);
@@ -293,7 +297,7 @@ function install({id, handler, manifest, messages, page, language, platform, ver
                 "registerContentScripts","unregisterContentScripts","updateContentScripts"]);
             ext.scripting.ExecutionWorld = {MAIN:"MAIN", ISOLATED:"ISOLATED"};
         }
-        if (has("declarativeNetRequest")) ext.declarativeNetRequest = api("declarativeNetRequest",["getDynamicRules","updateDynamicRules"]);
+        if (has("declarativeNetRequest") || has("declarativeNetRequestWithHostAccess")) ext.declarativeNetRequest = api("declarativeNetRequest",["getDynamicRules","updateDynamicRules"]);
         if (declared("cookies")) ext.cookies = api("cookies",["get","getAll","set","remove"]);
         if (has("alarms")) ext.alarms = api("alarms",["create","get","getAll","clear","clearAll"],["onAlarm"]);
         if (declared("notifications")) ext.notifications = api("notifications",["create","clear"],["onClicked","onClosed","onButtonClicked"]);
@@ -314,9 +318,25 @@ function install({id, handler, manifest, messages, page, language, platform, ver
         }
         ext.permissions = api("permissions",["contains","getAll","request","remove"],["onAdded","onRemoved"]);
         ext.commands = api("commands",["getAll"],["onCommand"]);
-        if (manifest.action || manifest.browser_action)
+        if (manifest.action || manifest.browser_action) {
             ext.action = ext.browserAction = api("action",["setTitle","getTitle","setBadgeText","getBadgeText",
                 "setBadgeBackgroundColor","getBadgeBackgroundColor","setBadgeTextColor","getBadgeTextColor","setIcon","setPopup","getPopup","enable","disable","openPopup"],["onClicked"]);
+            // Files named here are relative to the page that names them.
+            const packaged = file => {
+                const url = new URL(file, location.href);
+                return url.href.startsWith(runtime.getURL("")) ? (url.pathname+url.search+url.hash).slice(1) : file;
+            };
+            for (const [method, field] of [["setIcon","path"],["setPopup","popup"]]) {
+                const call = ext.action[method];
+                ext.action[method] = (details, ...rest) => {
+                    const files = details?.[field];
+                    if (!files) return call(details, ...rest);
+                    const found = typeof files === "string" ? packaged(files) :
+                        Object.fromEntries(Object.entries(files).map(([size,file]) => [size,packaged(file)]));
+                    return call({...details, [field]: found}, ...rest);
+                };
+            }
+        }
     }
     globalThis.chrome = globalThis.browser = ext;
 }
