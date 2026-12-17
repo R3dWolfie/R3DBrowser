@@ -3,9 +3,11 @@ mod api;
 mod dynamic;
 mod events;
 mod menus;
+mod modules;
 mod navigation;
 pub(crate) mod package;
 mod pages;
+mod permissions;
 mod rules;
 mod tabs;
 mod toolbar;
@@ -19,6 +21,8 @@ use anyhow::{Context, Result, bail, ensure};
 use gtk::{gio, glib};
 use package::{Package, Staged};
 pub use pages::register;
+pub(crate) use pages::{open_new_tab, tab_page};
+pub(crate) use permissions::category_name as category;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -78,6 +82,22 @@ impl Injection {
                 continue;
             }
             let at = if script.at == "document_start" { Time::Start } else { Time::End };
+            let add = |source: &str| {
+                if script.main {
+                    UserScript::new(source, frames, at, &allow, &deny)
+                } else {
+                    UserScript::for_world(source, frames, at, &rt.world, &allow, &deny)
+                }
+            };
+            // Never embed configuration or a handler name in MAIN.
+            let shim = if script.main { "" } else { shim.as_str() };
+            if !script.main && script.js.iter().any(|s| s.contains("cloneInto") && s.contains("wrappedJSObject")) {
+                let channel = glib::uuid_string_random();
+                let receiver = format!("({})('{channel}')", include_str!("extensions/copy.js"));
+                let sender = format!("({})('{channel}')", include_str!("extensions/clone.js"));
+                out.scripts.push(UserScript::new(&receiver, frames, Time::Start, &allow, &deny));
+                out.scripts.push(add(&sender));
+            }
             if let Some((include, exclude)) = &script.globs {
                 let body = script.js.join("\n;\n");
                 let code =
@@ -86,16 +106,18 @@ impl Injection {
                     "(()=>{{{}\nif (({include} === null || ({include}).some(matches)) && !({exclude} ?? []).some(matches)) {{\n{shim}\n{code}\n}}}})()",
                     include_str!("extensions/globs.js")
                 );
-                out.scripts.push(UserScript::for_world(&source, frames, at, &rt.world, &allow, &deny));
+                out.scripts.push(add(&source));
                 continue;
             }
-            out.scripts.push(UserScript::for_world(&shim, frames, at, &rt.world, &allow, &deny));
+            if !script.main {
+                out.scripts.push(add(shim));
+            }
             if script.at == "document_idle" {
                 let source = format!("setTimeout(() => {{\n{}\n}}, 0);", script.js.join("\n;\n"));
-                out.scripts.push(UserScript::for_world(&source, frames, at, &rt.world, &allow, &deny));
+                out.scripts.push(add(&source));
             } else {
                 for js in &script.js {
-                    out.scripts.push(UserScript::for_world(js, frames, at, &rt.world, &allow, &deny));
+                    out.scripts.push(add(js));
                 }
             }
         }
@@ -125,6 +147,7 @@ pub struct Runtime {
     package: Rc<Package>,
     world: String,
     enabled: Cell<bool>,
+    host_scripts: RefCell<Injection>,
     packaged: Injection,
     dynamic: dynamic::Dynamic,
     bindings: RefCell<Vec<Binding>>,
@@ -141,8 +164,11 @@ pub struct Runtime {
     session: RefCell<Value>,
     action: RefCell<Value>,
     tab_actions: RefCell<HashMap<u32, Value>>,
-    menus: RefCell<BTreeMap<String, Value>>,
+    menus: RefCell<Vec<Value>>,
+    notifications: RefCell<HashMap<String, String>>,
     alarms: RefCell<HashMap<String, api::Alarm>>,
+    optional: RefCell<std::collections::BTreeSet<String>>,
+    prompt: futures_util::lock::Mutex<()>,
     grant: RefCell<Option<(u32, String)>>,
 }
 
@@ -194,6 +220,17 @@ pub async fn install(app: &Rc<App>, staged: Staged) -> Result<()> {
             return Err(e);
         }
     };
+    // An update must not leave a dormant override or grants that could
+    // silently return if a later version asks for them again.
+    let grants = permissions::granted(app, &package);
+    app.change(|s| {
+        if package.new_tab().is_none() && s.new_tab_extension.as_ref() == Some(&id) {
+            s.new_tab_extension = None;
+        }
+        if let Some(saved) = s.extension_grants.get_mut(&id) {
+            *saved = grants;
+        }
+    });
     activate(app, package).await;
     refresh(app);
     let runtime = app.extensions.active.borrow().get(&id).cloned();
@@ -211,8 +248,12 @@ pub async fn remove(app: &Rc<App>, id: &str) -> Result<()> {
     let _lock = app.extensions.busy.lock().await;
     let dir = app.extensions.installed.borrow().get(id).context("Unknown extension")?.dir.clone();
     let storage = api::storage_path(app, id);
-    let rules =
-        app.extensions.installed.borrow().get(id).is_some_and(|p| p.rules.is_some() || p.has("declarativeNetRequest"));
+    let rules = app
+        .extensions
+        .installed
+        .borrow()
+        .get(id)
+        .is_some_and(|p| p.rules.is_some() || p.has("declarativeNetRequest") || p.has("webRequestBlocking"));
     let runtime = app.extensions.active.borrow().get(id).cloned();
     let _storage_lock = match &runtime {
         Some(rt) => Some(rt.local.lock().await),
@@ -247,10 +288,15 @@ pub async fn remove(app: &Rc<App>, id: &str) -> Result<()> {
         let store = webkit6::UserContentFilterStore::new(dir.to_str().unwrap());
         let _ = store.remove_future(id).await;
         let _ = store.remove_future(&format!("{id}-dynamic")).await;
+        let _ = store.remove_future(&format!("{id}-cancel")).await;
     }
     app.extensions.installed.borrow_mut().remove(id);
     app.change(|s| {
         s.disabled_extensions.remove(id);
+        s.extension_grants.remove(id);
+        if s.new_tab_extension.as_deref() == Some(id) {
+            s.new_tab_extension = None;
+        }
     });
     refresh(app);
     Ok(())
@@ -266,6 +312,9 @@ pub async fn enable(app: &Rc<App>, id: &str, on: bool) {
             s.disabled_extensions.remove(id);
         } else {
             s.disabled_extensions.insert(id.to_owned());
+            if s.new_tab_extension.as_deref() == Some(id) {
+                s.new_tab_extension = None;
+            }
         }
     });
     if on && !app.extensions.active.borrow().contains_key(id) {
@@ -298,9 +347,12 @@ async fn start(app: &Rc<App>, package: Rc<Package>) {
         None
     };
     let mut runtime = Runtime {
+        optional: RefCell::new(permissions::granted(app, &package)),
+        prompt: Default::default(),
         package,
         world: format!("ext_{}", glib::uuid_string_random().replace('-', "")),
         enabled: Cell::new(true),
+        host_scripts: Default::default(),
         packaged: Default::default(),
         dynamic: Default::default(),
         bindings: Default::default(),
@@ -316,46 +368,21 @@ async fn start(app: &Rc<App>, package: Rc<Package>) {
         local: Default::default(),
         session: RefCell::new(json!({})),
         action: RefCell::new(json!({})),
+        notifications: Default::default(),
         alarms: Default::default(),
         grant: Default::default(),
         menus: Default::default(),
         tab_actions: Default::default(),
     };
-    if runtime.has("webNavigation") {
-        let hosts: Vec<_> = runtime
-            .hosts
-            .iter()
-            .flat_map(|p| package::patterns(p))
-            .map(|s| {
-                let (scheme, path) = s.split_once("://").unwrap();
-                format!("{scheme}://{}/*", path.split('/').next().unwrap())
-            })
-            .collect();
-        if !hosts.is_empty() {
-            let code = format!(
-                r#"webkit.messageHandlers.{}.postMessage('["","domReady",[]]').catch(()=>{{}})"#,
-                runtime.world
-            );
-            runtime.packaged.scripts.push(UserScript::for_world(
-                &code,
-                Frames::TopFrame,
-                Time::End,
-                &runtime.world,
-                &hosts.iter().map(String::as_str).collect::<Vec<_>>(),
-                &[],
-            ));
-        }
-    }
-    let packaged = Injection::new(&runtime, &runtime.package.scripts);
-    runtime.packaged.scripts.extend(packaged.scripts);
-    runtime.packaged.styles = packaged.styles;
+    runtime.update_hosts();
+    runtime.packaged = Injection::new(&runtime, &runtime.package.scripts);
     runtime.restore_dynamic(app).await;
     let rt = Rc::new(runtime);
     app.extensions.active.borrow_mut().insert(rt.id.clone(), rt.clone());
     for browser in normal(app) {
         let tabs = browser.tabs.borrow().clone();
         for tab in tabs {
-            if tab.controlled() {
+            if tab.controlled() || tab.extension.borrow().is_some() {
                 continue;
             }
             let view = tab.view.borrow().clone();
@@ -370,6 +397,17 @@ fn deactivate(app: &App, id: &str) {
     let rt = app.extensions.active.borrow_mut().remove(id);
     let Some(rt) = rt else { return };
     rt.enabled.set(false);
+    for window in normal(app) {
+        let tabs = window.tabs.borrow().clone();
+        for tab in tabs {
+            if tab.extension.borrow().as_deref() == Some(id) {
+                window.replace_tab(&tab, "", None);
+            }
+        }
+    }
+    for key in rt.notifications.take().into_keys() {
+        app.gtk.withdraw_notification(&format!("{}-{key}", rt.id));
+    }
     rt.alarms.borrow_mut().clear();
     for binding in rt.bindings.take() {
         let Some(view) = binding.view.upgrade() else { continue };
@@ -382,6 +420,8 @@ fn deactivate(app: &App, id: &str) {
         if let Some(manager) = view.user_content_manager() {
             manager.disconnect(binding.handler);
             manager.unregister_script_message_handler(&rt.world, binding.tab.map(|_| rt.world.as_str()));
+            let host_scripts = rt.host_scripts.borrow().clone();
+            host_scripts.remove(&manager);
             rt.packaged.remove(&manager);
             let current = rt.dynamic.injection.borrow().clone();
             current.remove(&manager);
@@ -426,6 +466,10 @@ pub fn filters(browser: &Browser, manager: &UserContentManager) {
         return;
     }
     for rt in browser.app.extensions.running() {
+        let cancel = rt.dynamic.cancel.borrow().clone();
+        if let Some(filter) = cancel {
+            manager.add_filter(&filter);
+        }
         let dynamic = rt.dynamic.filter.borrow().clone();
         if let Some(filter) = dynamic {
             manager.add_filter(&filter);
@@ -526,9 +570,63 @@ impl Runtime {
         format!("({source})({config});")
     }
 
+    // User script allow lists are immutable. Replace them when host grants
+    // change, keeping the frame receiver ahead of document-start scripts.
+    fn update_hosts(&self) {
+        let mut next = Injection::default();
+        let hosts: Vec<_> = self
+            .hosts()
+            .iter()
+            .flat_map(|p| package::patterns(p))
+            .map(|s| {
+                let (scheme, path) = s.split_once("://").unwrap();
+                format!("{scheme}://{}/*", path.split('/').next().unwrap())
+            })
+            .collect();
+        if !hosts.is_empty() {
+            let frame = format!("({})({})", include_str!("extensions/frame.js"), json!(self.world));
+            next.scripts.push(UserScript::for_world(
+                &frame,
+                Frames::AllFrames,
+                Time::Start,
+                &self.world,
+                &hosts.iter().map(String::as_str).collect::<Vec<_>>(),
+                &[],
+            ));
+        }
+        if !hosts.is_empty() && self.has("webNavigation") {
+            let code =
+                format!(r#"webkit.messageHandlers.{}.postMessage('["","domReady",[]]').catch(()=>{{}})"#, self.world);
+            next.scripts.push(UserScript::for_world(
+                &code,
+                Frames::TopFrame,
+                Time::End,
+                &self.world,
+                &hosts.iter().map(String::as_str).collect::<Vec<_>>(),
+                &[],
+            ));
+        }
+        let old = self.host_scripts.replace(next.clone());
+        let dynamic = self.dynamic.injection.borrow().clone();
+        let views: Vec<_> =
+            self.bindings.borrow().iter().filter(|b| b.tab.is_some()).filter_map(|b| b.view.upgrade()).collect();
+        for view in views {
+            if let Some(manager) = view.user_content_manager() {
+                old.remove(&manager);
+                self.packaged.remove(&manager);
+                dynamic.remove(&manager);
+                next.add(&manager);
+                self.packaged.add(&manager);
+                dynamic.add(&manager);
+            }
+        }
+    }
+
     fn bind(self: &Rc<Self>, app: &Rc<App>, view: &WebView, tab: Option<u32>) {
         let manager = view.user_content_manager().unwrap();
         if tab.is_some() {
+            let host_scripts = self.host_scripts.borrow().clone();
+            host_scripts.add(&manager);
             self.packaged.add(&manager);
             let current = self.dynamic.injection.borrow().clone();
             current.add(&manager);

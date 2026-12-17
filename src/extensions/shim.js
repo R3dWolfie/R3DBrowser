@@ -1,8 +1,12 @@
 function install({id, handler, manifest, messages, page, language, platform, version, background}) {
     if (globalThis.browser?.runtime?.id === id) return;
+    if (page && (manifest.browser_specific_settings?.gecko || manifest.applications?.gecko)) {
+        // Firefox packages otherwise mistake WebKit for Safari and wait for its native companion.
+        Object.defineProperty(navigator, "userAgent", {value: navigator.userAgent.split(" Safari/")[0] + " Firefox/140.0 R3DBrowser/" + version});
+    }
     const bridge = globalThis.webkit.messageHandlers[handler];
     const token = () => Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
-    const key = (window === top ? 0 : 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646) + ":" + token();
+    const key = (window === top ? 0 : globalThis[handler] || 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646) + ":" + token();
     const send = async (method, args = []) => bridge.postMessage(JSON.stringify([key, method, args]));
     if (background) addEventListener("load", () => send("ready").catch(()=>{}), {once:true});
     const events = new Map(), ports = new Map();
@@ -48,6 +52,13 @@ function install({id, handler, manifest, messages, page, language, platform, ver
         }))) return false;
         return true;
     }
+    // Only literal, unconditional cancellations can run ahead of the network.
+    // Never evaluate a listener speculatively or infer rules from its past output.
+    const blocks = new Map();
+    const constantCancel = /^(?:(?:function(?:\s+\w+)?\s*\(\s*\w*\s*\)|(?:\(\s*\w*\s*\)|\w+)\s*=>)\s*\{\s*return[ \t]*\{\s*cancel\s*:\s*true\s*\}\s*;?\s*\}|(?:\(\s*\w*\s*\)|\w+)\s*=>\s*\(\s*\{\s*cancel\s*:\s*true\s*\}\s*\))$/;
+    function updateBlocks() {
+        send("webRequest.cancelRules",[[...blocks.values()]]).catch(()=>{});
+    }
     const filters = new WeakMap();
     function event(name) {
         const listeners = new Set();
@@ -55,8 +66,22 @@ function install({id, handler, manifest, messages, page, language, platform, ver
         if (name?.startsWith("webRequest.") || name?.startsWith("webNavigation.")) filters.set(listeners, rules);
         if (name) events.set(name, listeners);
         return {
-            addListener(f,filter) { listeners.add(f); if (filter && filters.has(listeners)) rules.set(f,filter); if (name) subscribe(); },
-            removeListener(f) { listeners.delete(f); rules.delete(f); if (name) subscribe(); },
+            addListener(f,filter,extra) {
+                listeners.add(f);
+                if (filter && filters.has(listeners)) rules.set(f,filter);
+                if (background && name==="webRequest.onBeforeRequest" && extra?.includes("blocking") &&
+                    constantCancel.test(Function.prototype.toString.call(f))) {
+                    blocks.set(f,filter);
+                    updateBlocks();
+                }
+                if (name) subscribe();
+            },
+            removeListener(f) {
+                listeners.delete(f);
+                rules.delete(f);
+                if (name==="webRequest.onBeforeRequest" && blocks.delete(f)) updateBlocks();
+                if (name) subscribe();
+            },
             hasListener: f => listeners.has(f),
             hasListeners: () => listeners.size > 0,
             emit(...args) {
@@ -157,12 +182,32 @@ function install({id, handler, manifest, messages, page, language, platform, ver
     Object.assign(runtime, {
         id,
         getURL: path => new URL("/"+String(path || "").replace(/^\/+/, ""), "r3dext://"+id+"/").href,
-        getManifest: () => JSON.parse(JSON.stringify(manifest)),
+        getManifest() {
+            const copy = JSON.parse(JSON.stringify(manifest));
+            for (const field of ["name","short_name","description"]) {
+                const match = /^__MSG_(.+)__$/.exec(copy[field]);
+                if (match) copy[field] = i18n.getMessage(match[1]) || copy[field];
+            }
+            return copy;
+        },
         connect(...args) {
             if (typeof args[0] === "string" && args.shift() !== id) throw Error("External ports are unavailable");
             return makePort({id:token(),name:args[0]?.name || ""});
         }
     });
+    if (!page && window === top && manifest.web_accessible_resources?.length) {
+        const append = Node.prototype.appendChild;
+        Node.prototype.appendChild = function(node) {
+            if (!(node instanceof HTMLScriptElement) || node.type || !node.src.startsWith(runtime.getURL("")) ||
+                !node.src.endsWith(".js")) return append.call(this,node);
+            node.type = "application/x-extension";
+            append.call(this,node);
+            send("publicScript",[node.src]).then(
+                () => node.dispatchEvent(new Event("load")),
+                () => node.dispatchEvent(new Event("error")));
+            return node;
+        };
+    }
     const i18n = {
         getUILanguage: () => language,
         getAcceptLanguages(callback) { return callback ? callback([language]) : Promise.resolve([language]); },
@@ -209,15 +254,30 @@ function install({id, handler, manifest, messages, page, language, platform, ver
     if (page) {
         ext.tabs = api("tabs",["query","get","create","update","remove","sendMessage","executeScript","insertCSS","captureVisibleTab"],
             ["onUpdated","onActivated","onCreated","onRemoved","onMoved","onAttached","onDetached","onReplaced"]);
-        ext.tabs.getCurrent = cb => localResult(undefined,cb);
+        ext.tabs.getCurrent = cb => {
+            const result = send("tabs.getCurrent").then(tab => tab ?? undefined);
+            if (cb) result.then(cb); else return result;
+        };
+        if (manifest.omnibox) ext.omnibox = {...api("omnibox",[],["onInputChanged","onInputEntered"]),setDefaultSuggestion(){}};
+        if (has("sessions")) ext.sessions = api("sessions",[],["onChanged"]);
+        for (const name of ["contextualIdentities","tabGroups"]) if (has(name))
+            ext[name] = {query:()=>Promise.resolve([])};
+        if (has("browserSettings")) ext.browserSettings = {
+            newTabPosition:{get:()=>Promise.resolve({value:"afterCurrent",levelOfControl:"not_controllable"})},
+            homepageOverride: {get:api("browserSettings",["homepage"]).homepage}
+        };
+        if (has("history")) ext.history = {async deleteUrl({url}) {
+            // Internal pages never enter browser history.
+            if (!url.startsWith(runtime.getURL(""))) throw Error("History access unavailable");
+        }};
         ext.tabs.TAB_ID_NONE = -1;
-        ext.windows = api("windows",["get","getAll","getCurrent","getLastFocused","update"],["onCreated","onRemoved","onFocusChanged"]);
+        ext.windows = api("windows",["get","getAll","getCurrent","getLastFocused","update"],["onCreated","onRemoved","onFocusChanged","onBoundsChanged"]);
         Object.assign(ext.windows,{WINDOW_ID_NONE:-1,WINDOW_ID_CURRENT:-2});
         if (has("webRequest")) {
             ext.webRequest = api("webRequest",[],["onBeforeRequest","onBeforeSendHeaders","onSendHeaders","onHeadersReceived","onResponseStarted","onCompleted","onErrorOccurred"]);
             ext.webRequest.ResourceType = Object.fromEntries(["main_frame","sub_frame","image","script","stylesheet","media","font","xmlhttprequest","other"].map(t=>[t.toUpperCase(),t]));
             ext.webRequest.OnResponseStartedOptions = {RESPONSE_HEADERS:"responseHeaders"};
-            ext.webRequest.OnBeforeRequestOptions = {};
+            ext.webRequest.OnBeforeRequestOptions = {BLOCKING:"blocking"};
             ext.webRequest.OnBeforeSendHeadersOptions = {REQUEST_HEADERS:"requestHeaders"};
             ext.webRequest.OnHeadersReceivedOptions = {RESPONSE_HEADERS:"responseHeaders"};
         }
@@ -225,12 +285,18 @@ function install({id, handler, manifest, messages, page, language, platform, ver
             ["onDOMContentLoaded","onCreatedNavigationTarget","onBeforeNavigate","onCommitted","onCompleted","onHistoryStateUpdated","onReferenceFragmentUpdated","onErrorOccurred"]);
 
         ext.tabs.connect = (target, options) => makePort({id:token(),name:options?.name || ""},undefined,target);
-        if (has("scripting")) ext.scripting = api("scripting",["executeScript","insertCSS",
-            "getRegisteredContentScripts","registerContentScripts","unregisterContentScripts","updateContentScripts"]);
+        // Optional APIs can be called immediately after the user approves.
+        // The native handler checks the current grant on every call.
+        const declared = key => has(key) || manifest.optional_permissions?.includes(key);
+        if (declared("scripting")) {
+            ext.scripting = api("scripting",["executeScript","insertCSS","getRegisteredContentScripts",
+                "registerContentScripts","unregisterContentScripts","updateContentScripts"]);
+            ext.scripting.ExecutionWorld = {MAIN:"MAIN", ISOLATED:"ISOLATED"};
+        }
         if (has("declarativeNetRequest")) ext.declarativeNetRequest = api("declarativeNetRequest",["getDynamicRules","updateDynamicRules"]);
-        if (has("cookies")) ext.cookies = api("cookies",["get","getAll","set","remove"]);
+        if (declared("cookies")) ext.cookies = api("cookies",["get","getAll","set","remove"]);
         if (has("alarms")) ext.alarms = api("alarms",["create","get","getAll","clear","clearAll"],["onAlarm"]);
-        if (has("notifications")) ext.notifications = api("notifications",["create","clear"],["onClicked","onClosed","onButtonClicked"]);
+        if (declared("notifications")) ext.notifications = api("notifications",["create","clear"],["onClicked","onClosed","onButtonClicked"]);
         if (has("contextMenus") || has("menus")) {
             const menus = api("contextMenus",["create","remove","removeAll","update"],["onClicked"]);
             const create = menus.create;

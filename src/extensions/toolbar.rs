@@ -144,6 +144,19 @@ pub fn toolbar(browser: &Rc<Browser>) {
             row.append(&badge);
         }
         button.set_child(Some(&row));
+        if rt.has("contextMenus") || rt.has("menus") {
+            let right = gtk::GestureClick::builder().button(3).build();
+            right.connect_pressed(clone!(
+                #[weak]
+                rt,
+                #[weak]
+                browser,
+                #[weak]
+                button,
+                move |_, _, _, _| rt.action_menu(&browser, &button)
+            ));
+            button.add_controller(right);
+        }
         button.connect_clicked(clone!(
             #[weak]
             rt,
@@ -216,7 +229,7 @@ impl Runtime {
 
     fn popup(self: &Rc<Self>, browser: &Rc<Browser>, path: &str) -> Result<()> {
         let view = self.page_view(&browser.app, path)?;
-        view.set_size_request(380, 480);
+        view.set_size_request(400, 640);
         let popover = gtk::Popover::builder().child(&view).build();
         let mut button = browser.extension_bar.first_child();
         while let Some(widget) = button.clone() {

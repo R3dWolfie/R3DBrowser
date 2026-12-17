@@ -116,3 +116,84 @@ fn never_broaden_network_conditions() {
     rule["action"]["type"] = json!("redirect");
     assert!(convert(&rule).is_none());
 }
+
+// Compile only unconditional cancel listeners and preserve every filter. Match
+// patterns include paths and ports, unlike the host permissions checked outside.
+pub(super) fn cancel(filter: &Value, hosts: &[String]) -> Option<Vec<Value>> {
+    use super::package::{Package, patterns};
+    if !filter.as_object()?.keys().all(|k| matches!(k.as_str(), "urls" | "types")) {
+        return None;
+    }
+    let mut types = vec![];
+    if let Some(kinds) = filter.get("types") {
+        for kind in kinds.as_array()? {
+            types.push(match kind.as_str()? {
+                "script" | "image" | "media" | "font" | "stylesheet" => kind.as_str()?,
+                "xmlhttprequest" => "fetch",
+                _ => return None,
+            });
+        }
+        if types.is_empty() || types.len() > 6 {
+            return None;
+        }
+    }
+    fn pattern(p: &str) -> Option<String> {
+        let (scheme, rest) = p.split_once("://")?;
+        let (host, path) = rest.split_once('/')?;
+        if host.len() > 253 || !path.is_ascii() || path.len() > 1024 || path.contains(['#', '|']) {
+            return None;
+        }
+        let domain = if host == "*" {
+            "[^/:@?#]+".into()
+        } else if let Some(h) = host.strip_prefix("*.") {
+            format!("([^/:@?#]+\\.)?{}", h.replace('.', r"\."))
+        } else {
+            host.replace('.', r"\.")
+        };
+        let path = path.split('*').map(|piece| regex::escape(piece).replace("\\-", "-")).collect::<Vec<_>>().join(".*");
+        Some(format!("^{scheme}://{domain}(:[0-9]+)?/{path}$"))
+    }
+    let mut rules = vec![];
+    let top = hosts
+        .iter()
+        .flat_map(|h| patterns(h))
+        .map(|p| {
+            let (scheme, rest) = p.split_once("://")?;
+            pattern(&format!("{scheme}://{}/*", rest.split('/').next()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let restrict_top = !Package::covers(hosts, "<all_urls>");
+    let urls = filter.get("urls")?.as_array()?;
+    if urls.len() > 256 || (restrict_top && top.len() * urls.len() > 4096) {
+        return None;
+    }
+    for url in urls {
+        let url = url.as_str()?;
+        if !Package::covers(hosts, url) {
+            return None;
+        }
+        for p in patterns(url) {
+            let mut trigger = json!({"url-filter":pattern(&p)?,"url-filter-is-case-sensitive":true});
+            if restrict_top {
+                trigger["if-top-url"] = json!(top);
+            }
+            if !types.is_empty() {
+                trigger["resource-type"] = json!(types);
+            }
+            rules.push(json!({"trigger":trigger,"action":{"type":"block"}}));
+        }
+    }
+    (!rules.is_empty()).then_some(rules)
+}
+
+#[test]
+fn cancel_rules_keep_scope() {
+    let hosts = vec!["https://*.example.org/*".to_string()];
+    let filter = json!({"urls":["https://cdn.example.org/a/*"],"types":["script"]});
+    let rules = cancel(&filter, &hosts).unwrap();
+    assert!(rules[0]["trigger"]["if-top-url"].is_array());
+    assert_eq!(rules[0]["trigger"]["resource-type"], json!(["script"]));
+    assert!(cancel(&json!({"urls":["<all_urls>"]}), &hosts).is_none());
+    assert!(cancel(&json!({"urls":["https://cdn.example.org/*"],"tabId":12}), &hosts).is_none());
+    assert!(cancel(&json!({"urls":["https://cdn.example.org/*"],"types":["sub_frame"]}), &hosts).is_none());
+}

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "version": "1.0",
+  "name": "Script worlds",
+  "optional_permissions": ["notifications"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "web_accessible_resources": [{"matches":["http://127.0.0.1/*"],"resources":["page.js"]}],
+  "content_scripts": [
+    {"matches":["http://127.0.0.1/*"],"world":"MAIN","run_at":"document_start","js":["main.js"]},
+    {"matches":["http://127.0.0.1/*"],"run_at":"document_end","js":["module-loader.js"]}
+  ]
+}

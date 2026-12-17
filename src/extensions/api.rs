@@ -239,6 +239,40 @@ impl Runtime {
         }
     }
 
+    fn notification(self: &Rc<Self>, app: &Rc<App>, id: &str, info: &Value) -> Result<gio::Notification> {
+        ensure!(
+            id.len() <= 512
+                && (self.notifications.borrow().len() < 128 || self.notifications.borrow().contains_key(id)),
+            "Too many notifications"
+        );
+        let title = info["title"].as_str().context("Missing notification title")?;
+        let notification = gio::Notification::new(&format!("{} — {title}", self.name));
+        notification.set_body(info["message"].as_str());
+        if app.gtk.lookup_action("extension-notification").is_none() {
+            let action = gio::SimpleAction::new("extension-notification", Some(glib::VariantTy::STRING));
+            let weak = Rc::downgrade(app);
+            action.connect_activate(move |_, arg| {
+                let (Some(app), Some(token)) = (weak.upgrade(), arg.and_then(|s| s.str())) else { return };
+                for rt in app.extensions.running() {
+                    let id =
+                        rt.notifications.borrow().iter().find(|(_, value)| *value == token).map(|(id, _)| id.clone());
+                    if let Some(id) = id {
+                        rt.notifications.borrow_mut().remove(&id);
+                        if rt.has("notifications") {
+                            rt.event(&app, "notifications.onClicked", json!([id]));
+                        }
+                        break;
+                    }
+                }
+            });
+            app.gtk.add_action(&action);
+        }
+        let token = glib::uuid_string_random().to_string();
+        notification.set_default_action_and_target_value("app.extension-notification", Some(&token.to_variant()));
+        self.notifications.borrow_mut().insert(id.to_owned(), token);
+        Ok(notification)
+    }
+
     pub(super) async fn call(self: &Rc<Self>, app: &Rc<App>, method: &str, args: &Value) -> Result<Value> {
         let first = &args[0];
         if let Some(op) = method.strip_prefix("storage.") {
@@ -267,6 +301,10 @@ impl Runtime {
             return self.action_call(app, op, first);
         }
         match method {
+            "browserSettings.homepage" => {
+                ensure!(self.has("browserSettings"), "Missing browserSettings permission");
+                Ok(json!({"value":app.settings.borrow().homepage,"levelOfControl":"not_controllable"}))
+            }
             "runtime.setUninstallURL" => {
                 let raw = first.as_str().context("Expected URL")?;
                 ensure!(
@@ -282,19 +320,9 @@ impl Runtime {
                 self.options_page(app)?;
                 Ok(Value::Null)
             }
-            "permissions.getAll" => {
-                let permissions: Vec<_> = strings(&self.manifest["permissions"])
-                    .filter(|p| !p.contains("://") && *p != "<all_urls>")
-                    .collect();
-                Ok(json!({"permissions":permissions,"origins":self.hosts}))
+            "permissions.getAll" | "permissions.request" | "permissions.contains" | "permissions.remove" => {
+                self.permissions(app, method, first).await
             }
-            "permissions.contains" | "permissions.request" => {
-                ensure!(first.is_object(), "Expected a permissions object");
-                let granted = strings(&first["permissions"]).all(|p| self.has(p));
-                let origins = strings(&first["origins"]).all(|p| self.covers(p));
-                Ok(json!(granted && origins))
-            }
-            "permissions.remove" => bail!("Optional permissions are unavailable"),
             "commands.getAll" => {
                 let commands=self.manifest["commands"].as_object().into_iter().flatten().map(|(name,cmd)|
                     json!({"name":name,"description":cmd["description"],"shortcut":toolbar::shortcut(cmd)}));
@@ -309,13 +337,14 @@ impl Runtime {
                     .unwrap_or_else(|| glib::uuid_string_random().into());
                 let key = format!("{}-{id}", self.id);
                 if method == "notifications.clear" {
+                    if self.notifications.borrow_mut().remove(&id).is_none() {
+                        return Ok(json!(false));
+                    }
                     app.gtk.withdraw_notification(&key);
                     return Ok(json!(true));
                 }
                 let info = if first.is_object() { first } else { &args[1] };
-                let title = info["title"].as_str().context("Missing notification title")?;
-                let notification = gio::Notification::new(&format!("{} — {title}", self.name));
-                notification.set_body(info["message"].as_str());
+                let notification = self.notification(app, &id, info)?;
                 app.gtk.send_notification(Some(&key), &notification);
                 Ok(json!(id))
             }

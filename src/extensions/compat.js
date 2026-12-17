@@ -38,3 +38,14 @@ globalThis.fetch = async function(...args) {
     return response;
 };
 globalThis.browser = globalThis.chrome = trace(ext);
+if (page) {
+    addEventListener("securitypolicyviolation", e => record("csp", e.violatedDirective));
+    for (const method of ["instantiate", "instantiateStreaming"]) {
+        const original = WebAssembly[method];
+        WebAssembly[method] = async function(...args) {
+            const result = await original.apply(this,args);
+            record("completed",method);
+            return result;
+        };
+    }
+}

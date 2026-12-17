@@ -23,6 +23,7 @@ libloading = "0.9.1"
 libsecret = { version = "0.9", features = ["v0_19"] }
 minisign-verify = "0.3"
 pbkdf2 = "0.13"
+regex = "1"
 rusqlite = "0.44"
 rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }

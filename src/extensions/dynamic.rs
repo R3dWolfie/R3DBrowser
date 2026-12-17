@@ -9,6 +9,7 @@ pub(super) struct Dynamic {
     rules: RefCell<Vec<Value>>,
     pub injection: RefCell<Injection>,
     pub filter: RefCell<Option<UserContentFilter>>,
+    pub cancel: RefCell<Option<UserContentFilter>>,
 }
 
 async fn read(path: PathBuf) -> Result<Value> {
@@ -49,6 +50,11 @@ fn load_scripts(dir: &Path, specs: Vec<Value>) -> Result<Vec<package::Scripts>> 
             if let Some(list) = spec.get(key) {
                 for path in list.as_array().context("Expected files")? {
                     let source = package::text(dir, path.as_str().context("Expected a packaged file")?)?;
+                    let source = if key == "js" && spec["world"] != "MAIN" {
+                        super::modules::link(dir, source)?
+                    } else {
+                        source
+                    };
                     budget = budget.checked_sub(source.len() + 512).context("Too many scripts")?;
                     out.push(source);
                 }
@@ -82,13 +88,14 @@ fn load_scripts(dir: &Path, specs: Vec<Value>) -> Result<Vec<package::Scripts>> 
         ensure!(
             !allow.is_empty()
                 && spec["matchOriginAsFallback"] != true
-                && spec["world"].as_str().is_none_or(|w| w == "ISOLATED"),
-            "Only isolated HTTP and HTTPS scripts are supported"
+                && spec["world"].as_str().is_none_or(|w| matches!(w, "ISOLATED" | "MAIN")),
+            "Only HTTP and HTTPS scripts are supported"
         );
         scripts.push(package::Scripts {
             allow,
             deny,
             globs: None,
+            main: spec["world"] == "MAIN",
             frames: spec["allFrames"] == true,
             at: at.to_owned(),
             js,
@@ -262,4 +269,43 @@ fn reject_whole_invalid_batch() {
     let dir = Path::new("tests/extensions/probe");
     let spec = json!({"matches":["https://example.org/*"],"js":["./first.js"],"excludeMatches":["invalid"]});
     assert!(load_scripts(dir, vec![spec]).is_err());
+}
+
+impl Runtime {
+    pub(super) async fn cancel_rules(&self, app: &App, filters: &Value) -> Result<Value> {
+        ensure!(self.has("webRequest") && self.has("webRequestBlocking"), "Missing blocking permission");
+        let _lock = self.local.lock().await;
+        let hosts = self.hosts();
+        let filters = filters.as_array().context("Invalid filters")?;
+        ensure!(
+            filters.len() <= 128 && json!(filters).to_string().len() <= 65536 && hosts.len() <= 256,
+            "Too many filters"
+        );
+        let filters = filters.clone();
+        let bytes = gio::spawn_blocking(move || -> Result<_> {
+            let mut rules = vec![];
+            for filter in filters {
+                if let Some(batch) = rules::cancel(&filter, &hosts) {
+                    rules.extend(batch);
+                    ensure!(rules.len() <= 512, "Too many blocking rules");
+                }
+            }
+            Ok(if rules.is_empty() { None } else { Some(serde_json::to_vec(&rules)?) })
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("Cannot convert filters"))??;
+        let next = if let Some(bytes) = bytes {
+            let dir = app.data_dir.join("extension-rules");
+            let store = webkit6::UserContentFilterStore::new(dir.to_str().unwrap());
+            Some(store.save_future(&format!("{}-cancel", self.id), &glib::Bytes::from_owned(bytes)).await?)
+        } else {
+            None
+        };
+        ensure!(self.enabled.get(), "Extension disabled");
+        self.dynamic.cancel.replace(next);
+        for w in normal(app) {
+            w.reapply_filters();
+        }
+        Ok(Value::Null)
+    }
 }

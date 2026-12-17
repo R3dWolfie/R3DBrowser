@@ -1,0 +1,1 @@
+window.mainProbe = typeof browser;
