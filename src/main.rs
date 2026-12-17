@@ -9,6 +9,7 @@ mod import;
 mod passwords;
 mod settings;
 mod store;
+mod update;
 
 use adw::prelude::*;
 use app::App;
@@ -19,9 +20,16 @@ use std::rc::Rc;
 pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
 
 fn main() -> glib::ExitCode {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+    let option = std::env::args_os().nth(1);
+    // Answered before anything is started: installers and the updater ask a new copy this.
+    if option.as_deref() == Some("--version".as_ref()) {
+        println!("R3DBrowser {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    if option.as_deref() == Some("--mcp".as_ref()) {
         return browser::agent::stdio(std::env::args_os().any(|arg| arg == "--headless"));
     }
+    update::remember_exe();
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     if browser::agent::headless() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
@@ -43,5 +51,7 @@ fn main() -> glib::ExitCode {
         }
         browser.window.present();
     });
-    gtk.run()
+    let code = gtk.run();
+    update::restart_if_asked();
+    code
 }

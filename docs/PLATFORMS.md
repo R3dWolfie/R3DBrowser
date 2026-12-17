@@ -1,0 +1,258 @@
+# R3DBrowser on macOS and Windows
+
+Researched on 17 December 2026. Nothing here is built yet; this is what it would take, what it
+would cost, and what the owner has to decide. Where a fact could not be confirmed it says so.
+
+## Summary
+
+| | Engine | Verdict |
+|---|---|---|
+| Linux | WebKitGTK 6.0 | Shipping. |
+| macOS | System WebKit (`WKWebView`) with a native shell | Worth doing. Same engine family, same ad-blocker format, and real extensions through `WKWebExtension`. Needs a new interface and US$99 a year. |
+| Windows | None that is both safe and not Chromium | Do not ship yet. Spend one week finding out whether the WebKit Windows port can carry it, then decide. |
+
+## macOS
+
+### Engine and shell
+
+GTK is not the way. Homebrew's `webkitgtk` is Linux-only, MacPorts carries a build that is not an
+upstream-supported target, and WebKit upstream has only a tracker bug for building the GTK port
+on macOS ([Homebrew](https://formulae.brew.sh/formula/webkitgtk),
+[MacPorts](https://ports.macports.org/port/webkit2-gtk/),
+[WebKit bug 126492](https://bugs.webkit.org/show_bug.cgi?id=126492)). It would also look foreign
+and use more memory than the WebKit that macOS already has loaded.
+
+The system `WKWebView` is the right engine: it is already on every Mac, Apple updates it with the
+system, it is sandboxed, and it costs no download. The shell around it (window, tabs, address bar,
+menus, settings) has to be written new in AppKit; none of the GTK interface carries over.
+
+Two ways to write that shell:
+
+- **Rust with `objc2`.** `objc2-web-kit` 0.3.2 has bindings for `WKContentRuleList`,
+  `WKContentRuleListStore` and the whole `WKWebExtension` family
+  ([source](https://docs.rs/crate/objc2-web-kit/0.3.2/source/src/generated/)). Everything stays in
+  one language and the portable modules are used directly. AppKit through bindings is verbose, and
+  there are few examples to copy from. `wry`, Tauri's web view layer, shows that Rust on
+  `WKWebView` works in production ([crates.io](https://crates.io/crates/wry)).
+- **Swift, linking the Rust core as a static library.** AppKit code is shorter and every Apple
+  example applies. The price is a C interface between the two halves to maintain. This route was
+  not researched in depth.
+
+Recommendation: Rust with `objc2`, so one person can keep both platforms moving. Revisit if the
+AppKit code turns out to be the bulk of the work.
+
+### Ad blocking
+
+`WKContentRuleList` takes the same JSON as Safari content blockers
+([Apple](https://developer.apple.com/documentation/webkit/wkcontentrulelist)), which is what
+`convert` in `src/blocker.rs` already produces. The limit is the same 150,000 rules per list
+([WebKit source](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/contentextensions/ContentExtensionParser.cpp)),
+so the chunking carries over unchanged. `WKContentRuleListStore` compiles and stores lists by
+name, as `UserContentFilterStore` does on Linux
+([Apple](https://developer.apple.com/documentation/webkit/wkcontentruleliststore)).
+One open report says some lists that used to compile fail on iOS 26, cause unknown
+([bug 296191](https://bugs.webkit.org/show_bug.cgi?id=296191)); test our lists early.
+
+### Extensions
+
+This is the reason to do macOS. `WKWebExtension`, `WKWebExtensionContext` and
+`WKWebExtensionController` are public from macOS 15.4, and exist for "integrating web extensions
+into WebKit-based browsers"
+([Apple](https://developer.apple.com/documentation/webkit/wkwebextension),
+[WebKit blog](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/)).
+An extension is loaded from a folder or a ZIP file, so an unpacked Chrome or Firefox extension can
+be pointed at directly. Whether a given extension then works depends on which APIs it uses.
+
+What the browser must supply: its tabs and windows as `WKWebExtensionTab` and
+`WKWebExtensionWindow`, permission prompts, and a call for every tab or window opened, closed or
+activated ([Apple](https://developer.apple.com/documentation/webkit/wkwebextensioncontext)).
+Permissions in a manifest are not granted automatically.
+
+Limits to expect:
+
+- Apple publishes no list of supported APIs. Files for about twenty exist in WebKit's source
+  (tabs, storage, scripting, declarativeNetRequest, webRequest, cookies and others), which does
+  not prove each is complete
+  ([source](https://github.com/WebKit/WebKit/tree/main/Source/WebKit/WebProcess/Extensions/Interfaces)).
+- Whether blocking `webRequest` works, which uBlock Origin needs, is unconfirmed. Assume ad
+  blocking stays with our own filter lists.
+- Apple gave no timeline at WWDC 2026 for closing the gap with Chrome and Firefox
+  ([session](https://developer.apple.com/videos/play/wwdc2026/8015/)).
+- The same code exists for other WebKit ports but is switched off by default there
+  (`ENABLE_WK_WEB_EXTENSIONS`), which is why Linux has no extensions yet.
+
+### Signing, notarisation and cost
+
+- The Apple Developer Program is **US$99 a year**; individuals get no waiver
+  ([Apple](https://developer.apple.com/support/compare-memberships)). Notarisation is included.
+- A release needs a Developer ID certificate, the hardened runtime and a secure timestamp, then
+  notarisation
+  ([Apple](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)).
+- Without it, since macOS 15 the user cannot Control-click past Gatekeeper; they must find
+  "Open Anyway" in System Settings ([Apple](https://developer.apple.com/news/?id=saqachfa)).
+  Homebrew disabled casks that fail Gatekeeper on 1 September 2026
+  ([Homebrew](https://brew.sh/2026/06/11/homebrew-6.0.0/)). In practice an unsigned Mac browser
+  cannot be installed painlessly, so the fee is not optional.
+- GitHub's macOS runners can sign and notarise. The certificate goes in as secrets
+  (`BUILD_CERTIFICATE_BASE64`, `P12_PASSWORD`, `KEYCHAIN_PASSWORD`)
+  ([GitHub](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)).
+  The exact `notarytool` credentials were not confirmed.
+
+### Updates
+
+Sparkle 2 (2.11.0, December 2026) is the standard. It checks an appcast feed over HTTPS and
+verifies each update with an EdDSA key whose public half is in the app's `Info.plist`
+([Sparkle](https://sparkle-project.org/documentation/)). The feed and downloads can sit on GitHub
+Releases. Sparkle's key format is its own
+([discussion](https://github.com/sparkle-project/Sparkle/discussions/2467)), so macOS would have a
+second signing key beside the minisign one used on Linux. `src/update.rs` is not used on macOS.
+
+### Default browser
+
+`NSWorkspace.setDefaultApplication(at:toOpenURLsWithScheme:)` for `http` and `https`, macOS 12 and
+later ([Apple](https://developer.apple.com/documentation/appkit/nsworkspace/setdefaultapplication(at:toopenurlswithscheme:completion:))).
+The `Info.plist` keys and the wording of the system's confirmation were not confirmed.
+
+### Cost
+
+Roughly six to ten weeks to a usable first version: a week for the core split below, three to
+five for the shell, one or two for extensions, one for signing, Sparkle and CI. It cannot be
+tested on this Linux machine at all; it needs a Mac, or patience with CI.
+
+## Windows
+
+Windows has no system WebKit. Every option was checked against "no Chromium, least RAM, fast".
+
+| Option | Not Chromium | Sandbox on Windows | Security updates | Sites work | Our ad blocker |
+|---|---|---|---|---|---|
+| WebKit Windows port | yes | **no** | none; build it yourself | most, with gaps in media | only if a switched-off feature builds |
+| Playwright's WebKit | yes | **no** | monthly, for testing | same engine | same |
+| WebView2 | **no** | yes | automatic | all | needs different code |
+| Servo | yes | **no** | best effort | many break | needs different code |
+| Gecko | yes | yes | Mozilla's | all | extensions |
+
+**WebKit Windows port** (once called WinCairo). Alive: it is built on every WebKit commit, and
+recent work comes from an independent maintainer, Apple engineers and Microsoft's Playwright team
+([builder](https://build.webkit.org/#/builders/1192),
+[docs](https://docs.webkit.org/Ports/WindowsPort.html)). It can be embedded through a C interface
+(`WKView`), which is still being changed without notice. The problems:
+
+- **No sandbox.** Page processes are started with a plain `CreateProcess`
+  ([source](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/Launcher/win/ProcessLauncherWin.cpp)).
+  A bug in the engine is a bug with the user's full rights.
+- **No releases and no security process.** You pick a commit, build it (hours), and ship every
+  security fix yourself, for as long as the browser exists.
+- **Switched off by default**: Media Source (most video sites, YouTube included, depend on it),
+  Web Audio, WebRTC (video calls), DRM video, WebGPU, and content extensions, the engine behind
+  our ad blocker
+  ([options](https://github.com/WebKit/WebKit/blob/main/Source/cmake/OptionsWin.cmake),
+  [features](https://github.com/WebKit/WebKit/blob/main/Source/cmake/WebKitFeatures.cmake)).
+  Whether these build and work on Windows when switched on is unconfirmed.
+- Media goes through Windows Media Foundation, so it fails on the "N" editions of Windows.
+
+**Playwright's WebKit builds.** The same port with Microsoft's testing patches, rebuilt about
+monthly ([Playwright](https://playwright.dev/docs/browsers)). Made for automated tests; nothing
+was found permitting or supporting its use in a browser for people. Useful as a quick way to try
+the port, not as something to ship.
+
+**Microsoft WebView2.** It is Edge, which is Chromium
+([Microsoft](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)).
+The owner has refused it, and it is listed only because it is the one option that is preinstalled
+on Windows 11, sandboxed, and updated without us doing anything. Memory use is Chromium's.
+
+**Servo.** Monthly releases (0.9.0 on 11 December 2026), a real embedding interface in Rust, and
+a long-term-support line with security fixes on a best-effort basis
+([releases](https://github.com/servo/servo/releases),
+[LTS](https://book.servo.org/embedding/lts-release.html)). Not ready for daily browsing: Google
+Docs loads only with experimental features on, web-platform-test coverage was about 62% weighted
+in February 2026, there are no extensions, and accessibility is behind flags
+([0.9.0 notes](https://servo.org/blog/2026/12/11/servo-0.9.0-release/)). On Windows its sandbox
+is explicitly unsupported
+([source](https://github.com/servo/servo/blob/main/components/constellation/sandboxing.rs)), and
+the project says it comes with "no specific guarantees, including security guarantees". Its own
+figure for memory on Speedometer is about 1 GB, which is not light. It has no content-blocker
+format, so blocking would run the `adblock` engine in our process instead.
+
+**Gecko.** It cannot be embedded on the desktop; GeckoView is for Android only
+([Mozilla](https://firefox-source-docs.mozilla.org/mobile/android/geckoview/index.html)). The
+only way to use it is to fork all of Firefox, as LibreWolf and Zen do. That is a different
+product: none of R3DBrowser's code would be in it, and it would not be light.
+
+Also checked: Ladybird has no Windows build and plans none before its 2028 stable release
+([FAQ](https://github.com/LadybirdBrowser/ladybird/blob/master/Documentation/FAQ.md)); MSYS2 has
+no WebKitGTK package. The Linux build may well run under WSLg on Windows 11, which runs Linux
+graphical programs ([Microsoft](https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps));
+nobody was found to have tried, and it requires the user to install WSL, so it is a workaround for
+enthusiasts and not a Windows version.
+
+### Recommendation
+
+**Do not ship a Windows version now.** In December 2026 no engine is at once not Chromium, safe
+to browse the open web with, and able to run today's sites.
+
+The only route that keeps the constraint and reuses our work is the **WebKit Windows port**:
+same engine family as Linux and macOS, and the same filter format if content extensions can be
+switched on. Before committing to it, spend **one week** on a throwaway experiment that answers
+three questions:
+
+1. Does it build with content extensions and Media Source switched on, and does YouTube play?
+2. Can a Rust program open a `WKView` window, load a page and apply a compiled filter list?
+3. How long does a build take on a GitHub Windows runner, and so what does a monthly security
+   rebuild cost?
+
+If all three come out well, a preview is another six to ten weeks (new Win32 shell, installer,
+updater), then a day or two every month, for good, to rebuild WebKit for security fixes. Even
+then it has no sandbox, and should be labelled a preview until that changes.
+
+The risks are plain: the port's C interface can change under us, its few maintainers can move
+on, and shipping a browser without a sandbox puts users at more risk than any mainstream browser
+does.
+
+Windows signing, when it comes to that: Microsoft's Artifact Signing is US$9.99 a month but takes
+individuals only from the United States and Canada
+([Microsoft](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart)); SignPath
+Foundation signs open-source projects for free under its own name
+([terms](https://signpath.org/terms)); no certificate gives instant SmartScreen trust any more
+([Microsoft](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)).
+WinSparkle or Velopack would do updates.
+
+### What the owner must decide
+
+1. **macOS**: go ahead, and pay Apple US$99 a year? Without the fee it is not worth building.
+2. **Windows**, one of:
+   - **Wait** (recommended). Run the one-week experiment, and look at Servo and the WebKit port
+     again in mid-2027.
+   - **Preview on the WebKit port**, accepting no sandbox and a monthly rebuild.
+   - **Allow Chromium on Windows only**, through WebView2. The one way to a safe, complete
+     Windows browser this year, and against the project's first rule.
+
+No engine work for Windows has been started.
+
+## What is shared, and the refactor that makes it usable
+
+| Module | Portable today | In the way |
+|---|---|---|
+| `settings.rs` | yes | nothing; the theme is CSS for GTK, and other shells only need the hue |
+| `store.rs` | nearly | `data_dir()` asks GLib for the data directory |
+| `blocker.rs`: `convert`, `hiding_rules`, `sites_of` | yes | they share a file with `Blocker`, which is WebKitGTK |
+| `update.rs`: versions, signature check | Linux only by design | macOS uses Sparkle |
+| `import.rs` | mostly | profile paths are Linux's; cookie and password decryption differs per system (Keychain on macOS, DPAPI on Windows); uses GLib for D-Bus |
+| `passwords.rs` | only `origin` | libsecret; macOS needs the Keychain |
+| `actions.rs` | the table's shape | each entry calls the GTK `Browser` |
+| `browser.rs`, `dialogs.rs`, `app.rs`, `style.css` | no | GTK and WebKitGTK throughout |
+
+The smallest change that lets a second shell use the shared parts:
+
+1. Make the repository a Cargo workspace with a crate `core` (no GTK, no WebKit) and move in
+   `settings.rs`, `store.rs` and the pure half of `blocker.rs` as `filters.rs`.
+2. Have `data_dir()` take its directory from the shell.
+3. In `import.rs`, put the keyring lookups behind one small trait and move the rest to `core`.
+4. Split `actions.rs` into names, labels and default keys (shared) and the functions they run
+   (per shell).
+
+This is a day of work and mostly moving files. It was **not done** in this branch, because other
+branches are editing these same files right now and a move would conflict with all of them. Do it
+as the first step of the macOS work, when nothing else is in flight.
+
+No macOS shell was written. It could not have been run or even compiled here, and untested
+interface code is worth less than this document.

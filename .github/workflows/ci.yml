@@ -1,0 +1,55 @@
+name: CI
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Tests (Arch, newest WebKitGTK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: archlinux:latest
+      # scripts/headless.sh isolates each test with bubblewrap, which needs this inside Docker.
+      options: --privileged
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-setup.sh arch
+      - run: cargo build --locked --all-targets
+      - run: cargo test --locked
+      # Shown, not enforced, until the existing warnings are dealt with.
+      - run: cargo clippy --locked --all-targets
+      - name: Tests that drive real pages
+        run: scripts/headless.sh 600 cargo test --locked -- --ignored --nocapture
+
+  package:
+    name: Release build (Debian 13, oldest supported)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container: debian:trixie
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-setup.sh debian
+      - run: cargo build --locked --release
+      - name: Install and uninstall in a throwaway home
+        # The installer refuses to run as root, as the container does.
+        run: |
+          useradd --create-home tester
+          chown -R tester .
+          su tester -c "PATH=$PATH scripts/test-install.sh"
