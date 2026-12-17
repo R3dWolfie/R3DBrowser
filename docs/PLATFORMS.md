@@ -185,7 +185,38 @@ graphical programs ([Microsoft](https://learn.microsoft.com/en-us/windows/wsl/tu
 nobody was found to have tried, and it requires the user to install WSL, so it is a workaround for
 enthusiasts and not a Windows version.
 
+### Correction, later on 17 December 2026
+
+The owner has since asked for a Windows version, without Chromium. That means the WebKit Windows
+port, and a closer look made it more practical than the section above says. Everything here was
+read from the official build and WebKit's source. **Nothing has been run yet.**
+
+- **No need to build WebKit to begin with.** Its builders publish a ready build of every commit
+  (the "Archive" link of a green build on the
+  [builder](https://build.webkit.org/#/builders/1192)). The files the browser would need are about
+  360 MB unpacked, before leaving out WebKit's own test programs.
+- **When our own build is needed, it can be made on Linux.** Cross-compiling was added in March 2026
+  ([bug 282276](https://bugs.webkit.org/show_bug.cgi?id=282276)).
+- **The interface could be kept.** GTK 4 and libadwaita run on Windows, and `WKViewCreate` gives a
+  plain child window that can be placed inside a GTK window. Then only the layer that talks to
+  WebKitGTK has to be rewritten, not the whole shell. Whether pop-ups and panels draw correctly above
+  that child window has to be tried.
+- **Ad blocking has two ways in.** Content filter functions exist, but do nothing in the official
+  build because content extensions are off. Code loaded into the page process
+  (`WKBundlePageSetResourceLoadClient`) sees each request before it is sent, so the `adblock` engine
+  could decide there instead.
+- **Missing from the C interface:** reading and adding single cookies (needed by the importer),
+  custom URL schemes (needed by extensions), page snapshots, and user scripts in their own script
+  world outside the page process. These need small additions to WebKit, and so our own build.
+- **Still true:** no sandbox, and no Media Source in the official build. Without Media Source most
+  streaming sites are limited or do not play.
+
+Order of work: open real sites from a small Rust program on a real Windows machine; check video;
+then GTK with an embedded page; then port the browser feature by feature.
+
 ### Recommendation
+
+This was the advice before the decision above; its warnings about the sandbox still stand.
 
 **Do not ship a Windows version now.** In December 2026 no engine is at once not Chromium, safe
 to browse the open web with, and able to run today's sites.
@@ -226,7 +257,7 @@ WinSparkle or Velopack would do updates.
    - **Allow Chromium on Windows only**, through WebView2. The one way to a safe, complete
      Windows browser this year, and against the project's first rule.
 
-No engine work for Windows has been started.
+Decided on 17 December 2026: the WebKit port, see the correction above.
 
 ## What is shared, and the refactor that makes it usable
 
