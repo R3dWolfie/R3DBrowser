@@ -1,0 +1,155 @@
+//! Bookmarks, history and per-site ad-block exceptions, in one SQLite file.
+use anyhow::Result;
+use rusqlite::{Connection, params};
+use std::path::{Path, PathBuf};
+
+pub struct Store {
+    db: Connection,
+}
+
+pub struct Visit {
+    pub url: String,
+    pub title: String,
+    pub visits: i64,
+    /// Unix seconds.
+    pub last: i64,
+}
+
+pub struct Bookmark {
+    pub url: String,
+    pub title: String,
+}
+
+pub fn data_dir() -> PathBuf {
+    let dir = gtk::glib::user_data_dir().join("r3dbrowser");
+    std::fs::create_dir_all(&dir).expect("cannot create data directory");
+    dir
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS history(
+                 url TEXT PRIMARY KEY, title TEXT NOT NULL, visits INTEGER NOT NULL, last INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY, title TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS unblocked(host TEXT PRIMARY KEY);",
+        )?;
+        Ok(Self { db })
+    }
+
+    pub fn visit(&self, url: &str, title: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO history VALUES(?1, ?2, 1, unixepoch())
+             ON CONFLICT(url) DO UPDATE SET title=?2, visits=visits+1, last=unixepoch()",
+            [url, title],
+        )?;
+        Ok(())
+    }
+
+    /// Merges imported history. Importing the same profile twice changes nothing.
+    pub fn import_history(&mut self, visits: &[Visit]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        {
+            let mut q = tx.prepare(
+                "INSERT INTO history VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(url) DO UPDATE SET visits=max(visits, ?3), last=max(last, ?4)",
+            )?;
+            for v in visits {
+                q.execute(params![v.url, v.title, v.visits, v.last])?;
+            }
+        }
+        Ok(tx.commit()?)
+    }
+
+    pub fn import_bookmarks(&mut self, bookmarks: &[Bookmark]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for b in bookmarks {
+            tx.execute("INSERT OR IGNORE INTO bookmarks VALUES(?1, ?2)", [&b.url, &b.title])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Adds the bookmark, or removes it if it exists. Returns whether it is now bookmarked.
+    pub fn toggle_bookmark(&self, url: &str, title: &str) -> Result<bool> {
+        if self.db.execute("DELETE FROM bookmarks WHERE url=?1", [url])? > 0 {
+            return Ok(false);
+        }
+        self.db.execute("INSERT INTO bookmarks VALUES(?1, ?2)", [url, title])?;
+        Ok(true)
+    }
+
+    pub fn bookmarks(&self, filter: &str) -> Result<Vec<Bookmark>> {
+        self.query(
+            "SELECT url, title FROM bookmarks
+             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+             ORDER BY title COLLATE NOCASE LIMIT 200",
+            filter,
+        )
+    }
+
+    /// Address bar suggestions: bookmarks first, then the most used history.
+    pub fn suggest(&self, text: &str) -> Result<Vec<Bookmark>> {
+        self.query(
+            "SELECT url, title FROM (
+                 SELECT b.url, b.title, 1 AS marked, coalesce(h.visits, 0) AS visits, coalesce(h.last, 0) AS last
+                 FROM bookmarks b LEFT JOIN history h ON h.url = b.url
+                 UNION ALL
+                 SELECT url, title, 0, visits, last FROM history
+                 WHERE url NOT IN (SELECT url FROM bookmarks))
+             WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'
+             ORDER BY marked DESC, visits DESC, last DESC LIMIT 8",
+            text,
+        )
+    }
+
+    fn query(&self, sql: &str, text: &str) -> Result<Vec<Bookmark>> {
+        let escaped = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let mut q = self.db.prepare_cached(sql)?;
+        let rows = q.query_map([format!("%{escaped}%")], |r| {
+            Ok(Bookmark { url: r.get(0)?, title: r.get(1)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn is_unblocked(&self, host: &str) -> bool {
+        self.db
+            .query_row("SELECT 1 FROM unblocked WHERE host=?1", [host], |_| Ok(()))
+            .is_ok()
+    }
+
+    pub fn set_unblocked(&self, host: &str, unblocked: bool) -> Result<()> {
+        let sql = if unblocked {
+            "INSERT OR IGNORE INTO unblocked VALUES(?1)"
+        } else {
+            "DELETE FROM unblocked WHERE host=?1"
+        };
+        self.db.execute(sql, [host])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_is_idempotent_and_suggest_ranks_bookmarks_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("t.db")).unwrap();
+        let visit = |url: &str, visits| Visit { url: url.into(), title: "Rust".into(), visits, last: 5 };
+        let history = [visit("https://a.test/rust", 50), visit("https://b.test/rust", 3)];
+        for _ in 0..2 {
+            s.import_history(&history).unwrap();
+            s.import_bookmarks(&[Bookmark { url: "https://b.test/rust".into(), title: "Rust".into() }]).unwrap();
+        }
+        let urls: Vec<_> = s.suggest("rust").unwrap().into_iter().map(|b| b.url).collect();
+        assert_eq!(urls, ["https://b.test/rust", "https://a.test/rust"]);
+        let visits: i64 = s.db.query_row("SELECT sum(visits) FROM history", [], |r| r.get(0)).unwrap();
+        assert_eq!(visits, 53);
+        assert!(s.suggest("100%").unwrap().is_empty(), "LIKE wildcards must be escaped");
+    }
+}

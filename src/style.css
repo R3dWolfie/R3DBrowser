@@ -1,0 +1,57 @@
+/* R3D theme: the cherry and warm-ink tokens from R3D-Renderer-Website's base.css. */
+:root {
+  --red-400: oklch(0.66 0.185 22);
+  --red-500: oklch(0.58 0.190 22);
+  --ink-0: oklch(0.07 0.010 25);
+  --ink-50: oklch(0.10 0.012 25);
+  --ink-100: oklch(0.13 0.013 25);
+  --ink-200: oklch(0.17 0.014 25);
+  --ink-300: oklch(0.24 0.013 25);
+  --ink-500: oklch(0.64 0.008 25);
+  --ink-800: oklch(0.88 0.004 25);
+
+  --accent-bg-color: var(--red-500);
+  --accent-fg-color: #fff;
+  --accent-color: var(--red-400);
+  --window-bg-color: var(--ink-0);
+  --window-fg-color: var(--ink-800);
+  --view-bg-color: var(--ink-50);
+  --view-fg-color: var(--ink-800);
+  --headerbar-bg-color: var(--ink-0);
+  --headerbar-backdrop-color: var(--ink-0);
+  --headerbar-fg-color: var(--ink-800);
+  --popover-bg-color: var(--ink-100);
+  --popover-fg-color: var(--ink-800);
+  --dialog-bg-color: var(--ink-50);
+  --dialog-fg-color: var(--ink-800);
+  --card-bg-color: var(--ink-100);
+  --card-fg-color: var(--ink-800);
+}
+
+window, popover, tooltip { font-family: "Sora", sans-serif; }
+
+entry.address {
+  background: var(--ink-100);
+  border: 1px solid var(--ink-300);
+  border-radius: 10px;
+  outline: none;
+}
+entry.address:focus-within {
+  border-color: var(--red-500);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--red-500) 30%, transparent);
+}
+entry.address progress > trough { background: none; }
+entry.address progress > trough > progress { background: none; border-bottom: 2px solid var(--red-500); }
+
+tabbar .box { background: var(--ink-0); box-shadow: none; }
+tabbar tab { color: var(--ink-500); border-radius: 6px; }
+tabbar tab:hover { background: var(--ink-100); }
+tabbar tab:selected { color: var(--ink-800); background: var(--ink-200); box-shadow: inset 0 -2px var(--red-500); }
+
+popover contents, toast { border: 1px solid var(--ink-300); border-radius: 10px; }
+row:selected { background: color-mix(in srgb, var(--red-500) 22%, transparent); }
+
+.new-tab {
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--red-500) 16%, transparent), transparent 45%);
+}
+.new-tab label { color: var(--ink-500); }
