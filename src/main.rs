@@ -8,6 +8,7 @@ mod downloads;
 mod extensions;
 mod extensions_page;
 mod favicons;
+mod footprint;
 mod groups;
 mod history;
 mod history_view;
@@ -49,6 +50,7 @@ fn main() -> glib::ExitCode {
     if option.as_deref() == Some("--mcp".as_ref()) {
         return browser::agent::stdio(std::env::args_os().any(|arg| arg == "--headless"));
     }
+    footprint::trim();
     update::remember_exe();
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     if browser::agent::headless() {

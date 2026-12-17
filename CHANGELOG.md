@@ -7,9 +7,12 @@ release whose number is higher than its own.
 
 - Feeds of short videos (YouTube Shorts, Instagram Reels and others that snap): one notch of the
   wheel is one video. Notches were lost, and quick ones left the feed between two videos.
-- Much less memory with many tabs: tabs of one site share a process, closed and sleeping tabs give
-  theirs up within seconds, pages trim themselves earlier, and the background tabs used longest ago
-  sleep early when the whole browser passes 1 to 2 GB, depending on the computer's memory.
+- Much less memory. The browser with a new tab open takes half of what 0.1.0 did: it no longer loads
+  a second graphics system, nor NVIDIA's driver on a computer without such a card, and hands freed
+  memory back to the system. Pages keep less compiled script. Tabs of one site share a process,
+  closed and sleeping tabs give theirs up within seconds, and while the whole browser takes more than
+  1 GB, background tabs sleep early, but never the one used last.
+- `scripts/bench-memory.sh` measures all of this, for Firefox and Chromium too.
 - The side buttons of a mouse go back and forward.
 - R3DBrowser is listed under Applications in Plasma's System Monitor however it was started, and
   restarting a launcher such as Vicinae no longer closes it.

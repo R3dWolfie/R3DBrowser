@@ -42,6 +42,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/wallet_page.rs` | The cards and addresses on that page |
 | `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
 | `src/feed.js` | Feeds of full-height videos: one notch of the wheel is one video |
+| `src/footprint.rs` | Tells GTK, the graphics loader and the JavaScript engine to stay small |
 | `src/scope.rs` | Moves the browser out of its launcher's systemd service |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
@@ -70,3 +71,5 @@ Tests of real pages start with `testing::app` and run one per process, as `scrip
 The keyring in tests is libsecret's file backend, which locks up when something is stored while
 something else is being read: let a page finish its first read before saving in a test.
 Look at a screenshot of any interface you change.
+`scripts/bench-memory.sh` measures memory; compare a release build with the one before, twice. The
+virtual display draws in software, which adds 50 to 150 MB to each process that a real card does not.

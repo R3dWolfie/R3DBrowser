@@ -41,10 +41,6 @@ const MAX_LIST: usize = 32 << 20;
 /// WebKit rejects lists with more than 150,000 rules.
 const MAX_RULES: usize = 150_000;
 
-unsafe extern "C" {
-    fn malloc_trim(pad: usize) -> std::ffi::c_int;
-}
-
 /// Which lists to use, by address.
 #[derive(Default, PartialEq)]
 pub struct Lists {
@@ -199,9 +195,7 @@ impl Blocker {
         std::fs::write(&self.stamp, names.join("\n"))?;
         self.filters.replace(filters);
         self.hiding.replace(hiding);
-        // Compiling leaves well over 100 MB of freed memory that glibc would otherwise keep.
-        // SAFETY: malloc_trim has no preconditions.
-        unsafe { malloc_trim(0) };
+        crate::footprint::give_back().await; // Compiling leaves well over 100 MB.
         Ok(())
     }
 }

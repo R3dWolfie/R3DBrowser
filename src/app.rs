@@ -23,12 +23,13 @@ use webkit6::{
 /// WebKit keeps the process of a closed or sleeping tab, in case its site is opened again soon. It
 /// holds as much memory as the tab did, so it goes after this long.
 pub const SPARE_TAB: Duration = Duration::from_secs(8);
-/// The page a tab navigated away from is kept whole, and going back to it is instant.
-pub const SPARE_PAGE: Duration = Duration::from_secs(60);
+/// The page a tab left for another site is kept whole, and going back to it is instant. That costs
+/// as much as another tab, so it is for a visit made by mistake, not for later.
+pub const SPARE_PAGE: Duration = Duration::from_secs(15);
 /// Freeing also empties the cache of pages in use, so not while one is loading.
 const SINCE_LAST_LOAD: Duration = Duration::from_secs(4);
 /// How long a tab in the background stays, at the least, when memory runs short.
-const LEAST_AWAKE: Duration = Duration::from_secs(20);
+const LEAST_AWAKE: Duration = Duration::from_secs(15);
 
 pub struct App {
     pub gtk: adw::Application,
@@ -219,12 +220,19 @@ impl App {
     /// Puts the background tabs used longest ago to sleep early while the whole browser takes more
     /// memory than it should.
     async fn keep_to_budget(self: Rc<Self>) {
-        if self.sleepy_tabs(LEAST_AWAKE).is_empty() {
+        // The tab used last is left out: going back and forth between two tabs must stay instant.
+        let candidates = || {
+            let mut tabs = self.sleepy_tabs(Duration::ZERO);
+            tabs.pop();
+            tabs.retain(|(_, tab)| tab.last_used().elapsed() >= LEAST_AWAKE);
+            tabs
+        };
+        if candidates().is_empty() {
             return; // Nothing to gain, so nothing to measure.
         }
         let Ok((used, budget)) = gio::spawn_blocking(|| (tasks::used(), tasks::budget())).await else { return };
-        let tabs = self.sleepy_tabs(LEAST_AWAKE);
-        for (window, tab) in tabs.iter().take(too_many(used, budget, tabs.len() as u64 + 1)) {
+        let tabs = candidates();
+        for (window, tab) in tabs.iter().take(too_many(used, budget, tabs.len() as u64 + 2)) {
             window.sleep(tab);
         }
     }
@@ -444,6 +452,7 @@ impl App {
             let everything = glib::TimeSpan::from_seconds(0);
             manager.clear(webkit6::WebsiteDataTypes::MEMORY_CACHE, everything, gio::Cancellable::NONE, |_| {});
         }
+        glib::spawn_future_local(crate::footprint::give_back());
     }
 
     // ---- Session ----
@@ -514,6 +523,6 @@ mod tests {
         assert_eq!(too_many(1001, 1000, 3), 1);
         assert_eq!(too_many(4000, 2000, 8), 4);
         assert_eq!(too_many(0, 1000, 1), 0);
-        assert!(tasks::used() > 1 << 20 && (1 << 30..=2 << 30).contains(&tasks::budget()));
+        assert!(tasks::used() > 1 << 20 && (768 << 20..=1 << 30).contains(&tasks::budget()));
     }
 }

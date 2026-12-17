@@ -55,8 +55,9 @@ never replaces itself; at most it says that a newer version exists.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.
-- **Low memory** (`src/browser.rs`): background tabs sleep after a minute (five for the one used last) and
-  reload when opened. Tabs that are pinned, playing sound, or hold typed text stay loaded.
+- **Low memory** (`src/app.rs`, `src/footprint.rs`): background tabs sleep after a minute (five for the one used
+  last), or sooner while the browser takes more than 1 GB, and reload when opened. Tabs that are pinned, playing
+  sound, or hold typed text stay loaded. `scripts/bench-memory.sh` measures it.
 - **Signed updates** (`src/update.rs`): see [SECURITY.md](SECURITY.md).
 
 ## Status and known limits
