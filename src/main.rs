@@ -29,6 +29,7 @@ mod testing;
 mod update;
 mod urlbar;
 mod wallet;
+mod wallet_page;
 
 use adw::prelude::*;
 use app::App;

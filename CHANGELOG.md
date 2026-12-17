@@ -11,6 +11,11 @@ release whose number is higher than its own.
 - The side buttons of a mouse go back and forward.
 - R3DBrowser is listed under Applications in Plasma's System Monitor however it was started, and
   restarting a launcher such as Vicinae no longer closes it.
+- Payment cards and addresses: added, edited and deleted under Settings > Passwords & Autofill, kept
+  in the system keyring, and imported from Brave, Chrome, Chromium and Firefox. Security codes are
+  never saved.
+- The import, its result and an extension's options open over Settings when asked for there, not
+  behind it, and the list of logins shows what was imported at once.
 - "Make Default Browser" works on desktops other than Plasma.
 - Several tabs can be selected, with Ctrl+click and Shift+click, in the tab bar and the sidebar.
   Closing, muting, pinning, grouping, moving and the rest of the tab menu then act on all of them,

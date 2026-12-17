@@ -1,8 +1,10 @@
-//! Reads bookmarks, history, logins and cookies from other browsers. Source profiles are never
+//! Reads bookmarks, history, logins, cards, addresses and cookies from other browsers. Source profiles are never
 //! written to: each database is copied to a private temporary directory and read there.
 use crate::passwords::{Login, origin};
 use crate::store::{Bookmark, Visit};
+use crate::wallet::{Address, Card};
 use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
+use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
 use anyhow::{Context, Result, bail, ensure};
 use gtk::gio::prelude::*;
 use gtk::{gio, glib};
@@ -34,6 +36,8 @@ pub struct Wanted {
     pub bookmarks: bool,
     pub history: bool,
     pub passwords: bool,
+    /// Payment cards and addresses.
+    pub wallet: bool,
     pub cookies: bool,
 }
 
@@ -56,6 +60,8 @@ pub struct Data {
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<Visit>,
     pub logins: Vec<Login>,
+    pub cards: Vec<Card>,
+    pub addresses: Vec<Address>,
     pub cookies: Vec<Cookie>,
     /// Things that could not be imported, for the user to read.
     pub problems: Vec<String>,
@@ -118,7 +124,7 @@ pub fn read(profile: &Profile, wanted: Wanted, primary_password: &str) -> Data {
     };
     match profile.kind {
         Kind::Chromium { app, label } => {
-            let keys = if wanted.passwords || wanted.cookies { chromium_keys(app, label) } else { vec![] };
+            let keys = if wanted.passwords || wanted.wallet || wanted.cookies { chromium_keys(app, label) } else { vec![] };
             if wanted.bookmarks {
                 note("Bookmarks", chromium_bookmarks(&profile.path).map(|b| data.bookmarks = b));
             }
@@ -127,6 +133,10 @@ pub fn read(profile: &Profile, wanted: Wanted, primary_password: &str) -> Data {
             }
             if wanted.passwords {
                 note("Passwords", chromium_logins(&profile.path, &keys, &mut data.logins));
+            }
+            if wanted.wallet {
+                note("Addresses", chromium_addresses(&profile.path).map(|a| data.addresses = a));
+                note("Cards", chromium_cards(&profile.path, &keys, &mut data.cards));
             }
             if wanted.cookies {
                 note("Cookies", chromium_cookies(&profile.path, &keys, &mut data.cookies));
@@ -141,6 +151,10 @@ pub fn read(profile: &Profile, wanted: Wanted, primary_password: &str) -> Data {
             }
             if wanted.passwords {
                 note("Passwords", firefox_logins(&profile.path, primary_password, &mut data.logins));
+            }
+            if wanted.wallet {
+                note("Addresses", firefox_addresses(&profile.path).map(|a| data.addresses = a));
+                note("Cards", firefox_cards(&profile.path, &mut data.cards));
             }
             if wanted.cookies {
                 note("Cookies", firefox_cookies(&profile.path).map(|c| data.cookies = c));
@@ -239,6 +253,129 @@ fn chromium_logins(profile: &Path, keys: &[[u8; 16]], out: &mut Vec<Login>) -> R
         }
     }
     ensure!(locked == 0, "{locked} could not be decrypted");
+    Ok(())
+}
+
+fn has_table(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db.table_exists(None, name)?)
+}
+
+/// Adds another line to an address.
+fn add_line(street: &mut String, line: &str) {
+    if !line.is_empty() {
+        street.push_str(if street.is_empty() { "" } else { "\n" });
+        street.push_str(line);
+    }
+}
+
+fn is_useful(address: &Address) -> bool {
+    !address.name.is_empty() || !address.organization.is_empty() || !address.street.is_empty()
+}
+
+fn chromium_addresses(profile: &Path) -> Result<Vec<Address>> {
+    let path = profile.join("Web Data");
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let s = snapshot(&path)?;
+    let mut out = Vec::new();
+    // One row per detail. Before 2024 the browser's own addresses and those of the Google account
+    // were kept apart, in tables of the same shape.
+    for table in ["address_type_tokens", "local_addresses_type_tokens", "contact_info_type_tokens"] {
+        if !has_table(&s.db, table)? {
+            continue;
+        }
+        let all = rows(&s.db, &format!("SELECT guid, type, value FROM {table} ORDER BY guid, type"), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+        })?;
+        for details in all.chunk_by(|a, b| a.0 == b.0) {
+            let mut address = Address::default();
+            for (_, kind, value) in details {
+                // The numbers are those of `FieldType` in Chromium's field_types.h.
+                match kind {
+                    7 => address.name = value.clone(),
+                    9 => address.email = value.clone(),
+                    14 => address.phone = value.clone(),
+                    33 => address.city = value.clone(),
+                    34 => address.region = value.clone(),
+                    35 => address.postcode = value.clone(),
+                    36 => address.country = value.to_uppercase(),
+                    60 => address.organization = value.clone(),
+                    77 => address.street = value.clone(),
+                    81 => add_line(&mut address.street, value), // A suburb or district.
+                    _ => {}
+                }
+            }
+            out.push(address);
+        }
+    }
+    // Until 2023: one row per address, with the name, e-mail and phone in tables of their own.
+    if has_table(&s.db, "autofill_profiles")? {
+        out.extend(rows(
+            &s.db,
+            "SELECT company_name, street_address, dependent_locality, city, state, zipcode, country_code,
+                 (SELECT full_name FROM autofill_profile_names n WHERE n.guid=p.guid),
+                 (SELECT email FROM autofill_profile_emails e WHERE e.guid=p.guid),
+                 (SELECT number FROM autofill_profile_phones t WHERE t.guid=p.guid)
+             FROM autofill_profiles p",
+            |r| {
+                let text = |i: usize| Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(i)?.unwrap_or_default());
+                let mut address = Address {
+                    id: String::new(),
+                    organization: text(0)?,
+                    street: text(1)?,
+                    city: text(3)?,
+                    region: text(4)?,
+                    postcode: text(5)?,
+                    country: text(6)?.to_uppercase(),
+                    name: text(7)?,
+                    email: text(8)?,
+                    phone: text(9)?,
+                };
+                add_line(&mut address.street, &text(2)?);
+                Ok(address)
+            },
+        )?);
+    }
+    out.retain(is_useful);
+    Ok(out)
+}
+
+fn chromium_cards(profile: &Path, keys: &[[u8; 16]], out: &mut Vec<Card>) -> Result<()> {
+    let path = profile.join("Web Data");
+    if !path.exists() {
+        return Ok(());
+    }
+    let s = snapshot(&path)?;
+    let all = rows(
+        &s.db,
+        "SELECT name_on_card, expiration_month, expiration_year, card_number_encrypted FROM credit_cards",
+        |r| {
+            let name = r.get::<_, Option<String>>(0)?.unwrap_or_default();
+            let card = Card { name, month: r.get(1)?, year: r.get(2)?, ..Card::default() };
+            Ok((card, r.get::<_, Vec<u8>>(3)?))
+        },
+    )?;
+    let mut locked = 0;
+    for (card, secret) in all {
+        match decrypt(&secret, keys).and_then(|p| String::from_utf8(p).ok()) {
+            Some(number) if number.is_empty() => {}
+            Some(number) => out.push(Card { number, ..card }),
+            None => locked += 1,
+        }
+    }
+    let mut problems = Vec::new();
+    if locked > 0 {
+        problems.push(format!("{locked} could not be decrypted"));
+    }
+    let online = match has_table(&s.db, "masked_credit_cards")? {
+        true => s.db.query_row("SELECT count(*) FROM masked_credit_cards", [], |r| r.get::<_, i64>(0))?,
+        false => 0,
+    };
+    if online > 0 {
+        problems.push(format!("{online} are kept in a Google account, which does not give out their numbers"));
+    }
+    ensure!(problems.is_empty(), "{}", problems.join(", "));
     Ok(())
 }
 
@@ -451,6 +588,78 @@ fn firefox_logins(profile: &Path, primary_password: &str, out: &mut Vec<Login>) 
     Ok(())
 }
 
+/// Firefox's cards and addresses, if it has any.
+fn firefox_autofill(profile: &Path) -> Result<Value> {
+    let path = profile.join("autofill-profiles.json");
+    Ok(if path.exists() { serde_json::from_slice(&std::fs::read(path)?)? } else { Value::Null })
+}
+
+fn firefox_addresses(profile: &Path) -> Result<Vec<Address>> {
+    let json = firefox_autofill(profile)?;
+    let read = |entry: &Value| {
+        let text = |name: &str| entry[name].as_str().unwrap_or_default().trim().to_string();
+        // Until 2023 a name was only kept in parts.
+        let parts = ["given-name", "additional-name", "family-name"].map(text);
+        let parts = parts.iter().filter(|p| !p.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ");
+        let mut address = Address {
+            id: String::new(),
+            name: Some(text("name")).filter(|n| !n.is_empty()).unwrap_or(parts),
+            organization: text("organization"),
+            street: text("street-address"),
+            city: text("address-level2"),
+            region: text("address-level1"),
+            postcode: text("postal-code"),
+            country: text("country").to_uppercase(),
+            phone: text("tel"),
+            email: text("email"),
+        };
+        add_line(&mut address.street, &text("address-level3"));
+        address
+    };
+    // Deleted entries stay in the file with nothing but their number.
+    Ok(json["addresses"].as_array().into_iter().flatten().map(read).filter(is_useful).collect())
+}
+
+fn firefox_cards(profile: &Path, out: &mut Vec<Card>) -> Result<()> {
+    let json = firefox_autofill(profile)?;
+    let cards = json["creditCards"].as_array().into_iter().flatten();
+    let cards: Vec<_> = cards.filter_map(|c| Some((c, c["cc-number-encrypted"].as_str()?))).collect();
+    if cards.is_empty() {
+        return Ok(());
+    }
+    let schema = libsecret::Schema::new(
+        "mozilla.firefox",
+        libsecret::SchemaFlags::DONT_MATCH_NAME,
+        HashMap::from([("string", libsecret::SchemaAttributeType::String)]),
+    );
+    let label = HashMap::from([("string", "Firefox Encrypted Storage")]);
+    let key = libsecret::password_lookup_sync(Some(&schema), label, gio::Cancellable::NONE)?;
+    let key = key.context("the key Firefox locks them with is not in the system keyring")?;
+    let mut locked = 0;
+    for (card, number) in cards {
+        match firefox_card_number(&key, number) {
+            Some(number) => out.push(Card {
+                id: String::new(),
+                name: card["cc-name"].as_str().unwrap_or_default().into(),
+                number,
+                month: card["cc-exp-month"].as_u64().unwrap_or_default() as u8,
+                year: card["cc-exp-year"].as_u64().unwrap_or_default() as u16,
+            }),
+            None => locked += 1,
+        }
+    }
+    ensure!(locked == 0, "{locked} could not be decrypted");
+    Ok(())
+}
+
+/// Both in base64. The number is sealed with AES-GCM, after the 12 bytes that start it off.
+fn firefox_card_number(key: &str, number: &str) -> Option<String> {
+    let cipher = Aes128Gcm::new_from_slice(&glib::base64_decode(key)).ok()?;
+    let sealed = glib::base64_decode(number);
+    let (nonce, sealed) = sealed.split_at_checked(12)?;
+    String::from_utf8(cipher.decrypt(nonce.try_into().ok()?, sealed).ok()?).ok()
+}
+
 /// Mozilla's own crypto library, loaded only while importing.
 struct Nss(libloading::Library);
 
@@ -521,7 +730,7 @@ mod tests {
     use super::*;
     use aes::cipher::BlockModeEncrypt;
 
-    const ALL: Wanted = Wanted { bookmarks: true, history: true, passwords: true, cookies: true };
+    const ALL: Wanted = Wanted { bookmarks: true, history: true, passwords: true, wallet: true, cookies: true };
 
     fn encrypt(prefix: &[u8], key: [u8; 16], plain: &[u8]) -> Vec<u8> {
         let body = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &[b' '; 16].into())
@@ -620,6 +829,139 @@ mod tests {
         let mut cookies = Vec::new();
         chromium_cookies(p, &[key], &mut cookies).unwrap();
         assert_eq!((cookies[0].value.as_str(), cookies[0].expires), ("token", Some(1_855_526_400)));
+    }
+
+    fn address(name: &str, street: &str, city: &str, country: &str) -> Address {
+        Address { name: name.into(), street: street.into(), city: city.into(), country: country.into(), ..Address::default() }
+    }
+
+    #[test]
+    fn reads_cards_and_addresses_of_a_chromium_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        assert!(chromium_addresses(p).unwrap().is_empty() && chromium_cards(p, &[], &mut vec![]).is_ok(), "a profile that never saved any");
+        let db = Connection::open(p.join("Web Data")).unwrap();
+        // The newest layout, as in Chromium's address_autofill_table.cc. An address can have
+        // details this browser has no use for (3 is the first name).
+        db.execute_batch(
+            "CREATE TABLE addresses(guid VARCHAR PRIMARY KEY, use_count INTEGER, record_type INTEGER);
+             CREATE TABLE address_type_tokens(guid VARCHAR, type INTEGER, value VARCHAR, verification_status INTEGER, observations BLOB, PRIMARY KEY (guid, type));
+             INSERT INTO addresses VALUES('a', 1, 0), ('b', 1, 1), ('empty', 1, 0);
+             INSERT INTO address_type_tokens VALUES
+                 ('a', 81, 'Southside', 1, NULL), ('a', 3, 'Red', 1, NULL), ('a', 7, 'Red Wolfie', 1, NULL),
+                 ('a', 9, 'red@a.test', 1, NULL), ('a', 14, '+353 1 234', 1, NULL), ('a', 33, 'Cork', 1, NULL),
+                 ('a', 34, 'County Cork', 1, NULL), ('a', 35, 'T12', 1, NULL), ('a', 36, 'IE', 1, NULL),
+                 ('a', 60, 'R3D', 1, NULL), ('a', 77, '1 Road' || char(10) || 'Flat 2', 1, NULL),
+                 ('b', 7, 'Second', 1, NULL), ('empty', 36, 'US', 0, NULL);",
+        )
+        .unwrap();
+        let full = Address {
+            organization: "R3D".into(), region: "County Cork".into(), postcode: "T12".into(), phone: "+353 1 234".into(),
+            email: "red@a.test".into(), ..address("Red Wolfie", "1 Road\nFlat 2\nSouthside", "Cork", "IE")
+        };
+        let found = chromium_addresses(p).unwrap();
+        assert_eq!(found, [full, address("Second", "", "", "")]);
+
+        let key = derive_key(b"from-keyring");
+        db.execute_batch(
+            "CREATE TABLE credit_cards(guid VARCHAR PRIMARY KEY, name_on_card VARCHAR, expiration_month INTEGER, expiration_year INTEGER, card_number_encrypted BLOB, origin VARCHAR);
+             CREATE TABLE masked_credit_cards(id VARCHAR, last_four VARCHAR);",
+        )
+        .unwrap();
+        for (id, secret) in [("1", encrypt(b"v11", key, b"4111111111111111")), ("2", b"v12unknown".to_vec())] {
+            db.execute("INSERT INTO credit_cards VALUES(?1, 'Red', 4, 2030, ?2, '')", rusqlite::params![id, secret]).unwrap();
+        }
+        let mut cards = Vec::new();
+        assert_eq!(chromium_cards(p, &[key], &mut cards).unwrap_err().to_string(), "1 could not be decrypted");
+        assert!(cards == [Card { id: String::new(), name: "Red".into(), number: "4111111111111111".into(), month: 4, year: 2030 }]);
+        db.execute_batch("DELETE FROM credit_cards WHERE guid='2'; INSERT INTO masked_credit_cards VALUES('x', '1234')").unwrap();
+        let online = chromium_cards(p, &[key], &mut vec![]).unwrap_err().to_string();
+        assert_eq!(online, "1 are kept in a Google account, which does not give out their numbers");
+    }
+
+    #[test]
+    fn reads_the_older_address_tables_of_chromium() {
+        // Before 2024: the same shape, in two pairs of tables.
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("Web Data")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE local_addresses_type_tokens(guid VARCHAR, type INTEGER, value VARCHAR, verification_status INTEGER);
+             CREATE TABLE contact_info_type_tokens(guid VARCHAR, type INTEGER, value VARCHAR, verification_status INTEGER);
+             INSERT INTO local_addresses_type_tokens VALUES('a', 7, 'Local', 1), ('a', 36, 'ie', 1);
+             INSERT INTO contact_info_type_tokens VALUES('b', 7, 'Account', 1), ('b', 33, 'Paris', 1);",
+        )
+        .unwrap();
+        assert_eq!(chromium_addresses(dir.path()).unwrap(), [address("Local", "", "", "IE"), address("Account", "", "Paris", "")]);
+
+        // Before 2023: a column for each detail.
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("Web Data")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE autofill_profiles(guid VARCHAR PRIMARY KEY, company_name VARCHAR, street_address VARCHAR, dependent_locality VARCHAR, city VARCHAR, state VARCHAR, zipcode VARCHAR, sorting_code VARCHAR, country_code VARCHAR, use_count INTEGER);
+             CREATE TABLE autofill_profile_names(guid VARCHAR, first_name VARCHAR, middle_name VARCHAR, last_name VARCHAR, full_name VARCHAR);
+             CREATE TABLE autofill_profile_emails(guid VARCHAR, email VARCHAR);
+             CREATE TABLE autofill_profile_phones(guid VARCHAR, number VARCHAR);
+             INSERT INTO autofill_profiles VALUES('a', '', '1 Road', 'Mitte', 'Berlin', NULL, '10115', '', 'DE', 3);
+             INSERT INTO autofill_profile_names VALUES('a', 'Red', '', 'Wolfie', 'Red Wolfie');
+             INSERT INTO autofill_profile_emails VALUES('a', 'red@a.test');",
+        )
+        .unwrap();
+        let expected = Address { postcode: "10115".into(), email: "red@a.test".into(), ..address("Red Wolfie", "1 Road\nMitte", "Berlin", "DE") };
+        assert_eq!(chromium_addresses(dir.path()).unwrap(), [expected]);
+    }
+
+    /// Seals a card number the way Firefox's OSKeyStore does.
+    fn seal(key: &[u8; 16], number: &str) -> String {
+        let nonce = [7u8; 12];
+        let sealed = Aes128Gcm::new(key.into()).encrypt(&nonce.into(), number.as_bytes()).unwrap();
+        glib::base64_encode(&[&nonce[..], &sealed].concat()).into()
+    }
+
+    #[test]
+    fn reads_the_addresses_of_a_firefox_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(firefox_addresses(dir.path()).unwrap().is_empty() && firefox_cards(dir.path(), &mut vec![]).is_ok());
+        let json = serde_json::json!({ "version": 1, "creditCards": [], "addresses": [
+            { "guid": "1", "name": "Red Wolfie", "organization": "R3D", "street-address": "1 Road\nFlat 2", "address-level3": "Southside",
+              "address-level2": "Cork", "address-level1": "CO", "postal-code": "T12", "country": "ie", "tel": "+3531234", "email": "red@a.test" },
+            { "guid": "2", "given-name": "Old", "family-name": "Style", "address-level2": "Paris", "country": "FR" },
+            { "guid": "3", "deleted": true, "timeLastModified": 1 },
+        ]});
+        std::fs::write(dir.path().join("autofill-profiles.json"), json.to_string()).unwrap();
+        let full = Address {
+            organization: "R3D".into(), region: "CO".into(), postcode: "T12".into(), phone: "+3531234".into(), email: "red@a.test".into(),
+            ..address("Red Wolfie", "1 Road\nFlat 2\nSouthside", "Cork", "IE")
+        };
+        assert_eq!(firefox_addresses(dir.path()).unwrap(), [full, address("Old Style", "", "Paris", "FR")]);
+
+        let key = *b"0123456789abcdef";
+        let sealed = seal(&key, "4111111111111111");
+        assert_eq!(firefox_card_number(&glib::base64_encode(&key), &sealed).as_deref(), Some("4111111111111111"));
+        assert_eq!(firefox_card_number(&glib::base64_encode(b"another key 1234"), &sealed), None);
+        assert_eq!(firefox_card_number("short", "short"), None);
+    }
+
+    /// Runs against libsecret's file backend, where the test puts the key Firefox would have made.
+    #[gtk::test]
+    #[ignore]
+    fn reads_the_cards_of_a_firefox_profile() {
+        assert_eq!(std::env::var("SECRET_BACKEND").as_deref(), Ok("file"), "refusing to touch a real keyring");
+        let (dir, key) = (tempfile::tempdir().unwrap(), *b"0123456789abcdef");
+        let json = serde_json::json!({ "creditCards": [
+            { "cc-name": "Red", "cc-number": "************1111", "cc-number-encrypted": seal(&key, "4111111111111111"), "cc-exp-month": 4, "cc-exp-year": 2030 },
+            { "cc-name": "Red", "cc-number-encrypted": seal(b"another key 1234", "5555555555554444") },
+            { "deleted": true },
+        ]});
+        std::fs::write(dir.path().join("autofill-profiles.json"), json.to_string()).unwrap();
+        let why = firefox_cards(dir.path(), &mut vec![]).unwrap_err().to_string();
+        assert_eq!(why, "the key Firefox locks them with is not in the system keyring");
+
+        let schema = libsecret::Schema::new("mozilla.firefox", libsecret::SchemaFlags::NONE, HashMap::from([("string", libsecret::SchemaAttributeType::String)]));
+        let label = HashMap::from([("string", "Firefox Encrypted Storage")]);
+        libsecret::password_store_sync(Some(&schema), label, None, "Firefox Encrypted Storage", &glib::base64_encode(&key), gio::Cancellable::NONE).unwrap();
+        let mut cards = Vec::new();
+        assert_eq!(firefox_cards(dir.path(), &mut cards).unwrap_err().to_string(), "1 could not be decrypted");
+        assert!(cards == [Card { id: String::new(), name: "Red".into(), number: "4111111111111111".into(), month: 4, year: 2030 }]);
     }
 
     /// Builds a key database with NSS itself, so the encrypted values are what Firefox would write.

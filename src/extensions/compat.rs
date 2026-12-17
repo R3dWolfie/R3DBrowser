@@ -114,7 +114,7 @@ fn open_options(browser: &Rc<Browser>, rt: &Rc<Runtime>) -> Result<Option<WebVie
     if rt.options().is_none() {
         return Ok(None);
     }
-    rt.options_page(&browser.app)?;
+    rt.options_page(&browser.app, &browser.window)?;
     let dialog = browser.window.visible_dialog().context("Options did not open")?;
     let bar = dialog.child().and_downcast::<adw::ToolbarView>().context("Missing options toolbar")?;
     Ok(Some(bar.content().and_downcast::<WebView>().context("No options view")?))
