@@ -146,6 +146,19 @@ impl UrlBar {
                 }
             }
         ));
+        // Losing the selection moves the cursor to its other end; see `reselect`.
+        entry.connect_cursor_position_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| {
+                if this.completing() && !this.updating.get() && this.entry.selection_bounds().is_none() {
+                    glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+                        this.reselect();
+                        glib::ControlFlow::Break
+                    });
+                }
+            }
+        ));
         entry.connect_activate(clone!(
             #[weak(rename_to = this)]
             self,
@@ -215,6 +228,7 @@ impl UrlBar {
                 }) {
                     return;
                 }
+                this.accept();
                 let first = !this.focused.get();
                 glib::idle_add_local_once(move || {
                     if !this.focused.get() {
@@ -387,6 +401,29 @@ impl UrlBar {
         self.fill();
     }
 
+    /// The bar shows a completion that the user has neither taken nor typed over.
+    fn completing(&self) -> bool {
+        self.completion.borrow().as_ref().is_some_and(|c| self.entry.text() == c.text)
+    }
+
+    /// Selects the completed part again. On X11 it can lose its selection a moment after getting
+    /// it: giving up the selection before, as the user typed over it, is reported late and taken
+    /// to be about this one. Typing on would then add to the completion, not replace it.
+    fn reselect(&self) {
+        if self.completing() && self.entry.selection_bounds().is_none() {
+            self.entry.select_region(self.input.borrow().chars().count() as i32, -1);
+        }
+    }
+
+    /// Makes a completion the user moved into theirs, as if they had typed it.
+    fn accept(self: &Rc<Self>) {
+        if self.completing() {
+            self.input.replace(self.entry.text().into());
+            self.completion.replace(None);
+            self.fill();
+        }
+    }
+
     /// Fills the list for what is typed, at once from what is at hand, then again when history
     /// has been searched.
     fn fill(self: &Rc<Self>) {
@@ -458,6 +495,13 @@ impl UrlBar {
                 if title.is_empty() {
                     *title = same.title;
                 }
+            }
+            // Going to a page that is open means going to its tab.
+            if let Some(Item::Visit { url, title }) = &first
+                && is_open(url)
+            {
+                let bookmarked = app.store.is_bookmarked(url);
+                first = Some(Item::Page(Page { url: url.clone(), title: title.clone(), score: 0.0, bookmarked, open: true }));
             }
             pages.truncate(PAGES);
             // A completed site must not put searching for the same letters out of reach.
@@ -622,7 +666,15 @@ impl UrlBar {
                     _ => return glib::Propagation::Proceed,
                 }
             }
-            _ => return glib::Propagation::Proceed,
+            gdk::Key::Left | gdk::Key::Right | gdk::Key::Home | gdk::Key::End => {
+                self.reselect();
+                self.accept();
+                return glib::Propagation::Proceed;
+            }
+            _ => {
+                self.reselect();
+                return glib::Propagation::Proceed;
+            }
         }
         glib::Propagation::Stop
     }
@@ -630,31 +682,35 @@ impl UrlBar {
     /// Moves through the list, putting each row's address in the bar. Past either end is the
     /// user's own text again.
     fn step(&self, by: i32) {
-        let items = self.items.borrow();
-        let count = items.len() as i32;
-        let mut at = self.list.selected_row().map_or(if by > 0 { -1 } else { count }, |r| r.index());
-        loop {
-            at += by;
-            if at < 0 || at >= count || !matches!(items[at as usize], Item::Heading(_)) {
-                break;
+        let (at, text) = {
+            let items = self.items.borrow();
+            let count = items.len() as i32;
+            let mut at = self.list.selected_row().map_or(if by > 0 { -1 } else { count }, |r| r.index());
+            loop {
+                at += by;
+                if at < 0 || at >= count || !matches!(items[at as usize], Item::Heading(_)) {
+                    break;
+                }
             }
-        }
-        let text = match items.get(at as usize).filter(|_| at >= 0) {
-            Some(Item::Page(page)) => page.url.clone(),
-            Some(Item::Search { query, .. }) => query.clone(),
-            _ => self.input.borrow().clone(),
+            match items.get(at.max(0) as usize).filter(|_| at >= 0) {
+                Some(Item::Page(page)) => (at, Some(page.url.clone())),
+                Some(Item::Search { query, .. }) => (at, Some(query.clone())),
+                Some(_) => (at, None),
+                None => (-1, None),
+            }
         };
-        let inside = at >= 0 && at < count;
-        self.list.select_row(self.list.row_at_index(at).filter(|_| inside).as_ref());
-        if inside && at > 0 || inside && self.input.borrow().is_empty() {
-            self.typed.set(true);
-            self.set_icons();
-            self.undim();
-            self.set_text(&text);
-            self.entry.set_position(-1);
-        } else if self.typed.get() {
-            drop(items);
-            self.restore_input();
+        self.list.select_row(self.list.row_at_index(at).filter(|_| at >= 0).as_ref());
+        match text {
+            // The first row while typing is the user's own text.
+            Some(text) if at > 0 || self.input.borrow().is_empty() => {
+                self.typed.set(true);
+                self.set_icons();
+                self.undim();
+                self.set_text(&text);
+                self.entry.set_position(-1);
+            }
+            _ if self.typed.get() => self.restore_input(),
+            _ => {}
         }
     }
 
@@ -1114,6 +1170,21 @@ mod tests {
             assert_eq!(bar.entry.text(), "wiki xorg");
             bar.press(gdk::Key::Escape, NONE);
             bar.press(gdk::Key::Escape, NONE);
+
+            // The site typed is switched to as well, when its front page is what a tab shows.
+            type_text(&bar, &format!("{base}/"));
+            bar.press(gdk::Key::Return, NONE);
+            let front = browser.current_view().unwrap();
+            until("the front page", || !front.is_loading() && front.title().is_some_and(|t| t == "Page /")).await;
+            browser.new_tab();
+            settle().await;
+            type_text(&bar, "127");
+            until("completion", || bar.entry.text().starts_with("127.0.0.1")).await;
+            assert!(matches!(&bar.items()[0], Item::Page(page) if page.open && page.url == format!("{base}/")), "{:?}", bar.items()[0]);
+            bar.press(gdk::Key::Return, NONE);
+            settle().await;
+            assert_eq!(browser.pages().len(), 2);
+            assert_eq!(browser.current_view(), Some(front));
 
             // A private window is offered history but adds nothing to it, and has its own tabs.
             let private = app.open_window(true);

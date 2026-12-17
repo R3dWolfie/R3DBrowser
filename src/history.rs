@@ -6,7 +6,7 @@ use gtk::glib::prelude::*;
 use gtk::{gio, glib};
 use rusqlite::types::Value;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, params, params_from_iter};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -302,6 +302,8 @@ pub struct Places {
     /// Counts searches, so that one overtaken by a newer one can be dropped.
     latest: Arc<AtomicU64>,
     sites: RefCell<Vec<Site>>,
+    /// The sites are about to be read again.
+    reloading: Cell<bool>,
     /// Called when the sites change, for as long as the object each belongs to lives.
     watchers: RefCell<Vec<(glib::WeakRef<glib::Object>, Rc<dyn Fn()>)>>,
 }
@@ -317,6 +319,7 @@ impl Places {
             reader: Arc::new(Mutex::new(reader)),
             latest: Arc::default(),
             sites: RefCell::default(),
+            reloading: Cell::default(),
             watchers: RefCell::default(),
         });
         this.reload();
@@ -342,10 +345,18 @@ impl Places {
         answer.await.ok().flatten().filter(|_| self.latest.load(Ordering::SeqCst) == mine)
     }
 
-    /// Reads the sites again, after history changed in bulk.
+    /// Reads the sites again, after history changed in bulk. Asking many times in a row, as when
+    /// deleting entry after entry, reads once.
     pub fn reload(self: &Rc<Self>) {
+        if self.reloading.replace(true) {
+            return;
+        }
         let (this, path) = (Rc::downgrade(self), self.path.clone());
         glib::spawn_future_local(async move {
+            glib::timeout_future(std::time::Duration::from_millis(50)).await;
+            if let Some(this) = this.upgrade() {
+                this.reloading.set(false);
+            }
             let sites = gio::spawn_blocking(move || {
                 // Its own connection: this must not be cancelled by typing, nor hold typing up.
                 let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -741,6 +752,7 @@ mod tests {
             reader: Arc::new(Mutex::new(reader)),
             latest: Arc::default(),
             sites: RefCell::default(),
+            reloading: Cell::default(),
             watchers: RefCell::default(),
         }
     }
