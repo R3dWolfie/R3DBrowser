@@ -263,7 +263,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     drop(options_view);
     browser.window.visible_dialog().unwrap().close();
     glib::timeout_future(Duration::from_millis(400)).await;
-    crate::extensions_page::show(&browser);
+    crate::preferences::open(&browser, "extensions");
     glib::timeout_future(Duration::from_millis(800)).await;
     screenshot("manager").await;
     view.load_uri(&format!("{base}/excluded"));

@@ -43,6 +43,25 @@ pub struct Settings {
     pub keys: BTreeMap<String, Vec<String>>,
     pub disabled_extensions: BTreeSet<String>,
     pub auto_update: bool,
+    /// Empty for the system's Downloads folder.
+    pub download_dir: String,
+    pub ask_where_to_save: bool,
+    /// Sites whose tabs are never unloaded, by host. Subdomains are included.
+    pub never_sleep: BTreeSet<String>,
+    pub compact: bool,
+    /// For pages, in pixels. A page never shows text smaller than the minimum; 0 for no minimum.
+    pub font_size: u32,
+    pub min_font_size: u32,
+    /// Built-in filter lists that are switched off, and lists the user added, by address.
+    pub disabled_lists: BTreeSet<String>,
+    pub custom_lists: Vec<String>,
+    pub https_only: bool,
+    pub block_third_party_cookies: bool,
+    /// What each site may do without asking: origin, then "camera", "microphone", "location" or
+    /// "notifications".
+    pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
+    /// Origins where saving a password is never offered.
+    pub never_save: BTreeSet<String>,
 }
 
 pub const SEARCH_ENGINES: &[(&str, &str)] = &[
@@ -77,11 +96,35 @@ impl Default for Settings {
             keys: BTreeMap::new(),
             disabled_extensions: BTreeSet::new(),
             auto_update: true,
+            download_dir: String::new(),
+            ask_where_to_save: false,
+            never_sleep: BTreeSet::new(),
+            compact: false,
+            font_size: 16,
+            min_font_size: 0,
+            disabled_lists: BTreeSet::new(),
+            custom_lists: Vec::new(),
+            https_only: false,
+            block_third_party_cookies: true,
+            permissions: BTreeMap::new(),
+            never_save: BTreeSet::new(),
         }
     }
 }
 
+/// A search address must be a web address with `%s` where the words go.
+pub fn valid_search(address: &str) -> bool {
+    let rest = address.strip_prefix("https://").or(address.strip_prefix("http://"));
+    let host = rest.and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or_default();
+    address.contains("%s") && !host.is_empty() && !host.contains("%s") && !address.contains(char::is_whitespace)
+}
+
 impl Settings {
+    /// Whether tabs of this host stay loaded however long they are left alone.
+    pub fn never_sleeps(&self, host: &str) -> bool {
+        self.never_sleep.iter().any(|site| host == site || host.strip_suffix(site.as_str()).is_some_and(|h| h.ends_with('.')))
+    }
+
     pub fn load(path: &Path) -> Self {
         std::fs::read(path).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
     }
@@ -129,5 +172,16 @@ mod tests {
         settings.keys.insert("new-tab".into(), vec!["<Ctrl>n".into()]);
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
+    }
+
+    #[test]
+    fn search_addresses_and_sleep_exceptions() {
+        assert!(SEARCH_ENGINES.iter().all(|(_, address)| valid_search(address)));
+        for bad in ["", "example.com/?q=%s", "https://example.com/", "https://%s/", "ftp://a.test/%s", "https://a.test/?q=%s x"] {
+            assert!(!valid_search(bad), "{bad}");
+        }
+        let settings = Settings { never_sleep: BTreeSet::from(["mail.test".to_string()]), ..Settings::default() };
+        assert!(settings.never_sleeps("mail.test") && settings.never_sleeps("eu.mail.test"));
+        assert!(!settings.never_sleeps("notmail.test") && !settings.never_sleeps("test") && !settings.never_sleeps(""));
     }
 }

@@ -177,6 +177,21 @@ impl Browser {
 
     pub fn apply_settings(&self) {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
+        crate::privacy::apply(self);
+    }
+
+    /// Gives tabs that were at the old default zoom the new one.
+    pub fn default_zoom_changed(&self, old: f64, new: f64) {
+        for view in self.tabs.borrow().iter().filter_map(|t| t.view.borrow().clone()) {
+            if (view.zoom_level() - old).abs() < 0.001 {
+                view.set_zoom_level(new);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn loaded_tabs(&self) -> usize {
+        self.tabs.borrow().iter().filter(|t| t.view.borrow().is_some()).count()
     }
 
     // ---- Tabs ----
@@ -287,7 +302,8 @@ impl Browser {
                     || v.display_capture_state() != off
             });
             let idle = tab.last_used.get().elapsed() >= if i == 0 { last_used_after } else { after };
-            if idle && !busy && !tab.edited.get() && !tab.page.is_pinned() {
+            let kept_awake = self.app.settings.borrow().never_sleeps(&tab.host.borrow());
+            if idle && !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() {
                 self.sleep(tab);
             }
         }
@@ -433,7 +449,7 @@ impl Browser {
             this.decide(decision, kind)
         }));
         view.connect_permission_request(on!(false, |this, tab, _, request| {
-            dialogs::permission(&this, &tab.uri(), request);
+            crate::privacy::request(&this, &tab.uri(), request);
             true
         }));
         view.connect_enter_fullscreen(on!(false, |this, tab, _| {
@@ -529,6 +545,9 @@ impl Browser {
             content.add_script(&self.app.youtube_script);
             self.app.blocker.filters.borrow().iter().for_each(|f| content.add_filter(f));
         }
+        if self.app.settings.borrow().https_only && let Some(filter) = &*self.app.blocker.https_only.borrow() {
+            content.add_filter(filter);
+        }
     }
 
     pub fn reapply_filters(&self) {
@@ -573,7 +592,10 @@ impl Browser {
     }
 
     async fn offer_to_save(self: Rc<Self>, login: Login) {
-        if self.private || !self.app.settings.borrow().offer_passwords {
+        let settings = self.app.settings.borrow();
+        let unwanted = !settings.offer_passwords || settings.never_save.contains(&login.origin);
+        drop(settings);
+        if self.private || unwanted {
             return;
         }
         let known = passwords::find(&login.origin).await.unwrap_or_default();
@@ -620,11 +642,16 @@ impl Browser {
 
     fn download(self: &Rc<Self>, download: &Download) {
         let failed = Rc::new(Cell::new(false));
-        download.connect_decide_destination(|download, suggested| {
-            let folder = glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(glib::home_dir);
-            download.set_destination(&free_path(&folder, suggested).to_string_lossy());
-            true
-        });
+        download.connect_decide_destination(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            false,
+            move |download, suggested| {
+                crate::preferences::decide_destination(&this, download, suggested);
+                true
+            }
+        ));
         download.connect_failed(clone!(
             #[weak(rename_to = this)]
             self,
@@ -1021,6 +1048,8 @@ impl Ui {
             ("Import from Another Browser…", "win.import"),
             ("Update Ad Blocker", "win.update-filters"),
             ("Developer Tools", "win.inspect"),
+            ("Passwords", "win.passwords"),
+            ("Settings", "win.settings"),
         ] {
             menu.append(Some(label), Some(action));
         }
@@ -1123,7 +1152,7 @@ fn to_uri(text: &str, search: &str) -> Option<String> {
 }
 
 /// A path in `folder` that does not exist yet, using only the last component of `name`.
-fn free_path(folder: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
     let name = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("download");
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),

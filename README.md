@@ -16,7 +16,7 @@ tells you exactly which packages to install if a library is missing or too old. 
 
 A copy installed this way updates itself: it checks for a new release at start and once a day,
 verifies its signature, and asks you to restart when it is ready. Your tabs come back. Turn this
-off with `"auto_update": false` in `~/.local/share/r3dbrowser/settings.json`.
+off under Settings, About & Updates.
 
 R3DBrowser needs WebKitGTK 6.0 (2.52 or newer), libadwaita 1.6, GTK 4.18, libsecret and SQLite;
 NSS only to import Firefox passwords. That means:

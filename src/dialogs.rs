@@ -1,4 +1,4 @@
-//! Secondary windows: importing, bookmarks, permissions, and choosing a login.
+//! Secondary windows: importing, bookmarks, and choosing a login.
 use crate::browser::{Browser, fill};
 use crate::import::{self, Cookie, Data, Kind, Wanted};
 use crate::passwords::{self, Login};
@@ -7,8 +7,7 @@ use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib, pango};
 use std::rc::Rc;
-use webkit6::prelude::*;
-use webkit6::{PermissionRequest, WebView};
+use webkit6::WebView;
 
 /// A two-line row for a link. Its widget name carries the address.
 pub fn link_row(item: &Bookmark) -> gtk::ListBoxRow {
@@ -89,39 +88,6 @@ pub fn choose_login(button: &gtk::Button, view: WebView, logins: Vec<Login>) {
         }
     ));
     popover.popup();
-}
-
-pub fn permission(browser: &Rc<Browser>, uri: &str, request: &PermissionRequest) {
-    let what = if let Some(media) = request.downcast_ref::<webkit6::UserMediaPermissionRequest>() {
-        match (media.is_for_video_device(), media.is_for_audio_device()) {
-            (true, true) => "use your camera and microphone",
-            (true, false) => "use your camera",
-            (false, true) => "use your microphone",
-            _ => "capture your screen",
-        }
-    } else if request.is::<webkit6::GeolocationPermissionRequest>() {
-        "know your location"
-    } else if request.is::<webkit6::NotificationPermissionRequest>() {
-        "show notifications"
-    } else if request.is::<webkit6::ClipboardPermissionRequest>() {
-        "read your clipboard"
-    } else if request.is::<webkit6::MediaKeySystemPermissionRequest>() {
-        "play protected media"
-    } else if request.is::<webkit6::WebsiteDataAccessPermissionRequest>() {
-        "use its cookies while embedded in another site"
-    } else {
-        request.deny();
-        return;
-    };
-    let site = passwords::origin(uri).unwrap_or_else(|| "This page".into());
-    let dialog = adw::AlertDialog::new(Some("Permission Request"), Some(&format!("{site} wants to {what}.")));
-    dialog.add_responses(&[("deny", "Block"), ("allow", "Allow")]);
-    dialog.set_close_response("deny");
-    let request = request.clone();
-    dialog.connect_response(None, move |_, response| {
-        if response == "allow" { request.allow() } else { request.deny() }
-    });
-    dialog.present(Some(&browser.window));
 }
 
 pub fn import(browser: &Rc<Browser>) {

@@ -53,7 +53,6 @@ pub const ACTIONS: &[Action] = &[
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("agent-control", "Agent Control", &[], crate::browser::agent::preferences),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),
-    action("extensions", "Manage Extensions", &[], crate::extensions_page::show),
     action("import", "Import from Another Browser", &[], dialogs::import),
     action("update-filters", "Update Ad Blocker", &[], |b| {
         let app = b.app.clone();
@@ -70,6 +69,16 @@ pub const ACTIONS: &[Action] = &[
             }
         })
     }),
+    action("settings", "Settings", &["<Ctrl>comma"], |b| {
+        crate::preferences::open(b, "general");
+    }),
+    action("passwords", "Passwords", &[], |b| {
+        crate::preferences::open(b, "passwords");
+    }),
+    action("extensions", "Extensions", &[], |b| {
+        crate::preferences::open(b, "extensions");
+    }),
+    action("check-for-updates", "Check for Updates", &[], |b| crate::update::check_now(&b.app)),
     action("quit", "Quit", &["<Ctrl>q"], |b| b.app.quit()),
 ];
 

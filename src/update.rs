@@ -257,6 +257,23 @@ pub fn start(app: &Rc<App>) {
     });
 }
 
+/// A check the user asked for, which unlike the daily one always gives an answer.
+pub fn check_now(app: &Rc<App>) {
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        let Some(updater) = Updater::new() else {
+            return app.toast("This copy of R3DBrowser cannot check for updates");
+        };
+        app.toast("Checking for updates…");
+        match updater.check().await {
+            Ok(Outcome::Installed(new)) => offer_restart(&app, new),
+            Ok(Outcome::Available(new)) => app.toast(&format!("R3DBrowser {} is available", show(new))),
+            Ok(Outcome::Current) => app.toast("R3DBrowser is up to date"),
+            Err(e) => app.toast(&format!("Could not check for updates: {e:#}")),
+        }
+    });
+}
+
 fn offer_restart(app: &Rc<App>, new: Version) {
     let toast = adw::Toast::builder()
         .title(format!("Updated to {}. Restart to finish", show(new)))

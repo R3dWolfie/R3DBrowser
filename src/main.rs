@@ -2,12 +2,17 @@ mod actions;
 mod app;
 mod blocker;
 mod browser;
+mod default_browser;
 mod dialogs;
 mod extensions;
 mod extensions_page;
 mod import;
+mod password_manager;
 mod passwords;
+mod preferences;
+mod privacy;
 mod settings;
+mod shortcuts;
 mod store;
 mod update;
 

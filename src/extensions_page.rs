@@ -1,7 +1,6 @@
 //! Extension management, also usable as a page in the settings window.
 use crate::{
     app::App,
-    browser::Browser,
     extensions::{
         self,
         package::{self, Package, Source, Staged, strings},
@@ -11,16 +10,6 @@ use adw::prelude::*;
 use anyhow::{Context, Result};
 use gtk::{gio, glib, glib::clone};
 use std::rc::Rc;
-
-pub fn show(browser: &Rc<Browser>) {
-    if browser.private {
-        return;
-    }
-    let bar = adw::ToolbarView::builder().content(&page(&browser.app)).build();
-    bar.add_top_bar(&adw::HeaderBar::new());
-    let dialog = adw::Dialog::builder().title("Extensions").content_width(700).content_height(650).child(&bar).build();
-    dialog.present(Some(&browser.window));
-}
 
 fn description(p: &Package) -> String {
     let mut access = Vec::new();

@@ -16,6 +16,11 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |
 | `src/dialogs.rs` | Smaller secondary windows |
+| `src/preferences.rs` | The settings window, its search, and the General, Appearance and About pages |
+| `src/shortcuts.rs` | Reading key presses, shortcut conflicts, and their settings page |
+| `src/privacy.rs` | Site permissions, cookies, clearing data, and the Privacy & Ads page |
+| `src/password_manager.rs` | The Passwords page. Holds no passwords; reads one when it is needed |
+| `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
 ## Rules
