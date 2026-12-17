@@ -81,3 +81,27 @@ pub fn button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> 
 pub fn page(message: &soup::ServerMessage, html: &str) {
     message.set_response(Some("text/html"), soup::MemoryUse::Copy, html.as_bytes());
 }
+
+/// Presses and releases a button of the real (virtual) mouse at a place on the X display, so that
+/// the event takes the same way through GTK and WebKit as a user's.
+pub fn click(button: u32, x: i32, y: i32) {
+    use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+    type Display = *mut c_void;
+    // SAFETY: the functions of Xlib and XTest with their documented types, on a connection of our own.
+    unsafe {
+        let x11 = libloading::Library::new("libX11.so.6").unwrap();
+        let xtst = libloading::Library::new("libXtst.so.6").unwrap();
+        let open: libloading::Symbol<unsafe extern "C" fn(*const c_char) -> Display> = x11.get(b"XOpenDisplay").unwrap();
+        let close: libloading::Symbol<unsafe extern "C" fn(Display) -> c_int> = x11.get(b"XCloseDisplay").unwrap();
+        let motion: libloading::Symbol<unsafe extern "C" fn(Display, c_int, c_int, c_int, c_ulong) -> c_int> =
+            xtst.get(b"XTestFakeMotionEvent").unwrap();
+        let press: libloading::Symbol<unsafe extern "C" fn(Display, c_uint, c_int, c_ulong) -> c_int> =
+            xtst.get(b"XTestFakeButtonEvent").unwrap();
+        let display = open(std::ptr::null());
+        assert!(!display.is_null(), "this needs an X display: use scripts/headless.sh");
+        motion(display, -1, x, y, 0);
+        press(display, button, 1, 50);
+        press(display, button, 0, 50);
+        close(display);
+    }
+}

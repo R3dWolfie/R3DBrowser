@@ -995,6 +995,17 @@ impl Browser {
         ));
         ui.back.connect_clicked(on!(|this, _| this.with_view(|v| v.go_back())));
         ui.forward.connect_clicked(on!(|this, _| this.with_view(|v| v.go_forward())));
+        // The side buttons of a mouse, anywhere in the window. Taken before the page sees them.
+        let side = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        side.connect_pressed(on!(|this, gesture, _, _, _| {
+            match gesture.current_button() {
+                8 => this.with_view(|v| v.go_back()),
+                9 => this.with_view(|v| v.go_forward()),
+                _ => return,
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+        }));
+        self.window.add_controller(side);
         ui.reload.connect_clicked(on!(|this, _| {
             let Some(tab) = this.current() else { return };
             match tab.view().filter(|v| v.is_loading()) {
@@ -1426,6 +1437,39 @@ mod tests {
 
     async fn js(view: &WebView, script: &str) -> String {
         view.evaluate_javascript_future(script, None, None).await.unwrap().to_str().into()
+    }
+
+    #[gtk::test]
+    #[ignore]
+    fn mouse_buttons_work_on_pages() {
+        let data = tempfile::tempdir().unwrap();
+        let (_server, base, _) = crate::testing::serve(|path, message| {
+            let body = "<a href=/link style='position:fixed;inset:0;display:block'>link</a><script>addEventListener('mousedown',e=>seen=e.button)</script>";
+            crate::testing::page(message, &format!("<!doctype html><title>{path}</title><script>seen=-1</script>{body}"));
+        });
+        glib::MainContext::default().block_on(async {
+            let app = crate::testing::app(data.path()).await;
+            let browser = app.front();
+            browser.navigate(&format!("{base}/one"));
+            let view = browser.current_view().unwrap();
+            let at = async |path: &str| until(path, || !view.is_loading() && view.title().is_some_and(|t| t == path)).await;
+            at("/one").await;
+            view.load_uri(&format!("{base}/two"));
+            at("/two").await;
+            crate::testing::pause(500).await;
+
+            let click = |button| crate::testing::click(button, 600, 400);
+            click(8);
+            at("/one").await;
+            assert_eq!(js(&view, "seen").await, "-1", "a page must not take the button that leaves it");
+            click(9);
+            at("/two").await;
+            click(2);
+            until("a tab for the link", || browser.pages().len() == 2).await;
+            assert!(browser.pages()[0].page.is_selected(), "a middle click opens the link behind the page");
+            click(1);
+            at("/link").await;
+        });
     }
 
     /// Needs a display, so it only runs on request: see README.md.

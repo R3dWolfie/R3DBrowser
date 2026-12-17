@@ -5,6 +5,9 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- The side buttons of a mouse go back and forward.
+- R3DBrowser is listed under Applications in Plasma's System Monitor however it was started, and
+  restarting a launcher such as Vicinae no longer closes it.
 - "Make Default Browser" works on desktops other than Plasma.
 
 ## 0.1.0 (17 December 2026)
