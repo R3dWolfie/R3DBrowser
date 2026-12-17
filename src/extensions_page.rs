@@ -27,6 +27,7 @@ fn description(p: &Package) -> String {
     }
     for permission in strings(&p.manifest["permissions"]) {
         match permission {
+            "browserSettings" => access.push("see your homepage".into()),
             "tabs" => access.push("see tab addresses and titles".into()),
             "storage" => access.push("save data on this device".into()),
             "activeTab" => access.push("use the current tab when clicked".into()),
@@ -38,16 +39,23 @@ fn description(p: &Package) -> String {
             "webRequest" => access.push("observe requests on allowed sites".into()),
             "webRequestBlocking" => {} // The package warning explains the limit.
             "webNavigation" => access.push("follow navigation on allowed sites".into()),
-            "contextMenus" | "menus" => access.push("add plain menu items on allowed sites".into()),
+            "contextMenus" | "menus" => access.push("add menu items on allowed sites".into()),
             s if !package::patterns(s).is_empty() => {}
             s => limits.push(format!("Needs the “{s}” permission, which is unavailable.")),
         }
     }
+    let data = &p.manifest["browser_specific_settings"]["gecko"]["data_collection_permissions"];
+    for item in strings(&data["required"]).filter(|s| *s != "none") {
+        access.push(format!("collect and send {}", extensions::category(item)));
+    }
     if p.manifest["background"]["service_worker"].is_string() {
         limits.push("Background scripts run in a page. Service worker features may not work.".into());
     }
-    if p.manifest["optional_permissions"].is_array() || p.manifest["optional_host_permissions"].is_array() {
-        limits.push("Optional permissions cannot be granted yet.".into());
+    if p.manifest["optional_permissions"].is_array()
+        || p.manifest["optional_host_permissions"].is_array()
+        || data["optional"].is_array()
+    {
+        limits.push("Optional access needs your approval.".into());
     }
     limits.sort();
     limits.dedup();
@@ -155,7 +163,117 @@ fn refresh(app: &Rc<App>, list: &gtk::ListBox) {
         row.add_suffix(&remove);
         row.add_suffix(&toggle);
         list.append(&row);
+        if let Some(rt) = active.as_ref() {
+            access_controls(app, list, rt);
+        }
     }
+}
+
+pub(crate) fn site_dialog(name: &str) -> (adw::AlertDialog, gtk::Entry) {
+    let entry = gtk::Entry::builder().placeholder_text("https://example.org").build();
+    let dialog = adw::AlertDialog::builder()
+        .heading("Allow a Site")
+        .body(format!("Enter a site that {name} requested access to. Access applies to the whole site."))
+        .extra_child(&entry)
+        .close_response("cancel")
+        .build();
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("next", "Continue");
+    (dialog, entry)
+}
+
+fn access_controls(app: &Rc<App>, list: &gtk::ListBox, rt: &Rc<extensions::Runtime>) {
+    if rt.new_tab().is_some() {
+        let chosen = app.settings.borrow().new_tab_extension.as_ref() == Some(&rt.id);
+        let choice = adw::SwitchRow::builder()
+            .title(format!("Use {} for new tabs", rt.name))
+            .use_markup(false)
+            .active(chosen)
+            .build();
+        choice.connect_active_notify(clone!(
+            #[weak]
+            app,
+            #[weak]
+            rt,
+            #[weak]
+            list,
+            move |row| {
+                app.change(|s| s.new_tab_extension = row.is_active().then(|| rt.id.clone()));
+                refresh(&app, &list);
+            }
+        ));
+        list.append(&choice);
+    }
+    let sites = strings(&rt.manifest["optional_host_permissions"])
+        .chain(strings(&rt.manifest["optional_permissions"]))
+        .any(|k| !package::patterns(k).is_empty());
+    let grants = app.settings.borrow().extension_grants.get(&rt.id).cloned().unwrap_or_default();
+    if !sites && grants.is_empty() {
+        return;
+    }
+    let access = adw::ActionRow::builder().title("Optional access").use_markup(false).build();
+    if sites {
+        let site = gtk::Button::builder().label("Allow a site…").valign(gtk::Align::Center).build();
+        site.connect_clicked(clone!(
+            #[weak]
+            app,
+            #[weak]
+            list,
+            #[weak]
+            rt,
+            move |_| {
+                glib::spawn_future_local(async move {
+                    let (dialog, entry) = site_dialog(&rt.name);
+                    if dialog.choose_future(Some(&list)).await == "next" {
+                        let address = entry.text();
+                        match rt.grant_site(&app, &list, address.trim()).await {
+                            Ok(true) => refresh(&app, &list),
+                            Ok(false) => (),
+                            Err(e) => {
+                                let error = adw::AlertDialog::builder()
+                                    .heading("Could Not Allow Site")
+                                    .body(e.to_string())
+                                    .build();
+                                error.add_response("ok", "OK");
+                                error.present(Some(&list));
+                            }
+                        }
+                    }
+                });
+            }
+        ));
+        access.add_suffix(&site);
+    }
+    if !grants.is_empty() {
+        access.set_subtitle(
+            &grants
+                .iter()
+                .map(|s| s.strip_prefix("data:").map(extensions::category).unwrap_or_else(|| s.clone()))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        let reset = gtk::Button::builder()
+            .label("Reset")
+            .tooltip_text("Remove optional permissions and restart the extension")
+            .valign(gtk::Align::Center)
+            .build();
+        reset.connect_clicked(clone!(
+            #[weak]
+            app,
+            #[weak]
+            list,
+            #[weak]
+            rt,
+            move |_| {
+                glib::spawn_future_local(async move {
+                    rt.reset_access(&app).await;
+                    refresh(&app, &list);
+                });
+            }
+        ));
+        access.add_suffix(&reset);
+    }
+    list.append(&access);
 }
 
 async fn add(app: &Rc<App>, list: &gtk::ListBox, link: Option<String>, folder: bool) -> Result<()> {
@@ -180,6 +298,8 @@ async fn add(app: &Rc<App>, list: &gtk::ListBox, link: Option<String>, folder: b
         .map_err(|_| anyhow::anyhow!("Cannot open extension"))??;
     let p = &staged.package;
     let previous = app.extensions.installed.borrow().get(&p.id).cloned();
+    let ask = previous.as_ref().is_none_or(|old| old.new_tab().is_none()) && p.new_tab().is_some();
+    let id = p.id.clone();
     let (heading, button) = if let Some(old) = previous {
         (format!("Replace {} with {}?", old.name, p.name), "Replace")
     } else {
@@ -197,6 +317,10 @@ async fn add(app: &Rc<App>, list: &gtk::ListBox, link: Option<String>, folder: b
     dialog.set_response_appearance("install", adw::ResponseAppearance::Suggested);
     if list.root().is_some() && dialog.choose_future(Some(list)).await == "install" {
         extensions::install(app, staged).await?;
+        let active = app.extensions.active.borrow().get(&id).cloned();
+        if ask && let Some(rt) = active {
+            offer_new_tab(app, list, &rt).await;
+        }
         refresh(app, list);
     } else {
         gio::spawn_blocking(move || drop(staged)).await.ok();
@@ -264,4 +388,21 @@ pub fn page(app: &Rc<App>) -> adw::PreferencesPage {
     page.add(&installed);
     refresh(app, &list);
     page
+}
+
+pub(crate) async fn offer_new_tab(app: &Rc<App>, parent: &impl IsA<gtk::Widget>, p: &Package) {
+    if p.new_tab().is_none() {
+        return;
+    }
+    let dialog = adw::AlertDialog::builder()
+        .heading("Change New Tabs?")
+        .body(format!("Use {} when you open a new tab? Private windows will keep their current page.", p.name))
+        .close_response("keep")
+        .default_response("keep")
+        .build();
+    dialog.add_response("keep", "Keep current page");
+    dialog.add_response("use", "Use extension");
+    if dialog.choose_future(Some(parent)).await == "use" && app.extensions.active.borrow().contains_key(&p.id) {
+        app.change(|s| s.new_tab_extension = Some(p.id.clone()));
+    }
 }

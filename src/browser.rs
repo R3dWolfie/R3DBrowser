@@ -80,6 +80,7 @@ struct Ui {
 pub struct Tab {
     control: RefCell<Option<Rc<agent::Control>>>,
     pub(crate) id: u32,
+    pub(crate) extension: RefCell<Option<String>>,
     pub(crate) page: adw::TabPage,
     bin: adw::Bin,
     /// `None` while the tab sleeps or has nothing loaded yet; such tabs have no web process.
@@ -262,6 +263,7 @@ impl Browser {
         static NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let tab = Rc::new(Tab {
             control: RefCell::default(),
+            extension: RefCell::default(),
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             page,
             bin,
@@ -285,8 +287,9 @@ impl Browser {
         tab
     }
 
-    /// Opens a new tab; an empty `uri` gives a blank one.
+    /// An empty address uses the approved extension or a native blank tab.
     pub fn open(self: &Rc<Self>, uri: &str, select: bool) {
+        if uri.is_empty() && extensions::open_new_tab(self, select) { return; }
         let parent = self.ui.tab_view.selected_page().filter(|_| !uri.is_empty());
         let tab = self.add_tab(uri, uri, parent.as_ref());
         if select {
@@ -301,10 +304,30 @@ impl Browser {
     pub fn navigate(self: &Rc<Self>, text: &str) {
         let (Some(tab), Some(uri)) = (self.current(), to_uri(text, &self.app.settings.borrow().search)) else { return };
         self.ui.urlbar.reset();
+        if tab.extension.take().is_some() {
+            tab.view.take();
+        }
         let view = tab.view.borrow().clone(); // Ends the borrow: `make_view` replaces the value.
         let view = view.unwrap_or_else(|| self.make_view(&tab, None));
         view.load_uri(&uri);
         view.grab_focus();
+    }
+
+    pub(crate) fn replace_tab(self: &Rc<Self>, tab: &Rc<Tab>, uri: &str, owner: Option<String>) {
+        tab.extension.replace(owner);
+        tab.page.set_icon(gio::Icon::NONE);
+        tab.view.take();
+        tab.bin.set_child(gtk::Widget::NONE);
+        tab.login_form.set(false);
+        tab.asleep.replace(Asleep { uri: uri.into(), state: None });
+        if uri.is_empty() {
+            tab.page.set_title("New Tab");
+            tab.bin.set_child(Some(&newtab::page(&self.app, self.private)));
+        }
+        if self.current().is_some_and(|t| t.id == tab.id) {
+            self.wake(tab);
+            self.refresh();
+        }
     }
 
     fn wake(self: &Rc<Self>, tab: &Rc<Tab>) {
@@ -312,6 +335,21 @@ impl Browser {
             return;
         }
         let Asleep { uri, state } = tab.asleep.take();
+        if tab.extension.borrow().is_some() {
+            if let Some(view) = extensions::tab_page(self, tab, &uri) {
+                view.connect_title_notify(clone!(#[weak] tab, #[weak(rename_to = this)] self, move |view| {
+                    if let Some(title) = view.title() { tab.page.set_title(&title); }
+                    this.refresh();
+                }));
+                view.connect_is_loading_notify(clone!(#[weak(rename_to = this)] self, move |_| this.refresh()));
+                tab.view.replace(Some(view.clone()));
+                tab.bin.set_child(Some(&view));
+            } else {
+                tab.extension.take();
+                tab.bin.set_child(Some(&newtab::page(&self.app, self.private)));
+            }
+            return;
+        }
         let view = self.make_view(tab, None);
         if let Some(state) = state {
             view.restore_session_state(&WebViewSessionState::new(&state));
@@ -588,6 +626,7 @@ impl Browser {
     // ---- Ad blocking ----
 
     fn apply_filters(&self, tab: &Tab) {
+        if tab.extension.borrow().is_some() { return; }
         let Some(view) = tab.view.borrow().clone() else { return };
         let host = host(&view.uri().unwrap_or_default());
         let on = self.app.settings.borrow().block_ads && !self.ads_allowed(&host);
@@ -814,7 +853,7 @@ impl Browser {
                 if let Some(tab) = this.tab_of(page) {
                     extensions::closed(&this, &tab);
                     agent::detach(&tab);
-                    if !tab.uri().is_empty() {
+                    if tab.extension.borrow().is_none() && !tab.uri().is_empty() {
                         this.closed.borrow_mut().push((tab.uri(), tab.page.title().into()));
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
@@ -923,7 +962,8 @@ impl Browser {
 
     pub fn new_tab(self: &Rc<Self>) {
         let settings = self.app.settings.borrow();
-        let uri = if settings.new_tab_is_homepage { settings.homepage.clone() } else { String::new() };
+        let home = settings.new_tab_is_homepage && (self.private || settings.new_tab_extension.is_none());
+        let uri = if home { settings.homepage.clone() } else { String::new() };
         drop(settings);
         self.open(&uri, true);
     }

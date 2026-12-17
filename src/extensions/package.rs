@@ -31,6 +31,7 @@ pub struct Package {
 pub struct Scripts {
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+    pub main: bool,
     pub frames: bool,
     pub at: String,
     pub js: Vec<String>,
@@ -357,10 +358,19 @@ impl Package {
             .filter(|p| !patterns(p).is_empty())
             .map(str::to_owned)
             .collect();
+        if let Some(path) = m["chrome_url_overrides"]["newtab"].as_str() {
+            let path = relative(path);
+            ensure!(safe(path) && regular(&dir.join(path)).is_ok(), "Invalid new tab page");
+        }
         let mut scripts = vec![];
         let mut warnings = vec![];
         if strings(&m["permissions"]).any(|p| p == "webRequestBlocking") {
-            warnings.push("Can observe requests, but cannot block or change them with webRequest.".into());
+            warnings.push(match key {
+                Some("uBlock0@raymondhill.net")=>"uBlock Origin cannot filter requests here. You don’t need it for ad blocking. R3DBrowser has a built-in ad blocker.",
+                Some("jid1-MnnxcxisBPnSXQ@jetpack")=>"Privacy Badger cannot block trackers here. Its decisions need synchronous request handling.",
+                Some("{74145f27-f039-47ce-a470-a662b129930a}")=>"ClearURLs cannot remove tracking parameters here. It needs to redirect requests before they are sent.",
+                _=>"Only simple block rules work. Scripts cannot decide how to change or redirect each request."
+            }.into());
         }
         if !m["background"].is_null() {
             let bg = &m["background"];
@@ -385,7 +395,7 @@ impl Package {
                 || script
                     .get("exclude_matches")
                     .is_some_and(|e| e.as_array().is_none_or(|arr| arr.iter().any(|p| !p.is_string())))
-                || script["world"] == "MAIN"
+                || script["world"].as_str().is_some_and(|w| !matches!(w, "MAIN" | "ISOLATED"))
                 || strings(&script["exclude_matches"]).any(|s| !s.starts_with("file://") && patterns(s).is_empty())
             {
                 warnings.push("Some page scripts need matching rules or a script world that is unavailable.".into());
@@ -399,6 +409,11 @@ impl Package {
                 strings(&script[key])
                     .map(|file| {
                         let source = text(dir, file).with_context(|| format!("Cannot load {file}"))?;
+                        let source = if key == "js" && script["world"] != "MAIN" {
+                            super::modules::link(dir, source)?
+                        } else {
+                            source
+                        };
                         budget = budget.checked_sub(source.len() as u64 + 512).context("Too many page scripts")?;
                         Ok(source)
                     })
@@ -407,6 +422,7 @@ impl Package {
             scripts.push(Scripts {
                 allow,
                 deny: strings(&script["exclude_matches"]).flat_map(patterns).collect(),
+                main: script["world"] == "MAIN",
                 frames: script["all_frames"] == true,
                 at: script["run_at"].as_str().unwrap_or("document_idle").into(),
                 js: files("js")?,
@@ -425,13 +441,13 @@ impl Package {
 
     // Permission paths do not restrict host access. Both schemes in a wildcard
     // request must be covered, and a single named host cannot grant its subdomains.
-    pub fn covers(&self, pattern: &str) -> bool {
+    pub fn covers(hosts: &[String], pattern: &str) -> bool {
         let requested = patterns(pattern);
         !requested.is_empty()
             && requested.iter().all(|r| {
                 let (scheme, rest) = r.split_once("://").unwrap();
                 let host = rest.split('/').next().unwrap();
-                self.hosts.iter().flat_map(|p| patterns(p)).any(|p| {
+                hosts.iter().flat_map(|p| patterns(p)).any(|p| {
                     let (protocol, rest) = p.split_once("://").unwrap();
                     let grant = rest.split('/').next().unwrap();
                     protocol == scheme
@@ -444,6 +460,10 @@ impl Package {
 
     pub fn allows(&self, uri: &str) -> bool {
         self.hosts.iter().any(|p| matches(p, uri, false))
+    }
+
+    pub fn new_tab(&self) -> Option<&str> {
+        self.manifest["chrome_url_overrides"]["newtab"].as_str().map(relative).filter(|s| safe(s))
     }
 
     pub fn options(&self) -> Option<&str> {
@@ -619,5 +639,20 @@ mod tests {
         ] {
             assert!(amo_url(bad).is_err())
         }
+    }
+}
+
+#[test]
+fn blocking_limits_are_disclosed_before_install() {
+    for (key, warning) in [
+        ("jid1-MnnxcxisBPnSXQ@jetpack", "cannot block trackers"),
+        ("uBlock0@raymondhill.net", "built-in ad blocker"),
+        ("{74145f27-f039-47ce-a470-a662b129930a}", "cannot remove tracking parameters"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let m = serde_json::json!({"manifest_version":2,"name":"Probe","version":"1","permissions":["webRequestBlocking"],"applications":{"gecko":{"id":key}}});
+        fs::write(dir.path().join("manifest.json"), m.to_string()).unwrap();
+        let package = Package::read(dir.path()).unwrap();
+        assert!(package.warnings.iter().any(|s| s.contains(warning)));
     }
 }

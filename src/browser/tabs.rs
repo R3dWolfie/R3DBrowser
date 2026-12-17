@@ -932,7 +932,9 @@ impl Browser {
     // ---- Session ----
 
     pub fn session_json(&self) -> Value {
-        let tabs: Vec<_> = self.pages().into_iter().filter(|t| !t.uri().is_empty()).collect();
+        // Pages of extensions are theirs to open again.
+        let keep = |t: &Rc<Tab>| t.extension.borrow().is_none() && !t.uri().is_empty();
+        let tabs: Vec<_> = self.pages().into_iter().filter(keep).collect();
         let selected = self.ui.tab_view.selected_page();
         let tab = |t: &Rc<Tab>| {
             let mut tab = json!({ "uri": t.uri(), "title": t.page.title().as_str(), "pinned": t.page.is_pinned() });

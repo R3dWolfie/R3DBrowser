@@ -24,6 +24,7 @@ struct Listener {
     view: glib::WeakRef<WebView>,
     tab: Option<u32>,
     events: HashSet<String>,
+    info: Option<Value>,
     waiting: Option<Reply>,
     queue: VecDeque<Value>,
 }
@@ -118,12 +119,38 @@ impl Bus {
             view: view.downgrade(),
             tab,
             events: Default::default(),
+            info: None,
             waiting: None,
             queue: Default::default(),
         });
         ensure!(c.view.upgrade().as_ref() == Some(view), "Invalid context");
         c.events = package::strings(names).map(str::to_owned).collect();
         Ok(())
+    }
+
+    pub(super) fn frames(&self, tab: u32, view: &WebView) -> Vec<(String, Value)> {
+        self.contexts
+            .borrow()
+            .iter()
+            .filter(|(_, c)| c.tab == Some(tab) && c.view.upgrade().as_ref() == Some(view))
+            .filter_map(|(k, c)| Some((k.clone(), c.info.clone()?)))
+            .collect()
+    }
+
+    pub(super) async fn inject(&self, key: &str, sources: &[String]) -> Result<Value> {
+        let id = glib::uuid_string_random().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.responses.borrow_mut().insert(id.clone(), tx);
+        let result = timeout(
+            async {
+                self.send(key, json!({"response":id,"sources":sources}))?;
+                rx.await.context("Frame closed")?
+            },
+            5,
+        )
+        .await;
+        self.responses.borrow_mut().remove(&id);
+        result
     }
 
     fn wait(&self, key: &str, view: &WebView, reply: Reply) {
@@ -213,6 +240,21 @@ impl Runtime {
                     );
                     reply.finish(Ok(Value::Null));
                 }
+                "frame" if tab.is_some() && frame(&key) != 0 && rt.allows(args[0].as_str().unwrap_or("")) => {
+                    // The URL is metadata only. Eligibility comes from WebKit's
+                    // allow list and the live view, never from the reported URL.
+                    let result = rt.bus.subscribe(&key, &view, tab, &Value::Null).map(|_| {
+                        if let Some(c) = rt.bus.contexts.borrow_mut().get_mut(&key) {
+                            c.info = Some(json!({
+                                "frameId": frame(&key), "url": args[0],
+                                "parentFrameId": if args[1] == true { 0 } else { -1 },
+                                "errorOccurred": false
+                            }));
+                        }
+                        Value::Null
+                    });
+                    reply.finish(result);
+                }
                 "listen" => {
                     if rt.background.borrow().as_ref() == Some(&view) {
                         rt.listeners.replace(package::strings(&args).map(str::to_owned).collect());
@@ -238,35 +280,48 @@ impl Runtime {
                 _ => {
                     rt.idle.set(Instant::now());
                     glib::spawn_future_local(async move {
-                        let result = timeout(
-                            async {
-                                ensure!(rt.enabled.get(), "Extension disabled");
-                                if tab.is_some() {
-                                    ensure!(
-                                        method.starts_with("storage.")
-                                            || matches!(
-                                                method.as_str(),
-                                                "runtime.sendMessage" | "runtime.connect" | "port" | "disconnect"
-                                            ),
-                                        "Not available to content scripts"
-                                    );
+                        let operation = async {
+                            ensure!(rt.enabled.get(), "Extension disabled");
+                            if tab.is_some() {
+                                ensure!(
+                                    method.starts_with("storage.")
+                                        || matches!(
+                                            method.as_str(),
+                                            "runtime.sendMessage"
+                                                | "runtime.connect"
+                                                | "port"
+                                                | "disconnect"
+                                                | "publicScript"
+                                        ),
+                                    "Not available to content scripts"
+                                );
+                            }
+                            match method.as_str() {
+                                "runtime.sendMessage" | "tabs.sendMessage" | "runtime.connect" | "tabs.connect" => {
+                                    rt.message(&app, &view, tab, &key, &method, &args).await
                                 }
-                                match method.as_str() {
-                                    "runtime.sendMessage" | "tabs.sendMessage" | "runtime.connect" | "tabs.connect" => {
-                                        rt.message(&app, &view, tab, &key, &method, &args).await
-                                    }
-                                    "port" | "disconnect" => rt.bus.port(
-                                        &key,
-                                        args[0].as_str().context("Missing port")?,
-                                        method == "disconnect",
-                                        &args[1],
-                                    ),
-                                    _ => rt.call(&app, &method, &args).await,
+                                "publicScript" if frame(&key) == 0 && tab.is_some() => {
+                                    rt.public_script(&app, &view, tab.unwrap(), &args).await
                                 }
-                            },
-                            25,
-                        )
-                        .await;
+                                "webRequest.cancelRules" if rt.background.borrow().as_ref() == Some(&view) => {
+                                    rt.cancel_rules(&app, &args[0]).await
+                                }
+                                "tabs.getCurrent" => Ok(rt.own_tab(&app, &view).unwrap_or_default()),
+                                "port" | "disconnect" => rt.bus.port(
+                                    &key,
+                                    args[0].as_str().context("Missing port")?,
+                                    method == "disconnect",
+                                    &args[1],
+                                ),
+                                _ => rt.call(&app, &method, &args).await,
+                            }
+                        };
+                        // The user may need time to review the native prompt.
+                        let result = if method == "permissions.request" {
+                            operation.await
+                        } else {
+                            timeout(operation, 25).await
+                        };
                         reply.finish(result);
                     });
                 }
@@ -350,6 +405,10 @@ impl Runtime {
                 sender["url"] = url;
             }
         } else {
+            if let Some(info) = self.own_tab(app, view) {
+                sender["tab"] = info;
+                sender["frameId"] = json!(0);
+            }
             sender["url"] = json!(view.uri().as_deref());
             sender["origin"] = json!(format!("r3dext://{}", self.id));
         }

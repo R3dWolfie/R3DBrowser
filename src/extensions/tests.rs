@@ -59,6 +59,24 @@ pub(super) async fn screenshot(name: &str) {
     }
 }
 
+pub(super) fn answer(browser: &Rc<Browser>, response: &'static str) {
+    let window = browser.window.clone();
+    glib::spawn_future_local(async move {
+        for _ in 0..80 {
+            glib::timeout_future(Duration::from_millis(50)).await;
+            if let Some(dialog) = window.visible_dialog().and_downcast::<adw::AlertDialog>()
+                && dialog.has_response(response)
+            {
+                screenshot(response).await;
+                dialog.set_close_response(response);
+                dialog.close();
+                return;
+            }
+        }
+        panic!("Missing dialog for {response}");
+    });
+}
+
 #[gtk::test]
 #[ignore]
 fn real_extensions() {
@@ -120,6 +138,9 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     let bg = rt.background.borrow().clone().unwrap();
     until(&bg, "globalThis.installed", "install").await;
     install(&app, Staged::prepare(data, fixture("legacy")).unwrap()).await.unwrap();
+    let worlds = Staged::prepare(data, fixture("worlds")).unwrap();
+    let worlds_id = worlds.package.id.clone();
+    install(&app, worlds).await.unwrap();
     browser.navigate(&format!("{base}/test"));
     let view = browser.current_view().unwrap();
     let tab = browser.current().unwrap().id;
@@ -212,6 +233,126 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
         run(&bg, "return typeof browser.notifications.create + ':' + typeof browser.webRequest").await,
         "function:object"
     );
+    until(&view, "document.documentElement.dataset.publicScript", "undefined:ok").await;
+    let worlds = app.extensions.active.borrow()[&worlds_id].clone();
+    let page = worlds.page_view(&app, "options.html").unwrap();
+    until(&page, "document.title", "Optional access").await;
+    let clear = "return await browser.notifications.clear('absent')";
+    assert!(run(&page, clear).await.starts_with("error:"));
+    answer(&browser, "allow");
+    assert_eq!(run(&page, "return await browser.permissions.request({permissions:['notifications']})").await, "true");
+    assert_eq!(run(&page, clear).await, "false");
+    assert_eq!(run(&page, "return await browser.permissions.remove({permissions:['notifications']})").await, "true");
+    assert!(run(&page, clear).await.starts_with("error:"));
+    drop(page);
+    remove(&app, &worlds_id).await.unwrap();
+    assert_eq!(js(&view, "window.pageProbe + ':' + window.copyProbe.enabled").await, "undefined:true");
+    until(&view, "document.documentElement.dataset.module", "1.0:true").await;
+    assert_eq!(js(&bg, "browser.runtime.getManifest().name").await, "Page Probe");
+    assert_eq!(
+        js(&bg, "navigator.userAgent.includes('Firefox/') && !navigator.userAgent.includes(' Safari/')").await,
+        "true"
+    );
+    assert_eq!(run(&bg,&format!("return (await browser.scripting.executeScript({{target:{{tabId:{tab},allFrames:true}},func:async()=>location.pathname}})).map(f=>f.result).join(',')")).await,"/history,/frame");
+    assert_eq!(run(&bg,&format!("const frames=await browser.webNavigation.getAllFrames({{tabId:{tab}}});const frameIds=[frames[1].frameId];return (await browser.scripting.executeScript({{target:{{tabId:{tab},frameIds}},func:()=>document.body.dataset.probe='child'}}))[0].frameId===frameIds[0]")).await,"true");
+    assert_eq!(
+        js(&view, "frames[0].document.body.dataset.probe+':'+document.body.dataset.probe").await,
+        "child:undefined"
+    );
+    assert_eq!(run(&bg,&format!("return (await browser.scripting.executeScript({{world:'MAIN',target:{{tabId:{tab}}},func:()=>typeof chrome+':'+window.copyProbe.enabled}}))[0].result")).await,"undefined:true");
+    assert_eq!(
+        run(&bg, "return await browser.permissions.request({origins:['https://unrelated.test/*']})").await,
+        "false"
+    );
+    assert!(
+        run(
+            &bg,
+            &format!(
+                "return await browser.scripting.executeScript({{target:{{tabId:{tab},frameIds:[]}},func:()=>true}})"
+            )
+        )
+        .await
+        .starts_with("error:")
+    );
+    assert_eq!(js(&bg, "browser.scripting.ExecutionWorld.MAIN").await, "MAIN");
+    let css = format!(
+        "await browser.scripting.insertCSS({{target:{{tabId:{tab},allFrames:true}},css:'body{{--probe:both}}'}});return true"
+    );
+    assert_eq!(run(&bg, &css).await, "true");
+    assert_eq!(
+        js(
+            &view,
+            "[window,frames[0]].map(w=>w.getComputedStyle(w.document.body).getPropertyValue('--probe')).join(',')"
+        )
+        .await,
+        "both,both"
+    );
+    let grant = "return await browser.permissions.request({origins:['https://sub.example.org/only/this'],data_collection:['browsingActivity']})";
+    answer(&browser, "deny");
+    assert_eq!(run(&bg, grant).await, "false");
+    answer(&browser, "allow");
+    assert_eq!(run(&bg, grant).await, "true");
+    assert_eq!(
+        run(&bg, "return (await browser.permissions.getAll()).origins.includes('https://sub.example.org/*')").await,
+        "true"
+    );
+    assert_eq!(
+        run(&bg, "return (await browser.permissions.getAll()).data_collection.includes('browsingActivity')").await,
+        "true"
+    );
+    assert_eq!(
+        run(&bg, "return await browser.permissions.remove({data_collection:['browsingActivity']})").await,
+        "true"
+    );
+    assert_eq!(
+        run(&bg, "return await browser.permissions.contains({data_collection:['browsingActivity']})").await,
+        "false"
+    );
+    assert!(
+        run(&bg, "return await browser.tabs.create({url:'r3dext://other/secret.html'})").await.starts_with("error:")
+    );
+    let own_id =
+        run(&bg, "return (await browser.tabs.create({url:browser.runtime.getURL('popup.html#test'),active:false})).id")
+            .await
+            .parse::<u32>()
+            .unwrap();
+    let owned = tabs::find(&app, own_id).unwrap().1;
+    assert!(owned.view.borrow().is_none());
+    browser.tab_view().set_selected_page(&owned.page);
+    let page = browser.current_view().unwrap();
+    until(&page, "document.title", "Answer 42").await;
+    assert_eq!(run(&page, "return (await browser.tabs.getCurrent()).id").await, own_id.to_string());
+    assert_eq!(js(&page, "browser.runtime.id").await, id);
+    assert_eq!(
+        run(&page, &format!("return (await browser.tabs.update({own_id},{{url:'popup.html#other'}})).id")).await,
+        own_id.to_string()
+    );
+    until(&browser.current_view().unwrap(), "location.hash", "#other").await;
+    assert!(
+        app.extensions.running().iter().filter(|r| r.id != id).all(|r| !r.bindings.borrow().iter().any(|b| b
+            .view
+            .upgrade()
+            .as_ref()
+            == Some(&page)))
+    );
+    assert!(!browser.session_json().to_string().contains("r3dext:"));
+    browser.navigate(&format!("{base}/frame"));
+    let plain = browser.current_view().unwrap();
+    assert_ne!(page, plain);
+    until(&plain, "document.readyState", "complete").await;
+    assert_eq!(js(&plain, "typeof browser").await, "undefined");
+    browser.tab_view().close_page(&owned.page);
+    answer(&browser, "keep");
+    crate::extensions_page::offer_new_tab(&app, &browser.window, &rt).await;
+    browser.new_tab();
+    assert!(browser.current_view().is_none());
+    browser.close_tab();
+    answer(&browser, "use");
+    crate::extensions_page::offer_new_tab(&app, &browser.window, &rt).await;
+    browser.new_tab();
+    until(&browser.current_view().unwrap(), "document.title", "Answer 42").await;
+    browser.close_tab();
+    browser.tab_view().set_selected_page(&tabs::find(&app, tab).unwrap().1.page);
     let button = browser
         .extension_bar
         .observe_children()
@@ -222,6 +363,37 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
         .unwrap()
         .downcast::<gtk::Button>()
         .unwrap();
+    assert_eq!(run(&bg,"browser.notifications.onClicked.addListener(id=>globalThis.openedNotice=id);return await browser.notifications.create('probe',{title:'Probe',message:'Test'})").await,"probe");
+    let target = rt.notifications.borrow()["probe"].to_variant();
+    app.gtk.activate_action("extension-notification", Some(&target));
+    until(&bg, "globalThis.openedNotice", "probe").await;
+    assert!(rt.notifications.borrow().is_empty());
+    for props in [
+        json!({"id":"group","contexts":["action"],"title":"Preferences"}),
+        json!({"id":"option","parentId":"group","contexts":["action"],"type":"radio","title":"Show labels"}),
+        json!({"id":"separator","contexts":["action"],"type":"separator"}),
+        json!({"id":"toggle","contexts":["browser_action"],"type":"checkbox","title":"Enable for this site"}),
+    ] {
+        rt.menu_call("contextMenus.create", &json!([props])).unwrap();
+    }
+    assert!(rt.menu_call("contextMenus.update", &json!(["group",{"parentId":"option"}])).is_err());
+    assert_eq!(run(&bg,"browser.contextMenus.onClicked.addListener(info=>globalThis.choice=info.menuItemId+':'+info.checked);return true").await,"true");
+    rt.action_menu(&browser, &button);
+    let menu = button.last_child().and_downcast::<gtk::Popover>().unwrap();
+    screenshot("action-menu").await;
+    let rows = menu.child().unwrap();
+    let item = rows
+        .observe_children()
+        .iter::<glib::Object>()
+        .flatten()
+        .filter_map(|c| c.downcast::<gtk::Button>().ok())
+        .find(|b| b.label().as_deref() == Some("Enable for this site"))
+        .unwrap();
+    item.emit_clicked();
+    until(&bg, "globalThis.choice", "toggle:true").await;
+    rt.menu_call("contextMenus.remove", &json!(["group"])).unwrap();
+    assert_eq!(rt.menus.borrow().len(), 2);
+    rt.menu_call("contextMenus.removeAll", &json!([])).unwrap();
     button.emit_clicked();
     let popover = button.last_child().unwrap().downcast::<gtk::Popover>().unwrap();
     let popup = popover.child().unwrap().downcast::<WebView>().unwrap();
@@ -276,6 +448,8 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     extra.window.close();
     until(&bg, "globalThis.closedId===opened", "true").await;
     let private = app.open_window(true);
+    private.new_tab();
+    assert!(private.current_view().is_none());
     private.open(&format!("{base}/private"), true);
     let private_view = private.current_view().unwrap();
     until(&private_view, "document.body?.innerText", "Frame").await;
@@ -314,11 +488,31 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     drop(options_view);
     browser.window.visible_dialog().unwrap().close();
     glib::timeout_future(Duration::from_millis(400)).await;
+    let (site, _) = crate::extensions_page::site_dialog(&rt.name);
+    answer(&browser, "cancel");
+    assert_eq!(site.choose_future(Some(&browser.window)).await, "cancel");
     crate::preferences::open(&browser, "extensions");
     glib::timeout_future(Duration::from_millis(800)).await;
     screenshot("manager").await;
+    assert_eq!(run(&bg,"globalThis.rejectProbe=()=>({cancel:true});browser.webRequest.onBeforeRequest.addListener(rejectProbe,{urls:['http://127.0.0.1/cancel-me*'],types:['xmlhttprequest']},['blocking']);return true").await,"true");
+    for _ in 0..100 {
+        if rt.dynamic.cancel.borrow().is_some() {
+            break;
+        }
+        glib::timeout_future(Duration::from_millis(20)).await;
+    }
+    assert!(rt.dynamic.cancel.borrow().is_some());
     view.load_uri(&format!("{base}/excluded"));
     until(&view, "location.pathname+':'+document.readyState", "/excluded:complete").await;
+    assert!(run(&view, "return (await fetch('/cancel-me')).status").await.starts_with("error:"));
+    assert_eq!(run(&bg, "browser.webRequest.onBeforeRequest.removeListener(rejectProbe);return true").await, "true");
+    for _ in 0..100 {
+        if rt.dynamic.cancel.borrow().is_none() {
+            break;
+        }
+        glib::timeout_future(Duration::from_millis(20)).await;
+    }
+    assert_eq!(run(&view, "return (await fetch('/cancel-me')).status").await, "200");
     assert_eq!(js(&view, "typeof document.documentElement.dataset.first").await, "undefined");
     assert_eq!(js(&view, "document.documentElement.dataset.glob").await, "undefined");
     view.load_uri(&format!("{}/forbidden", base.replace("127.0.0.1", "localhost")));
@@ -340,6 +534,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     assert_eq!(run(&bg, "return (await browser.declarativeNetRequest.getDynamicRules()).length").await, "1");
     let request = "return (await fetch('/dynamic-probe')).status";
     assert!(run(&view, request).await.starts_with("error:"));
+    assert_eq!(run(&bg, "await browser.scripting.registerContentScripts([{id:'main',matches:['http://127.0.0.1/*'],js:['main.js'],world:'MAIN',allFrames:true,persistAcrossSessions:false}]);return true").await,"true");
     let weak = bg.downgrade();
     drop(bg);
     rt.stop_background();
@@ -349,8 +544,11 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     view.load_uri(&format!("{base}/test"));
     until(&view, "document.documentElement.dataset.result", &format!("ping42:{tab}")).await;
     until(&view, "document.documentElement.dataset.registered", "1.0").await;
+    until(&view, "window.mainProbe+':'+frames[0].mainProbe", "undefined:undefined").await;
+    assert_eq!(js(&view, "[window,frames[0]].every(w=>Object.hasOwn(w,'mainProbe'))").await, "true");
     enable(&app, &id, false).await;
     assert!(app.settings.borrow().disabled_extensions.contains(&id));
+    assert!(app.settings.borrow().new_tab_extension.is_none());
     view.reload();
     until(&view, "document.readyState", "complete").await;
     assert_eq!(js(&view, "typeof document.documentElement.dataset.result").await, "undefined");
@@ -372,6 +570,8 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     controlled_view.reload();
     until(&controlled_view, "document.readyState", "complete").await;
     assert_eq!(js(&controlled_view, "JSON.stringify(document.documentElement.dataset)").await, "{}");
+    assert!(restarted.allows("https://sub.example.org/"));
+    assert!(!restarted.allows("https://another.example.org/"));
     assert!(!restarted.bindings.borrow().iter().any(|b| b.tab == Some(controlled.id)));
     browser.tab_view().close_page(&controlled.page);
     assert_eq!(run(&options, "return (await browser.scripting.getRegisteredContentScripts())[0].id").await, "ok");
@@ -383,7 +583,18 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     updated.wake(&app).await.unwrap();
     let updated_bg = updated.background.borrow().clone().unwrap();
     until(&updated_bg, "globalThis.installed", "update").await;
+    answer(&browser, "allow");
+    assert!(updated.grant_site(&app, &browser.window, "http://localhost").await.unwrap());
+    let granted_bg = updated.background.borrow().clone().unwrap();
+    view.load_uri(&format!("{}/test", base.replace("127.0.0.1", "localhost")));
+    until(&view, "location.hostname+':'+document.readyState", "localhost:complete").await;
+    let frames = format!("return (await browser.webNavigation.getAllFrames({{tabId:{tab}}})).length");
+    assert_eq!(run(&granted_bg, &frames).await, "2");
+    updated.reset_access(&app).await;
+    assert!(!updated.enabled.get());
+    assert!(!app.extensions.active.borrow()[&id].allows("https://sub.example.org/"));
     remove(&app, &id).await.unwrap();
+    assert!(!app.settings.borrow().extension_grants.contains_key(&id));
     assert!(!rt.dir.exists());
     assert!(!api::storage_path(&app, &id).exists());
     for active in app.extensions.running() {

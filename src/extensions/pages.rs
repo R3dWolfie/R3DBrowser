@@ -4,9 +4,9 @@ use webkit6::{NavigationPolicyDecision, PolicyDecisionType, URISchemeRequest, UR
 const BACKGROUND: &str = "_generated_background_page.html";
 // WebKit enforces this on every fetch and redirect. Generate sources from validated
 // HTTP(S) schemes and hosts only. A manifest path must never become CSP syntax.
-fn network(package: &Package) -> Vec<String> {
+fn network(package: &Runtime) -> Vec<String> {
     let mut origins = vec![];
-    for pattern in package.hosts.iter().flat_map(|p| package::patterns(p)) {
+    for pattern in package.hosts().iter().flat_map(|p| package::patterns(p)) {
         let (scheme, rest) = pattern.split_once("://").unwrap();
         let (domain, _) = rest.split_once('/').unwrap();
         origins.push(format!("{scheme}://{domain}"));
@@ -19,7 +19,7 @@ fn network(package: &Package) -> Vec<String> {
     origins
 }
 
-fn csp(package: &Package, own: bool) -> String {
+fn csp(package: &Runtime, own: bool) -> String {
     let id = &package.id;
     let declared = &package.manifest["content_security_policy"];
     let scripts = declared.as_str().or_else(|| declared["extension_pages"].as_str()).unwrap_or_default();
@@ -154,7 +154,7 @@ impl Runtime {
 
     pub(super) fn page_view(self: &Rc<Self>, app: &Rc<App>, path: &str) -> Result<WebView> {
         let path = package::relative(path);
-        ensure!(self.enabled.get() && package::safe(path), "Invalid extension page");
+        ensure!(self.enabled.get() && package::safe(path.split(['?', '#']).next().unwrap()), "Invalid extension page");
         let uri = format!("r3dext://{}/{path}", self.id);
         let manager = UserContentManager::new();
         // Only dedicated views load packaged scripts into their default world. No frames,
@@ -220,13 +220,15 @@ impl Runtime {
         self.idle.set(Instant::now());
         if self.background.borrow().is_none() {
             let view = self.page_view(app, path)?;
+            let started = view.downgrade();
             self.background.replace(Some(view));
             let (weak, owner) = (Rc::downgrade(self), Rc::downgrade(app));
             glib::timeout_add_seconds_local(10, move || {
                 if let Some(rt) = weak.upgrade()
                     && rt.enabled.get()
+                    && started.upgrade().is_some_and(|v| rt.background.borrow().as_ref() == Some(&v))
                 {
-                    if rt.idle.get().elapsed() < Duration::from_secs(30) {
+                    if rt.idle.get().elapsed() < Duration::from_secs(30) || rt.prompt.try_lock().is_none() {
                         return glib::ControlFlow::Continue;
                     }
                     rt.stop_background();
@@ -267,5 +269,80 @@ impl Runtime {
             self.bus.prune(&view);
             view.stop_loading();
         }
+    }
+}
+
+// Only native actions can mint an owned tab. Typed, linked and restored URLs
+// cannot opt into the page bridge, even when they point to the very same file.
+pub(crate) fn open_new_tab(browser: &Rc<Browser>, select: bool) -> bool {
+    if browser.private {
+        return false;
+    }
+    let Some(id) = browser.app.settings.borrow().new_tab_extension.clone() else { return false };
+    let rt = browser.app.extensions.active.borrow().get(&id).cloned();
+    let Some(rt) = rt else { return false };
+    let Some(path) = rt.new_tab() else { return false };
+    let uri = format!("r3dext://{id}/{path}");
+    let tab = browser.add_tab(&uri, &rt.name, None);
+    browser.replace_tab(&tab, &uri, Some(id));
+    if select {
+        browser.tab_view().set_selected_page(&tab.page);
+    }
+    true
+}
+
+pub(crate) fn tab_page(browser: &Rc<Browser>, tab: &Tab, uri: &str) -> Option<WebView> {
+    if browser.private || tab.controlled() {
+        return None;
+    }
+    let id = tab.extension.borrow().clone()?;
+    let rt = browser.app.extensions.active.borrow().get(&id).cloned()?;
+    let path = uri.strip_prefix(&format!("r3dext://{id}/"))?;
+    rt.page_view(&browser.app, path).ok()
+}
+
+impl Runtime {
+    // A site's script-src can reject custom-scheme script tags. Treat an isolated
+    // script's explicit insertion of its own public JS like a MAIN injection.
+    pub(super) async fn public_script(&self, app: &App, view: &WebView, tab: u32, args: &Value) -> Result<Value> {
+        let uri = view.uri().context("No document")?;
+        let url = args[0].as_str().context("Missing URL")?;
+        let path = url.strip_prefix(&format!("r3dext://{}/", self.id)).context("Foreign script")?;
+        let origin = url::Url::parse(&uri)?.origin().ascii_serialization();
+        let (_, target) = tabs::find(app, tab).context("Tab closed")?;
+        ensure!(
+            self.access(&target) && path.ends_with(".js") && self.public(path, &uri, Some(&origin)),
+            "Private script"
+        );
+        let (dir, path) = (self.dir.clone(), path.to_owned());
+        let source = gio::spawn_blocking(move || package::text(&dir, &path))
+            .await
+            .map_err(|_| anyhow::anyhow!("Read failed"))??;
+        ensure!(
+            self.enabled.get()
+                && !target.controlled()
+                && target.view.borrow().as_ref() == Some(view)
+                && view.uri().as_ref() == Some(&uri),
+            "Document changed"
+        );
+        let script = format!(
+            r#"(()=>{{
+            if(location.href!=={}) return;
+            const node=[...document.scripts].find(n=>n.src==={} && n.type==='application/x-extension');
+            if(!node) return;
+            const previous=Object.getOwnPropertyDescriptor(document,'currentScript');
+            Object.defineProperty(document,'currentScript',{{configurable:true,value:node}});
+            try{{ (function(){{
+{source}
+            }}).call(window); }} finally {{
+                if(previous) Object.defineProperty(document,'currentScript',previous);
+                else delete document.currentScript;
+            }}
+        }})()"#,
+            json!(uri.as_str()),
+            json!(url)
+        );
+        view.evaluate_javascript_future(&script, None, None).await?;
+        Ok(Value::Null)
     }
 }

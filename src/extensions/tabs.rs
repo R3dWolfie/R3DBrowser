@@ -32,16 +32,39 @@ pub fn id(value: &Value) -> Result<u32> {
     Ok(value.as_u64().context("Invalid tab ID")?.try_into()?)
 }
 
-fn address(value: &Value) -> Result<&str> {
-    let uri = value.as_str().context("Invalid URL")?;
-    ensure!(matches("<all_urls>", uri, false), "Expected an HTTP or HTTPS address");
-    Ok(uri)
-}
-
 impl Runtime {
+    fn address(&self, value: &Value) -> Result<String> {
+        let raw = value.as_str().context("Invalid URL")?;
+        if matches("<all_urls>", raw, false) {
+            return Ok(raw.to_owned());
+        }
+        let prefix = format!("r3dext://{}/", self.id);
+        let url = url::Url::parse(&prefix)?.join(raw)?;
+        ensure!(
+            url.as_str().starts_with(&prefix) && package::safe(url.path().trim_start_matches('/')),
+            "Expected HTTP, HTTPS or an own extension page"
+        );
+        Ok(url.to_string())
+    }
+
+    pub(super) fn own_tab(&self, app: &App, view: &WebView) -> Option<Value> {
+        for window in normal(app) {
+            let tabs = window.tabs.borrow().clone();
+            for tab in tabs {
+                if !tab.controlled()
+                    && tab.extension.borrow().as_ref() == Some(&self.id)
+                    && tab.view.borrow().as_ref() == Some(view)
+                {
+                    return Some(self.tab_info(&window, &tab));
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn access(&self, tab: &Tab) -> bool {
         let uri = tab.uri();
-        if tab.controlled() {
+        if tab.controlled() || tab.extension.borrow().is_some() {
             return false;
         }
         self.allows(&uri) || self.grant.borrow().as_ref().is_some_and(|(id, url)| *id == tab.id && url == &uri)
@@ -52,8 +75,16 @@ impl Runtime {
         let mut info = json!({"id":tab.id,"windowId":window_id(window),"index":window.tab_view().page_position(&tab.page),
             "incognito":false,"active":window.current().is_some_and(|t|t.id==tab.id),"pinned":tab.page.is_pinned(),
             "discarded":view.is_none(),"status":if view.is_some_and(|v|v.is_loading()){"loading"}else{"complete"}});
-        if self.has("tabs") || self.access(tab) {
-            info["url"] = json!(tab.uri());
+        let uri = tab.uri();
+        // onCreated may precede attaching the owned view. Keep packaged URLs
+        // (including fragments and query strings) private to the owner.
+        let visible = if uri.starts_with("r3dext:") {
+            uri.starts_with(&format!("r3dext://{}/", self.id))
+        } else {
+            self.has("tabs") || self.access(tab)
+        };
+        if visible {
+            info["url"] = json!(uri);
             info["title"] = json!(tab.page.title().as_str());
         }
         info
@@ -122,12 +153,15 @@ impl Runtime {
                 let url = tab.uri();
                 ensure!(self.allows(&url), "Missing host permission");
                 let frame = json!({"frameId":0,"parentFrameId":-1,"url":url,"errorOccurred":false});
+                let mut frames = vec![frame];
+                let view = tab.view.borrow().clone();
+                if let Some(view) = view {
+                    frames.extend(self.bus.frames(tab.id, &view).into_iter().map(|(_, info)| info));
+                }
                 Ok(if method.ends_with("AllFrames") {
-                    json!([frame])
-                } else if first["frameId"] == 0 {
-                    frame
+                    Value::Array(frames)
                 } else {
-                    Value::Null
+                    frames.into_iter().find(|f| f["frameId"] == first["frameId"]).unwrap_or_default()
                 })
             }
             "tabs.captureVisibleTab" => {
@@ -149,7 +183,7 @@ impl Runtime {
                         && tab.uri() == uri
                         && matches("<all_urls>", &uri, false)
                         && window.current_view().as_ref() == Some(&view)
-                        && (self.hosts.iter().any(|s| s == "<all_urls>")
+                        && (self.hosts().iter().any(|s| s == "<all_urls>")
                             || self.grant.borrow().as_ref().is_some_and(|(t, u)| *t == tab.id && *u == uri))
                 };
                 ensure!(allowed(), "Capture requires all sites or activeTab");
@@ -210,7 +244,9 @@ impl Runtime {
             "tabs.create" | "tabs.update" => {
                 let create = method == "tabs.create";
                 let props = if first.is_object() { first } else { &args[1] };
-                let uri = props.get("url").map(address).transpose()?;
+                let address = props.get("url").map(|v| self.address(v)).transpose()?;
+                let uri = address.as_deref();
+                let own = uri.is_some_and(|u| u.starts_with("r3dext://"));
                 let (window, tab) = if create {
                     let window = if let Some(w) = props.get("windowId") {
                         normal(app).into_iter().find(|b| *w == window_id(b)).context("Unknown window")?
@@ -222,17 +258,22 @@ impl Runtime {
                 } else {
                     resolve(if first.is_object() { &Value::Null } else { first })?
                 };
+                let previous = tab.extension.borrow().clone();
+                if let Some(uri) = uri {
+                    ensure!(previous.as_ref().is_none_or(|id| id == &self.id), "Another extension owns this tab");
+                    if own || previous.is_some() {
+                        window.replace_tab(&tab, uri, own.then(|| self.id.clone()));
+                    } else if !create {
+                        let view = tab.view.borrow().clone();
+                        if let Some(view) = view {
+                            view.load_uri(uri);
+                        } else {
+                            window.replace_tab(&tab, uri, None);
+                        }
+                    }
+                }
                 if props["active"].as_bool().unwrap_or(create) {
                     window.tab_view().set_selected_page(&tab.page);
-                }
-                if !create && let Some(uri) = uri {
-                    let view = tab.view.borrow().clone();
-                    if let Some(view) = view {
-                        view.load_uri(uri);
-                    } else {
-                        ensure!(window.current().is_some_and(|t| t.id == tab.id), "Tab is asleep");
-                        window.navigate(uri);
-                    }
                 }
                 if let Some(pin) = props["pinned"].as_bool() {
                     window.tab_view().set_page_pinned(&tab.page, pin);
@@ -258,15 +299,6 @@ impl Runtime {
                     first
                 };
                 ensure!(!modern || target.is_number(), "Missing target");
-                ensure!(
-                    details["world"].as_str().is_none_or(|w| w == "ISOLATED")
-                        && details["allFrames"] != true
-                        && details["target"]["allFrames"] != true
-                        && details["target"]["frameIds"].is_null()
-                        && details["target"]["documentIds"].is_null()
-                        && details["frameId"].as_u64().unwrap_or(0) == 0,
-                    "Only the top frame in the isolated world is supported"
-                );
                 let (_, tab) = resolve(target)?;
                 self.inject(&tab, details, modern, method.ends_with("CSS")).await
             }
@@ -278,55 +310,100 @@ impl Runtime {
         let uri = tab.uri();
         ensure!(self.access(tab) && matches("<all_urls>", &uri, false), "Missing host permission");
         let view = tab.view.borrow().clone().context("Tab is asleep")?;
+        let main = details["world"] == "MAIN";
+        ensure!(details["world"].is_null() || details["world"] == "ISOLATED" || main, "Unsupported script world");
+        let target = if modern { &details["target"] } else { details };
+        let all =
+            target.get("allFrames").map(|v| v.as_bool().context("Invalid allFrames")).transpose()?.unwrap_or(false);
+        ensure!(target["documentIds"].is_null(), "Document IDs unavailable");
+        let ids = if let Some(list) = target.get("frameIds") {
+            ensure!(target.get("frameId").is_none(), "Conflicting targets");
+            list.as_array()
+                .filter(|ids| !ids.is_empty())
+                .context("Expected frame IDs")?
+                .iter()
+                .map(id)
+                .collect::<Result<Vec<_>>>()?
+        } else if let Some(frame) = target.get("frameId") {
+            vec![id(frame)?]
+        } else {
+            vec![]
+        };
+        ensure!(!all || ids.is_empty(), "Conflicting targets");
+        let top = ids.is_empty() || ids.contains(&0);
+        ensure!(!main || (!all && ids.iter().all(|i| *i == 0)), "MAIN injection needs the top frame");
         let mut sources = vec![];
+        if !main && !css {
+            sources.push(self.shim(false, false));
+        }
+        let initial = sources.len();
         for file in strings(&details["files"]).chain(details["file"].as_str()) {
             let (dir, name) = (self.dir.clone(), package::relative(file).to_owned());
-            let bytes = gio::spawn_blocking(move || package::bytes(&dir, &name))
+            sources.push(
+                gio::spawn_blocking(move || {
+                    let source = package::text(&dir, &name)?;
+                    if main || css { Ok(source) } else { super::modules::link(&dir, source) }
+                })
                 .await
-                .map_err(|_| anyhow::anyhow!("Read failed"))??;
-            sources.push(String::from_utf8(bytes)?);
+                .map_err(|_| anyhow::anyhow!("Read failed"))??,
+            );
         }
         if let Some(code) = details[if css && modern { "css" } else { "code" }].as_str() {
-            sources.push(code.into());
+            sources.push(code.to_owned());
         }
-        let func = details["func"].as_str();
-        ensure!(func.is_some() || !sources.is_empty(), "No script or CSS");
-        // WebKit may commit a different document between the native check and evaluation.
-        let guard = format!("if(location.href!=={}) throw Error('Document changed');\n", json!(uri));
-        let run = async |script: String, asynchronous: bool| -> Result<Value> {
-            ensure!(
-                self.enabled.get() && self.access(tab) && tab.uri() == uri && !script.contains('\0'),
-                "Access revoked"
-            );
-            let code = format!("{guard}{script}");
-            let result = if asynchronous {
-                view.call_async_javascript_function_future(&code, None, Some(&self.world), None).await?
-            } else {
-                view.evaluate_javascript_future(&code, Some(&self.world), None).await?
-            };
-            Ok(result.to_json(0).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
-        };
-        if !css {
-            run(self.shim(false, false), false).await?;
-        }
-        let mut result = Value::Null;
-        for source in sources {
-            if css {
-                run(format!("(()=>{{const s=document.createElement('style');s.textContent={};document.documentElement.append(s)}})()",json!(source)),false).await?;
-            } else {
-                result = run(source, false).await?;
+        if css {
+            for source in &mut sources {
+                *source = format!(
+                    "(()=>{{const s=document.createElement('style');s.textContent={};document.documentElement.append(s)}})()",
+                    json!(source)
+                );
             }
         }
+        let func = details["func"].as_str();
         if let Some(func) = func {
             let args = details["args"].as_array().cloned().unwrap_or_default();
-            result = run(format!("return await ({func})(...{});", json!(args)), true).await?;
+            sources.push(format!("({func})(...{})", json!(args)));
         }
-        Ok(if css {
-            Value::Null
-        } else if modern {
-            json!([{"frameId":0,"result":result}])
-        } else {
-            json!([result])
-        })
+        ensure!(sources.len() > initial && sources.iter().all(|s| !s.contains('\0')), "No valid script or CSS");
+        let valid =
+            || self.enabled.get() && self.access(tab) && tab.uri() == uri && tab.view.borrow().as_ref() == Some(&view);
+        ensure!(valid(), "Access revoked");
+        let frames = if all || ids.iter().any(|i| *i != 0) { self.bus.frames(tab.id, &view) } else { vec![] };
+        ensure!(ids.iter().all(|i| *i == 0 || frames.iter().any(|(_, f)| f["frameId"] == *i)), "Unknown frame");
+        let mut results = vec![];
+        let item = |id: Value, value: Value| if modern { json!({"frameId":id,"result":value}) } else { value };
+        if top {
+            let world = (!main).then_some(self.world.as_str());
+            let guard = format!("if(location.href!=={}) throw Error('Document changed');\n", json!(uri));
+            let mut value = Value::Null;
+            for (i, source) in sources.iter().enumerate() {
+                ensure!(valid(), "Access revoked");
+                let result = if func.is_some() && i + 1 == sources.len() {
+                    view.call_async_javascript_function_future(
+                        &format!("{guard}return await {source}"),
+                        None,
+                        world,
+                        None,
+                    )
+                    .await
+                } else {
+                    view.evaluate_javascript_future(&format!("{guard}{source}"), world, None).await
+                };
+                value = match result {
+                    Ok(v) => v.to_json(0).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+                    Err(e) if e.matches(webkit6::JavascriptError::InvalidResult) => Value::Null,
+                    Err(e) => return Err(e.into()),
+                };
+            }
+            results.push(item(json!(0), value));
+        }
+        for (key, frame) in frames {
+            if all || ids.iter().any(|i| frame["frameId"] == *i) {
+                ensure!(valid(), "Access revoked");
+                let value = self.bus.inject(&key, &sources).await?;
+                results.push(item(frame["frameId"].clone(), value));
+            }
+        }
+        Ok(if css { Value::Null } else { Value::Array(results) })
     }
 }

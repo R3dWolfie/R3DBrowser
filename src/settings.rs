@@ -44,6 +44,8 @@ pub struct Settings {
     pub agent_search: bool,
     /// Shortcuts that differ from the defaults, by action name.
     pub keys: BTreeMap<String, Vec<String>>,
+    pub extension_grants: BTreeMap<String, BTreeSet<String>>,
+    pub new_tab_extension: Option<String>,
     pub disabled_extensions: BTreeSet<String>,
     pub auto_update: bool,
     /// Empty for the system's Downloads folder.
@@ -99,6 +101,8 @@ impl Default for Settings {
             agent_control: false,
             agent_search: false,
             keys: BTreeMap::new(),
+            extension_grants: BTreeMap::new(),
+            new_tab_extension: None,
             disabled_extensions: BTreeSet::new(),
             auto_update: true,
             download_dir: String::new(),

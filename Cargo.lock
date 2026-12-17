@@ -1182,6 +1182,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "pbkdf2",
+ "regex",
  "rusqlite",
  "rustix",
  "serde",
