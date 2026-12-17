@@ -5,6 +5,9 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Much less memory with many tabs: tabs of one site share a process, closed and sleeping tabs give
+  theirs up within seconds, pages trim themselves earlier, and the background tabs used longest ago
+  sleep early when the whole browser passes 1 to 2 GB, depending on the computer's memory.
 - The side buttons of a mouse go back and forward.
 - R3DBrowser is listed under Applications in Plasma's System Monitor however it was started, and
   restarting a launcher such as Vicinae no longer closes it.
