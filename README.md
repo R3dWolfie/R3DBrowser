@@ -7,6 +7,14 @@ No Chromium, no Electron: one 4 MB program on top of the WebKit your system alre
 
 ## Install
 
+There is no release to download yet. Until then, build it and install your build:
+
+    git clone https://github.com/R3dWolfie/R3DBrowser && cd R3DBrowser
+    cargo build --release && scripts/package.sh
+    tar -xzf dist/R3DBrowser-linux-x86_64.tar.gz -C dist && dist/R3DBrowser-linux-x86_64/install.sh
+
+From the first release on, one line does it:
+
     curl -fsSL https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/install.sh | sh
 
 This needs no root. It puts the program in `~/.local/bin` with a menu entry and an icon, and

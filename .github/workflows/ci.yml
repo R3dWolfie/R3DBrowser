@@ -38,7 +38,11 @@ jobs:
         # is thrown away afterwards, and the tests should run with the sandbox on.
         run: sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Tests that drive real pages
-        run: scripts/test.sh
+        # Not as root, as the container does: WebKit's sandbox does not start then.
+        run: |
+          useradd --create-home tester
+          chown -R tester .
+          su tester -c scripts/test.sh
 
   package:
     name: Release build (Debian 13, oldest supported)
