@@ -1,5 +1,8 @@
 //! Ad blocking inside WebKit: filter lists are compiled once to WebKit's own bytecode, which it
 //! memory-maps and shares between tabs. No filter engine runs in this process.
+//!
+//! Hiding rules for particular sites are the exception. WebKit would check all 16,000 of them
+//! against every request, which took 100 ms per page, so they are looked up by site here.
 use adblock::content_blocking::{CbAction, CbRule, CbTrigger, CbType};
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use anyhow::{Context, Result, ensure};
@@ -18,7 +21,7 @@ pub const LISTS: &[(&str, &str, &str)] = &[
     ("uBlock filters", "Ads that slip through, pop-ups, cookie tricks", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt"),
     ("uBlock privacy", "More trackers", "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt"),
 ];
-/// Fixes for pages the other lists break. Always used.
+/// Fixes for pages the lists above break. Used whenever one of them is.
 const UNBREAK: &str = "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt";
 /// Loads `http://` addresses over HTTPS before anything is sent. Local names, bare IP addresses
 /// and addresses with a port are left alone: those are routers, printers and work in progress.
@@ -33,7 +36,7 @@ const HTTPS_ONLY: &str = r#"[
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
 /// Part of every compiled filter's name. Change it when `convert` changes, so that filters made by
 /// an older version are replaced at the next start.
-const VERSION: &str = "v2";
+const VERSION: &str = "v3";
 /// WebKit rejects lists with more than 150,000 rules.
 const MAX_RULES: usize = 150_000;
 
@@ -75,7 +78,11 @@ pub struct Blocker {
     pub https_only: RefCell<Option<UserContentFilter>>,
     /// The user's lists that were left out of the last update, each with the reason.
     pub failed: RefCell<Vec<(String, String)>>,
+    hiding: RefCell<SiteHiding>,
 }
+
+/// Selectors to hide, by site. Subdomains are included.
+type SiteHiding = HashMap<String, Vec<String>>;
 
 impl Blocker {
     pub fn new(dir: PathBuf) -> Self {
@@ -87,6 +94,7 @@ impl Blocker {
             filters: RefCell::default(),
             https_only: RefCell::default(),
             failed: RefCell::default(),
+            hiding: RefCell::default(),
         }
     }
 
@@ -104,6 +112,21 @@ impl Blocker {
             Err(_) => self.store.save_future(&format!("{VERSION}-https-only"), &glib::Bytes::from_static(HTTPS_ONLY.as_bytes())).await.ok(),
         };
         self.https_only.replace(https_only);
+        let hiding = std::fs::read(self.hiding_path()).unwrap_or_default();
+        self.hiding.replace(serde_json::from_slice(&hiding).unwrap_or_default());
+    }
+
+    fn hiding_path(&self) -> PathBuf {
+        self.stamp.with_file_name("hiding.json")
+    }
+
+    /// The stylesheet that hides a site's own ads. Often empty.
+    pub fn hiding_css(&self, host: &str) -> String {
+        let hiding = self.hiding.borrow();
+        let parents = std::iter::successors(Some(host), |h| h.split_once('.').map(|(_, parent)| parent));
+        // One rule per selector: an invalid selector would void a whole list of them.
+        let selectors = parents.filter_map(|domain| hiding.get(domain)).flatten();
+        selectors.map(|s| format!("{s}{{display:none!important}}\n")).collect()
     }
 
     fn installed(&self) -> Vec<String> {
@@ -135,7 +158,7 @@ impl Blocker {
             Ok(text)
         };
         let mut texts = Vec::new();
-        let unbreak = (!lists.is_empty()).then_some(UNBREAK.to_string());
+        let unbreak = (!lists.builtin.is_empty()).then_some(UNBREAK.to_string());
         for url in lists.builtin.iter().chain(&unbreak) {
             texts.push(fetch(url).await.with_context(|| url.clone())?);
         }
@@ -162,7 +185,8 @@ impl Blocker {
     }
 
     pub async fn install(&self, lists: Vec<String>) -> Result<()> {
-        let compiled = gio::spawn_blocking(move || convert(lists)).await.expect("filter conversion panicked")?;
+        let (compiled, hiding) =
+            gio::spawn_blocking(move || convert(lists)).await.expect("filter conversion panicked")?;
         let mut filters = Vec::new();
         for (id, json) in &compiled {
             let bytes = glib::Bytes::from(json.as_bytes());
@@ -172,8 +196,10 @@ impl Blocker {
         for old in self.installed().iter().filter(|id| !names.contains(id)) {
             let _ = self.store.remove_future(old).await;
         }
+        std::fs::write(self.hiding_path(), serde_json::to_vec(&hiding)?)?;
         std::fs::write(&self.stamp, names.join("\n"))?;
         self.filters.replace(filters);
+        self.hiding.replace(hiding);
         // Compiling leaves well over 100 MB of freed memory that glibc would otherwise keep.
         // SAFETY: malloc_trim has no preconditions.
         unsafe { malloc_trim(0) };
@@ -181,7 +207,8 @@ impl Blocker {
     }
 }
 
-fn convert(lists: Vec<String>) -> Result<Vec<(String, String)>> {
+/// Returns the lists to compile, by name, and the hiding rules of particular sites.
+fn convert(lists: Vec<String>) -> Result<(Vec<(String, String)>, SiteHiding)> {
     // Exceptions only affect rules in the same compiled list, so each chunk needs all of them.
     let (exceptions, rules): (Vec<CbRule>, Vec<CbRule>) =
         to_rules(&lists, RuleTypes::NetworkOnly).into_iter().partition(|r| r.action.typ == CbType::IgnorePreviousRules);
@@ -191,12 +218,12 @@ fn convert(lists: Vec<String>) -> Result<Vec<(String, String)>> {
         let all: Vec<&CbRule> = chunk.iter().chain(&exceptions).collect();
         out.push((format!("{VERSION}-network-{i}"), serde_json::to_string(&all)?));
     }
-    let hiding = hiding_rules(&lists);
-    ensure!(hiding.len() <= MAX_RULES, "too many element hiding rules in the filter lists");
-    if !hiding.is_empty() {
-        out.push((format!("{VERSION}-hiding"), serde_json::to_string(&hiding)?));
+    let (everywhere, by_site) = hiding_rules(&lists);
+    ensure!(everywhere.len() <= MAX_RULES, "too many element hiding rules in the filter lists");
+    if !everywhere.is_empty() {
+        out.push((format!("{VERSION}-hiding"), serde_json::to_string(&everywhere)?));
     }
-    Ok(out)
+    Ok((out, by_site))
 }
 
 fn to_rules(lists: &[String], rule_types: RuleTypes) -> Vec<CbRule> {
@@ -209,7 +236,7 @@ fn to_rules(lists: &[String], rule_types: RuleTypes) -> Vec<CbRule> {
 
 /// Element hiding. The adblock crate turns the exception `a.com#@#body` into "hide body everywhere
 /// but on a.com", which blanks the rest of the web, so exceptions are resolved here instead.
-fn hiding_rules(lists: &[String]) -> Vec<CbRule> {
+fn hiding_rules(lists: &[String]) -> (Vec<CbRule>, SiteHiding) {
     let mut excepted: HashMap<&str, Vec<&str>> = HashMap::new();
     let (mut no_generic, mut no_hiding) = (Vec::new(), Vec::new());
     let mut plain = Vec::new();
@@ -230,7 +257,7 @@ fn hiding_rules(lists: &[String]) -> Vec<CbRule> {
     }
 
     let with_subdomains = |d: &str| format!("*{}", d.trim_start_matches('*'));
-    let (mut generic, mut specific) = (Vec::new(), Vec::new());
+    let (mut generic, mut by_site) = (Vec::new(), SiteHiding::new());
     for mut rule in to_rules(&[plain.join("\n")], RuleTypes::CosmeticOnly) {
         let except = rule.action.selector.as_deref().and_then(|s| excepted.get(s)).map_or(&[][..], |d| d);
         // An exception for all sites, or one WebKit cannot express ("google.*"): better to show an
@@ -238,13 +265,11 @@ fn hiding_rules(lists: &[String]) -> Vec<CbRule> {
         if except.iter().any(|d| d.is_empty() || d.contains('*') || d.starts_with('~')) {
             continue;
         }
-        if let Some(domains) = &mut rule.trigger.if_domain {
-            domains.retain(|d| !except.contains(&d.as_str()));
-            if domains.is_empty() {
-                continue;
+        if let Some(domains) = &rule.trigger.if_domain {
+            for domain in domains.iter().filter(|d| !except.contains(&d.as_str())) {
+                let selector = rule.action.selector.clone().unwrap_or_default();
+                by_site.entry(domain.clone()).or_default().push(selector);
             }
-            domains.iter_mut().for_each(|d| *d = with_subdomains(d));
-            specific.push(rule);
         } else {
             let mut domains = rule.trigger.unless_domain.take().unwrap_or_default();
             domains.extend(except.iter().map(|d| d.to_string()));
@@ -253,22 +278,20 @@ fn hiding_rules(lists: &[String]) -> Vec<CbRule> {
             generic.push(rule);
         }
     }
-    // Order matters: an "ignore" entry cancels everything before it on its sites.
-    let ignore = |sites: Vec<String>| {
-        (!sites.is_empty()).then(|| CbRule {
+    by_site.retain(|domain, _| !no_hiding.contains(domain));
+    no_generic.extend(no_hiding);
+    if !no_generic.is_empty() {
+        // Must come last: it cancels everything before it on these sites.
+        generic.push(CbRule {
             action: CbAction { typ: CbType::IgnorePreviousRules, selector: None },
             trigger: CbTrigger {
                 url_filter: ".*".into(),
-                if_domain: Some(sites.iter().map(|d| with_subdomains(d)).collect()),
+                if_domain: Some(no_generic.iter().map(|d| with_subdomains(d)).collect()),
                 ..Default::default()
             },
-        })
-    };
-    let mut rules = generic;
-    rules.extend(ignore(no_generic));
-    rules.extend(specific);
-    rules.extend(ignore(no_hiding));
-    rules
+        });
+    }
+    (generic, by_site)
 }
 
 /// The whole sites an exception covers: `||a.com^` or `$domain=a.com|b.com`.
@@ -290,8 +313,9 @@ mod tests {
     #[test]
     fn network_and_hiding_rules_are_separate() {
         let lists = vec!["||ads.test^\n@@||ads.test/ok.js\n".to_string(), "###banner\n".to_string()];
-        let out = convert(lists).unwrap();
-        assert_eq!(out.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["v2-network-0", "v2-hiding"]);
+        let (out, by_site) = convert(lists).unwrap();
+        assert!(by_site.is_empty());
+        assert_eq!(out.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["v3-network-0", "v3-hiding"]);
         assert!(out[0].1.contains("ignore-previous-rules") && !out[0].1.contains("css-display-none"));
         assert!(out[1].1.contains("#banner") && !out[1].1.contains("ignore-previous-rules"));
     }
@@ -301,7 +325,7 @@ mod tests {
         let list = "a.test#@#body\n##.ad\na.test,b.test#@#.ad\nb.test,c.test##.promo\nb.test#@#.promo\n\
                     ##.gone\n#@#.gone\n##.entity\ngoogle.*#@#.entity\nd.test##.x\nd.test#@#.x\n\
                     @@||quiet.test^$generichide\n@@||off.test^$elemhide\n@@*$ghide,domain=e.test|f.test\n";
-        let rules = hiding_rules(&[list.into()]);
+        let (rules, by_site) = hiding_rules(&[list.into()]);
         let shown: Vec<_> = rules
             .iter()
             .map(|r| {
@@ -312,9 +336,8 @@ mod tests {
             .collect();
         assert_eq!(shown, [
             ".ad if[] unless[*a.test *b.test]",
-            "IGNORE if[*quiet.test *e.test *f.test] unless[]",
-            ".promo if[*c.test] unless[]",
-            "IGNORE if[*off.test] unless[]",
+            "IGNORE if[*quiet.test *e.test *f.test *off.test] unless[]",
         ]);
+        assert_eq!(by_site, HashMap::from([("c.test".to_string(), vec![".promo".to_string()])]));
     }
 }

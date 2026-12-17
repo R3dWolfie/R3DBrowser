@@ -11,11 +11,13 @@ use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
-use webkit6::{CookiePersistentStorage, MemoryPressureSettings, NetworkSession, WebContext};
+use std::time::{Duration, Instant};
+use webkit6::{CookiePersistentStorage, NetworkSession, WebContext};
 
-/// Per web process, in MB. WebKit starts dropping caches at a third of this.
-const MEMORY_LIMIT: u32 = 1536;
+/// WebKit's spare processes make the next page 150 to 400 ms faster, so they are only freed once
+/// no page has loaded for this long, or sooner if many have piled up.
+const IDLE_BEFORE_FREEING: Duration = Duration::from_secs(120);
+const MANY_SPARE_PROCESSES: u32 = 12;
 
 pub struct App {
     pub gtk: adw::Application,
@@ -31,8 +33,10 @@ pub struct App {
     pub windows: RefCell<Vec<Rc<Browser>>>,
     /// Set once the ad filters are loaded. Until then every tab stays asleep.
     pub ready: Cell<bool>,
-    /// WebKit may be holding on to page processes that no tab uses any more.
-    pub spare_processes: Cell<bool>,
+    /// About how many page processes WebKit holds on to that no tab uses any more.
+    pub spare_processes: Cell<u32>,
+    /// When a page last started loading, in any window.
+    pub last_load: Cell<Instant>,
     css: gtk::CssProvider,
 }
 
@@ -47,8 +51,6 @@ impl App {
         if let Some(manager) = session.website_data_manager() {
             manager.set_favicons_enabled(true);
         }
-        let mut memory = MemoryPressureSettings::new();
-        memory.set_memory_limit(MEMORY_LIMIT);
         let css = gtk::CssProvider::new();
         let display = gdk::Display::default().expect("no display");
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -59,7 +61,7 @@ impl App {
             settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
             store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
             blocker: Blocker::new(data_dir.join("filters")),
-            context: WebContext::builder().memory_pressure_settings(&memory).build(),
+            context: WebContext::new(),
             session,
             web_settings: webkit6::Settings::builder()
                 .enable_developer_extras(true)
@@ -70,6 +72,7 @@ impl App {
             windows: RefCell::default(),
             ready: Cell::default(),
             spare_processes: Cell::default(),
+            last_load: Cell::new(Instant::now()),
             css,
         });
         this.apply_settings();
@@ -112,7 +115,10 @@ impl App {
                 window.sleep_idle_tabs(after * 5, after);
             }
         }
-        self.free_spare_processes();
+        let idle = self.last_load.get().elapsed();
+        if idle >= IDLE_BEFORE_FREEING || (self.spare_processes.get() >= MANY_SPARE_PROCESSES && idle.as_secs() >= 20) {
+            self.free_spare_processes();
+        }
         self.save_session();
     }
 
@@ -142,7 +148,7 @@ impl App {
         let (this, window) = (self.clone(), window.clone());
         glib::idle_add_local_once(move || {
             this.windows.borrow_mut().retain(|w| !Rc::ptr_eq(w, &window));
-            this.spare_processes.set(true);
+            this.spare_processes.update(|n| n + 1);
         });
     }
 
@@ -246,7 +252,7 @@ impl App {
     /// costs as much as an open tab. Clearing its memory cache is the one public way to end them;
     /// the disk cache stays, so going back is still quick.
     pub fn free_spare_processes(&self) {
-        if !self.spare_processes.take() {
+        if self.spare_processes.take() == 0 {
             return;
         }
         let mut sessions = vec![self.session.clone()];

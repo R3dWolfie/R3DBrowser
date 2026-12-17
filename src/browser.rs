@@ -16,7 +16,7 @@ use webkit6::prelude::*;
 use webkit6::{
     Download, LoadEvent, NavigationPolicyDecision, NetworkSession,
     PolicyDecision, PolicyDecisionType, ResponsePolicyDecision, UserContentInjectedFrames, UserContentManager,
-    UserScript, UserScriptInjectionTime, WebView, WebViewSessionState,
+    UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebView, WebViewSessionState,
 };
 
 /// Isolated script world, so pages cannot reach the password code.
@@ -74,6 +74,8 @@ pub struct Tab {
     host: RefCell<String>,
     /// Whether ad blocking is on in `view`; `None` if its filters need to be set again.
     blocking: Cell<Option<bool>>,
+    /// The site whose hiding rules `view` has, and those rules.
+    hiding: RefCell<Option<(String, UserStyleSheet)>>,
 }
 
 #[derive(Default)]
@@ -161,6 +163,21 @@ impl Browser {
 
     pub fn apply_settings(&self) {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
+        crate::privacy::apply(self);
+    }
+
+    /// Gives tabs that were at the old default zoom the new one.
+    pub fn default_zoom_changed(&self, old: f64, new: f64) {
+        for view in self.tabs.borrow().iter().filter_map(|t| t.view.borrow().clone()) {
+            if (view.zoom_level() - old).abs() < 0.001 {
+                view.set_zoom_level(new);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn loaded_tabs(&self) -> usize {
+        self.tabs.borrow().iter().filter(|t| t.view.borrow().is_some()).count()
     }
 
     // ---- Tabs ----
@@ -196,6 +213,7 @@ impl Browser {
             recorded: RefCell::default(),
             host: RefCell::default(),
             blocking: Cell::default(),
+            hiding: RefCell::default(),
         });
         self.tabs.borrow_mut().push(tab.clone());
         tab
@@ -247,7 +265,7 @@ impl Browser {
         tab.asleep.replace(Asleep { uri: view.uri().unwrap_or_default().into(), state });
         tab.blocking.set(None);
         tab.bin.set_child(gtk::Widget::NONE);
-        self.app.spare_processes.set(true);
+        self.app.spare_processes.update(|n| n + 1);
     }
 
     pub fn sleep_idle_tabs(&self, last_used_after: Duration, after: Duration) {
@@ -265,7 +283,8 @@ impl Browser {
                     || v.display_capture_state() != off
             });
             let idle = tab.last_used.get().elapsed() >= if i == 0 { last_used_after } else { after };
-            if idle && !busy && !tab.edited.get() && !tab.page.is_pinned() {
+            let kept_awake = self.app.settings.borrow().never_sleeps(&tab.host.borrow());
+            if idle && !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() {
                 self.sleep(tab);
             }
         }
@@ -307,6 +326,7 @@ impl Browser {
         tab.bin.set_child(Some(&view));
         tab.view.replace(Some(view.clone()));
         tab.blocking.set(None);
+        tab.hiding.take();
         self.apply_filters(tab);
         self.connect_view(tab, &view);
         view
@@ -344,6 +364,7 @@ impl Browser {
         view.connect_load_changed(on!(|this, tab, view, event| {
             match event {
                 LoadEvent::Started => {
+                    this.app.last_load.set(Instant::now());
                     tab.page.set_loading(true);
                     tab.edited.set(false);
                     tab.login_form.set(false);
@@ -352,7 +373,7 @@ impl Browser {
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
-                        this.app.spare_processes.set(true); // Another site means another process.
+                        this.app.spare_processes.update(|n| n + 1); // Another site means another process.
                     }
                 }
                 LoadEvent::Finished => {
@@ -394,7 +415,7 @@ impl Browser {
             this.decide(decision, kind)
         }));
         view.connect_permission_request(on!(false, |this, tab, _, request| {
-            dialogs::permission(&this, &tab.uri(), request);
+            crate::privacy::request(&this, &tab.uri(), request);
             true
         }));
         view.connect_enter_fullscreen(on!(false, |this, tab, _| {
@@ -464,14 +485,31 @@ impl Browser {
     fn apply_filters(&self, tab: &Tab) {
         let view = tab.view.borrow();
         let Some(view) = &*view else { return };
-        let on = self.app.settings.borrow().block_ads && !self.app.store.is_unblocked(&host(&view.uri().unwrap_or_default()));
-        if tab.blocking.replace(Some(on)) == Some(on) {
+        let host = host(&view.uri().unwrap_or_default());
+        let on = self.app.settings.borrow().block_ads && !self.app.store.is_unblocked(&host);
+        let Some(content) = view.user_content_manager() else { return };
+        let same = tab.blocking.replace(Some(on)) == Some(on);
+        if !same || tab.hiding.borrow().as_ref().is_none_or(|(site, _)| *site != host) {
+            if let Some((_, old)) = tab.hiding.take() {
+                content.remove_style_sheet(&old);
+            }
+            let css = if on { self.app.blocker.hiding_css(&host) } else { String::new() };
+            let (frames, level) = (UserContentInjectedFrames::TopFrame, UserStyleLevel::User);
+            let sheet = UserStyleSheet::new(&css, frames, level, &[], &[]);
+            if !css.is_empty() {
+                content.add_style_sheet(&sheet);
+            }
+            tab.hiding.replace(Some((host, sheet)));
+        }
+        if same {
             return;
         }
-        let Some(content) = view.user_content_manager() else { return };
         content.remove_all_filters();
         if on {
             self.app.blocker.filters.borrow().iter().for_each(|f| content.add_filter(f));
+        }
+        if self.app.settings.borrow().https_only && let Some(filter) = &*self.app.blocker.https_only.borrow() {
+            content.add_filter(filter);
         }
     }
 
@@ -517,7 +555,10 @@ impl Browser {
     }
 
     async fn offer_to_save(self: Rc<Self>, login: Login) {
-        if self.private || !self.app.settings.borrow().offer_passwords {
+        let settings = self.app.settings.borrow();
+        let unwanted = !settings.offer_passwords || settings.never_save.contains(&login.origin);
+        drop(settings);
+        if self.private || unwanted {
             return;
         }
         let known = passwords::find(&login.origin).await.unwrap_or_default();
@@ -563,11 +604,16 @@ impl Browser {
 
     fn download(self: &Rc<Self>, download: &Download) {
         let failed = Rc::new(Cell::new(false));
-        download.connect_decide_destination(|download, suggested| {
-            let folder = glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(glib::home_dir);
-            download.set_destination(&free_path(&folder, suggested).to_string_lossy());
-            true
-        });
+        download.connect_decide_destination(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            false,
+            move |download, suggested| {
+                crate::preferences::decide_destination(&this, download, suggested);
+                true
+            }
+        ));
         download.connect_failed(clone!(
             #[weak(rename_to = this)]
             self,
@@ -741,7 +787,7 @@ impl Browser {
                         this.closed.borrow_mut().push(tab.uri());
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
-                    this.app.spare_processes.set(true);
+                    this.app.spare_processes.update(|n| n + 1);
                 }
                 tab_view.close_page_finish(page, true);
                 if tab_view.n_pages() == 0 {
@@ -956,6 +1002,8 @@ impl Ui {
             ("Import from Another Browser…", "win.import"),
             ("Update Ad Blocker", "win.update-filters"),
             ("Developer Tools", "win.inspect"),
+            ("Passwords", "win.passwords"),
+            ("Settings", "win.settings"),
         ] {
             menu.append(Some(label), Some(action));
         }
@@ -1053,7 +1101,7 @@ fn to_uri(text: &str, search: &str) -> Option<String> {
 }
 
 /// A path in `folder` that does not exist yet, using only the last component of `name`.
-fn free_path(folder: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
     let name = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("download");
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
@@ -1101,7 +1149,7 @@ mod tests {
     }
 
     const PAGE: &str = r#"<!doctype html><title>Shop</title>
-        <img src="/adbanner/1.png"><img src="/photo.png"><div id="sponsor">ad</div>
+        <img src="/adbanner/1.png"><img src="/photo.png"><div id="sponsor">ad</div><div class="own-ad">ad</div>
         <form><input type="text" name="u"><input type="password" name="p"></form>
         <div style="height:5000px"></div>"#;
 
@@ -1162,7 +1210,7 @@ mod tests {
         glib::MainContext::default().block_on(async {
             let dir = data.path().to_path_buf();
             let blocker = Blocker::new(dir.join("filters"));
-            blocker.install(vec!["/adbanner/*$image\n###sponsor\nother.test#@#body\n".into()]).await.unwrap();
+            blocker.install(vec!["/adbanner/*$image\n###sponsor\nother.test#@#body\n127.0.0.1##.own-ad\n".into()]).await.unwrap();
             let app = App::new(&gtk_app, &dir);
             let browser = app.front();
             browser.window.present();
@@ -1183,6 +1231,8 @@ mod tests {
             until("the page", || !view.is_loading() && hits("/photo.png") == 1).await;
             assert_eq!(hits("/adbanner/1.png"), 0, "the ad was requested");
             assert_eq!(js(&view, "getComputedStyle(sponsor).display").await, "none");
+            let own_ad = "getComputedStyle(document.querySelector('.own-ad')).display";
+            assert_eq!(js(&view, own_ad).await, "none");
             assert_eq!(requests.borrow().iter().find(|r| r.0 == "/one").unwrap().1, "new=v");
 
             // Filling a login, but never on another origin.
@@ -1209,6 +1259,7 @@ mod tests {
             until("the ad", || hits("/adbanner/1.png") == 1).await;
             until("the reload", || !view.is_loading()).await;
             assert_eq!(js(&view, "getComputedStyle(sponsor).display").await, "block");
+            assert_eq!(js(&view, own_ad).await, "block");
             browser.toggle_blocking();
 
             // Sleeping keeps history and scroll position, and spares tabs with typed text.

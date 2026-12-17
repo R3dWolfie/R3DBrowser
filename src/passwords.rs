@@ -14,7 +14,7 @@ pub struct Login {
 }
 
 /// A login without its password, for lists.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Entry {
     pub origin: String,
     pub username: String,

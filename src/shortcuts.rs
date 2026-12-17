@@ -232,6 +232,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         move || {
             let settings = prefs.app.settings.borrow().clone();
             for Row { action, keys, reset, .. } in rows.iter() {
+                let action: &'static Action = action;
                 while let Some(child) = keys.first_child() {
                     keys.remove(&child);
                 }
@@ -261,6 +262,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     redraw();
 
     for Row { action, row, reset, .. } in rows.iter() {
+        let action: &'static Action = action;
         let record = record.clone();
         row.connect_activated(clone!(
             #[weak]

@@ -1,7 +1,7 @@
 //! Privacy: what sites may do, cookies, clearing data, and the settings page for all of it and
 //! for the ad blocker.
 use crate::app::App;
-use crate::blocker::{LISTS, Lists};
+use crate::blocker::LISTS;
 use crate::browser::Browser;
 use crate::passwords;
 use crate::preferences::{Prefs, Removable, host_of, switch};
@@ -312,7 +312,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         |s, on| s.block_third_party_cookies = on,
     ));
 
-    let group = prefs.group(&page, "Site Permissions", "Sites ask before they use your camera, microphone or location, or show notifications. The answers you had remembered are here.");
+    let group = prefs.group(&page, "Site Permissions", "Sites ask before they use your camera, microphone or location, or show notifications. Answers you asked to be remembered are listed here.");
     Removable::new(
         &group,
         "No remembered answers",
@@ -345,7 +345,8 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let history = check("History", "The pages you visited", true);
     let cookies = check("Cookies and site data", "Signs you out of most sites", true);
     let cache = check("Cached files", "Pages load a little slower the next time", false);
-    let clear_row = adw::ButtonRow::builder().title("Clear…").css_classes(["destructive-action"]).build();
+    let clear_row = adw::ButtonRow::builder().title("Clear…").build();
+    clear_row.add_css_class("destructive-action");
     group.add(&range);
     group.add(&history);
     group.add(&cookies);

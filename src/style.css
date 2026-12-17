@@ -16,6 +16,10 @@
   --dialog-fg-color: var(--ink-800);
   --card-bg-color: var(--ink-100);
   --card-fg-color: var(--ink-800);
+  --sidebar-bg-color: var(--ink-50);
+  --sidebar-fg-color: var(--ink-800);
+  --sidebar-backdrop-color: var(--ink-50);
+  --sidebar-border-color: var(--ink-200);
 }
 
 window, popover, tooltip { font-family: "Sora", sans-serif; }
@@ -45,3 +49,53 @@ row:selected { background: color-mix(in srgb, var(--red-500) 22%, transparent); 
   background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--red-500) 16%, transparent), transparent 45%);
 }
 .new-tab label { color: var(--ink-500); }
+
+/* Settings window */
+window.settings .navigation-sidebar row { border-radius: 8px; margin: 1px 6px; color: var(--ink-500); }
+window.settings .navigation-sidebar row:selected { color: var(--ink-800); }
+window.settings .navigation-sidebar row:selected image { color: var(--red-400); }
+window.settings preferencesgroup > box > box label.title { color: var(--ink-800); }
+window.settings row.error { box-shadow: inset 0 0 0 1px var(--red-500); }
+
+button.shortcut {
+  font-size: 0.9em;
+  font-weight: 600;
+  padding: 2px 9px;
+  min-height: 24px;
+  border-radius: 6px;
+  background: var(--ink-200);
+  color: var(--ink-800);
+  border: 1px solid var(--ink-300);
+  box-shadow: 0 1px var(--ink-300);
+}
+button.shortcut:hover { border-color: var(--red-500); }
+
+button.theme { padding: 8px; border-radius: 12px; background: var(--ink-100); border: 2px solid transparent; }
+button.theme:checked { border-color: var(--red-500); }
+/* Fixed inks: each preview shows its theme whatever the current one is. */
+.theme-preview { border-radius: 7px; border: 1px solid var(--ink-300); }
+.theme-preview.dark { background: #121214; }
+.theme-preview.light { background: #f4f4f5; }
+.theme-preview.system { background: linear-gradient(105deg, #121214 50%, #f4f4f5 50%); }
+.theme-preview .bar { background: var(--red-500); border-radius: 6px 6px 0 0; }
+
+button.swatch { min-width: 34px; min-height: 34px; padding: 0; border-radius: 50%; color: transparent; box-shadow: none; }
+button.swatch:hover { filter: brightness(1.15); }
+button.swatch:checked { color: #fff; box-shadow: 0 0 0 2px var(--ink-50), 0 0 0 4px var(--ink-800); }
+scale.hue { min-width: 260px; }
+scale.hue trough {
+  min-height: 10px;
+  border-radius: 5px;
+  background: linear-gradient(to right, oklch(0.6 0.19 0), oklch(0.6 0.19 45), oklch(0.6 0.19 90), oklch(0.6 0.19 135),
+    oklch(0.6 0.19 180), oklch(0.6 0.19 225), oklch(0.6 0.19 270), oklch(0.6 0.19 315), oklch(0.6 0.19 359));
+}
+scale.hue highlight { background: none; }
+scale.hue slider { background: #fff; box-shadow: 0 0 0 2px var(--red-500); }
+
+row.login.revealed .subtitle { font-family: monospace; color: var(--ink-800); }
+
+/* Compact toolbar */
+window.compact headerbar { min-height: 36px; }
+window.compact headerbar button, window.compact headerbar menubutton > button { min-height: 26px; min-width: 26px; padding: 2px 5px; }
+window.compact headerbar entry.address { min-height: 28px; }
+window.compact tabbar tab { min-height: 28px; }

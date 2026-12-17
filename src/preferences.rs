@@ -79,8 +79,9 @@ impl Prefs {
 }
 
 fn build(app: &Rc<App>) -> Rc<Prefs> {
-    let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(120).build();
-    let toasts = adw::ToastOverlay::builder().child(&stack).build();
+    let stack = gtk::Stack::new();
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&stack));
     let sidebar = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
     let window = adw::Window::builder().title("Settings").default_width(1040).default_height(760).build();
     window.add_css_class("settings");
@@ -307,7 +308,9 @@ impl Removable {
             rows.push(row);
         }
         if rows.is_empty() && !self.empty.is_empty() {
-            rows.push(adw::ActionRow::builder().title(&self.empty).css_classes(["dim-label"]).build());
+            let row = adw::ActionRow::builder().title(&self.empty).build();
+            row.add_css_class("dim-label");
+            rows.push(row);
         }
         rows.iter().for_each(|row| self.group.add(row));
         self.rows.replace(rows);
@@ -357,8 +360,8 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         move |at| app.change(|s| s.startup = options[at])
     }));
 
-    let group = prefs.group(&page, "Homepage", "");
-    let home = adw::EntryRow::builder().title("Homepage address (empty for the new tab page)").text(&settings.homepage).show_apply_button(true).build();
+    let group = prefs.group(&page, "Homepage", "Leave the address empty for the new tab page.");
+    let home = adw::EntryRow::builder().title("Homepage address").text(&settings.homepage).show_apply_button(true).build();
     let current = gtk::Button::builder().label("Use Current Page").valign(gtk::Align::Center).css_classes(["flat"]).build();
     home.add_suffix(&current);
     home.connect_apply(clone!(
@@ -712,11 +715,28 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     group.add(&themes);
 
     let group = prefs.group(&page, "Accent Colour", "");
-    let swatches = gtk::Box::builder().spacing(10).halign(gtk::Align::Center).margin_top(6).margin_bottom(6).build();
+    let swatches = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).margin_top(10).margin_bottom(10).build();
     let hue = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 359.0, 1.0);
     hue.set_value(settings.accent_hue as f64);
     hue.set_hexpand(true);
     hue.add_css_class("hue");
+    // The wheel over the slider scrolls the page like anywhere else, instead of changing the colour.
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+    wheel.connect_scroll(clone!(
+        #[weak]
+        hue,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, _, dy| {
+            let scrolled = hue.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>();
+            if let Some(page) = scrolled.map(|s| s.vadjustment()) {
+                page.set_value(page.value() + dy * page.step_increment().max(40.0));
+            }
+            glib::Propagation::Stop
+        }
+    ));
+    hue.add_controller(wheel);
     // Their colours cannot come from the palette: each shows a hue other than the current one.
     let colours = gtk::CssProvider::new();
     let css: String = ACCENTS.iter().map(|(_, hue)| format!("button.swatch.hue-{hue} {{ background-color: oklch(0.6 0.19 {hue}); }}\n")).collect();
@@ -793,7 +813,9 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
             })));
         }
     ));
-    group.add(&swatches);
+    let presets = adw::ActionRow::builder().title("Colour").build();
+    presets.add_suffix(&swatches);
+    group.add(&presets);
     let custom = adw::ActionRow::builder().title("Any colour").build();
     custom.add_suffix(&hue);
     group.add(&custom);

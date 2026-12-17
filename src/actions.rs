@@ -68,6 +68,15 @@ pub const ACTIONS: &[Action] = &[
             }
         })
     }),
+    action("settings", "Settings", &["<Ctrl>comma"], |b| {
+        crate::preferences::open(b, "general");
+    }),
+    action("passwords", "Passwords", &[], |b| {
+        crate::preferences::open(b, "passwords");
+    }),
+    action("extensions", "Extensions", &[], |b| {
+        crate::preferences::open(b, "extensions");
+    }),
     action("quit", "Quit", &["<Ctrl>q"], |b| b.app.quit()),
 ];
 
