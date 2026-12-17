@@ -1,6 +1,7 @@
 //! Tab grants live in the browser, never in the stdio adapter or a page.
 use super::*;
 use anyhow::{Result, bail, ensure};
+use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod page;
@@ -67,18 +68,6 @@ fn permitted(enabled: bool, private: bool, owner: Option<u32>, id: u32, uri: &st
     enabled && !private && owner == Some(id) && (uri.is_empty() || web(uri))
 }
 
-pub fn indicator(tab: &Tab, audio: bool) {
-    let controlled = tab.control.borrow().is_some();
-    let icon = if controlled {
-        Some("input-keyboard-symbolic")
-    } else {
-        audio.then_some("audio-volume-high-symbolic")
-    };
-    tab.page.set_indicator_icon(icon.map(gio::ThemedIcon::new).as_ref());
-    tab.page
-        .set_indicator_tooltip(if controlled { "Agent control" } else { "" });
-}
-
 pub fn connect_bar(browser: &Rc<Browser>) {
     browser.ui.agent_bar.connect_button_clicked(clone!(
         #[weak]
@@ -109,7 +98,7 @@ fn replace_view(browser: &Rc<Browser>, tab: &Rc<Tab>, uri: String) {
         tab.bin.set_child(Some(&new_tab_page(&browser.app.logo)));
         tab.page.set_title("New Tab");
     }
-    indicator(tab, false);
+    browser.tab_changed(tab);
     if browser.current().is_some_and(|t| Rc::ptr_eq(&t, tab)) {
         browser.selected();
     }
@@ -144,7 +133,7 @@ pub fn detach(tab: &Tab) {
     }
 }
 
-fn revoke(browser: &Rc<Browser>, tab: &Rc<Tab>) {
+pub(super) fn revoke(browser: &Rc<Browser>, tab: &Rc<Tab>) {
     let Some(control) = tab.control.take() else { return };
     control.cancel();
     let uri = tab.uri();

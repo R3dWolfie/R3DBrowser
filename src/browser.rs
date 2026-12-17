@@ -6,21 +6,25 @@ use crate::actions::ACTIONS;
 use crate::app::App;
 use crate::passwords::{self, Login};
 use crate::settings::Startup;
+use crate::downloads;
+use crate::groups::Group;
 use crate::{dialogs, extensions};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib, pango};
-use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use serde_json::Value;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use webkit6::prelude::*;
 use webkit6::{
-    Download, LoadEvent, NavigationPolicyDecision, NetworkSession,
+    LoadEvent, NavigationPolicyDecision, NetworkSession,
     PolicyDecision, PolicyDecisionType, ResponsePolicyDecision, UserContentInjectedFrames, UserContentManager,
     UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebView, WebViewSessionState,
 };
+
+mod tabs;
 
 /// Isolated script world, so pages cannot reach the password code.
 const WORLD: &str = "r3dbrowser";
@@ -34,17 +38,20 @@ pub struct Browser {
     pub session: NetworkSession,
     pub(crate) tabs: RefCell<Vec<Rc<Tab>>>,
     pub(crate) extension_bar: gtk::Box,
-    closed: RefCell<Vec<String>>,
+    /// Address and title of the tabs closed in this window, oldest first.
+    closed: RefCell<Vec<(String, String)>>,
+    groups: RefCell<Vec<Group>>,
     /// The tab in front, to note when the user leaves it.
     front: RefCell<Weak<Tab>>,
     /// The tab whose context menu is open.
     menu_tab: RefCell<Weak<Tab>>,
     ui: Ui,
+    /// The tab sidebar, the menus and the downloads button, added by `tabs`.
+    chrome: OnceCell<tabs::Chrome>,
 }
 
 struct Ui {
     tab_view: adw::TabView,
-    header: adw::HeaderBar,
     toolbar: adw::ToolbarView,
     toasts: adw::ToastOverlay,
     back: gtk::Button,
@@ -58,6 +65,11 @@ struct Ui {
     typed: Cell<bool>,
     suggestions: gtk::Popover,
     suggestion_list: gtk::ListBox,
+    header: adw::HeaderBar,
+    tab_bar: adw::TabBar,
+    /// The sidebar goes in front of the page here.
+    body: gtk::Box,
+    menu: gtk::MenuButton,
     key: gtk::Button,
     star: gtk::Button,
     shield: gtk::Button,
@@ -84,6 +96,11 @@ pub struct Tab {
     blocking: Cell<Option<bool>>,
     /// The site whose hiding rules `view` has, and those rules.
     hiding: RefCell<Option<(String, UserStyleSheet)>>,
+    group: Cell<Option<u32>>,
+    muted: Cell<bool>,
+    indicator: Cell<tabs::Indicator>,
+    /// The window the tab is in now; tabs can be dragged to another one.
+    owner: RefCell<Weak<Browser>>,
 }
 
 #[derive(Default)]
@@ -109,9 +126,21 @@ impl Tab {
             None => self.asleep.borrow().uri.clone(),
         }
     }
+
+    fn owner(&self) -> Option<Rc<Browser>> {
+        self.owner.borrow().upgrade()
+    }
+
+    pub fn page(&self) -> &adw::TabPage {
+        &self.page
+    }
+
+    pub fn view(&self) -> Option<WebView> {
+        self.view.borrow().clone()
+    }
 }
 
-fn button(icon: &str, tooltip: &str) -> gtk::Button {
+pub fn button(icon: &str, tooltip: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tooltip).css_classes(["flat"]).build()
 }
 
@@ -155,8 +184,11 @@ impl Browser {
             front: RefCell::default(),
             menu_tab: RefCell::default(),
             ui,
+            groups: RefCell::default(),
+            chrome: OnceCell::new(),
         });
         this.connect_ui();
+        this.build_chrome();
         agent::connect_bar(&this);
         extensions::toolbar(&this);
         extensions::window_event(&this, "windows.onCreated");
@@ -177,8 +209,9 @@ impl Browser {
                 // Normal windows share one session; only the window the download began in handles it.
                 let view = download.web_view();
                 let ours = view.is_some() && this.tabs.borrow().iter().any(|t| *t.view.borrow() == view);
-                if ours || (view.is_none() && Rc::ptr_eq(&this.app.front(), &this)) {
-                    this.download(download);
+                // A private window has its session to itself.
+                if ours || (view.is_none() && (this.private || Rc::ptr_eq(&this.app.front(), &this))) {
+                    downloads::start(&this, download);
                 }
             }
         ));
@@ -187,6 +220,7 @@ impl Browser {
 
     pub fn apply_settings(&self) {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
+        self.apply_tab_layout();
         crate::privacy::apply(self);
     }
 
@@ -243,6 +277,11 @@ impl Browser {
             host: RefCell::default(),
             blocking: Cell::default(),
             hiding: RefCell::default(),
+            // A tab opened from a grouped tab belongs with it.
+            group: Cell::new(parent.and_then(|p| self.tab_of(p)).and_then(|t| t.group.get())),
+            muted: Cell::default(),
+            indicator: Cell::default(),
+            owner: RefCell::default(),
         });
         self.tabs.borrow_mut().push(tab.clone());
         extensions::created(self, &tab);
@@ -296,6 +335,7 @@ impl Browser {
         tab.blocking.set(None);
         tab.bin.set_child(gtk::Widget::NONE);
         self.app.spare_processes.update(|n| n + 1);
+        self.tab_changed(tab);
     }
 
     pub fn sleep_idle_tabs(&self, last_used_after: Duration, after: Duration) {
@@ -333,12 +373,10 @@ impl Browser {
         content.connect_script_message_received(
             Some(WORLD),
             clone!(
-                #[weak(rename_to = this)]
-                self,
                 #[weak]
                 tab,
                 move |_, message| {
-                    if let Ok(message) = serde_json::from_str(&message.to_str()) {
+                    if let (Some(this), Ok(message)) = (tab.owner(), serde_json::from_str(&message.to_str())) {
                         this.page_message(&tab, message);
                     }
                 }
@@ -360,8 +398,10 @@ impl Browser {
         .vexpand(true)
         .build();
         view.set_zoom_level(self.app.settings.borrow().zoom);
+        view.set_is_muted(tab.muted.get());
         tab.bin.set_child(Some(&view));
         tab.view.replace(Some(view.clone()));
+        tab.owner.replace(Rc::downgrade(self));
         tab.blocking.set(None);
         tab.hiding.take();
         self.apply_filters(tab);
@@ -371,17 +411,25 @@ impl Browser {
         if tab.control.borrow().is_none() {
             extensions::attach(self, tab, &view);
         }
+        self.tab_changed(tab);
         view
     }
 
     fn connect_view(self: &Rc<Self>, tab: &Rc<Tab>, view: &WebView) {
-        // Every handler below holds weak references, so closing a tab frees its view at once.
+        // Every handler below holds weak references, so closing a tab frees its view at once. The
+        // window is looked up each time: the tab may have been dragged to another one.
         macro_rules! on {
             (|$this:ident, $tab:ident $(, $arg:pat_param)*| $body:expr) => {
-                clone!(#[weak(rename_to = $this)] self, #[weak] $tab, move |$($arg),*| { $body; })
+                clone!(#[weak] $tab, move |$($arg),*| {
+                    let Some($this) = $tab.owner() else { return };
+                    $body;
+                })
             };
             ($default:expr, |$this:ident, $tab:ident $(, $arg:pat_param)*| $body:expr) => {
-                clone!(#[weak(rename_to = $this)] self, #[weak] $tab, #[upgrade_or] $default, move |$($arg),*| $body)
+                clone!(#[weak] $tab, #[upgrade_or] $default, move |$($arg),*| {
+                    let Some($this) = $tab.owner() else { return $default };
+                    $body
+                })
             };
         }
         view.connect_title_notify(on!(|this, tab, view| {
@@ -399,9 +447,7 @@ impl Browser {
             let _ = tab;
             this.refresh()
         }));
-        view.connect_is_playing_audio_notify(on!(|_this, tab, view| {
-            agent::indicator(&tab, view.is_playing_audio())
-        }));
+        view.connect_is_playing_audio_notify(on!(|this, tab, _| this.tab_changed(&tab)));
         view.connect_load_changed(on!(|this, tab, view, event| {
             match event {
                 LoadEvent::Started => {
@@ -426,19 +472,23 @@ impl Browser {
             this.apply_filters(&tab);
             this.refresh();
         }));
-        view.connect_web_process_terminated(on!(|this, tab, _, _| {
+        view.connect_web_process_terminated(on!(|this, tab, _, reason| {
             this.sleep(&tab);
             let retry = gtk::Button::builder().label("Reload").halign(gtk::Align::Center).build();
             retry.connect_clicked(clone!(
                 #[weak]
-                this,
-                #[weak]
                 tab,
-                move |_| this.wake(&tab)
+                move |_| {
+                    if let Some(this) = tab.owner() {
+                        this.wake(&tab);
+                    }
+                }
             ));
+            // Ended from the task manager, or gone by itself.
+            let ended = reason == webkit6::WebProcessTerminationReason::TerminatedByApi;
             let status = adw::StatusPage::builder()
                 .icon_name("computer-fail-symbolic")
-                .title("This page crashed")
+                .title(if ended { "This page was ended" } else { "This page crashed" })
                 .child(&retry)
                 .build();
             tab.bin.set_child(Some(&status));
@@ -651,81 +701,7 @@ impl Browser {
         }
     }
 
-    // ---- Downloads ----
-
-    fn download(self: &Rc<Self>, download: &Download) {
-        let failed = Rc::new(Cell::new(false));
-        download.connect_decide_destination(clone!(
-            #[weak(rename_to = this)]
-            self,
-            #[upgrade_or]
-            false,
-            move |download, suggested| {
-                crate::preferences::decide_destination(&this, download, suggested);
-                true
-            }
-        ));
-        download.connect_failed(clone!(
-            #[weak(rename_to = this)]
-            self,
-            #[strong]
-            failed,
-            move |_, error| {
-                failed.set(true);
-                this.toast(&format!("Download failed: {}", error.message()));
-            }
-        ));
-        download.connect_finished(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |download| {
-                let Some(path) = download.destination().filter(|_| !failed.get()) else { return };
-                let name = Path::new(&path).file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let toast = adw::Toast::builder()
-                    .title(format!("Downloaded {name}"))
-                    .use_markup(false)
-                    .button_label("Show")
-                    .build();
-                toast.connect_button_clicked(move |_| {
-                    let file = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
-                    file.open_containing_folder(gtk::Window::NONE, gio::Cancellable::NONE, |_| {});
-                });
-                this.ui.toasts.add_toast(toast);
-            }
-        ));
-    }
-
     // ---- Session ----
-
-    pub fn session_json(&self) -> Value {
-        let pages = self.ui.tab_view.pages();
-        let tabs: Vec<_> = (0..pages.n_items())
-            .filter_map(|i| self.tab_of(&pages.item(i)?.downcast().ok()?))
-            .filter(|t| !t.uri().is_empty())
-            .collect();
-        let selected = self.ui.tab_view.selected_page();
-        json!({
-            "selected": tabs.iter().position(|t| Some(&t.page) == selected.as_ref()),
-            "tabs": tabs.iter().map(|t| json!({
-                "uri": t.uri(), "title": t.page.title().as_str(), "pinned": t.page.is_pinned(),
-            })).collect::<Vec<_>>(),
-        })
-    }
-
-    /// Adds the tabs of a saved window, asleep.
-    pub fn restore(&self, json: &Value) {
-        // A link from another program may have opened a tab already; that one stays in front.
-        let already_open = self.ui.tab_view.n_pages() > 0;
-        let tabs = json["tabs"].as_array().into_iter().flatten().map(|t| {
-            let tab = self.add_tab(t["uri"].as_str().unwrap_or_default(), t["title"].as_str().unwrap_or_default(), None);
-            self.ui.tab_view.set_page_pinned(&tab.page, t["pinned"] == true);
-            tab
-        });
-        let tabs: Vec<_> = tabs.collect();
-        if let Some(tab) = tabs.get(json["selected"].as_u64().unwrap_or(0) as usize).filter(|_| !already_open) {
-            self.ui.tab_view.set_selected_page(&tab.page);
-        }
-    }
 
     /// Runs once the browser is ready to load pages.
     pub fn start(self: &Rc<Self>, startup: Startup) {
@@ -841,24 +817,15 @@ impl Browser {
                     extensions::closed(&this, &tab);
                     agent::detach(&tab);
                     if !tab.uri().is_empty() {
-                        this.closed.borrow_mut().push(tab.uri());
+                        this.closed.borrow_mut().push((tab.uri(), tab.page.title().into()));
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
                     this.app.spare_processes.update(|n| n + 1);
                 }
                 tab_view.close_page_finish(page, true);
-                if tab_view.n_pages() == 0 {
-                    this.window.close();
-                }
                 glib::Propagation::Stop
             }
         ));
-        let menu = gio::Menu::new();
-        menu.append(Some("Pin or Unpin (Pinned Tabs Never Sleep)"), Some("win.pin-tab"));
-        ui.tab_view.set_menu_model(Some(&menu));
-        ui.tab_view.connect_setup_menu(on!(|this, _, page| if let Some(tab) = page.and_then(|p| this.tab_of(p)) {
-            this.menu_tab.replace(Rc::downgrade(&tab));
-        }));
         ui.back.connect_clicked(on!(|this, _| this.with_view(|v| v.go_back())));
         ui.forward.connect_clicked(on!(|this, _| this.with_view(|v| v.go_forward())));
         ui.reload.connect_clicked(on!(|this, _| this.with_view(|v| {
@@ -982,27 +949,6 @@ impl Browser {
         if homepage.is_empty() { self.open("", true) } else { self.navigate(&homepage) }
     }
 
-    pub fn close_current(&self) {
-        if let Some(tab) = self.current() {
-            self.ui.tab_view.close_page(&tab.page);
-        }
-    }
-
-    pub fn reopen_closed(self: &Rc<Self>) {
-        let uri = self.closed.borrow_mut().pop();
-        if let Some(uri) = uri {
-            self.open(&uri, true);
-        }
-    }
-
-    /// Acts on the tab whose context menu is open, or else on the current one.
-    pub fn toggle_pin(&self) {
-        let tab = self.menu_tab.take().upgrade().or(self.current());
-        if let Some(tab) = tab {
-            self.ui.tab_view.set_page_pinned(&tab.page, !tab.page.is_pinned());
-        }
-    }
-
     pub fn focus_address(&self) {
         self.ui.entry.grab_focus();
     }
@@ -1050,8 +996,6 @@ impl Ui {
         let key = button("dialog-password-symbolic", "Fill in a saved password");
         let star = button("bookmark-new-symbolic", "Bookmark this page");
         let shield = button("security-high-symbolic", "");
-        let new_tab = button("tab-new-symbolic", "New tab");
-        new_tab.set_action_name(Some("win.new-tab"));
         let entry = gtk::Entry::builder()
             .hexpand(true)
             .placeholder_text("Search or enter address")
@@ -1059,23 +1003,7 @@ impl Ui {
             .css_classes(["address"])
             .build();
 
-        let menu = gio::Menu::new();
-        for (label, action) in [
-            ("Bookmarks", "win.bookmarks"),
-            ("Find in Page", "win.find"),
-            ("Reopen Closed Tab", "win.reopen-tab"),
-            ("Import from Another Browser…", "win.import"),
-            ("Update Ad Blocker", "win.update-filters"),
-            ("Developer Tools", "win.inspect"),
-            ("Passwords", "win.passwords"),
-            ("Settings", "win.settings"),
-        ] {
-            menu.append(Some(label), Some(action));
-        }
-        if let Some(action) = ACTIONS.iter().find(|a| a.name == "agent-control") {
-            menu.append(Some(action.label), Some("win.agent-control"));
-        }
-        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).primary(true).build();
+        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
 
         let header = adw::HeaderBar::builder().title_widget(&entry).build();
         header.pack_start(&back);
@@ -1083,7 +1011,6 @@ impl Ui {
         header.pack_start(&reload);
         header.pack_start(&home);
         header.pack_end(&menu);
-        header.pack_end(&new_tab);
         header.pack_end(&shield);
         header.pack_end(&star);
         header.pack_end(&key);
@@ -1108,17 +1035,21 @@ impl Ui {
         let overlay = gtk::Overlay::builder().child(&tab_view).build();
         overlay.add_overlay(&link);
 
-        let toolbar = adw::ToolbarView::builder().content(&overlay).build();
+        overlay.set_hexpand(true);
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&overlay);
+        let toolbar = adw::ToolbarView::builder().content(&body).build();
+        let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(false).build();
         toolbar.add_top_bar(&header);
-        toolbar.add_top_bar(&adw::TabBar::builder().view(&tab_view).build());
+        toolbar.add_top_bar(&tab_bar);
         let agent_bar = adw::Banner::builder().title("An agent is controlling this tab").button_label("Stop").build();
         toolbar.add_top_bar(&agent_bar);
         toolbar.add_top_bar(&find);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&toolbar));
         Self {
-            header, tab_view, toolbar, toasts, back, forward, reload, home, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
-            suggestion_list, key, star, shield, find, find_entry, link, agent_bar,
+            tab_view, toolbar, toasts, back, forward, reload, home, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
+            suggestion_list, header, tab_bar, body, menu, key, star, shield, find, find_entry, link, agent_bar,
         }
     }
 }
@@ -1133,7 +1064,7 @@ pub async fn fill(view: &WebView, login: &Login) -> bool {
         .is_ok_and(|filled| filled.to_boolean())
 }
 
-fn host(uri: &str) -> String {
+pub fn host(uri: &str) -> String {
     let uri = glib::Uri::parse(uri, glib::UriFlags::NONE).ok();
     uri.filter(|u| u.scheme().starts_with("http")).and_then(|u| u.host()).unwrap_or_default().to_lowercase()
 }
@@ -1189,6 +1120,7 @@ mod tests {
     use crate::blocker::Blocker;
     use crate::import::{Cookie, Data};
     use crate::settings::SEARCH_ENGINES;
+    use serde_json::json;
 
     #[test]
     fn address_bar() {

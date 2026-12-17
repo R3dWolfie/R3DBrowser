@@ -508,22 +508,22 @@ mod tests {
 
         // Several per action; replacing one keeps its place; the same one twice is still one.
         assign(&mut settings, "pin-tab", None, &accel("<Alt>p"));
-        assign(&mut settings, "pin-tab", Some("<Ctrl>t"), &accel("<Ctrl><Shift>y"));
+        assign(&mut settings, "pin-tab", Some("<Ctrl>t"), &accel("<Ctrl><Alt>y"));
         assign(&mut settings, "pin-tab", None, &accel("<Alt>p"));
-        assert_eq!(keys(&settings, "pin-tab"), ["<Ctrl><Shift>y", "<Alt>p"]);
+        assert_eq!(keys(&settings, "pin-tab"), ["<Ctrl><Alt>y", "<Alt>p"]);
         remove(&mut settings, "pin-tab", "<Alt>p");
-        assert_eq!(keys(&settings, "pin-tab"), ["<Ctrl><Shift>y"]);
+        assert_eq!(keys(&settings, "pin-tab"), ["<Ctrl><Alt>y"]);
 
         // One of several defaults can be moved away, and resetting brings it back from its new owner.
         assign(&mut settings, "pin-tab", None, &accel("F5"));
         assert_eq!(keys(&settings, "reload"), ["<Ctrl>r"]);
         reset(&mut settings, "reload");
         assert_eq!(keys(&settings, "reload"), ["<Ctrl>r", "F5"]);
-        assert_eq!(keys(&settings, "pin-tab"), ["<Ctrl><Shift>y"]);
+        assert_eq!(keys(&settings, "pin-tab"), ["<Ctrl><Alt>y"]);
 
         // Settings that match the defaults again are not kept.
         assign(&mut settings, "new-tab", None, &accel("<Ctrl>t"));
-        remove(&mut settings, "pin-tab", "<Ctrl><Shift>y");
+        remove(&mut settings, "pin-tab", "<Ctrl><Alt>y");
         assert!(settings.keys.is_empty(), "{:?}", settings.keys);
     }
 

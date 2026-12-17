@@ -4,16 +4,23 @@ mod blocker;
 mod browser;
 mod default_browser;
 mod dialogs;
+mod downloads;
 mod extensions;
 mod extensions_page;
+mod groups;
 mod import;
+mod menu;
 mod password_manager;
 mod passwords;
 mod preferences;
 mod privacy;
 mod settings;
 mod shortcuts;
+mod sidebar;
 mod store;
+mod tasks;
+#[cfg(test)]
+mod testing;
 mod update;
 
 use adw::prelude::*;

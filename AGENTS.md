@@ -9,6 +9,13 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 |---|---|
 | `src/app.rs` | `App`: what all windows share (settings, store, ad blocker, WebKit context, session) |
 | `src/browser.rs` | `Browser`: one window, its tabs, and the hooks into a page |
+| `src/browser/tabs.rs` | The rest of `Browser`: tab commands, groups, the tab menu, tabs in the session file |
+| `src/sidebar.rs` | Vertical tabs. Shows what the tab view holds; owns no tabs |
+| `src/groups.rs` | The rules of tab groups. No GTK widgets here |
+| `src/menu.rs` | The main menu, built each time it opens |
+| `src/downloads.rs` | Downloads: the shared list, the toolbar button and its panel |
+| `src/tasks.rs` | Task manager |
+| `src/testing.rs` | Helpers for tests that drive real pages |
 | `src/actions.rs` | `ACTIONS`: every command, once. Menus, shortcuts and their settings come from it |
 | `src/settings.rs` | `Settings` (settings.json) and the theme palette. Change only through `App::change` |
 | `src/store.rs` | SQLite: history, bookmarks, per-site exceptions |
@@ -43,4 +50,5 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 pages. Anything that opens a window must go through `scripts/headless.sh`, which hides the graphics
 card and uses a throwaway profile. Never run the browser on the desktop or against the real profile
 in `~/.local/share/r3dbrowser`, and never read real browser profiles or the real keyring.
+Tests of real pages start with `testing::app` and run one per process, as `scripts/test.sh` does.
 Look at a screenshot of any interface you change.

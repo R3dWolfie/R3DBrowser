@@ -31,6 +31,9 @@ pub struct Settings {
     /// The one number the whole R3D palette is built from, as on the R3D website.
     pub accent_hue: u16,
     pub vertical_tabs: bool,
+    /// Width of the tab sidebar, and whether it shows only icons.
+    pub sidebar_width: i32,
+    pub sidebar_collapsed: bool,
     /// Default page zoom; 1.0 is 100%.
     pub zoom: f64,
     pub block_ads: bool,
@@ -87,6 +90,8 @@ impl Default for Settings {
             scheme: Scheme::Dark,
             accent_hue: ACCENTS[0].1,
             vertical_tabs: false,
+            sidebar_width: 240,
+            sidebar_collapsed: false,
             zoom: 1.0,
             block_ads: true,
             sleep_minutes: 1,

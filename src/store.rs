@@ -106,6 +106,13 @@ impl Store {
         )
     }
 
+    /// The pages visited last, newest first.
+    pub fn recent(&self, limit: usize) -> Result<Vec<Bookmark>> {
+        let mut q = self.db.prepare_cached("SELECT url, title FROM history ORDER BY last DESC, rowid DESC LIMIT ?1")?;
+        let rows = q.query_map([limit as i64], |r| Ok(Bookmark { url: r.get(0)?, title: r.get(1)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn query(&self, sql: &str, text: &str) -> Result<Vec<Bookmark>> {
         let escaped = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         let mut q = self.db.prepare_cached(sql)?;
