@@ -1,0 +1,233 @@
+use super::*;
+use webkit6::{NavigationPolicyDecision, PolicyDecisionType, URISchemeRequest, URISchemeResponse};
+
+const BACKGROUND: &str = "__r3d_background.html";
+// WebKit enforces this on every fetch and redirect. Generate sources from validated
+// HTTP(S) schemes and hosts only. A manifest path must never become CSP syntax.
+fn network(package: &Package) -> Vec<String> {
+    let mut origins = vec![];
+    for pattern in package.hosts.iter().flat_map(|p| package::patterns(p)) {
+        let (scheme, rest) = pattern.split_once("://").unwrap();
+        let (domain, _) = rest.split_once('/').unwrap();
+        origins.push(format!("{scheme}://{domain}"));
+        if let Some(base) = domain.strip_prefix("*.") {
+            origins.push(format!("{scheme}://{base}"));
+        }
+    }
+    origins.sort();
+    origins.dedup();
+    origins
+}
+
+fn csp(package: &Package, own: bool) -> String {
+    let id = &package.id;
+    let mut policy = format!(
+        "default-src r3dext://{id}; script-src r3dext://{id}; style-src r3dext://{id} 'unsafe-inline'; img-src r3dext://{id} data: blob:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src r3dext://{id}"
+    );
+    if own {
+        for origin in network(package) {
+            policy.push_str(&format!(" {origin}:*"));
+        }
+    }
+    policy
+}
+
+pub fn register(app: &Rc<App>) {
+    if let Some(security) = app.context.security_manager() {
+        security.register_uri_scheme_as_secure("r3dext");
+        security.register_uri_scheme_as_cors_enabled("r3dext");
+    }
+    let weak = Rc::downgrade(app);
+    app.context.register_uri_scheme("r3dext", move |request| {
+        let request = request.clone();
+        let app = weak.upgrade();
+        glib::spawn_future_local(async move {
+            if let Some(app) = app
+                && serve(&app, &request).await.is_ok()
+            {
+                return;
+            }
+            request.finish_error(&mut glib::Error::new(gio::IOErrorEnum::PermissionDenied, "Resource unavailable"));
+        });
+    });
+}
+
+async fn serve(app: &App, request: &URISchemeRequest) -> Result<()> {
+    let uri = request.uri().context("Missing URI")?;
+    let url = url::Url::parse(&uri)?;
+    let id = url.host_str().context("No extension")?;
+    let path =
+        glib::Uri::unescape_string(url.path().strip_prefix('/').unwrap_or(""), Some("/\\")).context("Invalid path")?;
+    ensure!(package::safe(&path), "Invalid path");
+    let rt = app.extensions.active.borrow().get(id).cloned().context("Inactive")?;
+    let view = request.web_view().context("No view")?;
+    // The URL alone never establishes ownership. A normal tab can navigate to a public resource.
+    let own = rt.bindings.borrow().iter().any(|b| b.tab.is_none() && b.view.upgrade().as_ref() == Some(&view));
+    let origin = request.http_headers().and_then(|headers| headers.one("Origin"));
+    if !own {
+        ensure!(
+            normal(app).iter().any(|w| w.tabs.borrow().iter().any(|t| t.view.borrow().as_ref() == Some(&view)))
+                && rt.public(&path, &view.uri().unwrap_or_default(), origin.as_deref()),
+            "Private resource"
+        );
+    }
+    let bytes = if path == BACKGROUND && own {
+        rt.background_html()?.into_bytes()
+    } else {
+        let (dir, file) = (rt.dir.clone(), path.to_string());
+        gio::spawn_blocking(move || package::bytes(&dir, &file)).await.map_err(|_| anyhow::anyhow!("Read failed"))??
+    };
+    ensure!(rt.enabled.get(), "Disabled");
+    let mime = match path.rsplit('.').next().unwrap_or("") {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain",
+        _ => "application/octet-stream",
+    };
+    let len = bytes.len() as i64;
+    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+    let response = URISchemeResponse::new(&stream, len);
+    response.set_status(200, None);
+    response.set_content_type(mime);
+    let headers = soup::MessageHeaders::new(soup::MessageHeadersType::Response);
+    headers.append("Content-Security-Policy", &csp(&rt, own));
+    headers.append("Content-Type", mime);
+    headers.append("Cache-Control", "no-store");
+    headers.append("X-Content-Type-Options", "nosniff");
+    // Custom schemes may have opaque origins in WebKit. Permission was checked above,
+    // including for module imports and fetch() from a dedicated view.
+    headers.append("Access-Control-Allow-Origin", "*");
+    response.set_http_headers(headers);
+    request.finish_with_response(&response);
+    Ok(())
+}
+
+impl Runtime {
+    pub(super) fn background_path(&self) -> Option<&str> {
+        let bg = &self.manifest["background"];
+        bg["page"]
+            .as_str()
+            .or_else(|| (bg["scripts"].is_array() || bg["service_worker"].is_string()).then_some(BACKGROUND))
+    }
+
+    fn background_html(&self) -> Result<String> {
+        let bg = &self.manifest["background"];
+        let mut html = String::from("<!doctype html><meta charset=utf-8>");
+        let kind = if bg["type"] == "module" { " type=module" } else { "" };
+        for path in package::strings(&bg["scripts"]).chain(bg["service_worker"].as_str()) {
+            let path = path.trim_start_matches('/');
+            ensure!(package::safe(path), "Invalid background script");
+            html.push_str(&format!("<script{kind} src=\"/{}\"></script>", glib::markup_escape_text(path)));
+        }
+        Ok(html)
+    }
+
+    pub(super) fn page_view(self: &Rc<Self>, app: &Rc<App>, path: &str) -> Result<WebView> {
+        let path = path.trim_start_matches('/');
+        ensure!(self.enabled.get() && package::safe(path), "Invalid extension page");
+        let uri = format!("r3dext://{}/{path}", self.id);
+        let manager = UserContentManager::new();
+        // Only dedicated views load packaged scripts into their default world. No frames,
+        // remote scripts, user navigation or network session shared with the browser.
+        manager.add_script(&UserScript::new(&self.shim(true), Frames::TopFrame, Time::Start, &[], &[]));
+        let view = WebView::builder()
+            .web_context(&app.context)
+            .network_session(&webkit6::NetworkSession::new_ephemeral())
+            .default_content_security_policy(csp(self, true))
+            .user_content_manager(&manager)
+            .build();
+        let allow: Vec<_> = network(self).into_iter().map(|o| format!("{o}/*")).collect();
+        if !allow.is_empty() {
+            view.set_cors_allowlist(&allow.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        let prefix = format!("r3dext://{}/", self.id);
+        view.connect_decide_policy(move |_, decision, kind| {
+            if kind == PolicyDecisionType::Response {
+                return false;
+            }
+            let allowed = kind == PolicyDecisionType::NavigationAction
+                && decision
+                    .downcast_ref::<NavigationPolicyDecision>()
+                    .and_then(|d| d.navigation_action())
+                    .and_then(|a| a.request())
+                    .and_then(|r| r.uri())
+                    .is_some_and(|u| u.starts_with(&prefix));
+            if !allowed {
+                decision.ignore();
+            }
+            !allowed
+        });
+        view.connect_permission_request(|_, request| {
+            request.deny();
+            true
+        });
+        self.bind(app, &view, None);
+        view.load_uri(&uri);
+        Ok(view)
+    }
+
+    pub fn options_page(self: &Rc<Self>, app: &Rc<App>) -> Result<()> {
+        let view = self.page_view(app, self.options().context("No options page")?)?;
+        let bar = adw::ToolbarView::builder().content(&view).build();
+        bar.add_top_bar(&adw::HeaderBar::new());
+        let dialog =
+            adw::Dialog::builder().title(&self.name).content_width(760).content_height(600).child(&bar).build();
+        dialog.present(Some(&app.front().window));
+        Ok(())
+    }
+
+    pub(super) async fn wake(self: &Rc<Self>, app: &Rc<App>) -> Result<()> {
+        let Some(path) = self.background_path() else { return Ok(()) };
+        ensure!(self.enabled.get(), "Disabled");
+        self.idle.set(Instant::now());
+        if self.background.borrow().is_none() {
+            let view = self.page_view(app, path)?;
+            self.background.replace(Some(view));
+            let (weak, owner) = (Rc::downgrade(self), Rc::downgrade(app));
+            glib::timeout_add_seconds_local(10, move || {
+                if let Some(rt) = weak.upgrade()
+                    && rt.enabled.get()
+                {
+                    if rt.idle.get().elapsed() < Duration::from_secs(30) {
+                        return glib::ControlFlow::Continue;
+                    }
+                    rt.stop_background();
+                    if let Some(app) = owner.upgrade() {
+                        app.spare_processes.set(true);
+                    }
+                }
+                glib::ControlFlow::Break
+            });
+        }
+        let view = self.background.borrow().clone().context("No background page")?;
+        events::timeout(
+            async {
+                while view.is_loading() {
+                    glib::timeout_future(Duration::from_millis(15)).await;
+                }
+                ensure!(self.enabled.get(), "Disabled");
+                self.background_loaded.set(true);
+                Ok(())
+            },
+            8,
+        )
+        .await
+    }
+
+    pub(super) fn stop_background(&self) {
+        if let Some(view) = self.background.take() {
+            self.bus.prune(&view);
+            view.stop_loading();
+        }
+    }
+}

@@ -3,6 +3,8 @@ mod app;
 mod blocker;
 mod browser;
 mod dialogs;
+mod extensions;
+mod extensions_page;
 mod import;
 mod passwords;
 mod settings;

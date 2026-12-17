@@ -23,6 +23,7 @@ pub struct App {
     pub settings: RefCell<Settings>,
     pub store: Store,
     pub blocker: Blocker,
+    pub extensions: crate::extensions::Registry,
     pub context: WebContext,
     /// For normal windows. Each private window has its own, kept in memory only.
     pub session: NetworkSession,
@@ -59,6 +60,7 @@ impl App {
             settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
             store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
             blocker: Blocker::new(data_dir.join("filters")),
+            extensions: Default::default(),
             context: WebContext::builder().memory_pressure_settings(&memory).build(),
             session,
             web_settings: webkit6::Settings::builder()
@@ -78,12 +80,14 @@ impl App {
             this,
             move |_| this.apply_theme()
         ));
+        crate::extensions::register(&this);
         this.open_window(false);
         glib::spawn_future_local(clone!(
             #[weak]
             this,
             async move {
                 this.blocker.load().await;
+                crate::extensions::load(&this).await;
                 this.ready.set(true);
                 this.restore_session();
                 this.update_filters(false).await;
