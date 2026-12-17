@@ -68,6 +68,9 @@ pub fn page(app: &Rc<App>, private: bool) -> gtk::Widget {
         let bookmarks = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
         column.append(&tiles);
         column.append(&bookmarks);
+        if !app.settings.borrow().welcomed {
+            column.append(&welcome(app));
+        }
         let page = Rc::new(Page { app: app.clone(), tiles, bookmarks });
         app.places.watch(&page.tiles, {
             let page = Rc::downgrade(&page);
@@ -89,6 +92,53 @@ pub fn page(app: &Rc<App>, private: bool) -> gtk::Widget {
         .css_classes(["new-tab"])
         .build()
         .upcast()
+}
+
+/// Offered once, until put away: what someone coming from another browser wants first.
+fn welcome(app: &Rc<App>) -> gtk::Widget {
+    let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).css_classes(["welcome"]).build();
+    let chip = |label: &str| gtk::Button::builder().label(label).css_classes(["chip"]).build();
+    let import = chip("Import from Another Browser");
+    import.set_action_name(Some("win.import"));
+    row.append(&import);
+    let vertical = gtk::ToggleButton::builder().label("Vertical Tabs").css_classes(["chip"]).build();
+    vertical.set_active(app.settings.borrow().vertical_tabs);
+    vertical.connect_toggled(clone!(
+        #[weak]
+        app,
+        move |vertical| app.change(|s| s.vertical_tabs = vertical.is_active())
+    ));
+    row.append(&vertical);
+    let default = chip("Make Default Browser");
+    default.connect_clicked(clone!(
+        #[weak]
+        app,
+        move |default| {
+            default.set_sensitive(false);
+            glib::spawn_future_local(async move {
+                let (data, system) = (glib::user_data_dir(), glib::system_data_dirs());
+                let made = gio::spawn_blocking(move || crate::default_browser::make_default(&data, &system, include_bytes!("../data/logo.png")));
+                match made.await.unwrap_or_else(|_| Err("it stopped unexpectedly".into())) {
+                    Ok(()) => app.toast("R3DBrowser is now your default browser"),
+                    Err(why) => app.toast(&format!("Could not make R3DBrowser the default browser: {why}")),
+                }
+            });
+        }
+    ));
+    row.append(&default);
+    let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Do not show again").css_classes(["flat", "circular"]).build();
+    close.connect_clicked(clone!(
+        #[weak]
+        app,
+        #[weak]
+        row,
+        move |_| {
+            row.set_visible(false);
+            app.change(|s| s.welcomed = true);
+        }
+    ));
+    row.append(&close);
+    row.upcast()
 }
 
 impl Page {
@@ -300,4 +350,30 @@ fn tile_button(name: &str, icon: &impl IsA<gtk::Widget>) -> gtk::Button {
     content.append(&square);
     content.append(&label);
     gtk::Button::builder().child(&content).css_classes(["flat", "tile"]).build()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::testing::{self, button};
+    use adw::prelude::*;
+    use gtk::glib;
+
+    #[gtk::test]
+    #[ignore]
+    fn first_offers_are_made_once() {
+        let data = tempfile::tempdir().unwrap();
+        glib::MainContext::default().block_on(async {
+            let app = testing::app(data.path()).await;
+            let browser = app.front();
+            let page = |browser: &crate::browser::Browser| browser.tab_view().selected_page().unwrap().child();
+            assert!(button(&page(&browser), "Import from Another Browser").is_some());
+            assert!(button(&page(&browser), "Make Default Browser").is_some());
+            button(&page(&browser), "Vertical Tabs").unwrap().emit_clicked();
+            assert!(app.settings.borrow().vertical_tabs);
+            button(&page(&browser), "Do not show again").unwrap().emit_clicked();
+            assert!(app.settings.borrow().welcomed);
+            browser.new_tab();
+            assert!(button(&page(&browser), "Vertical Tabs").is_none(), "offered again after it was put away");
+        });
+    }
 }

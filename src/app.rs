@@ -52,6 +52,7 @@ pub struct App {
     pub last_load: Cell<Instant>,
     /// Notifications of pages that are on the desktop now, by WebKit's number for them.
     notifications: RefCell<std::collections::HashMap<u64, webkit6::Notification>>,
+    save_queued: Cell<bool>,
     css: gtk::CssProvider,
 }
 
@@ -104,6 +105,7 @@ impl App {
             spare_processes: Cell::default(),
             last_load: Cell::new(Instant::now()),
             notifications: RefCell::default(),
+            save_queued: Cell::default(),
             css,
         });
         this.apply_settings();
@@ -380,6 +382,21 @@ impl App {
     }
 
     // ---- Session ----
+
+    /// Saves the session in a moment. Called when a tab opens, closes or goes elsewhere, so that
+    /// being killed, as at the end of a desktop session, loses next to nothing.
+    pub fn save_session_soon(self: &Rc<Self>) {
+        if !self.save_queued.replace(true) {
+            glib::timeout_add_seconds_local_once(2, clone!(
+                #[weak(rename_to = this)]
+                self,
+                move || {
+                    this.save_queued.set(false);
+                    this.save_session();
+                }
+            ));
+        }
+    }
 
     pub fn save_session(&self) {
         let windows: Vec<Value> =

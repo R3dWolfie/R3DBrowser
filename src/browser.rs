@@ -26,6 +26,8 @@ use webkit6::{
     UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebView, WebViewSessionState,
 };
 
+#[cfg(test)]
+mod bench;
 mod context;
 mod errors;
 mod panels;
@@ -293,7 +295,9 @@ impl Browser {
                 }
             });
         }
-        page.set_title(if title.is_empty() { "New Tab" } else { title });
+        // An address is shown as the address bar shows it, until the page says what it is called.
+        let shown = crate::history::shown(title).0;
+        page.set_title(if title.is_empty() { "New Tab" } else { &shown });
         static NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let tab = Rc::new(Tab {
             control: RefCell::default(),
@@ -443,6 +447,12 @@ impl Browser {
         .build();
         view.set_zoom_level(self.app.settings.borrow().zoom);
         view.set_is_muted(tab.muted.get());
+        // Until its first page arrives a view shows this colour: the window's, so that a tab
+        // opening or waking in a dark window does not flash white. Pages expect white behind them
+        // and get it when they arrive.
+        if adw::StyleManager::default().is_dark() {
+            view.set_background_color(&gdk::RGBA::new(0.07, 0.06, 0.06, 1.0));
+        }
         tab.bin.set_child(Some(&view));
         tab.view.replace(Some(view.clone()));
         tab.owner.replace(Rc::downgrade(self));
@@ -504,9 +514,11 @@ impl Browser {
             this.refresh();
         }));
         view.connect_favicon_notify(on!(|this, tab, view| {
-            let icon = view.favicon().map(|icon| crate::favicons::visible(&icon));
-            tab.page.set_icon(icon.as_ref());
-            if let (Some(icon), false) = (icon, this.private) {
+            // Having none yet is no news: a tab that wakes keeps the icon it had. Leaving the
+            // site is what takes an icon away.
+            let Some(icon) = view.favicon().map(|icon| crate::favicons::visible(&icon)) else { return };
+            tab.page.set_icon(Some(&icon));
+            if !this.private {
                 this.app.icons.remember(&view.uri().unwrap_or_default(), &icon);
             }
         }));
@@ -525,8 +537,8 @@ impl Browser {
                     this.app.last_load.set(Instant::now());
                     tab.page.set_loading(true);
                     tab.provisional.set(true);
-                    // A tab with no page yet is named after where it is going.
-                    if tab.committed.borrow().is_empty() && let Some(uri) = view.uri() {
+                    // A blank tab is named after where it is going. One that wakes keeps its name.
+                    if tab.page.title() == "New Tab" && let Some(uri) = view.uri() {
                         tab.page.set_title(&crate::history::shown(&uri).0);
                     }
                     // The error stays until the next page arrives, under that page's address.
@@ -540,12 +552,15 @@ impl Browser {
                     let uri = view.uri().unwrap_or_default();
                     tab.committed.replace(passwords::origin(&uri).unwrap_or_else(|| uri.into()));
                     tab.close_panel("popup"); // It was about the page that is gone.
+                    this.app.save_session_soon();
+                    view.set_background_color(&gdk::RGBA::WHITE);
                     tab.provisional.set(false);
                     this.clear_failure(&tab);
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
                         this.app.spare_processes.update(|n| n + 1); // Another site means another process.
+                        tab.page.set_icon(gio::Icon::NONE);
                     }
                     // Zoom belongs to the site. A private window neither reads nor writes it.
                     if old != host || !this.private {

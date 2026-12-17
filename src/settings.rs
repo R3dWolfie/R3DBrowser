@@ -65,6 +65,9 @@ pub struct Settings {
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
     /// Origins where saving a password is never offered.
     pub never_save: BTreeSet<String>,
+    /// The new tab page has made its first offers (import, vertical tabs, default browser) and
+    /// the user has put them away.
+    pub welcomed: bool,
 }
 
 pub const SEARCH_ENGINES: &[(&str, &str)] = &[
@@ -113,6 +116,7 @@ impl Default for Settings {
             block_third_party_cookies: true,
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),
+            welcomed: false,
         }
     }
 }

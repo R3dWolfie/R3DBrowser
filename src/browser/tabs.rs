@@ -77,6 +77,19 @@ impl Browser {
         ui.body.prepend(&handle);
         ui.body.prepend(&sidebar.root);
 
+        // A link dragged from a page onto the tabs opens in a tab of its own.
+        for tabs in [ui.tab_bar.upcast_ref::<gtk::Widget>(), sidebar.root.upcast_ref()] {
+            let drop = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::COPY);
+            drop.connect_drop(clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[upgrade_or]
+                false,
+                move |_, value, _, _| value.get::<String>().is_ok_and(|text| this.drop_link(&text))
+            ));
+            tabs.add_controller(drop);
+        }
+
         let new_tab = super::button("tab-new-symbolic", "New tab");
         new_tab.set_action_name(Some("win.new-tab"));
         new_tab.add_css_class("new-tab-button");
@@ -555,6 +568,14 @@ impl Browser {
         new.window.present();
     }
 
+    /// Opens what was dropped on the tabs, if it is an address. Returns whether it was.
+    pub(crate) fn drop_link(self: &Rc<Self>, text: &str) -> bool {
+        let first = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'));
+        let Some(uri) = first.and_then(super::address) else { return false };
+        self.open(&uri, true);
+        true
+    }
+
     /// Takes over a tab that was dragged or moved here from another window.
     fn adopt(self: &Rc<Self>, page: &adw::TabPage) {
         let windows = self.app.windows.borrow().clone();
@@ -746,6 +767,7 @@ impl Browser {
 
     fn tidy_soon(self: &Rc<Self>) {
         let Some(chrome) = self.chrome.get() else { return };
+        self.app.save_session_soon();
         if !chrome.tidy_queued.replace(true) {
             glib::idle_add_local_once(clone!(
                 #[weak(rename_to = this)]
@@ -1170,6 +1192,14 @@ mod tests {
             assert_eq!(sidebar.counts().1, 0, "an unused sidebar still lists tabs");
             assert_eq!(sidebar.counts().0, 0, "an unused sidebar still holds rows");
 
+            // A link dropped on the tabs opens; other text does not.
+            let count = browser.pages().len();
+            assert!(!browser.drop_link("just some words"));
+            assert!(browser.drop_link(&format!("# a comment\r\n{base}/dropped\r\n{base}/second")));
+            assert_eq!((browser.pages().len(), browser.current().unwrap().uri()), (count + 1, format!("{base}/dropped")));
+            browser.close_tab();
+            browser.ui.tab_view.set_selected_page(&browser.pages()[3].page);
+
             // "Close other tabs" spares pinned ones.
             browser.ui.tab_view.set_page_pinned(&browser.pages()[1].page, true);
             browser.menu_tab.replace(Rc::downgrade(&browser.pages()[3]));
@@ -1246,7 +1276,8 @@ mod tests {
             let entries = open();
             assert!(has(&entries, "New Tab", "Ctrl+T"), "{entries:?}");
             assert!(has(&entries, "Downloads", "Shift+Ctrl+Y") && has(&entries, "Task Manager", "Shift+Escape"));
-            let page = |name: &str| entries.iter().any(|e| e.0 == format!("Tab {name}") || e.0 == format!("{base}/{name}"));
+            let shown = base.trim_start_matches("http://");
+            let page = |name: &str| entries.iter().any(|e| e.0 == format!("Tab {name}") || e.0 == format!("{shown}/{name}"));
             assert!(page("one") && page("two"), "the visited page or the closed tab is missing: {entries:?}");
             // Entries of other parts of the browser appear exactly when those parts are there.
             for (label, action) in [("Settings", "settings"), ("Passwords", "passwords"), ("Extensions and Themes", "extensions"), ("Show All History", "history")] {
