@@ -34,6 +34,8 @@ pub struct TabInfo {
     pub asleep: bool,
     pub audio: bool,
     pub muted: bool,
+    /// One of several selected tabs.
+    pub picked: bool,
     pub group: Option<Group>,
 }
 
@@ -128,6 +130,7 @@ impl Browser {
             unreachable!("the window is built once");
         }
         self.connect_tabs();
+        self.connect_selection();
         self.apply_tab_layout();
     }
 
@@ -180,6 +183,9 @@ impl Browser {
         ui.tab_view.connect_setup_menu(on!(|this, _, page| {
             let tab = page.and_then(|p| this.tab_of(p));
             if let Some(tab) = &tab {
+                if !this.in_selection(tab) {
+                    this.clear_selection();
+                }
                 this.fill_tab_menu(tab);
             }
             this.menu_tab.replace(tab.as_ref().map(Rc::downgrade).unwrap_or_default());
@@ -191,16 +197,14 @@ impl Browser {
 
         let group = gio::SimpleAction::new("move-to-group", Some(glib::VariantTy::UINT32));
         group.connect_activate(on!(|this, _, id| {
-            if let (Some(tab), Some(id)) = (this.target(), id.and_then(|v| v.get::<u32>())) {
-                this.set_group(&tab, Some(id));
+            if let Some(id) = id.and_then(|v| v.get::<u32>()) {
+                this.targets().iter().for_each(|tab| this.set_group(tab, Some(id)));
             }
         }));
         self.window.add_action(&group);
         let simple: [(&str, fn(&Rc<Browser>)); 2] = [
             ("tab-reload", |this| {
-                if let Some(tab) = this.target() {
-                    this.reload_tab(&tab, false);
-                }
+                this.targets().iter().for_each(|tab| this.reload_tab(tab, false));
             }),
             ("edit-group", |this| {
                 if let Some(group) = this.target().and_then(|t| t.group.get()) {
@@ -287,6 +291,7 @@ impl Browser {
         }
         let bar_view = (!vertical).then_some(&ui.tab_view);
         if ui.tab_bar.view().as_ref() != bar_view {
+            self.clear_selection();
             ui.tab_bar.set_view(bar_view);
         }
         ui.tab_bar.set_visible(!vertical);
@@ -351,17 +356,23 @@ impl Browser {
         menu_tab.or_else(|| self.current())
     }
 
+    /// What a command acts on: `target`, and the others if it is one of several selected tabs.
+    fn targets(&self) -> Vec<Rc<Tab>> {
+        self.target().map_or(vec![], |tab| self.with_selection(tab))
+    }
+
     // ---- What a tab shows ----
 
     pub(crate) fn tab_info(&self, page: &adw::TabPage) -> TabInfo {
         let Some(tab) = self.tab_of(page) else {
-            return TabInfo { asleep: false, audio: false, muted: false, group: None };
+            return TabInfo { asleep: false, audio: false, muted: false, picked: false, group: None };
         };
         let view = tab.view.borrow();
         TabInfo {
             asleep: view.is_none() && !tab.asleep.borrow().uri.is_empty(),
             audio: view.as_ref().is_some_and(|v| v.is_playing_audio()),
             muted: tab.muted.get(),
+            picked: self.in_selection(&tab),
             group: tab.group.get().and_then(|id| self.group(id)).map(|g| g.0),
         }
     }
@@ -418,14 +429,12 @@ impl Browser {
     // ---- Tab commands ----
 
     pub fn close_tab(&self) {
-        if let Some(tab) = self.target() {
-            self.ui.tab_view.close_page(&tab.page);
-        }
+        self.close_together(self.targets());
     }
 
     pub fn close_other_tabs(&self) {
-        let Some(keep) = self.target() else { return };
-        for tab in self.pages().iter().filter(|t| !Rc::ptr_eq(t, &keep) && !t.page.is_pinned()) {
+        let keep = self.targets();
+        for tab in self.pages().iter().filter(|t| !keep.iter().any(|k| Rc::ptr_eq(t, k)) && !t.page.is_pinned()) {
             self.ui.tab_view.close_page(&tab.page);
         }
     }
@@ -446,6 +455,7 @@ impl Browser {
 
     /// Reopens a closed tab; `index` counts from the newest.
     pub fn reopen(self: &Rc<Self>, index: usize) {
+        self.closed_together.take();
         let closed = {
             let mut closed = self.closed.borrow_mut();
             let position = closed.len().checked_sub(index + 1);
@@ -456,23 +466,35 @@ impl Browser {
         }
     }
 
+    /// Reopens the tab closed last, or all of them if several were closed at once.
     pub fn reopen_closed(self: &Rc<Self>) {
-        self.reopen(0);
+        let (after, count) = self.closed_together.take();
+        if count < 2 || self.closed.borrow().len() != after {
+            return self.reopen(0);
+        }
+        let closed = self.closed.borrow_mut().split_off(after - count);
+        // Only the last one loads now; the others do when they are opened.
+        let tabs: Vec<_> = closed.iter().map(|(uri, title)| self.add_tab(uri, title, None)).collect();
+        if let Some(last) = tabs.last() {
+            self.ui.tab_view.set_selected_page(&last.page);
+        }
     }
 
     pub fn toggle_pin(&self) {
-        let Some(tab) = self.target() else { return };
-        let pin = !tab.page.is_pinned();
-        if pin {
-            tab.group.set(None);
+        let Some(pin) = self.target().map(|t| !t.page.is_pinned()) else { return };
+        for tab in self.targets() {
+            if pin {
+                tab.group.set(None);
+            }
+            self.ui.tab_view.set_page_pinned(&tab.page, pin);
+            self.tab_changed(&tab);
         }
-        self.ui.tab_view.set_page_pinned(&tab.page, pin);
-        self.tab_changed(&tab);
         self.tidy_groups();
     }
 
     pub fn toggle_mute(&self) {
-        if let Some(tab) = self.target() {
+        let Some(mute) = self.target().map(|t| !t.muted.get()) else { return };
+        for tab in self.targets().iter().filter(|t| t.muted.get() != mute) {
             self.toggle_mute_page(&tab.page);
         }
     }
@@ -487,7 +509,15 @@ impl Browser {
     }
 
     pub fn duplicate_tab(self: &Rc<Self>) {
-        let Some(tab) = self.target() else { return };
+        let tabs = self.targets();
+        let copies: Vec<_> = tabs.iter().map(|tab| self.copy_of(tab)).collect();
+        if let [copy] = &copies[..] {
+            self.ui.tab_view.set_selected_page(&copy.page);
+        }
+    }
+
+    /// A copy of a tab, next to it and asleep.
+    fn copy_of(&self, tab: &Tab) -> Rc<Tab> {
         let state = match &*tab.view.borrow() {
             Some(view) => view.session_state().and_then(|s| s.serialize()),
             None => tab.asleep.borrow().state.clone(),
@@ -495,7 +525,7 @@ impl Browser {
         let new = self.add_tab(&tab.uri(), &tab.page.title(), Some(&tab.page));
         new.asleep.borrow_mut().state = state;
         new.page.set_icon(tab.page.icon().as_ref());
-        self.ui.tab_view.set_selected_page(&new.page);
+        new
     }
 
     pub fn new_tab_to_the_right(self: &Rc<Self>) {
@@ -508,12 +538,11 @@ impl Browser {
     }
 
     pub fn sleep_tab(&self) {
-        let Some(tab) = self.target() else { return };
-        if tab.page.is_selected() {
+        let (front, behind): (Vec<_>, Vec<_>) = self.targets().into_iter().partition(|t| t.page.is_selected());
+        if behind.is_empty() && !front.is_empty() {
             self.toast("The tab in front cannot sleep");
-        } else {
-            self.sleep(&tab);
         }
+        behind.iter().for_each(|tab| self.sleep(tab));
     }
 
     /// Puts a background tab to sleep, or reports why not. For the task manager.
@@ -560,11 +589,19 @@ impl Browser {
     }
 
     pub(crate) fn move_page_to_new_window(self: &Rc<Self>, page: &adw::TabPage) {
-        if self.ui.tab_view.n_pages() < 2 || self.tab_of(page).is_none() {
-            return; // It has its own window already.
+        let Some(tab) = self.tab_of(page) else { return };
+        let tabs = self.with_selection(tab);
+        if self.ui.tab_view.n_pages() as usize == tabs.len() {
+            return; // They have their own window already.
         }
+        let front = tabs.iter().find(|t| t.page.is_selected()).unwrap_or(&tabs[0]).clone();
+        self.step_aside(&tabs);
         let new = self.app.open_window(self.private);
-        self.ui.tab_view.transfer_page(page, &new.ui.tab_view, 0);
+        new.receive(&front, || {
+            for (position, tab) in tabs.iter().enumerate() {
+                self.ui.tab_view.transfer_page(&tab.page, &new.ui.tab_view, position as i32);
+            }
+        });
         new.window.present();
     }
 
@@ -585,6 +622,7 @@ impl Browser {
         from.tabs.borrow_mut().retain(|t| !Rc::ptr_eq(t, &tab));
         tab.owner.replace(Rc::downgrade(self));
         tab.group.set(None);
+        tab.picked.set(false);
         self.tabs.borrow_mut().push(tab.clone());
         self.tab_changed(&tab);
         if tab.control.borrow().is_some() {
@@ -628,8 +666,10 @@ impl Browser {
 
     /// Starts a group with the targeted tab and asks for its name.
     pub fn new_group(self: &Rc<Self>) {
-        let Some(tab) = self.target() else { return };
-        let id = self.start_group(&tab);
+        let tabs = self.targets();
+        let Some((first, rest)) = tabs.split_first() else { return };
+        let id = self.start_group(first);
+        rest.iter().for_each(|tab| self.set_group(tab, Some(id)));
         self.edit_group(id);
     }
 
@@ -642,8 +682,9 @@ impl Browser {
     }
 
     pub fn ungroup_tab(&self) {
-        if let Some(tab) = self.target() {
-            self.set_group(&tab, None);
+        // Each leaves past the end of its group, so the last goes first or they would change order.
+        for tab in self.targets().iter().rev().filter(|t| t.group.get().is_some()) {
+            self.set_group(tab, None);
         }
     }
 
@@ -730,6 +771,10 @@ impl Browser {
 
     pub(crate) fn toggle_group_collapsed(&self, id: u32) {
         self.change_group(id, |g| g.collapsed = !g.collapsed);
+        if self.group(id).is_some_and(|(group, _)| group.collapsed) {
+            self.group_tabs(id).iter().for_each(|t| t.picked.set(false)); // Out of sight.
+            self.show_selection();
+        }
     }
 
     fn change_group(&self, id: u32, edit: impl FnOnce(&mut Group)) {
@@ -795,6 +840,9 @@ impl Browser {
             self.tab_changed(tab); // A tab that was born into its parent's group, or lost its group.
         }
         chrome.sidebar.sync_now();
+        if !self.selection().is_empty() {
+            self.show_selection(); // The bar makes new widgets for tabs that were pinned or moved.
+        }
     }
 
     /// The window for naming, colouring and dissolving a group.
@@ -895,6 +943,10 @@ impl Browser {
             }
             section
         };
+        let selection = self.selection();
+        if selection.iter().any(|t| std::ptr::eq(&**t, tab)) {
+            return self.fill_selection_menu(tab, &selection);
+        }
         let pinned = tab.page.is_pinned();
         menu.append_section(
             None,
@@ -936,9 +988,63 @@ impl Browser {
         );
     }
 
+    /// The same for several selected tabs, one of which was clicked.
+    fn fill_selection_menu(&self, clicked: &Tab, tabs: &[Rc<Tab>]) {
+        let Some(chrome) = self.chrome.get() else { return };
+        let count = tabs.len();
+        let section = |items: &[(String, &str)]| {
+            let section = gio::Menu::new();
+            for (label, action) in items {
+                section.append(Some(label), Some(&format!("win.{action}")));
+            }
+            section
+        };
+        let mut items = vec![
+            (format!("Reload {count} Tabs"), "tab-reload"),
+            (format!("Duplicate {count} Tabs"), "duplicate-tab"),
+            (format!("{} {count} Tabs", if clicked.page.is_pinned() { "Unpin" } else { "Pin" }), "pin-tab"),
+            (format!("{} {count} Tabs", if clicked.muted.get() { "Unmute" } else { "Mute" }), "mute-tab"),
+        ];
+        // The tab in front stays awake.
+        let sleepers = count - 1;
+        items.push((format!("Put {sleepers} {} to Sleep", if sleepers == 1 { "Tab" } else { "Tabs" }), "sleep-tab"));
+        chrome.menu.append_section(None, &section(&items));
+
+        let grouping = section(&[(format!("Add {count} Tabs to New Group"), "new-group")]);
+        let others = gio::Menu::new();
+        for group in self.groups.borrow().iter().filter(|g| !tabs.iter().all(|t| t.group.get() == Some(g.id))) {
+            let item = gio::MenuItem::new(Some(group.label()), None);
+            item.set_action_and_target_value(Some("win.move-to-group"), Some(&group.id.to_variant()));
+            others.append_item(&item);
+        }
+        if others.n_items() > 0 {
+            grouping.append_submenu(Some(&format!("Move {count} Tabs to Group")), &others);
+        }
+        match tabs.iter().filter(|t| t.group.get().is_some()).count() {
+            0 => {}
+            1 => grouping.append(Some("Remove 1 Tab from Group"), Some("win.ungroup-tab")),
+            grouped => grouping.append(Some(&format!("Remove {grouped} Tabs from Group")), Some("win.ungroup-tab")),
+        }
+        if self.ui.tab_view.n_pages() as usize > count {
+            grouping.append(Some(&format!("Move {count} Tabs to New Window")), Some("win.move-tab-to-window"));
+        }
+        chrome.menu.append_section(None, &grouping);
+        chrome.menu.append_section(
+            None,
+            &section(&[
+                (format!("Close {count} Tabs"), "close-tab"),
+                ("Close Other Tabs".into(), "close-other-tabs"),
+                ("Reopen Closed Tab".into(), "reopen-tab"),
+            ]),
+        );
+    }
+
     /// Opens the tab context menu in the sidebar, at a point of `widget`.
     pub(crate) fn show_tab_menu(&self, page: &adw::TabPage, widget: &impl IsA<gtk::Widget>, x: f64, y: f64) {
         let (Some(chrome), Some(tab)) = (self.chrome.get(), self.tab_of(page)) else { return };
+        if !self.in_selection(&tab) {
+            self.clear_selection();
+        }
         self.fill_tab_menu(&tab);
         self.menu_tab.replace(Rc::downgrade(&tab));
         let point = gtk::graphene::Point::new(x as f32, y as f32);

@@ -12,6 +12,9 @@ release whose number is higher than its own.
 - R3DBrowser is listed under Applications in Plasma's System Monitor however it was started, and
   restarting a launcher such as Vicinae no longer closes it.
 - "Make Default Browser" works on desktops other than Plasma.
+- Several tabs can be selected, with Ctrl+click and Shift+click, in the tab bar and the sidebar.
+  Closing, muting, pinning, grouping, moving and the rest of the tab menu then act on all of them,
+  and Reopen Closed Tab brings back tabs that were closed together.
 
 ## 0.1.0 (17 December 2026)
 

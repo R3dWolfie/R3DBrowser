@@ -1,6 +1,7 @@
 //! Vertical tabs: pinned tabs as a grid of icons, then a recycling list of tabs and group headers.
 //! The tab view stays the one owner of the tabs and their order; this only shows them.
 use crate::browser::Browser;
+use crate::browser::selection::picks;
 use crate::groups;
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -213,7 +214,7 @@ impl Sidebar {
             move |_, position| {
                 let item = this.items.borrow().get(position as usize).cloned();
                 match item {
-                    Some(Item::Tab(page)) => this.view.set_selected_page(&page),
+                    Some(Item::Tab(page)) => this.open(&page),
                     Some(Item::Header(group)) => {
                         if let Some(browser) = this.browser.upgrade() {
                             browser.toggle_group_collapsed(group);
@@ -252,7 +253,7 @@ impl Sidebar {
                     Item::Header(_) => None,
                 });
                 if let Some(last) = last.filter(|last| *last != page) {
-                    browser.drop_tab(&page, Target::After(last), false);
+                    browser.drop_tabs(&page, Target::After(last), false);
                 }
                 true
             }
@@ -299,8 +300,8 @@ impl Sidebar {
             #[weak]
             row,
             move |_| {
-                if let Some(page) = page(&row) {
-                    this.view.close_page(&page);
+                if let (Some(page), Some(browser)) = (page(&row), this.browser.upgrade()) {
+                    browser.close_with_selection(&page);
                 }
             }
         ));
@@ -322,13 +323,20 @@ impl Sidebar {
             #[weak]
             row,
             move |gesture, _, _, _| {
-                if let Some(page) = page(&row) {
+                if let (Some(page), Some(browser)) = (page(&row), this.browser.upgrade()) {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
-                    this.view.close_page(&page);
+                    browser.close_with_selection(&page);
                 }
             }
         ));
         row.root.add_controller(middle);
+        row.root.add_controller(self.picking(clone!(
+            #[weak]
+            row,
+            #[upgrade_or]
+            None,
+            move || page(&row)
+        )));
         let menu = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         menu.connect_pressed(clone!(
             #[weak(rename_to = this)]
@@ -429,12 +437,53 @@ impl Sidebar {
                     Some(Item::Tab(page)) => Target::After(page),
                     None => return false,
                 };
-                browser.drop_tab(&dragged, target, true);
+                browser.drop_tabs(&dragged, target, true);
                 true
             }
         ));
         row.root.add_controller(drop);
         row
+    }
+
+    /// Sees clicks on a tab before the widget under it does, and takes those with Ctrl or Shift.
+    fn picking(self: &Rc<Self>, page: impl Fn() -> Option<adw::TabPage> + 'static) -> gtk::GestureClick {
+        let click = gtk::GestureClick::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        click.connect_pressed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |gesture, _, _, _| {
+                let Some((range, add)) = picks(gesture.current_event_state()) else { return };
+                if let (Some(page), Some(browser)) = (page(), this.browser.upgrade()) {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    browser.pick(&page, range, add);
+                }
+            }
+        ));
+        click
+    }
+
+    /// A plain click: goes to the tab, with nothing else selected.
+    fn open(&self, page: &adw::TabPage) {
+        if let Some(browser) = self.browser.upgrade() {
+            browser.clear_selection();
+        }
+        self.view.set_selected_page(page);
+    }
+
+    /// Marks the tabs that are selected now.
+    pub fn show_selection(&self) {
+        let rows = self.rows.borrow().clone();
+        rows.iter().for_each(|row| self.paint(row));
+        let Some(browser) = self.browser.upgrade() else { return };
+        for (i, (page, _)) in self.pinned_pages.borrow().iter().enumerate() {
+            // Not made anew: this runs while one of them is being clicked.
+            let Some(button) = self.pinned.child_at_index(i as i32).and_then(|c| c.child()) else { continue };
+            if browser.tab_info(page).picked {
+                button.add_css_class("picked");
+            } else {
+                button.remove_css_class("picked");
+            }
+        }
     }
 
     /// Makes a row show its tab or group as it is now.
@@ -470,6 +519,9 @@ impl Sidebar {
                 row.close.set_visible(!narrow);
                 if page.is_selected() {
                     classes.push("selected".into());
+                }
+                if info.picked {
+                    classes.push("picked".into());
                 }
                 if info.asleep {
                     classes.push("asleep".into());
@@ -513,7 +565,7 @@ impl Sidebar {
 
     /// Repaints the row of a tab after something changed that is not a property of its page:
     /// sleeping, sound, its group.
-    pub fn update(&self, page: &adw::TabPage) {
+    pub fn update(self: &Rc<Self>, page: &adw::TabPage) {
         if !self.active.get() {
             return;
         }
@@ -539,7 +591,7 @@ impl Sidebar {
         ));
     }
 
-    pub fn sync_now(&self) {
+    pub fn sync_now(self: &Rc<Self>) {
         self.sync_queued.set(false);
         let Some(browser) = self.browser.upgrade() else { return };
         let new = if self.active.get() { browser.sidebar_items() } else { vec![] };
@@ -565,7 +617,7 @@ impl Sidebar {
         }
     }
 
-    fn fill_pinned(&self, force: bool) {
+    fn fill_pinned(self: &Rc<Self>, force: bool) {
         let Some(browser) = self.browser.upgrade() else { return };
         let pages: Vec<adw::TabPage> = if self.active.get() {
             (0..self.view.n_pinned_pages()).map(|i| self.view.nth_page(i)).collect()
@@ -597,24 +649,29 @@ impl Sidebar {
             if page.is_selected() {
                 button.add_css_class("selected");
             }
+            if info.picked {
+                button.add_css_class("picked");
+            }
             if info.asleep {
                 button.add_css_class("asleep");
             }
             if info.audio || info.muted {
                 button.add_css_class("sound");
             }
-            let view = self.view.clone();
             button.connect_clicked(clone!(
+                #[weak(rename_to = this)]
+                self,
                 #[weak]
                 page,
-                move |_| view.set_selected_page(&page)
+                move |_| this.open(&page)
             ));
             let middle = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
-            let view = self.view.clone();
             middle.connect_released(clone!(
                 #[weak]
+                browser,
+                #[weak]
                 page,
-                move |_, _, _, _| view.close_page(&page)
+                move |_, _, _, _| browser.close_with_selection(&page)
             ));
             button.add_controller(middle);
             let menu = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
@@ -629,6 +686,16 @@ impl Sidebar {
             ));
             button.add_controller(menu);
             self.pinned.insert(&button, -1);
+            if let Some(around) = button.parent() {
+                // Not on the button, whose own gesture would come first.
+                around.add_controller(self.picking(clone!(
+                    #[weak]
+                    page,
+                    #[upgrade_or]
+                    None,
+                    move || Some(page)
+                )));
+            }
             // Rebuilding the few pinned icons is simpler than keeping each one up to date.
             let browser = self.browser.clone();
             let watch = page.connect_notify_local(None, move |page, _| {
@@ -689,6 +756,15 @@ impl Sidebar {
     #[cfg(test)]
     pub fn counts(&self) -> (usize, usize) {
         (self.rows.borrow().len(), self.items.borrow().len())
+    }
+
+    /// What shows a tab: its row or its button among the pinned ones.
+    #[cfg(test)]
+    pub fn widget(&self, page: &adw::TabPage) -> Option<gtk::Widget> {
+        if let Some(i) = self.pinned_pages.borrow().iter().position(|(p, _)| p == page) {
+            return self.pinned.child_at_index(i as i32)?.child();
+        }
+        self.rows.borrow().iter().find(|r| *r.item.borrow() == Some(Item::Tab(page.clone()))).map(|r| r.root.clone().upcast())
     }
 
     #[cfg(test)]
