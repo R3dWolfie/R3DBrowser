@@ -1,7 +1,7 @@
 //! The password manager page of the settings window. Passwords are read from the keyring one at
 //! a time, when one is shown, copied, checked or exported; the list itself holds none.
 use crate::passwords::{self, Entry, Login};
-use crate::preferences::{Prefs, Removable, switch};
+use crate::preferences::{Prefs, Removable, keep, switch};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
@@ -157,6 +157,7 @@ pub fn manager(prefs: &Rc<Prefs>) -> (adw::PreferencesPage, Rc<Manager>) {
         this,
         async move { this.reload().await }
     ));
+    keep(&page, this.clone());
     (page, this)
 }
 
@@ -415,6 +416,7 @@ impl Manager {
         let toolbar = adw::ToolbarView::builder().content(&page).build();
         toolbar.add_top_bar(&header);
         let title = if old.is_some() { "Edit Login" } else { "Add Login" };
+        let first: gtk::Widget = if old.is_some() { password.clone().upcast() } else { site.clone().upcast() };
         let dialog = adw::Dialog::builder().title(title).content_width(460).child(&toolbar).default_widget(&save).build();
 
         let judge = clone!(
@@ -483,6 +485,7 @@ impl Manager {
             }
         ));
         dialog.present(Some(&prefs.window));
+        first.grab_focus();
     }
 
     /// Looks at every password, one at a time, for ones that are easy to guess or used twice.

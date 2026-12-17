@@ -206,10 +206,13 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
 
     // Filled in below; the rows need it to redraw themselves after a change.
     let refresh: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::default();
+    crate::preferences::keep(&page, (refresh.clone(), rows.clone()));
     let redraw = {
-        let refresh = refresh.clone();
+        let refresh = Rc::downgrade(&refresh);
         move || {
-            if let Some(refresh) = &*refresh.borrow() {
+            if let Some(refresh) = refresh.upgrade()
+                && let Some(refresh) = &*refresh.borrow()
+            {
                 refresh()
             }
         }
@@ -225,7 +228,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     refresh.replace(Some(Box::new(clone!(
         #[weak]
         prefs,
-        #[strong]
+        #[weak]
         rows,
         #[strong]
         record,
@@ -306,7 +309,9 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
             dialog.present(Some(&prefs.window));
         }
     ));
+    let rows = Rc::downgrade(&rows);
     search.connect_search_changed(move |search| {
+        let Some(rows) = rows.upgrade() else { return };
         let text = search.text().to_lowercase();
         for Row { action, row, keys, .. } in rows.iter() {
             let mut shown = action.label.to_lowercase().contains(&text);

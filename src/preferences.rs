@@ -256,9 +256,17 @@ fn number(title: &str, subtitle: &str, range: (f64, f64), value: f64, changed: i
     row
 }
 
-/// A list of things the user can remove again, such as sites, inside a group.
+/// Keeps `value` alive for as long as the widget is, for things only weak references point to.
+pub fn keep<T: 'static>(widget: &impl IsA<gtk::Widget>, value: T) {
+    widget.connect_destroy(move |_| {
+        let _ = &value;
+    });
+}
+
+/// A list of things the user can remove again, such as sites, inside a group. It lives as long
+/// as its group.
 pub struct Removable {
-    group: adw::PreferencesGroup,
+    group: glib::WeakRef<adw::PreferencesGroup>,
     rows: RefCell<Vec<adw::ActionRow>>,
     empty: String,
     items: Box<dyn Fn() -> Vec<Item>>,
@@ -273,19 +281,21 @@ impl Removable {
     /// it is asked again after every `remove`.
     pub fn new(group: &adw::PreferencesGroup, empty: &str, items: impl Fn() -> Vec<Item> + 'static, remove: impl Fn(&str) + 'static) -> Rc<Self> {
         let list = Rc::new(Self {
-            group: group.clone(),
+            group: group.downgrade(),
             rows: RefCell::default(),
             empty: empty.into(),
             items: Box::new(items),
             remove: Box::new(remove),
         });
+        keep(group, list.clone());
         list.refresh();
         list
     }
 
     pub fn refresh(self: &Rc<Self>) {
+        let Some(group) = self.group.upgrade() else { return };
         for row in self.rows.take() {
-            self.group.remove(&row);
+            group.remove(&row);
         }
         let mut rows = Vec::new();
         for (title, subtitle, key) in (self.items)() {
@@ -312,7 +322,7 @@ impl Removable {
             row.add_css_class("dim-label");
             rows.push(row);
         }
-        rows.iter().for_each(|row| self.group.add(row));
+        rows.iter().for_each(|row| group.add(row));
         self.rows.replace(rows);
     }
 }
@@ -998,6 +1008,7 @@ mod tests {
             };
 
             // The window, its pages and its search.
+            app.store.set_unblocked("ads.test", true).unwrap();
             let prefs = open(&browser, "passwords");
             assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("passwords"));
             assert!(Rc::ptr_eq(&open(&browser, "general"), &prefs), "a second settings window opened");
@@ -1073,6 +1084,22 @@ mod tests {
             never.set_text(&format!("{base}/inbox"));
             never.emit_by_name::<()>("apply", &[]);
             assert!(app.settings.borrow().never_sleep.contains("127.0.0.1"));
+            // Lists can be emptied again with the button on each row.
+            let remove = |page: &str, title: &str| {
+                let mut button = None;
+                walk(row::<adw::ActionRow>(&prefs, page, title).upcast_ref(), &mut |widget| {
+                    button = button.take().or(widget.clone().downcast::<gtk::Button>().ok());
+                    true
+                });
+                button.expect("a row without a remove button").emit_clicked();
+            };
+            remove("general", "127.0.0.1");
+            assert!(app.settings.borrow().never_sleep.is_empty());
+            row::<adw::ActionRow>(&prefs, "general", "No sites yet");
+            remove("privacy", "ads.test");
+            assert!(!app.store.is_unblocked("ads.test"));
+            never.set_text("127.0.0.1");
+            never.emit_by_name::<()>("apply", &[]);
             row::<adw::SwitchRow>(&prefs, "general", "Open the homepage in new tabs").set_active(false);
             browser.new_tab();
             let loaded = browser.loaded_tabs();
