@@ -47,7 +47,6 @@ row:selected { background: color-mix(in srgb, var(--red-500) 22%, transparent); 
 .new-tab label { color: var(--ink-500); }
 
 /* ---- Tab bar ---- */
-tabbar scrolledwindow:not(.pinned) tab { min-width: 96px; }
 tabbar tab .tab-indicator { min-width: 16px; }
 tabbar .new-tab-button { margin: 0 4px; }
 
@@ -139,4 +138,5 @@ popover.downloads-panel > contents { padding: 8px; }
 .download progressbar > trough > progress { background: var(--red-500); }
 
 /* ---- Task manager ---- */
+window.task-manager { background: var(--ink-0); color: var(--ink-800); }
 .task-manager .title-1 { color: var(--red-400); }

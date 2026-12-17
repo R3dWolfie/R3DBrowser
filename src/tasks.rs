@@ -55,7 +55,7 @@ pub fn kind(name: &str) -> &'static str {
         n if n.starts_with("WebKitWebProces") => "Web pages",
         n if n.starts_with("WebKitNetworkPr") => "Network",
         n if n.starts_with("WebKitGPUProces") => "Graphics",
-        "bwrap" | "xdg-dbus-proxy" => "Sandbox",
+        n if n == "bwrap" || n == "xdg-dbus-proxy" || n.ends_with("helper processes") => "Sandbox",
         _ => "Browser",
     }
 }
@@ -89,7 +89,21 @@ pub fn snapshot(root: u32) -> Vec<Process> {
         let memory = parse_pss(&read("smaps_rollup")).or_else(|| parse_statm(&read("statm")))?;
         Some(Process { pid, name, memory, ticks })
     };
-    family(&parents, root).into_iter().filter_map(process).collect()
+    merge_helpers(family(&parents, root).into_iter().filter_map(process).collect())
+}
+
+/// The sandbox's small helpers as one entry, with process number 0: nobody needs them one by one.
+fn merge_helpers(processes: Vec<Process>) -> Vec<Process> {
+    let (helpers, mut rest): (Vec<_>, Vec<_>) = processes.into_iter().partition(|p| kind(&p.name) == "Sandbox");
+    if !helpers.is_empty() {
+        rest.push(Process {
+            pid: 0,
+            name: format!("{} helper processes", helpers.len()),
+            memory: helpers.iter().map(|p| p.memory).sum(),
+            ticks: helpers.iter().map(|p| p.ticks).sum(),
+        });
+    }
+    rest
 }
 
 /// Share of one processor used between two readings, in percent.
@@ -305,7 +319,10 @@ impl Window {
             for process in sorted {
                 let row = adw::ActionRow::builder()
                     .title(kind(&process.name))
-                    .subtitle(format!("{} — process {}", process.name, process.pid))
+                    .subtitle(match process.pid {
+                        0 => process.name.clone(),
+                        pid => format!("{} — process {pid}", process.name),
+                    })
                     .focusable(false)
                     .build();
                 let value = |width: i32| {
@@ -354,6 +371,15 @@ mod tests {
         assert_eq!(family(&parents, 10), [10, 11, 12]);
         assert_eq!(family(&parents, 30), [30]);
         assert!(family(&parents, 99).is_empty());
+    }
+
+    #[test]
+    fn sandbox_helpers_are_one_entry() {
+        let process = |pid, name: &str, memory| Process { pid, name: name.into(), memory, ticks: 1 };
+        let merged = merge_helpers(vec![process(1, "R3DBrowser", 500), process(2, "bwrap", 3), process(3, "xdg-dbus-proxy", 4)]);
+        assert_eq!(merged, [process(1, "R3DBrowser", 500), Process { pid: 0, name: "2 helper processes".into(), memory: 7, ticks: 2 }]);
+        assert_eq!(kind(&merged[1].name), "Sandbox");
+        assert_eq!(merge_helpers(vec![process(1, "R3DBrowser", 500)]).len(), 1);
     }
 
     #[test]
