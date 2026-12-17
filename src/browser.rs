@@ -27,6 +27,7 @@ use webkit6::{
     UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebView, WebViewSessionState,
 };
 
+mod autofill;
 #[cfg(test)]
 mod bench;
 mod context;
@@ -120,6 +121,7 @@ pub struct Tab {
     /// What was typed into a login form, until the form is sent. Its origin is that of the
     /// document it was typed into.
     typed_login: RefCell<Option<Login>>,
+    autofill: autofill::State,
     /// Small windows in the page's corner that wait for an answer, such as the offer to save a
     /// password. Each is named after its kind.
     panels: gtk::Box,
@@ -356,6 +358,7 @@ impl Browser {
             edited: Cell::default(),
             login_form: Cell::default(),
             typed_login: RefCell::default(),
+            autofill: Default::default(),
             panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
@@ -641,6 +644,7 @@ impl Browser {
                     this.app.last_load.set(Instant::now());
                     tab.page.set_loading(true);
                     tab.provisional.set(true);
+                    tab.close_list();
                     // A blank tab is named after where it is going. One that wakes keeps its name.
                     if tab.page.title() == "New Tab" && let Some(uri) = view.uri() {
                         tab.page.set_title(&crate::history::shown(&uri).0);
@@ -656,6 +660,7 @@ impl Browser {
                     let uri = view.uri().unwrap_or_default();
                     tab.committed.replace(passwords::origin(&uri).unwrap_or_else(|| uri.into()));
                     tab.close_panel("popup"); // It was about the page that is gone.
+                    tab.forget_forms();
                     this.app.save_session_soon();
                     view.set_background_color(&gdk::RGBA::WHITE);
                     tab.provisional.set(false);
@@ -906,6 +911,9 @@ impl Browser {
             Some("login-form") => {
                 tab.login_form.set(true);
                 self.refresh();
+                if message["fill"] == true {
+                    glib::spawn_future_local(self.clone().fill_login(tab.clone(), message));
+                }
             }
             Some("login-typed") => {
                 // The origin is the view's own, and only of a document that has arrived.
@@ -918,7 +926,7 @@ impl Browser {
                     glib::spawn_future_local(self.clone().offer_to_save(tab.clone(), login));
                 }
             }
-            _ => {}
+            _ => self.form_message(tab, &message),
         }
     }
 
@@ -1303,13 +1311,8 @@ impl Ui {
 }
 
 pub async fn fill(view: &WebView, login: &Login) -> bool {
-    let args = glib::VariantDict::new(None);
-    args.insert("url", &login.origin);
-    args.insert("username", &login.username);
-    args.insert("password", &login.password);
-    view.call_async_javascript_function_future(include_str!("fill.js"), Some(&args.end()), Some(WORLD), None)
-        .await
-        .is_ok_and(|filled| filled.to_boolean())
+    let data = serde_json::json!({ "username": login.username, "password": login.password });
+    autofill::fill(view, &login.origin, "login", &data).await.is_some()
 }
 
 /// What the address bar says about the connection. `verified` is what WebKit found for the

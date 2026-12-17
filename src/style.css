@@ -320,3 +320,8 @@ window.task-manager { background: var(--ink-0); color: var(--ink-800); }
   background: var(--ink-100);
   box-shadow: 0 10px 30px rgb(0 0 0 / 40%);
 }
+
+/* The list under a form field: logins, cards and addresses to fill in. */
+popover.form-fill > contents { padding: 5px; }
+popover.form-fill list.suggestions > row { min-height: 40px; }
+popover.form-fill list.suggestions > row.section { min-height: 34px; margin-top: 4px; }

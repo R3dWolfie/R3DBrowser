@@ -81,7 +81,16 @@ pub async fn find(origin: &str) -> Result<Vec<Login>> {
 
 /// Every login, sorted by site, without reading a single password.
 pub async fn list() -> Result<Vec<Entry>> {
-    let items = libsecret::password_search_future(Some(&schema()), HashMap::from([KIND]), SearchFlags::ALL).await?;
+    entries(HashMap::from([KIND])).await
+}
+
+/// The logins of one site, without their passwords.
+pub async fn at(origin: &str) -> Result<Vec<Entry>> {
+    entries(HashMap::from([("origin", origin), KIND])).await
+}
+
+async fn entries(attributes: HashMap<&str, &str>) -> Result<Vec<Entry>> {
+    let items = libsecret::password_search_future(Some(&schema()), attributes, SearchFlags::ALL).await?;
     let mut entries: Vec<Entry> = items
         .iter()
         .map(|item| {

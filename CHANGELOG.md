@@ -20,6 +20,12 @@ release whose number is higher than its own.
 - Several tabs can be selected, with Ctrl+click and Shift+click, in the tab bar and the sidebar.
   Closing, muting, pinning, grouping, moving and the rest of the tab menu then act on all of them,
   and Reopen Closed Tab brings back tabs that were closed together.
+- Logins fill themselves in when a site has one saved, also when the form appears later or asks for
+  the password on a second page. A form is never sent, and nothing the user typed is replaced.
+- Clicking a login field lists the site's logins under it, and a field for a new password offers a
+  strong one. Arrow keys, Enter and Escape work, and typing filters.
+- Payment cards and addresses: listed under their fields on encrypted pages, and offered for saving
+  after a form with a new one is sent. Security codes are never filled in or kept.
 
 ## 0.1.0 (17 December 2026)
 
