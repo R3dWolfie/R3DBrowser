@@ -549,8 +549,10 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     enable(&app, &id, false).await;
     assert!(app.settings.borrow().disabled_extensions.contains(&id));
     assert!(app.settings.borrow().new_tab_extension.is_none());
+    // The old page answers until the reload replaces it, so it is marked first.
+    js(&view, "window.old = 'old'").await;
     view.reload();
-    until(&view, "document.readyState", "complete").await;
+    until(&view, "window.old || document.readyState", "complete").await;
     assert_eq!(js(&view, "typeof document.documentElement.dataset.result").await, "undefined");
     let controlled = browser.add_tab(&format!("{base}/test"), "Controlled", None);
     controlled.mark_controlled();
