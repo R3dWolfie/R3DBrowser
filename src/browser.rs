@@ -1,4 +1,7 @@
 //! The window: tabs, address bar, and everything that hooks into a page.
+#[path = "agent/mod.rs"]
+pub(crate) mod agent;
+
 use crate::actions::ACTIONS;
 use crate::app::App;
 use crate::passwords::{self, Login};
@@ -59,9 +62,11 @@ struct Ui {
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
     link: gtk::Label,
+    agent_bar: adw::Banner,
 }
 
 pub struct Tab {
+    control: RefCell<Option<Rc<agent::Control>>>,
     page: adw::TabPage,
     bin: adw::Bin,
     /// `None` while the tab sleeps or has nothing loaded yet; such tabs have no web process.
@@ -84,7 +89,8 @@ struct Asleep {
 
 impl Tab {
     fn uri(&self) -> String {
-        match &*self.view.borrow() {
+        let view = self.view.borrow().clone();
+        match view {
             Some(view) => view.uri().unwrap_or_default().into(),
             None => self.asleep.borrow().uri.clone(),
         }
@@ -134,6 +140,7 @@ impl Browser {
             ui,
         });
         this.connect_ui();
+        agent::connect_bar(&this);
         for action in ACTIONS {
             let entry = gio::SimpleAction::new(action.name, None);
             entry.connect_activate(clone!(
@@ -186,6 +193,7 @@ impl Browser {
         let page = self.ui.tab_view.add_page(&bin, parent);
         page.set_title(if title.is_empty() { "New Tab" } else { title });
         let tab = Rc::new(Tab {
+            control: RefCell::default(),
             page,
             bin,
             view: RefCell::default(),
@@ -271,8 +279,7 @@ impl Browser {
         }
     }
 
-    fn make_view(self: &Rc<Self>, tab: &Rc<Tab>, opener: Option<&WebView>) -> WebView {
-        let content = UserContentManager::new();
+    fn connect_passwords(self: &Rc<Self>, tab: &Rc<Tab>, content: &UserContentManager) {
         content.register_script_message_handler(WORLD, Some(WORLD));
         content.add_script(&UserScript::for_world(
             include_str!("page.js"),
@@ -296,10 +303,18 @@ impl Browser {
                 }
             ),
         );
+    }
+
+    fn make_view(self: &Rc<Self>, tab: &Rc<Tab>, opener: Option<&WebView>) -> WebView {
+        let content = UserContentManager::new();
+        if tab.control.borrow().is_none() && !agent::headless() {
+            self.connect_passwords(tab, &content);
+        }
         let view = WebView::builder().user_content_manager(&content).settings(&self.app.web_settings);
+        let context = tab.control.borrow().as_ref().map(|c| c.context.clone());
         let view = match opener {
             Some(opener) => view.related_view(opener),
-            None => view.web_context(&self.app.context).network_session(&self.session),
+            None => view.web_context(context.as_ref().unwrap_or(&self.app.context)).network_session(&self.session),
         }
         .vexpand(true)
         .build();
@@ -308,6 +323,7 @@ impl Browser {
         tab.view.replace(Some(view.clone()));
         tab.blocking.set(None);
         self.apply_filters(tab);
+        agent::attach(tab, &view);
         self.connect_view(tab, &view);
         view
     }
@@ -338,8 +354,7 @@ impl Browser {
             this.refresh()
         }));
         view.connect_is_playing_audio_notify(on!(|_this, tab, view| {
-            let icon = view.is_playing_audio().then(|| gio::ThemedIcon::new("audio-volume-high-symbolic"));
-            tab.page.set_indicator_icon(icon.as_ref())
+            agent::indicator(&tab, view.is_playing_audio())
         }));
         view.connect_load_changed(on!(|this, tab, view, event| {
             match event {
@@ -383,6 +398,7 @@ impl Browser {
             this.refresh();
         }));
         view.connect_create(on!(None, |this, tab, view, _| {
+            if tab.control.borrow().is_some() { return None }
             let new = this.add_tab("", "", Some(&tab.page));
             let child = this.make_view(&new, Some(view));
             this.ui.tab_view.set_selected_page(&new.page);
@@ -390,7 +406,10 @@ impl Browser {
         }));
         view.connect_close(on!(|this, tab, _| this.ui.tab_view.close_page(&tab.page)));
         view.connect_decide_policy(on!(false, |this, tab, _, decision, kind| {
-            let _ = tab;
+            if tab.control.borrow().is_some() && agent::blocked(decision, kind) {
+                decision.ignore();
+                return true;
+            }
             this.decide(decision, kind)
         }));
         view.connect_permission_request(on!(false, |this, tab, _, request| {
@@ -398,7 +417,7 @@ impl Browser {
             true
         }));
         view.connect_enter_fullscreen(on!(false, |this, tab, _| {
-            let _ = tab;
+            if tab.control.borrow().is_some() { return true }
             this.ui.toolbar.set_reveal_top_bars(false);
             false
         }));
@@ -547,6 +566,7 @@ impl Browser {
     }
 
     async fn fill_password(self: Rc<Self>) {
+        if agent::headless() || self.current().is_some_and(|t| t.control.borrow().is_some()) { return }
         let Some(view) = self.current_view() else { return };
         let Some(origin) = passwords::origin(&view.uri().unwrap_or_default()) else { return };
         match passwords::find(&origin).await {
@@ -651,6 +671,8 @@ impl Browser {
     /// Runs whenever another tab comes to the front.
     fn selected(self: &Rc<Self>) {
         let Some(tab) = self.current() else { return };
+        let controlled = tab.control.borrow().is_some();
+        self.ui.agent_bar.set_revealed(controlled);
         self.wake(&tab);
         // Idle time counts from leaving a tab, not from opening it.
         if let Some(left) = self.front.replace(Rc::downgrade(&tab)).upgrade() {
@@ -690,7 +712,8 @@ impl Browser {
         ui.forward.set_sensitive(view.is_some_and(|v| v.can_go_forward()));
         ui.reload.set_sensitive(view.is_some());
         ui.reload.set_icon_name(if loading { "process-stop-symbolic" } else { "view-refresh-symbolic" });
-        ui.key.set_visible(tab.login_form.get());
+        let allow_fill = tab.login_form.get() && tab.control.borrow().is_none();
+        ui.key.set_visible(allow_fill);
         ui.star.set_sensitive(!uri.is_empty());
         let host = host(&uri);
         let blocking = !self.app.store.is_unblocked(&host);
@@ -737,6 +760,7 @@ impl Browser {
             glib::Propagation::Proceed,
             move |tab_view, page| {
                 if let Some(tab) = this.tab_of(page) {
+                    agent::detach(&tab);
                     if !tab.uri().is_empty() {
                         this.closed.borrow_mut().push(tab.uri());
                     }
@@ -835,6 +859,8 @@ impl Browser {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_| {
+                let tabs = this.tabs.borrow().clone();
+                for tab in tabs { agent::detach(&tab); }
                 this.app.closed(&this);
                 this.ui.suggestions.unparent();
                 glib::Propagation::Proceed
@@ -959,6 +985,9 @@ impl Ui {
         ] {
             menu.append(Some(label), Some(action));
         }
+        if let Some(action) = ACTIONS.iter().find(|a| a.name == "agent-control") {
+            menu.append(Some(action.label), Some("win.agent-control"));
+        }
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).primary(true).build();
 
         let header = adw::HeaderBar::builder().title_widget(&entry).build();
@@ -995,12 +1024,14 @@ impl Ui {
         let toolbar = adw::ToolbarView::builder().content(&overlay).build();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&adw::TabBar::builder().view(&tab_view).build());
+        let agent_bar = adw::Banner::builder().title("An agent is controlling this tab").button_label("Stop").build();
+        toolbar.add_top_bar(&agent_bar);
         toolbar.add_top_bar(&find);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&toolbar));
         Self {
             tab_view, toolbar, toasts, back, forward, reload, home, entry, updating: Cell::default(), typed: Cell::default(), suggestions,
-            suggestion_list, key, star, shield, find, find_entry, link,
+            suggestion_list, key, star, shield, find, find_entry, link, agent_bar,
         }
     }
 }

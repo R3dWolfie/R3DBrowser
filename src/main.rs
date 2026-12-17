@@ -17,8 +17,17 @@ use std::rc::Rc;
 pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
 
 fn main() -> glib::ExitCode {
-    let gtk =
-        adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        return browser::agent::stdio(std::env::args_os().any(|arg| arg == "--headless"));
+    }
+    let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
+    if browser::agent::headless() {
+        flags |= gio::ApplicationFlags::NON_UNIQUE;
+    }
+    let gtk = adw::Application::builder().application_id(APP_ID).flags(flags).build();
+    if browser::agent::headless() {
+        browser::agent::watch_parent(&gtk);
+    }
     let app: Rc<OnceCell<Rc<App>>> = Rc::default();
     let start = move |gtk: &adw::Application| app.get_or_init(|| App::new(gtk, &store::data_dir())).front();
     gtk.connect_activate({
