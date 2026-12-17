@@ -16,6 +16,7 @@ use gtk::glib::clone;
 use gtk::{gdk, gio, glib, pango};
 use serde_json::Value;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -45,6 +46,8 @@ pub struct Browser {
     groups: RefCell<Vec<Group>>,
     /// The tab in front, to note when the user leaves it.
     front: RefCell<Weak<Tab>>,
+    /// Sites where a private window blocks ads differently from the saved choice.
+    flipped: RefCell<HashSet<String>>,
     /// The tab whose context menu is open.
     menu_tab: RefCell<Weak<Tab>>,
     ui: Ui,
@@ -163,6 +166,7 @@ impl Browser {
             tabs: RefCell::default(),
             closed: RefCell::default(),
             front: RefCell::default(),
+            flipped: RefCell::default(),
             menu_tab: RefCell::default(),
             ui,
             groups: RefCell::default(),
@@ -586,7 +590,7 @@ impl Browser {
     fn apply_filters(&self, tab: &Tab) {
         let Some(view) = tab.view.borrow().clone() else { return };
         let host = host(&view.uri().unwrap_or_default());
-        let on = self.app.settings.borrow().block_ads && !self.app.store.is_unblocked(&host);
+        let on = self.app.settings.borrow().block_ads && !self.ads_allowed(&host);
         let Some(content) = view.user_content_manager() else { return };
         let same = tab.blocking.replace(Some(on)) == Some(on);
         if !same || tab.hiding.borrow().as_ref().is_none_or(|(site, _)| *site != host) {
@@ -626,13 +630,22 @@ impl Browser {
         }
     }
 
+    /// Whether the user lets this site show ads, here in this window.
+    pub fn ads_allowed(&self, host: &str) -> bool {
+        self.app.store.is_unblocked(host) != self.flipped.borrow().contains(host)
+    }
+
     pub fn toggle_blocking(&self) {
         let Some(tab) = self.current() else { return };
         let host = host(&tab.uri());
         if host.is_empty() {
             return;
         }
-        let _ = self.app.store.set_unblocked(&host, !self.app.store.is_unblocked(&host));
+        if !self.private {
+            let _ = self.app.store.set_unblocked(&host, !self.app.store.is_unblocked(&host));
+        } else if !self.flipped.borrow_mut().remove(&host) {
+            self.flipped.borrow_mut().insert(host);
+        }
         self.apply_filters(&tab);
         if let Some(view) = &*tab.view.borrow() {
             view.reload();
@@ -772,7 +785,7 @@ impl Browser {
         let allow_fill = tab.login_form.get() && tab.control.borrow().is_none();
         ui.key.set_visible(allow_fill);
         let host = host(&uri);
-        let blocking = !self.app.store.is_unblocked(&host);
+        let blocking = !self.ads_allowed(&host);
         ui.shield.set_sensitive(!host.is_empty());
         ui.shield.set_css_classes(if blocking { &["flat", "accent"] } else { &["flat"] });
         ui.shield.set_icon_name(if blocking { "security-high-symbolic" } else { "security-low-symbolic" });
@@ -1293,6 +1306,17 @@ mod tests {
             let saved: Value = serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
             assert_eq!(saved["windows"][0]["tabs"], json!([{"uri": format!("{base}/two"), "title": "Shop", "pinned": false}]));
             assert_eq!(history::list(&app.store.db, "/one", 0, 9).unwrap().len(), 1);
+
+            // A private window can allow ads on a site without anything being saved.
+            let private = app.open_window(true);
+            private.open(&format!("{base}/one"), true);
+            until("the private page", || private.current_view().is_some_and(|v| !v.is_loading() && v.uri().is_some())).await;
+            private.toggle_blocking();
+            assert!(private.ads_allowed("127.0.0.1"));
+            assert!(!browser.ads_allowed("127.0.0.1") && !app.store.is_unblocked("127.0.0.1"));
+            private.toggle_blocking();
+            assert!(!private.ads_allowed("127.0.0.1"));
+            private.window.close();
 
             // A link that starts the browser waits for the filters.
             let (ads, photos) = (hits("/adbanner/1.png"), hits("/photo.png"));

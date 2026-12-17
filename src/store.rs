@@ -21,9 +21,15 @@ pub struct Bookmark {
 }
 
 pub fn data_dir() -> PathBuf {
-    let dir = gtk::glib::user_data_dir().join("r3dbrowser");
-    std::fs::create_dir_all(&dir).expect("cannot create data directory");
-    dir
+    gtk::glib::user_data_dir().join("r3dbrowser")
+}
+
+/// Creates a directory that only its owner can look into, or makes an existing one so. Everything
+/// kept in it is then private whatever mode the files get, also those WebKit writes.
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
 }
 
 impl Store {
@@ -142,6 +148,19 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_directories_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let old = home.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in [old, home.path().join("new/profile")] {
+            private_dir(&dir).unwrap();
+            assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700, "{}", dir.display());
+        }
+    }
 
     #[test]
     fn import_is_idempotent() {

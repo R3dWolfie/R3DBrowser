@@ -136,7 +136,7 @@ fn signed_version(signature: &Signature, asset: &str) -> Result<Version> {
     field("version:").and_then(version).with_context(|| format!("the signature names no version: {comment}"))
 }
 
-async fn fetch(session: &soup::Session, url: &str, max: usize) -> Result<Vec<u8>> {
+pub(crate) async fn fetch(session: &soup::Session, url: &str, max: usize) -> Result<Vec<u8>> {
     let message = soup::Message::new("GET", url)?;
     let stream = session.send_future(&message, glib::Priority::LOW).await.context(url.to_string())?;
     ensure!(message.status() == soup::Status::Ok, "{url}: HTTP {:?}", message.status());

@@ -50,7 +50,8 @@ pub fn page(app: &Rc<App>, private: bool) -> gtk::Widget {
     column.append(&adw::Clamp::builder().maximum_size(640).child(&search).build());
 
     if private {
-        let note = "Pages, searches and cookies from this window are forgotten when it closes.";
+        let note = "Pages, searches and cookies from this window are forgotten when it closes. \
+                    Files you download and bookmarks you add are kept.";
         let note = gtk::Label::builder().label(note).wrap(true).justify(gtk::Justification::Center).build();
         note.add_css_class("dim-label");
         column.append(&gtk::Label::builder().label("Private Window").css_classes(["title-2"]).build());

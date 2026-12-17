@@ -39,7 +39,8 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 
 - A page must never reach browser internals. Code injected into pages runs in its own script world;
   decide what a page may do from the view's real address, never from what the page says.
-- Nothing done in a private window (`Browser::private`) is written to disk.
+- Nothing done in a private window (`Browser::private`) is written to disk, except what the user saves
+  on purpose: a download or a bookmark.
 - Signal handlers hold weak references (`clone!(#[weak] ...)`), or closed tabs never free memory.
   Never hold a `RefCell` borrow across a GTK or WebKit call that can re-enter.
 - Nothing slow on the main thread: no blocking I/O, no large queries per keystroke.

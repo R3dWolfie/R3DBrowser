@@ -9,7 +9,7 @@
    Under Settings > Actions, leave workflow permissions at read-only.
 3. Under Settings > Security, switch on private vulnerability reporting (SECURITY.md points to it).
 
-Releases made before step 1 are unsigned and never update themselves. Never replace the key:
+Until step 1 is done, the Release workflow stops without publishing. Never replace the key:
 installed copies accept only the one they were built with.
 
 ## Every time

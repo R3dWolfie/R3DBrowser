@@ -157,8 +157,15 @@ struct Snapshot {
     _dir: tempfile::TempDir,
 }
 
+/// Removed on drop. The copies in it may be readable by all, as the originals sometimes are behind
+/// a private folder, so this one has to be private too.
+fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir()
+}
+
 fn snapshot(path: &Path) -> Result<Snapshot> {
-    let dir = tempfile::tempdir()?; // Created with mode 0700, removed on drop.
+    let dir = private_tempdir()?;
     let copy = dir.path().join("db");
     std::fs::copy(path, &copy).with_context(|| format!("cannot read {}", path.display()))?;
     let wal = PathBuf::from(format!("{}-wal", path.display()));
@@ -424,7 +431,7 @@ fn firefox_logins(profile: &Path, primary_password: &str, out: &mut Vec<Login>) 
         return Ok(());
     }
     let json: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-    let dir = tempfile::tempdir()?;
+    let dir = private_tempdir()?;
     for file in ["key4.db", "cert9.db"] {
         if profile.join(file).exists() {
             std::fs::copy(profile.join(file), dir.path().join(file))?;
@@ -520,6 +527,20 @@ mod tests {
         let body = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &[b' '; 16].into())
             .encrypt_padded_vec::<Pkcs7>(plain);
         [prefix, &body].concat()
+    }
+
+    #[test]
+    fn copies_are_private_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let source = home.path().join("cookies.sqlite");
+        Connection::open(&source).unwrap().execute_batch("CREATE TABLE t(a)").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let copy = snapshot(&source).unwrap();
+        let dir = copy._dir.path().to_path_buf();
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        drop(copy);
+        assert!(!dir.exists());
     }
 
     #[test]

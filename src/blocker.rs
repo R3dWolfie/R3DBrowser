@@ -7,7 +7,6 @@ use adblock::content_blocking::{CbAction, CbRule, CbTrigger, CbType};
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use anyhow::{Context, Result, ensure};
 use gtk::{gio, glib};
-use soup::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,6 +36,8 @@ const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
 /// Part of every compiled filter's name. Change it when `convert` changes, so that filters made by
 /// an older version are replaced at the next start.
 const VERSION: &str = "v3";
+/// Several times the size of the largest list in use.
+const MAX_LIST: usize = 32 << 20;
 /// WebKit rejects lists with more than 150,000 rules.
 const MAX_RULES: usize = 150_000;
 
@@ -150,9 +151,7 @@ impl Blocker {
     pub async fn update(&self, lists: &Lists) -> Result<()> {
         let session = soup::Session::new();
         let fetch = async |url: &str| -> Result<String> {
-            let msg = soup::Message::new("GET", url)?;
-            let body = session.send_and_read_future(&msg, glib::Priority::LOW).await.with_context(|| url.to_string())?;
-            ensure!(msg.status() == soup::Status::Ok, "HTTP {:?}", msg.status());
+            let body = crate::update::fetch(&session, url, MAX_LIST).await?;
             let text = String::from_utf8_lossy(&body).into_owned();
             ensure!(!text.trim_start().starts_with('<'), "this is a web page, not a filter list");
             Ok(text)
@@ -268,6 +267,10 @@ fn hiding_rules(lists: &[String]) -> (Vec<CbRule>, SiteHiding) {
         if let Some(domains) = &rule.trigger.if_domain {
             for domain in domains.iter().filter(|d| !except.contains(&d.as_str())) {
                 let selector = rule.action.selector.clone().unwrap_or_default();
+                // These end up in a stylesheet. With braces a list could add rules of its own there.
+                if selector.contains(['{', '}']) {
+                    continue;
+                }
                 by_site.entry(domain.clone()).or_default().push(selector);
             }
         } else {
@@ -339,5 +342,8 @@ mod tests {
             "IGNORE if[*quiet.test *e.test *f.test *off.test] unless[]",
         ]);
         assert_eq!(by_site, HashMap::from([("c.test".to_string(), vec![".promo".to_string()])]));
+
+        let hostile = "a.test##.x{} input[value^=a]{background:url(//evil.test/a)} .y\na.test##.fine\n";
+        assert_eq!(hiding_rules(&[hostile.into()]).1, HashMap::from([("a.test".to_string(), vec![".fine".to_string()])]));
     }
 }

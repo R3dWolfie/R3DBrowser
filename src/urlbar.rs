@@ -827,7 +827,7 @@ impl UrlBar {
         if !host.is_empty() {
             let everywhere = browser.app.settings.borrow().block_ads;
             let blocking = gtk::Switch::builder()
-                .active(everywhere && !browser.app.store.is_unblocked(&host))
+                .active(everywhere && !browser.ads_allowed(&host))
                 .sensitive(everywhere)
                 .valign(gtk::Align::Center)
                 .build();

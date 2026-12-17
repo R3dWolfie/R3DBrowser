@@ -57,6 +57,9 @@ impl App {
     pub fn new(gtk: &adw::Application, data_dir: &Path) -> Rc<Self> {
         let dir = |name: &str| data_dir.join(name).to_str().expect("data path is not UTF-8").to_string();
         let cache = glib::user_cache_dir().join("r3dbrowser");
+        for dir in [data_dir, &cache] {
+            crate::store::private_dir(dir).expect("cannot create the profile directory");
+        }
         let session = NetworkSession::new(Some(&dir("web")), cache.to_str());
         if let Some(cookies) = session.cookie_manager() {
             cookies.set_persistent_storage(&dir("cookies.sqlite"), CookiePersistentStorage::Sqlite);

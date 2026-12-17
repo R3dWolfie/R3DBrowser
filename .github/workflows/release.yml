@@ -66,12 +66,13 @@ jobs:
         run: |
           (cd dist && sha256sum -- * > ../SHA256SUMS)
           mv SHA256SUMS dist/
-          if grep -q -v -e '^#' -e '^untrusted comment' -e '^$' data/update.pub; then
-            chmod +x signer
-            ./signer sign dist/R3DBrowser-linux-* dist/SHA256SUMS
-          else
-            echo "::warning::data/update.pub holds no key: this release is not signed and cannot update itself."
+          # Installed copies trust nothing else, so an unsigned release must never go out.
+          if ! grep -q -v -e '^#' -e '^untrusted comment' -e '^$' data/update.pub; then
+            echo "::error::data/update.pub holds no key. Run scripts/make-update-key.sh first."
+            exit 1
           fi
+          chmod +x signer
+          ./signer sign dist/R3DBrowser-linux-* dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
