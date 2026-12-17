@@ -64,10 +64,12 @@ never replaces itself; at most it says that a newer version exists.
 Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
 
 - Linux only. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
-- Extension support is partial. Use the puzzle button to add a trusted folder, ZIP, XPI, CRX or
-  addons.mozilla.org link. Signatures are not verified. Reload open tabs after changes. Extensions
-  are off in private windows. Background scripts run in a hidden page, sync storage stays local,
-  and only simple static network blocking rules work.
+- Extension support is partial ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)). Add them with one click on
+  addons.mozilla.org or in the Chrome Web Store, or use the puzzle button for a folder, ZIP, XPI or
+  CRX you trust. Signatures are not verified; downloads are checked against the store's digest.
+  Extensions are off in private windows, except for headers they add to requests, if you allow it.
+  Background scripts run in a hidden page, sync storage stays local, and only simple network
+  blocking rules work.
 - A few sites' ads need injected scripts to remove. Only YouTube's are handled.
 - Firefox container cookies and partitioned cookies are not imported.
 - No picture-in-picture: WebKitGTK does not offer it. Media keys and the desktop's media controls work.

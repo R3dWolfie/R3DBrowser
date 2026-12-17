@@ -3,7 +3,6 @@ use anyhow::{Context, Result, bail, ensure};
 use gtk::glib;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use soup::prelude::*;
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -11,7 +10,7 @@ use tempfile::TempDir;
 use url::Url;
 
 const MB: u64 = 1024 * 1024;
-const ARCHIVE: u64 = 64 * MB;
+pub const ARCHIVE: u64 = 64 * MB;
 const TOTAL: u64 = 128 * MB;
 const FILE: u64 = 32 * MB;
 const COUNT: usize = 10_000;
@@ -25,6 +24,7 @@ pub struct Package {
     pub scripts: Vec<Scripts>,
     pub dir: PathBuf,
     pub rules: Option<Vec<u8>>,
+    pub headers: Vec<super::rules::Header>,
     pub warnings: Vec<String>,
 }
 
@@ -74,6 +74,12 @@ pub(super) fn text(dir: &Path, path: &str) -> Result<String> {
     let source = String::from_utf8(bytes(dir, relative(path))?)?;
     ensure!(!source.contains('\0'), "Invalid text in {path}");
     Ok(source)
+}
+
+/// Text of the manifest in the user's language, where it stands for a translated message.
+fn localized(messages: &Value, text: &str) -> String {
+    let key = text.strip_prefix("__MSG_").and_then(|s| s.strip_suffix("__"));
+    key.and_then(|key| messages[key.to_lowercase()]["message"].as_str()).unwrap_or(text).to_owned()
 }
 
 fn json(dir: &Path, path: &str) -> Result<Value> {
@@ -210,38 +216,6 @@ impl Staged {
     }
 }
 
-fn amo_url(link: &str) -> Result<String> {
-    let url = Url::parse(link.trim())?;
-    ensure!(url.scheme() == "https" && url.host_str() == Some("addons.mozilla.org"), "Use an addons.mozilla.org link");
-    let parts: Vec<_> = url.path().trim_matches('/').split('/').collect();
-    let slug = match parts.as_slice() {
-        ["firefox", "addon", slug] | [_, "firefox", "addon", slug] => slug,
-        _ => bail!("Use the Firefox add-on page link"),
-    };
-    ensure!(
-        !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
-        "Invalid add-on name"
-    );
-    Ok(format!("https://addons.mozilla.org/firefox/downloads/latest/{slug}/latest.xpi"))
-}
-
-pub async fn download(link: &str) -> Result<Source> {
-    let session = soup::Session::builder().timeout(45).build();
-    let msg = soup::Message::new("GET", &amo_url(link)?)?;
-    let stream = session.send_future(&msg, glib::Priority::LOW).await?;
-    ensure!(msg.status() == soup::Status::Ok && msg.uri().is_some_and(|u| u.scheme() == "https"), "Download failed");
-    let mut data = vec![];
-    loop {
-        let chunk = stream.read_bytes_future(65536, glib::Priority::LOW).await?;
-        if chunk.is_empty() {
-            break;
-        }
-        ensure!(data.len() + chunk.len() <= ARCHIVE as usize, "Download too large");
-        data.extend_from_slice(&chunk);
-    }
-    Ok(Source::Download(data))
-}
-
 // WebKit interprets an empty allow list as unrestricted. Reject unsupported schemes here
 // and skip the entire declaration if no valid patterns remain.
 pub fn patterns(pattern: &str) -> Vec<String> {
@@ -347,12 +321,7 @@ impl Package {
             }
         }
         let messages = Value::Object(messages);
-        let name = raw
-            .strip_prefix("__MSG_")
-            .and_then(|s| s.strip_suffix("__"))
-            .and_then(|key| messages[key.to_lowercase()]["message"].as_str())
-            .unwrap_or(raw)
-            .to_owned();
+        let name = localized(&messages, raw);
         let hosts = strings(&m["host_permissions"])
             .chain(strings(&m["permissions"]))
             .filter(|p| !patterns(p).is_empty())
@@ -366,7 +335,7 @@ impl Package {
         let mut warnings = vec![];
         if strings(&m["permissions"]).any(|p| p == "webRequestBlocking") {
             warnings.push(match key {
-                Some("uBlock0@raymondhill.net")=>"uBlock Origin cannot filter requests here. You don’t need it for ad blocking. R3DBrowser has a built-in ad blocker.",
+                Some("uBlock0@raymondhill.net")=>"uBlock Origin cannot filter requests here. You don’t need it: R3DBrowser already has an ad blocker built in.",
                 Some("jid1-MnnxcxisBPnSXQ@jetpack")=>"Privacy Badger cannot block trackers here. Its decisions need synchronous request handling.",
                 Some("{74145f27-f039-47ce-a470-a662b129930a}")=>"ClearURLs cannot remove tracking parameters here. It needs to redirect requests before they are sent.",
                 _=>"Only simple block rules work. Scripts cannot decide how to change or redirect each request."
@@ -431,12 +400,34 @@ impl Package {
             });
         }
         warnings.dedup();
-        let rules = super::rules::compile(dir, &m, &mut warnings)?;
-        Ok(Self { id, name, manifest: m, messages, hosts, scripts, dir: dir.into(), rules, warnings })
+        let (rules, headers) = super::rules::compile(dir, &m, &mut warnings)?;
+        Ok(Self { id, name, manifest: m, messages, hosts, scripts, dir: dir.into(), rules, headers, warnings })
     }
 
     pub fn has(&self, key: &str) -> bool {
         strings(&self.manifest["permissions"]).any(|p| p == key)
+    }
+
+    pub fn localized(&self, text: &str) -> String {
+        localized(&self.messages, text)
+    }
+
+    /// Whether it may set rules for requests, on all sites or only on those it has access to.
+    pub fn sets_rules(&self) -> bool {
+        self.has("declarativeNetRequest") || self.has("declarativeNetRequestWithHostAccess")
+    }
+
+    /// Whether it does anything in private windows if the user lets it in: only the headers it
+    /// adds to requests work there.
+    pub fn works_in_private(&self) -> bool {
+        self.sets_rules() && !self.hosts.is_empty() && self.manifest["incognito"] != "not_allowed"
+    }
+
+    /// The ID the Chrome Web Store knows this package by, made from the key it was signed with.
+    pub fn chrome_id(&self) -> Option<String> {
+        let key = glib::base64_decode(self.manifest["key"].as_str()?);
+        let digest = Sha256::digest(key);
+        Some(digest[..16].iter().flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect())
     }
 
     // Permission paths do not restrict host access. Both schemes in a wildcard
@@ -624,29 +615,13 @@ mod tests {
         assert!(!p.public("images/a.png", "https://b.test/page", Some("https://a.test")));
         assert!(!p.public("manifest.json", "https://a.test/page", Some("https://a.test")));
     }
-
-    #[test]
-    fn mozilla_link_is_never_an_arbitrary_download() {
-        assert_eq!(
-            amo_url("https://addons.mozilla.org/en-US/firefox/addon/page-probe/?x").unwrap(),
-            "https://addons.mozilla.org/firefox/downloads/latest/page-probe/latest.xpi"
-        );
-        for bad in [
-            "http://addons.mozilla.org/firefox/addon/x",
-            "https://addons.mozilla.org.evil/firefox/addon/x",
-            "https://addons.mozilla.org/firefox/addon/a%2Fb",
-            "https://evil.org/",
-        ] {
-            assert!(amo_url(bad).is_err())
-        }
-    }
 }
 
 #[test]
 fn blocking_limits_are_disclosed_before_install() {
     for (key, warning) in [
         ("jid1-MnnxcxisBPnSXQ@jetpack", "cannot block trackers"),
-        ("uBlock0@raymondhill.net", "built-in ad blocker"),
+        ("uBlock0@raymondhill.net", "already has an ad blocker"),
         ("{74145f27-f039-47ce-a470-a662b129930a}", "cannot remove tracking parameters"),
     ] {
         let dir = tempfile::tempdir().unwrap();

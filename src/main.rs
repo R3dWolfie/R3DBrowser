@@ -61,13 +61,17 @@ fn main() -> glib::ExitCode {
         // Only the copy that stays gets here, not one that hands its links to a running browser.
         gtk.connect_startup(|_| scope::claim());
     }
-    // WebKit writes what some pages store (claude.ai, for one) to the folder it was started in.
-    gtk.connect_startup(|_| {
-        let cache = glib::user_cache_dir().join("r3dbrowser");
-        let _ = store::private_dir(&cache).map(|_| std::env::set_current_dir(cache));
-    });
     let app: Rc<OnceCell<Rc<App>>> = Rc::default();
-    let start = move |gtk: &adw::Application| app.get_or_init(|| App::new(gtk, &store::data_dir())).front();
+    let start = move |gtk: &adw::Application| {
+        let app = app.get_or_init(|| {
+            // WebKit writes what some pages store (claude.ai, for one) to the folder the browser runs
+            // in. Not earlier than here: files on the command line are named from the folder before.
+            let cache = glib::user_cache_dir().join("r3dbrowser");
+            let _ = store::private_dir(&cache).map(|_| std::env::set_current_dir(cache));
+            App::new(gtk, &store::data_dir())
+        });
+        app.front()
+    };
     gtk.connect_activate({
         let start = start.clone();
         move |gtk| start(gtk).window.present()

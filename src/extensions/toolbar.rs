@@ -230,6 +230,20 @@ impl Runtime {
     fn popup(self: &Rc<Self>, browser: &Rc<Browser>, path: &str) -> Result<()> {
         let view = self.page_view(&browser.app, path)?;
         view.set_size_request(400, 640);
+        // Popups say how wide they are only by not fitting.
+        view.connect_load_changed(|view, event| {
+            if event == webkit6::LoadEvent::Finished {
+                let view = view.clone();
+                glib::spawn_future_local(async move {
+                    let width = view.evaluate_javascript_future("document.documentElement.scrollWidth", None, None).await;
+                    if let Ok(width) = width.map(|w| w.to_int32())
+                        && width > 400
+                    {
+                        view.set_size_request(width.min(800), 640);
+                    }
+                });
+            }
+        });
         let popover = gtk::Popover::builder().child(&view).build();
         let mut button = browser.extension_bar.first_child();
         while let Some(widget) = button.clone() {

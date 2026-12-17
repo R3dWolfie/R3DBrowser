@@ -100,6 +100,20 @@ impl Runtime {
             find(app, id(value)?).context("Unknown tab")
         };
         match method {
+            // There are no small windows for one page: what would be in one opens in tabs.
+            "windows.create" => {
+                ensure!(first["incognito"] != true, "Private windows cannot be opened");
+                let urls: Vec<_> = first["url"].as_str().into_iter().chain(strings(&first["url"])).collect();
+                ensure!(!urls.is_empty() && urls.len() <= 10, "Windows need one to ten addresses");
+                let mut tabs = vec![];
+                for url in urls {
+                    let props = json!([{"url": url, "active": first["focused"] != false}]);
+                    tabs.push(Box::pin(self.tabs(app, "tabs.create", &props)).await?);
+                }
+                let mut window = window_info(&front);
+                window["tabs"] = json!(tabs);
+                Ok(window)
+            }
             "windows.update" | "windows.get" | "windows.getCurrent" | "windows.getLastFocused" | "windows.getAll" => {
                 let all = method == "windows.getAll";
                 let explicit = matches!(method, "windows.get" | "windows.update");

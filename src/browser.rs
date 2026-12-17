@@ -114,9 +114,9 @@ pub struct Tab {
     committed: RefCell<String>,
     /// A load has started and its page has not arrived: the view's address is not yet that of
     /// the document it holds.
-    provisional: Cell<bool>,
+    pub(crate) provisional: Cell<bool>,
     last_used: Cell<Instant>,
-    edited: Cell<bool>,
+    pub(crate) edited: Cell<bool>,
     login_form: Cell<bool>,
     /// What was typed into a login form, until the form is sent. Its origin is that of the
     /// document it was typed into.
@@ -400,7 +400,7 @@ impl Browser {
         tab.guessed.replace(if guessed { uri.clone() } else { String::new() });
         let view = tab.view.borrow().clone(); // Ends the borrow: `make_view` replaces the value.
         let view = view.unwrap_or_else(|| self.make_view(&tab, None));
-        view.load_uri(&uri);
+        extensions::headers::load(self, &view, &uri);
         view.grab_focus();
     }
 
@@ -449,7 +449,7 @@ impl Browser {
                 return;
             }
         }
-        view.load_uri(&uri);
+        extensions::headers::load(self, &view, &uri);
     }
 
     /// Drops the tab's web process, keeping its history and scroll position.
@@ -748,7 +748,7 @@ impl Browser {
                 decision.ignore();
                 return true;
             }
-            this.decide(decision, kind)
+            this.decide(decision, kind) || extensions::decide(&this, &tab, decision, kind)
         }));
         view.connect_permission_request(on!(false, |this, tab, _, request| {
             crate::privacy::request(&this, &tab.uri(), request);

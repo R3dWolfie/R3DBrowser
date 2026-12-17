@@ -1046,7 +1046,7 @@ mod tests {
             assert_eq!((saved.len(), saved[0].username.as_str(), saved[0].password == made), (1, "me", true));
 
             // Where it would not be saved, it is not offered.
-            app.change(|s| drop(s.never_save.insert(base.clone())));
+            app.change(|s| _ = s.never_save.insert(base.clone()));
             browser.navigate(&format!("{base}/again"));
             until("the next page", || view.title().is_some_and(|t| t == "again") && !view.is_loading()).await;
             hands.click(&view, "p").await;
