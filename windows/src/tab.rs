@@ -261,7 +261,8 @@ impl Events for Link {
         match self.0.upgrade().and_then(|tab| tab.browser.upgrade()) {
             // Later: a window made while WebKit is still calling freezes the program.
             Some(browser) => {
-                dialogs::ask(browser.window(), site, question, answer);
+                let site = site.to_string();
+                glib::idle_add_local_once(move || dialogs::ask(browser.window(), &site, question, answer));
             }
             None => answer(None),
         }
