@@ -1170,13 +1170,13 @@ mod tests {
             assert_eq!(js("getComputedStyle(sponsor).display").await, "block");
 
             // Clearing: history from the last hour and cookies go, bookmarks stay.
-            assert!(!app.store.suggest("/shop").unwrap().is_empty());
+            assert!(app.store.recent(9).unwrap().iter().any(|p| p.url.contains("/shop")));
             let cookie = soup::Cookie::new("id", "1", "127.0.0.1", "/", 3600);
             cookies.add_cookie_future(&cookie).await.unwrap();
             let other = soup::Cookie::new("id", "2", "unvisited.test", "/", 3600);
             cookies.add_cookie_future(&other).await.unwrap();
             privacy::clear(&app, privacy::Clear { history: true, cookies: true, cache: true, seconds: Some(3600) }).await.unwrap();
-            assert!(app.store.suggest("/shop").unwrap().is_empty());
+            assert!(app.store.recent(9).unwrap().is_empty());
             let mut left = 1;
             for _ in 0..100 {
                 left = cookies.cookies_future(&base).await.unwrap().len();

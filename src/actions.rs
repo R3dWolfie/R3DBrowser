@@ -1,6 +1,7 @@
 //! Every command, in one table: menus, shortcuts and their settings page are all made from it.
 use crate::browser::Browser;
 use crate::dialogs;
+use crate::history_view;
 use gtk::glib;
 use gtk::prelude::*;
 use std::rc::Rc;
@@ -79,6 +80,8 @@ pub const ACTIONS: &[Action] = &[
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("agent-control", "Agent Control", &[], crate::browser::agent::preferences),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),
+    action("history", "History", &["<Ctrl>h"], history_view::show),
+    action("clear-history", "Clear Recent History", &["<Ctrl><Shift>Delete"], |b| history_view::clear(b, || {})),
     action("downloads", "Downloads", &["<Ctrl><Shift>y"], |b| b.show_downloads()),
     action("task-manager", "Task Manager", &["<Shift>Escape"], crate::tasks::show),
     action("shortcuts", "Keyboard Shortcuts", &["<Ctrl>question"], crate::menu::shortcuts),

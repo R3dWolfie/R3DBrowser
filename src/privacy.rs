@@ -152,7 +152,8 @@ pub async fn clear(app: &App, what: Clear) -> anyhow::Result<()> {
         }
     }
     if what.history {
-        app.store.clear_history(since)?;
+        app.store.clear_history(since)?; // And the searches made since then.
+        app.places.reload();
     }
     if what.cache {
         kinds |= WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE;

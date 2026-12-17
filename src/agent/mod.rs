@@ -95,7 +95,7 @@ fn replace_view(browser: &Rc<Browser>, tab: &Rc<Tab>, uri: String) {
     }
     tab.bin.set_child(gtk::Widget::NONE);
     if uri.is_empty() {
-        tab.bin.set_child(Some(&new_tab_page(&browser.app.logo)));
+        tab.bin.set_child(Some(&newtab::page(&browser.app, browser.private)));
         tab.page.set_title("New Tab");
     }
     browser.tab_changed(tab);

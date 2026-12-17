@@ -7,9 +7,13 @@ mod dialogs;
 mod downloads;
 mod extensions;
 mod extensions_page;
+mod favicons;
 mod groups;
+mod history;
+mod history_view;
 mod import;
 mod menu;
+mod newtab;
 mod password_manager;
 mod passwords;
 mod preferences;
@@ -22,6 +26,7 @@ mod tasks;
 #[cfg(test)]
 mod testing;
 mod update;
+mod urlbar;
 
 use adw::prelude::*;
 use app::App;

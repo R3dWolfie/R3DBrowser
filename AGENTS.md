@@ -19,6 +19,11 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/actions.rs` | `ACTIONS`: every command, once. Menus, shortcuts and their settings come from it |
 | `src/settings.rs` | `Settings` (settings.json) and the theme palette. Change only through `App::change` |
 | `src/store.rs` | SQLite: history, bookmarks, per-site exceptions |
+| `src/history.rs` | Searching and ranking history, past searches, most used sites. `Places` reads off the main thread |
+| `src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star |
+| `src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
+| `src/history_view.rs` | The history window |
+| `src/favicons.rs` | Site icons for lists, with a letter where WebKit has none |
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |

@@ -3,6 +3,8 @@ use crate::actions::ACTIONS;
 use crate::blocker::{Blocker, Lists};
 use crate::browser::{Browser, agent};
 use crate::downloads::Downloads;
+use crate::favicons::Icons;
+use crate::history::Places;
 use crate::settings::{Scheme, Settings, Startup};
 use crate::store::Store;
 use adw::prelude::*;
@@ -28,6 +30,9 @@ pub struct App {
     pub settings: RefCell<Settings>,
     pub agent: RefCell<Option<agent::Server>>,
     pub store: Store,
+    /// History read off the main thread, and the most used sites.
+    pub places: Rc<Places>,
+    pub icons: Rc<Icons>,
     pub blocker: Blocker,
     pub extensions: crate::extensions::Registry,
     pub downloads: Rc<Downloads>,
@@ -69,6 +74,8 @@ impl App {
             settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
             agent: RefCell::default(),
             store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
+            places: Places::new(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
+            icons: Icons::new(&session),
             blocker: Blocker::new(data_dir.join("filters")),
             extensions: Default::default(),
             downloads: Downloads::load(&data_dir.join("downloads.json")),
