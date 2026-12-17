@@ -65,6 +65,19 @@ pub fn serve(respond: impl Fn(&str, &soup::ServerMessage) + 'static) -> (soup::S
     (server, base, requests)
 }
 
+/// The button with this label somewhere inside `root`.
+pub fn button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
+    let mut stack = vec![root.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = stack.pop() {
+        match widget.downcast::<gtk::Button>() {
+            Ok(button) if button.label().is_some_and(|l| l == label) => return Some(button),
+            Ok(button) => stack.extend(button.first_child()),
+            Err(widget) => stack.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling())),
+        }
+    }
+    None
+}
+
 pub fn page(message: &soup::ServerMessage, html: &str) {
     message.set_response(Some("text/html"), soup::MemoryUse::Copy, html.as_bytes());
 }

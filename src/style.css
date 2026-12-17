@@ -297,3 +297,6 @@ popover.downloads-panel > contents { padding: 8px; }
 /* ---- Task manager ---- */
 window.task-manager { background: var(--ink-0); color: var(--ink-800); }
 .task-manager .title-1 { color: var(--red-400); }
+
+/* Shown in front of a page that did not load. Opaque: the page is still underneath. */
+.error-page { background: var(--ink-0); }

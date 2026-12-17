@@ -101,6 +101,11 @@ impl App {
             css,
         });
         this.apply_settings();
+        for (host, pem) in this.store.certificates().unwrap_or_default() {
+            if let Ok(certificate) = gio::TlsCertificate::from_pem(&pem) {
+                this.session.allow_tls_certificate_for_host(&certificate, &host);
+            }
+        }
         gtk.connect_shutdown(clone!(#[weak] this, move |_| {
             this.agent.take();
         }));
@@ -256,6 +261,18 @@ impl App {
         let window = windows.iter().find(|w| Some(w.window.upcast_ref()) == active.as_ref()).or(windows.first());
         if let Some(window) = window {
             window.toast(text);
+        }
+    }
+
+    /// Accepts a certificate that could not be verified, for this host only. A private window
+    /// forgets it when it closes; otherwise it holds until the user takes it back.
+    pub fn trust_certificate(&self, window: &Browser, host: &str, certificate: &gio::TlsCertificate) {
+        window.session.allow_tls_certificate_for_host(certificate, host);
+        if !window.private
+            && let Some(pem) = certificate.certificate_pem()
+            && let Err(e) = self.store.set_certificate(host, Some(&pem))
+        {
+            self.toast(&format!("Could not remember the certificate: {e:#}"));
         }
     }
 

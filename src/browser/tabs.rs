@@ -186,11 +186,7 @@ impl Browser {
         let simple: [(&str, fn(&Rc<Browser>)); 2] = [
             ("tab-reload", |this| {
                 if let Some(tab) = this.target() {
-                    let view = tab.view.borrow().clone();
-                    match view {
-                        Some(view) => view.reload(),
-                        None => this.wake(&tab),
-                    }
+                    this.reload_tab(&tab, false);
                 }
             }),
             ("edit-group", |this| {

@@ -26,6 +26,7 @@ use webkit6::{
     UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebView, WebViewSessionState,
 };
 
+mod errors;
 mod tabs;
 
 /// Isolated script world, so pages cannot reach the password code.
@@ -79,9 +80,22 @@ pub struct Tab {
     pub(crate) id: u32,
     pub(crate) page: adw::TabPage,
     bin: adw::Bin,
+    /// Holds `bin`, and in front of it whatever stands in for the page: an error, for one. The
+    /// view stays where it is underneath; WebKit crashes if a view is taken out while it loads.
+    cover: gtk::Overlay,
+    covering: RefCell<Option<gtk::Widget>>,
     /// `None` while the tab sleeps or has nothing loaded yet; such tabs have no web process.
     pub(crate) view: RefCell<Option<WebView>>,
     asleep: RefCell<Asleep>,
+    /// The address that failed to load; its error is shown where the page would be.
+    failed: RefCell<Option<String>>,
+    /// The address last typed without "https://" in front, which was added as a guess.
+    guessed: RefCell<String>,
+    /// The origin of the document the view holds; empty until it has shown one.
+    committed: RefCell<String>,
+    /// A load has started and its page has not arrived: the view's address is not yet that of
+    /// the document it holds.
+    provisional: Cell<bool>,
     last_used: Cell<Instant>,
     edited: Cell<bool>,
     login_form: Cell<bool>,
@@ -115,10 +129,23 @@ impl Tab {
     }
 
     pub(crate) fn uri(&self) -> String {
+        if let Some(failed) = &*self.failed.borrow() {
+            return failed.clone();
+        }
         let view = self.view.borrow().clone();
         match view {
             Some(view) => view.uri().unwrap_or_default().into(),
             None => self.asleep.borrow().uri.clone(),
+        }
+    }
+
+    /// Shows `widget` in place of the page, or the page again.
+    fn cover_with(&self, widget: Option<&gtk::Widget>) {
+        if let Some(old) = self.covering.replace(widget.cloned()) {
+            self.cover.remove_overlay(&old);
+        }
+        if let Some(widget) = widget {
+            self.cover.add_overlay(widget);
         }
     }
 
@@ -241,7 +268,8 @@ impl Browser {
         if uri.is_empty() {
             bin.set_child(Some(&newtab::page(&self.app, self.private)));
         }
-        let page = self.ui.tab_view.add_page(&bin, parent);
+        let cover = gtk::Overlay::builder().child(&bin).build();
+        let page = self.ui.tab_view.add_page(&cover, parent);
         if !uri.is_empty() {
             // A restored tab sleeps, so the icon cannot come from its page yet.
             let (icons, uri, page) = (self.app.icons.clone(), uri.to_string(), page.downgrade());
@@ -261,8 +289,14 @@ impl Browser {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             page,
             bin,
+            cover,
+            covering: RefCell::default(),
             view: RefCell::default(),
             asleep: RefCell::new(Asleep { uri: uri.into(), state: None }),
+            failed: RefCell::default(),
+            guessed: RefCell::default(),
+            committed: RefCell::default(),
+            provisional: Cell::default(),
             last_used: Cell::new(Instant::now()),
             edited: Cell::default(),
             login_form: Cell::default(),
@@ -297,6 +331,8 @@ impl Browser {
     pub fn navigate(self: &Rc<Self>, text: &str) {
         let (Some(tab), Some(uri)) = (self.current(), to_uri(text, &self.app.settings.borrow().search)) else { return };
         self.ui.urlbar.reset();
+        let guessed = !text.trim().to_lowercase().starts_with("https://") && uri.starts_with("https://");
+        tab.guessed.replace(if guessed { uri.clone() } else { String::new() });
         let view = tab.view.borrow().clone(); // Ends the borrow: `make_view` replaces the value.
         let view = view.unwrap_or_else(|| self.make_view(&tab, None));
         view.load_uri(&uri);
@@ -321,9 +357,12 @@ impl Browser {
 
     /// Drops the tab's web process, keeping its history and scroll position.
     fn sleep(&self, tab: &Tab) {
+        let uri = tab.uri();
         let Some(view) = tab.view.take() else { return };
+        tab.failed.take();
+        tab.cover_with(None);
         let state = view.session_state().and_then(|s| s.serialize());
-        tab.asleep.replace(Asleep { uri: view.uri().unwrap_or_default().into(), state });
+        tab.asleep.replace(Asleep { uri, state });
         tab.blocking.set(None);
         tab.bin.set_child(gtk::Widget::NONE);
         self.app.spare_processes.update(|n| n + 1);
@@ -396,6 +435,10 @@ impl Browser {
         tab.owner.replace(Rc::downgrade(self));
         tab.blocking.set(None);
         tab.hiding.take();
+        tab.failed.take();
+        tab.cover_with(None);
+        tab.committed.take();
+        tab.provisional.set(false);
         self.apply_filters(tab);
         agent::attach(tab, &view);
         self.connect_view(tab, &view);
@@ -403,6 +446,23 @@ impl Browser {
         if tab.control.borrow().is_none() {
             extensions::attach(self, tab, &view);
         }
+        // Last, because these end the handling of a failure: agents and extensions hear of it first.
+        view.connect_load_failed(clone!(
+            #[weak]
+            tab,
+            #[upgrade_or]
+            false,
+            move |_, _, uri, error| tab.owner().is_some_and(|this| this.load_failed(&tab, uri, error))
+        ));
+        view.connect_load_failed_with_tls_errors(clone!(
+            #[weak]
+            tab,
+            #[upgrade_or]
+            false,
+            move |_, uri, certificate, errors| {
+                tab.owner().is_some_and(|this| this.certificate_failed(&tab, uri, certificate, errors))
+            }
+        ));
         self.tab_changed(tab);
         view
     }
@@ -451,10 +511,19 @@ impl Browser {
                 LoadEvent::Started => {
                     this.app.last_load.set(Instant::now());
                     tab.page.set_loading(true);
+                    tab.provisional.set(true);
+                    // The error stays until the next page arrives, under that page's address.
+                    if tab.failed.borrow().is_some() {
+                        tab.failed.replace(view.uri().map(Into::into));
+                    }
                     tab.edited.set(false);
                     tab.login_form.set(false);
                 }
                 LoadEvent::Committed => {
+                    let uri = view.uri().unwrap_or_default();
+                    tab.committed.replace(passwords::origin(&uri).unwrap_or_else(|| uri.into()));
+                    tab.provisional.set(false);
+                    this.clear_failure(&tab);
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
@@ -462,6 +531,7 @@ impl Browser {
                     }
                 }
                 LoadEvent::Finished => {
+                    tab.provisional.set(false);
                     tab.page.set_loading(false);
                     this.record(&tab, view);
                 }
@@ -755,13 +825,12 @@ impl Browser {
         let view = view.as_ref();
         let uri = tab.uri();
         let ui = &self.ui;
-        let security = match uri.split(':').next() {
-            _ if uri.is_empty() => Security::Blank,
-            // A sleeping tab was loaded without complaint before; a waking one shows what it finds.
-            Some("https") if view.and_then(|v| v.tls_info()).is_none_or(|(_, errors)| errors.is_empty()) => Security::Secure,
-            Some("http" | "https") => Security::Insecure,
-            _ => Security::Local,
-        };
+        // What WebKit knows belongs to the document it holds, not to an address still being loaded.
+        // An address can change before the load it belongs to is announced, so the origin counts too.
+        let same_site = *tab.committed.borrow() == passwords::origin(&uri).unwrap_or_else(|| uri.clone());
+        let settled = same_site && !tab.provisional.get() && tab.failed.borrow().is_none();
+        let verified = view.filter(|_| settled).and_then(|v| v.tls_info()).map(|(_, errors)| errors.is_empty());
+        let security = security(&uri, verified);
         ui.urlbar.show(&uri, security, !uri.is_empty() && self.app.store.is_bookmarked(&uri));
         let loading = view.is_some_and(|v| v.is_loading());
         ui.urlbar.entry.set_progress_fraction(if loading { view.map_or(0.0, |v| v.estimated_load_progress()) } else { 0.0 });
@@ -813,9 +882,13 @@ impl Browser {
         ));
         ui.back.connect_clicked(on!(|this, _| this.with_view(|v| v.go_back())));
         ui.forward.connect_clicked(on!(|this, _| this.with_view(|v| v.go_forward())));
-        ui.reload.connect_clicked(on!(|this, _| this.with_view(|v| {
-            if v.is_loading() { v.stop_loading() } else { v.reload() }
-        })));
+        ui.reload.connect_clicked(on!(|this, _| {
+            let Some(tab) = this.current() else { return };
+            match tab.view().filter(|v| v.is_loading()) {
+                Some(view) => view.stop_loading(),
+                None => this.reload_tab(&tab, false),
+            }
+        }));
         ui.shield.connect_clicked(on!(|this, _| this.toggle_blocking()));
         ui.key.connect_clicked(on!(|this, _| glib::spawn_future_local(this.fill_password())));
 
@@ -1025,6 +1098,19 @@ pub async fn fill(view: &WebView, login: &Login) -> bool {
         .is_ok_and(|filled| filled.to_boolean())
 }
 
+/// What the address bar says about the connection. `verified` is what WebKit found for the
+/// document shown at `uri`: `None` while there is none, as in a tab that sleeps, loads or failed.
+fn security(uri: &str, verified: Option<bool>) -> Security {
+    match (uri.split(':').next(), verified) {
+        _ if uri.is_empty() => Security::Blank,
+        (Some("https"), Some(true)) => Security::Secure,
+        (Some("https"), Some(false)) => Security::Untrusted,
+        (Some("https"), None) => Security::Unknown,
+        (Some("http"), _) => Security::Insecure,
+        _ => Security::Local,
+    }
+}
+
 pub fn host(uri: &str) -> String {
     let uri = glib::Uri::parse(uri, glib::UriFlags::NONE).ok();
     uri.filter(|u| u.scheme().starts_with("http")).and_then(|u| u.host()).unwrap_or_default().to_lowercase()
@@ -1070,9 +1156,22 @@ pub fn address(text: &str) -> Option<String> {
     is_domain.then(|| format!("https://{text}"))
 }
 
-/// A path in `folder` that does not exist yet, using only the last component of `name`.
+/// The last component of a file name a site suggested, without the characters that can make it
+/// read as something else: control characters, and the invisible ones that reorder text, with
+/// which "exe.pdf" hides in front of a real ".exe".
+pub(crate) fn safe_name(name: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    };
+    let name: String = name.chars().filter(|c| !hidden(*c)).collect();
+    let name = Path::new(name.trim()).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.is_empty() { "download".into() } else { name.into() }
+}
+
+/// A path in `folder` that does not exist yet, named after the safe form of `name`.
 pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
-    let name = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("download");
+    let name = safe_name(name);
+    let name = name.as_str();
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name, String::new()),
@@ -1112,12 +1211,29 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_needs_a_verified_document() {
+        assert_eq!(security("https://a.test/", Some(true)), Security::Secure);
+        assert_eq!(security("https://a.test/", Some(false)), Security::Untrusted);
+        // Loading, failed, or asleep: nothing was verified for this address.
+        assert_eq!(security("https://a.test/", None), Security::Unknown);
+        assert_eq!(security("http://a.test/", None), Security::Insecure);
+        assert_eq!(security("http://a.test/", Some(true)), Security::Insecure);
+        assert_eq!(security("", Some(true)), Security::Blank);
+        assert_eq!(security("file:///x", None), Security::Local);
+    }
+
+    #[test]
     fn downloads_stay_in_their_folder_and_never_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "").unwrap();
         assert_eq!(free_path(dir.path(), "a.txt"), dir.path().join("a (1).txt"));
         assert_eq!(free_path(dir.path(), "../../.bashrc"), dir.path().join(".bashrc"));
         assert_eq!(free_path(dir.path(), ".."), dir.path().join("download"));
+        // "invoice\u{202e}fdp.exe" would be shown as "invoiceexe.pdf".
+        assert_eq!(safe_name("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(safe_name("a\u{2066}b\u{2069}\u{200f}\n\t.txt\u{0}"), "ab.txt");
+        assert_eq!(safe_name("\u{202e}\u{200b}"), "download");
+        assert_eq!(safe_name("Größe 日本.pdf"), "Größe 日本.pdf");
     }
 
     const PAGE: &str = r#"<!doctype html><title>Shop</title>

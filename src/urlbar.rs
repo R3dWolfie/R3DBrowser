@@ -24,6 +24,10 @@ pub enum Security {
     Blank,
     Secure,
     Insecure,
+    /// Encrypted, but with a certificate the user accepted although it could not be verified.
+    Untrusted,
+    /// An encrypted address with no page from it yet: loading, asleep, or failed.
+    Unknown,
     /// A file, or a page of the browser's own.
     Local,
 }
@@ -271,12 +275,14 @@ impl UrlBar {
         let (icon, tip) = match security {
             Security::Blank => ("system-search-symbolic", None),
             Security::Secure => ("channel-secure-symbolic", Some("Connection secure")),
-            Security::Insecure => ("channel-insecure-symbolic", Some("Connection not secure")),
+            Security::Insecure => ("channel-insecure-symbolic", Some("Not secure")),
+            Security::Untrusted => ("dialog-warning-symbolic", Some("Not secure: the certificate is not trusted")),
+            Security::Unknown => ("web-browser-symbolic", Some("Not connected")),
             Security::Local => ("folder-symbolic", Some("A page on this computer")),
         };
         self.set_icon(gtk::EntryIconPosition::Primary, Some(icon), tip);
         self.entry.set_icon_activatable(gtk::EntryIconPosition::Primary, security != Security::Blank);
-        if security == Security::Insecure {
+        if matches!(security, Security::Insecure | Security::Untrusted) {
             self.entry.add_css_class("insecure");
         } else {
             self.entry.remove_css_class("insecure");
@@ -807,6 +813,12 @@ impl UrlBar {
                 "Connection Not Secure",
                 "Others on the network can read or change what you send to this site. Do not enter passwords here.",
             ),
+            Security::Untrusted => (
+                "dialog-warning-symbolic",
+                "Certificate Not Trusted",
+                "The connection is encrypted, but this site could not prove who it is. You chose to continue.",
+            ),
+            Security::Unknown => ("web-browser-symbolic", "Not Connected", "Nothing has been loaded from this site yet."),
             Security::Local => ("folder-symbolic", "Local Page", "This page is stored on your computer."),
         };
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["identity"]).build();
@@ -848,6 +860,24 @@ impl UrlBar {
                 }
             ));
         }
+        if self.security.get() == Security::Untrusted && !browser.private {
+            let forget = gtk::Button::builder().label("Stop Trusting This Certificate").build();
+            forget.connect_clicked(clone!(
+                #[weak]
+                browser,
+                #[weak]
+                popover,
+                move |_| {
+                    // WebKit keeps what it was told until it ends, so this holds from the next start.
+                    match browser.app.store.set_certificate(&host, None) {
+                        Ok(()) => browser.toast("The certificate will be questioned again after a restart"),
+                        Err(e) => browser.toast(&format!("Could not forget the certificate: {e:#}")),
+                    }
+                    popover.popdown();
+                }
+            ));
+            content.append(&forget);
+        }
         popover.set_parent(&self.entry);
         popover.set_pointing_to(Some(&self.entry.icon_area(gtk::EntryIconPosition::Primary)));
         popover.connect_closed(|popover| {
@@ -855,6 +885,11 @@ impl UrlBar {
             glib::idle_add_local_once(move || popover.unparent());
         });
         popover.popup();
+    }
+
+    #[cfg(test)]
+    pub fn security(&self) -> Security {
+        self.security.get()
     }
 
     #[cfg(test)]
