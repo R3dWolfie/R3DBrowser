@@ -1,7 +1,7 @@
 use super::*;
 use webkit6::{NavigationPolicyDecision, PolicyDecisionType, URISchemeRequest, URISchemeResponse};
 
-const BACKGROUND: &str = "__r3d_background.html";
+const BACKGROUND: &str = "_generated_background_page.html";
 // WebKit enforces this on every fetch and redirect. Generate sources from validated
 // HTTP(S) schemes and hosts only. A manifest path must never become CSP syntax.
 fn network(package: &Package) -> Vec<String> {
@@ -21,8 +21,22 @@ fn network(package: &Package) -> Vec<String> {
 
 fn csp(package: &Package, own: bool) -> String {
     let id = &package.id;
+    let declared = &package.manifest["content_security_policy"];
+    let scripts = declared.as_str().or_else(|| declared["extension_pages"].as_str()).unwrap_or_default();
+    let wasm = if own
+        && scripts.split(';').any(|d| {
+            let mut tokens = d.split_whitespace();
+            tokens.next() == Some("script-src") && tokens.any(|t| t == "'wasm-unsafe-eval'")
+        }) {
+        " 'wasm-unsafe-eval'"
+    } else {
+        ""
+    };
+    // A declared public resource can be framed by a website, but never inherits
+    // extension authority, origin storage, or an unsandboxed browsing context.
+    let ancestors = if own { "frame-ancestors 'none'" } else { "frame-ancestors https: http:; sandbox allow-scripts" };
     let mut policy = format!(
-        "default-src r3dext://{id}; script-src r3dext://{id}; style-src r3dext://{id} 'unsafe-inline'; img-src r3dext://{id} data: blob:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src r3dext://{id}"
+        "default-src r3dext://{id}; script-src r3dext://{id}{wasm}; style-src r3dext://{id} 'unsafe-inline'; img-src r3dext://{id} data: blob:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; {ancestors}; connect-src r3dext://{id}"
     );
     if own {
         for origin in network(package) {
@@ -66,7 +80,11 @@ async fn serve(app: &App, request: &URISchemeRequest) -> Result<()> {
     let origin = request.http_headers().and_then(|headers| headers.one("Origin"));
     if !own {
         ensure!(
-            normal(app).iter().any(|w| w.tabs.borrow().iter().any(|t| t.view.borrow().as_ref() == Some(&view)))
+            normal(app).iter().any(|w| w
+                .tabs
+                .borrow()
+                .iter()
+                .any(|t| !t.controlled() && t.view.borrow().as_ref() == Some(&view)))
                 && rt.public(&path, &view.uri().unwrap_or_default(), origin.as_deref()),
             "Private resource"
         );
@@ -124,8 +142,10 @@ impl Runtime {
         let bg = &self.manifest["background"];
         let mut html = String::from("<!doctype html><meta charset=utf-8>");
         let kind = if bg["type"] == "module" { " type=module" } else { "" };
-        for path in package::strings(&bg["scripts"]).chain(bg["service_worker"].as_str()) {
-            let path = path.trim_start_matches('/');
+        // A dual-target manifest may list the same entry point for Firefox and Chrome.
+        let worker = bg["service_worker"].as_str().filter(|_| !bg["scripts"].is_array());
+        for path in package::strings(&bg["scripts"]).chain(worker) {
+            let path = package::relative(path);
             ensure!(package::safe(path), "Invalid background script");
             html.push_str(&format!("<script{kind} src=\"/{}\"></script>", glib::markup_escape_text(path)));
         }
@@ -133,16 +153,22 @@ impl Runtime {
     }
 
     pub(super) fn page_view(self: &Rc<Self>, app: &Rc<App>, path: &str) -> Result<WebView> {
-        let path = path.trim_start_matches('/');
+        let path = package::relative(path);
         ensure!(self.enabled.get() && package::safe(path), "Invalid extension page");
         let uri = format!("r3dext://{}/{path}", self.id);
         let manager = UserContentManager::new();
         // Only dedicated views load packaged scripts into their default world. No frames,
         // remote scripts, user navigation or network session shared with the browser.
-        manager.add_script(&UserScript::new(&self.shim(true), Frames::TopFrame, Time::Start, &[], &[]));
+        manager.add_script(&UserScript::new(
+            &self.shim(true, self.background_path().map(package::relative) == Some(path)),
+            Frames::TopFrame,
+            Time::Start,
+            &[],
+            &[],
+        ));
         let view = WebView::builder()
             .web_context(&app.context)
-            .network_session(&webkit6::NetworkSession::new_ephemeral())
+            .network_session(self.page_session.get_or_init(webkit6::NetworkSession::new_ephemeral))
             .default_content_security_policy(csp(self, true))
             .user_content_manager(&manager)
             .build();
@@ -187,7 +213,9 @@ impl Runtime {
     }
 
     pub(super) async fn wake(self: &Rc<Self>, app: &Rc<App>) -> Result<()> {
-        let Some(path) = self.background_path() else { return Ok(()) };
+        let Some(path) = self.background_path() else {
+            return Ok(());
+        };
         ensure!(self.enabled.get(), "Disabled");
         self.idle.set(Instant::now());
         if self.background.borrow().is_none() {
@@ -212,11 +240,20 @@ impl Runtime {
         let view = self.background.borrow().clone().context("No background page")?;
         events::timeout(
             async {
-                while view.is_loading() {
+                // Load completion can beat the last module's listener messages across IPC.
+                // The shim acknowledges load on the same channel as its subscriptions.
+                while !self.background_ready.get() {
+                    ensure!(
+                        self.enabled.get() && self.background.borrow().as_ref() == Some(&view),
+                        "Background stopped"
+                    );
                     glib::timeout_future(Duration::from_millis(15)).await;
                 }
                 ensure!(self.enabled.get(), "Disabled");
                 self.background_loaded.set(true);
+                if self.startup.replace(false) && self.listeners.borrow().contains("runtime.onStartup") {
+                    self.event(app, "runtime.onStartup", json!([]));
+                }
                 Ok(())
             },
             8,
@@ -225,6 +262,7 @@ impl Runtime {
     }
 
     pub(super) fn stop_background(&self) {
+        self.background_ready.set(false);
         if let Some(view) = self.background.take() {
             self.bus.prune(&view);
             view.stop_loading();

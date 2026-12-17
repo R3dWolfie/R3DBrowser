@@ -6,6 +6,10 @@ use futures_util::future::{Either, select};
 use std::collections::VecDeque;
 use webkit6::{ScriptMessageReply, javascriptcore as jsc};
 
+fn frame(key: &str) -> u32 {
+    key.split_once(':').and_then(|(frame, _)| frame.parse().ok()).unwrap_or(0)
+}
+
 struct Reply(ScriptMessageReply, jsc::Context);
 impl Reply {
     fn finish(self, result: Result<Value>) {
@@ -191,6 +195,24 @@ impl Runtime {
                 }
             };
             match method.as_str() {
+                #[cfg(test)]
+                "diagnostic" if std::env::var_os("R3D_CASE").is_some() => {
+                    compat::record(&view, &args[0]);
+                    reply.finish(Ok(Value::Null));
+                }
+                "ready" if tab.is_none() && rt.background.borrow().as_ref() == Some(&view) => {
+                    rt.background_ready.set(true);
+                    reply.finish(Ok(Value::Null));
+                }
+                "domReady" if tab.is_some() && rt.has("webNavigation") => {
+                    rt.navigation(
+                        &app,
+                        tab.unwrap(),
+                        "webNavigation.onDOMContentLoaded",
+                        &view.uri().unwrap_or_default(),
+                    );
+                    reply.finish(Ok(Value::Null));
+                }
                 "listen" => {
                     if rt.background.borrow().as_ref() == Some(&view) {
                         rt.listeners.replace(package::strings(&args).map(str::to_owned).collect());
@@ -231,7 +253,7 @@ impl Runtime {
                                 }
                                 match method.as_str() {
                                     "runtime.sendMessage" | "tabs.sendMessage" | "runtime.connect" | "tabs.connect" => {
-                                        rt.message(&app, tab, &key, &method, &args).await
+                                        rt.message(&app, &view, tab, &key, &method, &args).await
                                     }
                                     "port" | "disconnect" => rt.bus.port(
                                         &key,
@@ -251,6 +273,17 @@ impl Runtime {
             }
             true
         })
+    }
+
+    pub(super) fn listens_for_requests(&self) -> bool {
+        !self.background_loaded.get()
+            || self.listeners.borrow().iter().any(|n| n.starts_with("webRequest."))
+            || self
+                .bus
+                .contexts
+                .borrow()
+                .values()
+                .any(|c| c.tab.is_none() && c.events.iter().any(|n| n.starts_with("webRequest.")))
     }
 
     pub(super) fn interested(&self, name: &str) -> bool {
@@ -292,29 +325,45 @@ impl Runtime {
     async fn message(
         self: &Rc<Self>,
         app: &Rc<App>,
+        view: &WebView,
         source: Option<u32>,
         key: &str,
         method: &str,
         args: &Value,
     ) -> Result<Value> {
         let target = if method.starts_with("tabs.") { Some(tabs::id(&args[0])?) } else { None };
+        if let Some(id) = target {
+            ensure!(tabs::find(app, id).is_some(), "Unknown tab");
+        }
         let index = usize::from(target.is_some());
         let mut sender = json!({"id":self.id});
         if let Some(id) = source {
             let (window, tab) = tabs::find(app, id).context("Closed tab")?;
             sender["tab"] = self.tab_info(&window, &tab);
+            // Frame numbers are only routing hints inside this world, never authority.
+            sender["frameId"] = json!(frame(key));
             // A script may be in a cross-origin frame. Do not leak the top URL merely
             // because some frame was eligible for injection.
-            if let Some(url) = sender["tab"].get("url").cloned() {
+            if frame(key) == 0
+                && let Some(url) = sender["tab"].get("url").cloned()
+            {
                 sender["url"] = url;
             }
+        } else {
+            sender["url"] = json!(view.uri().as_deref());
+            sender["origin"] = json!(format!("r3dext://{}", self.id));
         }
         if target.is_none() {
             self.wake(app).await?;
         }
         let connect = method.ends_with("connect");
         let name = if connect { "runtime.onConnect" } else { "runtime.onMessage" };
-        let targets = self.bus.targets(name, target, key);
+        let mut targets = self.bus.targets(name, target, key);
+        if target.is_some()
+            && let Some(id) = args[1 + usize::from(!connect)]["frameId"].as_u64()
+        {
+            targets.retain(|k| frame(k) as u64 == id);
+        }
         ensure!(!targets.is_empty(), "Could not establish connection. Receiving end does not exist.");
         if connect {
             let id = args[index]["id"].as_str().context("Missing port")?;

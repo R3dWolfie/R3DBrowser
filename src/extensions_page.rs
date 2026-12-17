@@ -35,9 +35,9 @@ fn description(p: &Package) -> String {
             "alarms" => access.push("schedule alarms".into()),
             "scripting" => access.push("run scripts on allowed pages".into()),
             "declarativeNetRequest" => access.push("block network requests".into()),
-            "webRequest" | "webRequestBlocking" => {
-                limits.push("Needs to rewrite network requests, which R3DBrowser cannot do yet.".into())
-            }
+            "webRequest" => access.push("observe requests on allowed sites".into()),
+            "webRequestBlocking" => {} // The package warning explains the limit.
+            "webNavigation" => access.push("follow navigation on allowed sites".into()),
             "contextMenus" | "menus" => access.push("add plain menu items on allowed sites".into()),
             s if !package::patterns(s).is_empty() => {}
             s => limits.push(format!("Needs the “{s}” permission, which is unavailable.")),

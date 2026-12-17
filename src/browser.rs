@@ -93,6 +93,15 @@ struct Asleep {
 }
 
 impl Tab {
+    #[cfg(test)]
+    pub(crate) fn mark_controlled(&self) {
+        self.control.replace(Some(Rc::new(agent::Control::new(1, 1, webkit6::WebContext::new()))));
+    }
+
+    pub(crate) fn controlled(&self) -> bool {
+        self.control.borrow().is_some()
+    }
+
     pub(crate) fn uri(&self) -> String {
         let view = self.view.borrow().clone();
         match view {
@@ -150,6 +159,7 @@ impl Browser {
         this.connect_ui();
         agent::connect_bar(&this);
         extensions::toolbar(&this);
+        extensions::window_event(&this, "windows.onCreated");
         for action in ACTIONS {
             let entry = gio::SimpleAction::new(action.name, None);
             entry.connect_activate(clone!(
@@ -235,6 +245,7 @@ impl Browser {
             hiding: RefCell::default(),
         });
         self.tabs.borrow_mut().push(tab.clone());
+        extensions::created(self, &tab);
         tab
     }
 
@@ -517,8 +528,7 @@ impl Browser {
     // ---- Ad blocking ----
 
     fn apply_filters(&self, tab: &Tab) {
-        let view = tab.view.borrow();
-        let Some(view) = &*view else { return };
+        let Some(view) = tab.view.borrow().clone() else { return };
         let host = host(&view.uri().unwrap_or_default());
         let on = self.app.settings.borrow().block_ads && !self.app.store.is_unblocked(&host);
         let Some(content) = view.user_content_manager() else { return };
@@ -540,7 +550,9 @@ impl Browser {
         }
         content.remove_all_filters();
         content.remove_script(&self.app.youtube_script);
-        extensions::filters(self, &content);
+        if !tab.controlled() {
+            extensions::filters(self, &content);
+        }
         if on {
             content.add_script(&self.app.youtube_script);
             self.app.blocker.filters.borrow().iter().for_each(|f| content.add_filter(f));
@@ -551,9 +563,10 @@ impl Browser {
     }
 
     pub fn reapply_filters(&self) {
-        for tab in self.tabs.borrow().iter() {
+        let tabs = self.tabs.borrow().clone();
+        for tab in tabs {
             tab.blocking.set(None);
-            self.apply_filters(tab);
+            self.apply_filters(&tab);
         }
     }
 
@@ -825,12 +838,12 @@ impl Browser {
             glib::Propagation::Proceed,
             move |tab_view, page| {
                 if let Some(tab) = this.tab_of(page) {
+                    extensions::closed(&this, &tab);
                     agent::detach(&tab);
                     if !tab.uri().is_empty() {
                         this.closed.borrow_mut().push(tab.uri());
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
-                    extensions::closed(&this, &tab);
                     this.app.spare_processes.update(|n| n + 1);
                 }
                 tab_view.close_page_finish(page, true);
@@ -919,6 +932,11 @@ impl Browser {
             this.with_view(|v| find(v, |f| f.search_finish()))
         }));
 
+        self.window.connect_is_active_notify(on!(|this, win| {
+            if win.is_active() {
+                extensions::window_event(&this, "windows.onFocusChanged");
+            }
+        }));
         self.window.connect_close_request(clone!(
             #[weak(rename_to = this)]
             self,
@@ -927,6 +945,7 @@ impl Browser {
             move |_| {
                 let tabs = this.tabs.borrow().clone();
                 for tab in tabs { agent::detach(&tab); }
+                extensions::window_event(&this, "windows.onRemoved");
                 this.app.closed(&this);
                 this.ui.suggestions.unparent();
                 glib::Propagation::Proceed

@@ -20,6 +20,7 @@ fn change(data: &mut Value, method: &str, arg: &Value) -> Result<(Value, Value)>
     };
     let mut result = json!({});
     match method {
+        "getKeys" => result = json!(map.keys().collect::<Vec<_>>()),
         "get" | "getBytesInUse" => {
             let mut size = 0;
             for key in keys {
@@ -80,6 +81,10 @@ impl Runtime {
         let _lock = self.local.lock().await;
         ensure!(self.enabled.get(), "Disabled");
         let (result, changes) = match area {
+            "managed" => {
+                ensure!(matches!(op, "get" | "getBytesInUse" | "getKeys"), "Managed storage is read-only");
+                change(&mut json!({}), op, arg)?
+            }
             "session" => {
                 let mut data = self.session.borrow().clone();
                 let result = change(&mut data, op, arg)?;
@@ -154,7 +159,9 @@ impl Runtime {
                     let mut wait = delay;
                     loop {
                         glib::timeout_future(Duration::from_millis(wait as u64)).await;
-                        let (Some(rt), Some(app)) = (weak.upgrade(), owner.upgrade()) else { return };
+                        let (Some(rt), Some(app)) = (weak.upgrade(), owner.upgrade()) else {
+                            return;
+                        };
                         let details = rt.alarms.borrow().get(&key).map(|a| a.details.clone());
                         let Some(details) = details else { return };
                         rt.event(&app, "alarms.onAlarm", json!([details]));
@@ -237,7 +244,14 @@ impl Runtime {
         if let Some(op) = method.strip_prefix("storage.") {
             return self.storage(app, op, first).await;
         }
-        if method.starts_with("tabs.") || method.starts_with("scripting.") {
+        if method.starts_with("declarativeNetRequest.") || method.ends_with("ContentScripts") {
+            return self.dynamic_call(app, method, first).await;
+        }
+        if method.starts_with("windows.")
+            || method.starts_with("webNavigation.")
+            || method.starts_with("tabs.")
+            || method.starts_with("scripting.")
+        {
             return self.tabs(app, method, args).await;
         }
         if method.starts_with("cookies.") {
@@ -253,6 +267,17 @@ impl Runtime {
             return self.action_call(app, op, first);
         }
         match method {
+            "runtime.setUninstallURL" => {
+                let raw = first.as_str().context("Expected URL")?;
+                ensure!(
+                    raw.is_empty() || (raw.len() <= 1023 && package::matches("<all_urls>", raw, false)),
+                    "Invalid uninstall URL"
+                );
+                let _lock = self.local.lock().await;
+                ensure!(self.enabled.get(), "Disabled");
+                dynamic::save(storage_path(app, &self.id).with_extension("uninstall"), json!(raw)).await?;
+                Ok(Value::Null)
+            }
             "runtime.openOptionsPage" => {
                 self.options_page(app)?;
                 Ok(Value::Null)
@@ -266,10 +291,7 @@ impl Runtime {
             "permissions.contains" | "permissions.request" => {
                 ensure!(first.is_object(), "Expected a permissions object");
                 let granted = strings(&first["permissions"]).all(|p| self.has(p));
-                let origins = strings(&first["origins"]).all(|p| {
-                    !package::patterns(p).is_empty()
-                        && self.hosts.iter().any(|h| h == p || h == "<all_urls>" || h == "*://*/*")
-                });
+                let origins = strings(&first["origins"]).all(|p| self.covers(p));
                 Ok(json!(granted && origins))
             }
             "permissions.remove" => bail!("Optional permissions are unavailable"),
