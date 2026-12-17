@@ -838,12 +838,14 @@ mod tests {
         store.import_history(&history).unwrap();
 
         let reader = Connection::open_with_flags(dir.path().join("t.db"), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        // Unoptimised code is about ten times slower, and shared build machines slower still.
+        let limit = if cfg!(debug_assertions) { 2000 } else { 200 };
         let time = |what: &str, run: &dyn Fn() -> usize| {
             let start = std::time::Instant::now();
             let rows = run();
             let took = start.elapsed();
             println!("{what}: {rows} rows in {took:?}");
-            assert!(took.as_millis() < 400, "{what} took {took:?}");
+            assert!(took.as_millis() < limit, "{what} took {took:?}");
         };
         for text in ["r", "rust", "rust docs 4", "example.com/wiki", "nothing matches this"] {
             time(&format!("search {text:?}"), &|| search(&reader, &tokens(text), NOW).unwrap().len());
