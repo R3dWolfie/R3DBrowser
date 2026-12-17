@@ -91,7 +91,7 @@ fn replace_view(browser: &Rc<Browser>, tab: &Rc<Tab>, uri: String) {
     });
     if let Some(view) = old {
         view.stop_loading();
-        browser.app.spare_processes.update(|n| n + 1);
+        browser.app.spared(crate::app::SPARE_TAB);
     }
     tab.bin.set_child(gtk::Widget::NONE);
     if uri.is_empty() {

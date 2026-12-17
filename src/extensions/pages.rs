@@ -233,7 +233,7 @@ impl Runtime {
                     }
                     rt.stop_background();
                     if let Some(app) = owner.upgrade() {
-                        app.spare_processes.update(|n| n + 1);
+                        app.spared(crate::app::SPARE_TAB);
                     }
                 }
                 glib::ControlFlow::Break

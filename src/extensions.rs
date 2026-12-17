@@ -438,7 +438,7 @@ fn deactivate(app: &App, id: &str) {
     }
     rt.background.take();
     rt.bus.close();
-    app.spare_processes.update(|n| n + 1);
+    app.spared(crate::app::SPARE_TAB);
 }
 
 fn normal(app: &App) -> Vec<Rc<Browser>> {

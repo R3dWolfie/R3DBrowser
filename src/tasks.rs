@@ -92,6 +92,18 @@ pub fn snapshot(root: u32) -> Vec<Process> {
     merge_helpers(family(&parents, root).into_iter().filter_map(process).collect())
 }
 
+/// What the whole browser takes now, in bytes. Call it off the main thread.
+pub fn used() -> u64 {
+    snapshot(std::process::id()).iter().map(|p| p.memory).sum()
+}
+
+/// What it should take at most: a sixteenth of the computer's memory, within reason.
+pub fn budget() -> u64 {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+    (total.unwrap_or_default() * 1024 / 16).clamp(1 << 30, 2 << 30)
+}
+
 /// The sandbox's small helpers as one entry, with process number 0: nobody needs them one by one.
 fn merge_helpers(processes: Vec<Process>) -> Vec<Process> {
     let (helpers, mut rest): (Vec<_>, Vec<_>) = processes.into_iter().partition(|p| kind(&p.name) == "Sandbox");

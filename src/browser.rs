@@ -3,7 +3,7 @@
 pub(crate) mod agent;
 
 use crate::actions::ACTIONS;
-use crate::app::App;
+use crate::app::{App, SPARE_PAGE, SPARE_TAB};
 use crate::passwords::{self, Login};
 use crate::settings::Startup;
 use crate::downloads;
@@ -36,6 +36,8 @@ mod tabs;
 
 /// Isolated script world, so pages cannot reach the password code.
 const WORLD: &str = "r3dbrowser";
+/// Tabs of one site that share a process before the next one gets its own.
+const TABS_PER_PROCESS: usize = 4;
 
 /// One window.
 pub struct Browser {
@@ -170,6 +172,10 @@ impl Tab {
 
     pub fn page(&self) -> &adw::TabPage {
         &self.page
+    }
+
+    pub(crate) fn last_used(&self) -> Instant {
+        self.last_used.get()
     }
 
     pub fn view(&self) -> Option<WebView> {
@@ -419,7 +425,7 @@ impl Browser {
             }
             return;
         }
-        let view = self.make_view(tab, None);
+        let view = self.make_view(tab, self.housemate(tab, &uri).as_ref());
         if let Some(state) = state {
             view.restore_session_state(&WebViewSessionState::new(&state));
             if let Some(item) = view.back_forward_list().and_then(|l| l.current_item()) {
@@ -431,7 +437,7 @@ impl Browser {
     }
 
     /// Drops the tab's web process, keeping its history and scroll position.
-    fn sleep(&self, tab: &Tab) {
+    pub(crate) fn sleep(&self, tab: &Tab) {
         let uri = tab.uri();
         let Some(view) = tab.view.take() else { return };
         tab.failed.take();
@@ -440,16 +446,23 @@ impl Browser {
         tab.asleep.replace(Asleep { uri, state });
         tab.blocking.set(None);
         tab.bin.set_child(gtk::Widget::NONE);
-        self.app.spare_processes.update(|n| n + 1);
+        self.app.spared(SPARE_TAB);
         self.tab_changed(tab);
     }
 
     pub fn sleep_idle_tabs(&self, last_used_after: Duration, after: Duration) {
+        for (i, tab) in self.sleepy_tabs().iter().enumerate() {
+            if tab.last_used.get().elapsed() >= if i == 0 { last_used_after } else { after } {
+                self.sleep(tab);
+            }
+        }
+    }
+
+    /// The awake background tabs that lose nothing by sleeping, the one used last first.
+    pub(crate) fn sleepy_tabs(&self) -> Vec<Rc<Tab>> {
         let selected = self.ui.tab_view.selected_page();
         let mut tabs = self.tabs.borrow().clone();
-        tabs.retain(|t| t.view.borrow().is_some() && Some(&t.page) != selected.as_ref());
-        tabs.sort_by_key(|t| std::cmp::Reverse(t.last_used.get()));
-        for (i, tab) in tabs.iter().enumerate() {
+        tabs.retain(|tab| {
             let busy = tab.view.borrow().as_ref().is_none_or(|v| {
                 let off = webkit6::MediaCaptureState::None;
                 v.is_loading()
@@ -458,12 +471,32 @@ impl Browser {
                     || v.microphone_capture_state() != off
                     || v.display_capture_state() != off
             });
-            let idle = tab.last_used.get().elapsed() >= if i == 0 { last_used_after } else { after };
             let kept_awake = self.app.settings.borrow().never_sleeps(&tab.host.borrow());
-            if idle && !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() {
-                self.sleep(tab);
+            !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() && Some(&tab.page) != selected.as_ref()
+        });
+        tabs.sort_by_key(|t| std::cmp::Reverse(t.last_used.get()));
+        tabs
+    }
+
+    /// A tab showing this site already, whose process a new tab of the site can join: most of what
+    /// a page takes is the site's scripts, which tabs in one process hold once. Every few tabs get
+    /// a process of their own, as they also share its one thread.
+    fn housemate(&self, tab: &Tab, uri: &str) -> Option<WebView> {
+        let host = host(uri);
+        if host.is_empty() || tab.control.borrow().is_some() {
+            return None;
+        }
+        let windows = self.app.windows.borrow();
+        let mut tabs: Vec<(u32, WebView)> = Vec::new();
+        // All of a session: a private window shares with nobody.
+        for window in windows.iter().filter(|w| w.session == self.session) {
+            for other in window.tabs.borrow().iter().filter(|t| t.control.borrow().is_none() && t.extension.borrow().is_none()) {
+                // Its address, not `host`, which still names the last page while another arrives.
+                let view = other.view.borrow().clone().filter(|v| crate::browser::host(&v.uri().unwrap_or_default()) == host);
+                tabs.extend(view.filter(|_| !other.provisional.get() && other.failed.borrow().is_none()).map(|v| (other.id, v)));
             }
         }
+        if tabs.len().is_multiple_of(TABS_PER_PROCESS) { None } else { tabs.into_iter().max_by_key(|t| t.0).map(|t| t.1) }
     }
 
     fn connect_passwords(self: &Rc<Self>, tab: &Rc<Tab>, content: &UserContentManager) {
@@ -617,7 +650,7 @@ impl Browser {
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
-                        this.app.spare_processes.update(|n| n + 1); // Another site means another process.
+                        this.app.spared(SPARE_PAGE); // Another site means another process.
                     }
                     let blank = tab.page.icon().as_ref() == Some(this.app.logo.upcast_ref());
                     if blank || (!old.is_empty() && old != host) {
@@ -987,7 +1020,7 @@ impl Browser {
                         this.closed.borrow_mut().push((tab.uri(), tab.page.title().into()));
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
-                    this.app.spare_processes.update(|n| n + 1);
+                    this.app.spared(SPARE_TAB);
                 }
                 tab_view.close_page_finish(page, true);
                 glib::Propagation::Stop
@@ -1437,6 +1470,56 @@ mod tests {
 
     async fn js(view: &WebView, script: &str) -> String {
         view.evaluate_javascript_future(script, None, None).await.unwrap().to_str().into()
+    }
+
+    #[gtk::test]
+    #[ignore]
+    fn tabs_of_a_site_share_a_process_and_dead_ones_go() {
+        let data = tempfile::tempdir().unwrap();
+        let (_server, base, _) = crate::testing::serve(|path, message| {
+            crate::testing::page(message, &format!("<!doctype html><title>{path}</title><script>who='{path}'</script>"));
+        });
+        let other = base.replace("127.0.0.1", "localhost");
+        glib::MainContext::default().block_on(async {
+            let app = crate::testing::app(data.path()).await;
+            let browser = app.front();
+            let open = async |browser: &Rc<Browser>, uri: String| {
+                browser.open(&uri, true);
+                let view = browser.current_view().unwrap();
+                until("a page", || !view.is_loading() && view.title().is_some_and(|t| uri.ends_with(t.as_str()))).await;
+                view
+            };
+            // One more than fit in a process.
+            let mut views = Vec::new();
+            for i in 0..=TABS_PER_PROCESS {
+                views.push(open(&browser, format!("{base}/{i}")).await);
+            }
+            crate::testing::pause(1500).await;
+            assert_eq!(page_processes(), 2, "four tabs in one, the fifth in another");
+            assert_eq!(js(&views[1], "who + typeof opener + (opener === null)").await, "/1objecttrue", "they share no more than that");
+            // Another site and a private window keep to themselves.
+            open(&browser, format!("{other}/x")).await;
+            let private = app.open_window(true);
+            private.window.present();
+            open(&private, format!("{base}/p")).await;
+            crate::testing::pause(1500).await;
+            assert!((4..=5).contains(&page_processes()), "{}; WebKit may keep an empty one ready", page_processes());
+            assert_eq!(app.sleepy_tabs(Duration::ZERO).len(), TABS_PER_PROCESS + 1);
+
+            // Closed tabs do not keep their memory for long.
+            private.window.close();
+            views.clear();
+            while browser.pages().len() > 1 {
+                browser.close_tab();
+            }
+            for _ in 0..40 {
+                crate::testing::pause(500).await;
+                if page_processes() <= 2 {
+                    return;
+                }
+            }
+            panic!("{} page processes are left", page_processes());
+        });
     }
 
     #[gtk::test]

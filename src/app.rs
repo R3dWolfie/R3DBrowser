@@ -1,12 +1,13 @@
 //! What all windows share: settings, stored data, the ad blocker, and the WebKit context.
 use crate::actions::ACTIONS;
 use crate::blocker::{Blocker, Lists};
-use crate::browser::{Browser, agent};
+use crate::browser::{Browser, Tab, agent};
 use crate::downloads::Downloads;
 use crate::favicons::Icons;
 use crate::history::Places;
 use crate::settings::{Scheme, Settings, Startup};
 use crate::store::Store;
+use crate::tasks;
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
@@ -19,10 +20,15 @@ use webkit6::{
     CookiePersistentStorage, NetworkSession, UserContentInjectedFrames, UserScript, UserScriptInjectionTime, WebContext,
 };
 
-/// WebKit's spare processes make the next page 150 to 400 ms faster, so they are only freed once
-/// no page has loaded for this long, or sooner if many have piled up.
-const IDLE_BEFORE_FREEING: Duration = Duration::from_secs(120);
-const MANY_SPARE_PROCESSES: u32 = 12;
+/// WebKit keeps the process of a closed or sleeping tab, in case its site is opened again soon. It
+/// holds as much memory as the tab did, so it goes after this long.
+pub const SPARE_TAB: Duration = Duration::from_secs(8);
+/// The page a tab navigated away from is kept whole, and going back to it is instant.
+pub const SPARE_PAGE: Duration = Duration::from_secs(60);
+/// Freeing also empties the cache of pages in use, so not while one is loading.
+const SINCE_LAST_LOAD: Duration = Duration::from_secs(4);
+/// How long a tab in the background stays, at the least, when memory runs short.
+const LEAST_AWAKE: Duration = Duration::from_secs(20);
 
 pub struct App {
     pub gtk: adw::Application,
@@ -46,14 +52,30 @@ pub struct App {
     pub windows: RefCell<Vec<Rc<Browser>>>,
     /// Set once the ad filters are loaded. Until then every tab stays asleep.
     pub ready: Cell<bool>,
-    /// About how many page processes WebKit holds on to that no tab uses any more.
-    pub spare_processes: Cell<u32>,
+    /// When to end the processes WebKit holds on to that no tab uses any more, if there are any.
+    free_at: Cell<Option<Instant>>,
     /// When a page last started loading, in any window.
     pub last_load: Cell<Instant>,
     /// Notifications of pages that are on the desktop now, by WebKit's number for them.
     notifications: RefCell<std::collections::HashMap<u64, webkit6::Notification>>,
     save_queued: Cell<bool>,
     css: gtk::CssProvider,
+}
+
+/// How many of `tabs` equally large tabs are too many for the browser to keep to its budget.
+fn too_many(used: u64, budget: u64, tabs: u64) -> usize {
+    used.saturating_sub(budget).div_ceil((used / tabs).max(1)) as usize
+}
+
+/// Page processes drop what they can make again (compiled scripts, decoded images, finished
+/// styles) well before they are large. WebKit by itself starts at 1 GB, for each of them.
+fn web_context() -> WebContext {
+    let mut memory = webkit6::MemoryPressureSettings::new();
+    memory.set_memory_limit(1024);
+    memory.set_conservative_threshold(0.2);
+    memory.set_strict_threshold(0.5);
+    memory.set_poll_interval(10.0);
+    WebContext::builder().memory_pressure_settings(&memory).build()
 }
 
 impl App {
@@ -85,7 +107,7 @@ impl App {
             blocker: Blocker::new(data_dir.join("filters")),
             extensions: Default::default(),
             downloads: Downloads::load(&data_dir.join("downloads.json")),
-            context: WebContext::new(),
+            context: web_context(),
             session,
             web_settings: webkit6::Settings::builder()
                 .enable_developer_extras(true)
@@ -105,7 +127,7 @@ impl App {
                 .expect("the bundled logo is a valid PNG"),
             windows: RefCell::default(),
             ready: Cell::default(),
-            spare_processes: Cell::default(),
+            free_at: Cell::default(),
             last_load: Cell::new(Instant::now()),
             notifications: RefCell::default(),
             save_queued: Cell::default(),
@@ -160,34 +182,66 @@ impl App {
                 }
             }
         ));
-        glib::timeout_add_seconds_local(
-            30,
-            clone!(
-                #[weak]
-                this,
-                #[upgrade_or]
-                glib::ControlFlow::Break,
-                move || {
-                    this.tick();
-                    glib::ControlFlow::Continue
-                }
-            ),
-        );
+        let every = |seconds, run: fn(&Rc<Self>)| {
+            glib::timeout_add_seconds_local(
+                seconds,
+                clone!(
+                    #[weak]
+                    this,
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move || {
+                        run(&this);
+                        glib::ControlFlow::Continue
+                    }
+                ),
+            );
+        };
+        every(5, |this| this.save_memory());
+        every(30, |this| this.save_session());
         this
     }
 
-    fn tick(&self) {
+    fn save_memory(self: &Rc<Self>) {
         let after = Duration::from_secs(60 * self.settings.borrow().sleep_minutes as u64);
         if !after.is_zero() {
             for window in self.windows.borrow().iter() {
                 window.sleep_idle_tabs(after * 5, after);
             }
+            glib::spawn_future_local(self.clone().keep_to_budget());
         }
-        let idle = self.last_load.get().elapsed();
-        if idle >= IDLE_BEFORE_FREEING || (self.spare_processes.get() >= MANY_SPARE_PROCESSES && idle.as_secs() >= 20) {
+        if self.free_at.get().is_some_and(|at| at <= Instant::now()) && self.last_load.get().elapsed() >= SINCE_LAST_LOAD {
             self.free_spare_processes();
         }
-        self.save_session();
+    }
+
+    /// Puts the background tabs used longest ago to sleep early while the whole browser takes more
+    /// memory than it should.
+    async fn keep_to_budget(self: Rc<Self>) {
+        if self.sleepy_tabs(LEAST_AWAKE).is_empty() {
+            return; // Nothing to gain, so nothing to measure.
+        }
+        let Ok((used, budget)) = gio::spawn_blocking(|| (tasks::used(), tasks::budget())).await else { return };
+        let tabs = self.sleepy_tabs(LEAST_AWAKE);
+        for (window, tab) in tabs.iter().take(too_many(used, budget, tabs.len() as u64 + 1)) {
+            window.sleep(tab);
+        }
+    }
+
+    /// The background tabs of all windows that may sleep and were left at least this long ago, the
+    /// one used longest ago first.
+    pub fn sleepy_tabs(&self, after: Duration) -> Vec<(Rc<Browser>, Rc<Tab>)> {
+        let windows = self.windows.borrow().clone();
+        let mut tabs: Vec<_> = windows.iter().flat_map(|w| w.sleepy_tabs().into_iter().map(|t| (w.clone(), t))).collect();
+        tabs.retain(|(_, tab)| tab.last_used().elapsed() >= after);
+        tabs.sort_by_key(|(_, tab)| tab.last_used());
+        tabs
+    }
+
+    /// Notes that WebKit now holds a process no tab uses, to be ended after a while.
+    pub fn spared(&self, after: Duration) {
+        let at = Instant::now() + after;
+        self.free_at.set(Some(self.free_at.get().map_or(at, |earlier| earlier.min(at))));
     }
 
     // ---- Windows ----
@@ -216,7 +270,7 @@ impl App {
         let (this, window) = (self.clone(), window.clone());
         glib::idle_add_local_once(move || {
             this.windows.borrow_mut().retain(|w| !Rc::ptr_eq(w, &window));
-            this.spare_processes.update(|n| n + 1);
+            this.spared(SPARE_TAB);
         });
     }
 
@@ -377,7 +431,7 @@ impl App {
     /// costs as much as an open tab. Clearing its memory cache is the one public way to end them;
     /// the disk cache stays, so going back is still quick.
     pub fn free_spare_processes(&self) {
-        if self.spare_processes.take() == 0 {
+        if self.free_at.take().is_none() {
             return;
         }
         let mut sessions = vec![self.session.clone()];
@@ -442,5 +496,20 @@ impl App {
         for window in self.windows.borrow().clone() {
             window.start(startup);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enough_tabs_sleep_to_keep_to_the_budget() {
+        assert_eq!(too_many(900, 1000, 3), 0);
+        assert_eq!(too_many(1000, 1000, 3), 0);
+        assert_eq!(too_many(1001, 1000, 3), 1);
+        assert_eq!(too_many(4000, 2000, 8), 4);
+        assert_eq!(too_many(0, 1000, 1), 0);
+        assert!(tasks::used() > 1 << 20 && (1 << 30..=2 << 30).contains(&tasks::budget()));
     }
 }
