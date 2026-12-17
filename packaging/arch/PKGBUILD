@@ -1,7 +1,7 @@
 # Builds R3DBrowser from a release tag. Not yet in the AUR.
 # A copy installed this way is updated by pacman; it only says when a newer version exists.
 pkgname=r3dbrowser
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="A fast, light web browser built on WebKitGTK"
 arch=('x86_64' 'aarch64')
