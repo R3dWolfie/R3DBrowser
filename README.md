@@ -1,19 +1,11 @@
 # R3DBrowser
 
 A small, fast web browser in R3D colours for Linux. Rust, GTK 4, libadwaita and WebKitGTK.
-No Chromium, no Electron: one 4 MB program on top of the WebKit your system already has.
+No Chromium, no Electron: one 6 MB program on top of the WebKit your system already has.
 
 ![R3DBrowser](docs/screenshot.png)
 
 ## Install
-
-There is no release to download yet. Until then, build it and install your build:
-
-    git clone https://github.com/R3dWolfie/R3DBrowser && cd R3DBrowser
-    cargo build --release && scripts/package.sh
-    tar -xzf dist/R3DBrowser-linux-x86_64.tar.gz -C dist && dist/R3DBrowser-linux-x86_64/install.sh
-
-From the first release on, one line does it:
 
     curl -fsSL https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/install.sh | sh
 

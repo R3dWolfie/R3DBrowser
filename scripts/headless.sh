@@ -22,7 +22,11 @@ export SECRET_BACKEND=file SECRET_FILE_TEST_PATH=$profile/keyring SECRET_FILE_TE
 mkdir -p "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
 # Downloads made by a test go into the profile, not into the real Downloads folder.
 mkdir -p "$profile/downloads"; echo "XDG_DOWNLOAD_DIR=\"$profile/downloads\"" > "$XDG_CONFIG_HOME/user-dirs.dirs"
-run=(timeout -k 5 "$limit" bwrap --dev-bind / / "${hide[@]}" --die-with-parent --unshare-pid --proc /proc
+box=(bwrap --dev-bind / / "${hide[@]}" --die-with-parent --unshare-pid --proc /proc)
+# GitHub's machines have no graphics card to hide, and Ubuntu's AppArmor rules for bwrap forbid
+# the sandbox that WebKit makes for itself inside this one.
+[ -z "$CI" ] || box=()
+run=(timeout -k 5 "$limit" "${box[@]}"
   dbus-run-session --config-file="$work/bus.conf" -- xvfb-run -a -s "-screen 0 ${SCREEN:-1280x900x24}" "$@")
 if command -v systemd-run > /dev/null && [ -z "$CI" ]; then
   run=(systemd-run --user --scope --quiet --nice=10 -p MemoryMax=8G -p MemorySwapMax=0 "${run[@]}")

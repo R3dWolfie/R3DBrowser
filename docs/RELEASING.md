@@ -24,9 +24,3 @@ publishes. Installed copies pick the release up within a day.
 A release is only seen by installed copies once it is GitHub's "latest": not a draft and not a
 pre-release. To withdraw a bad one, delete it; copies that already updated stay on it until a
 higher version is published. Versions never go down.
-
-## Not yet tested
-
-The workflows have never run on GitHub; they were written and checked by hand before the
-repository existed. Expect to fix something on the first run, most likely in the container setup
-(`scripts/ci-setup.sh`) or the headless tests, which need a privileged container.

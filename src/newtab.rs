@@ -60,8 +60,6 @@ pub fn page(app: &Rc<App>, private: bool) -> gtk::Widget {
         let tiles = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .homogeneous(true)
-            .min_children_per_line(2)
-            .max_children_per_line(8)
             .column_spacing(4)
             .row_spacing(8)
             .halign(gtk::Align::Center)
@@ -156,6 +154,10 @@ impl Page {
             move |add| this.edit(add.upcast_ref(), None)
         ));
         self.tiles.append(&add);
+        // The box is as wide as the columns it may have, so empty ones would push the tiles left.
+        let columns = (self.tiles.observe_children().n_items()).min(8);
+        self.tiles.set_min_children_per_line(columns.min(2));
+        self.tiles.set_max_children_per_line(columns);
         // Tab should go from shortcut to shortcut, not stop on the box around each as well.
         let mut child = self.tiles.first_child();
         while let Some(wrapper) = child {

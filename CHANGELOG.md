@@ -3,7 +3,9 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
-## Unreleased
+## 0.1.0 (17 December 2026)
+
+The first release.
 
 - Pages that fail to load show why, with Try Again; an untrusted certificate can be accepted for
   its site, which the address bar then marks as not secure. The lock is only shown for a page
@@ -25,9 +27,6 @@ release whose number is higher than its own.
 - `R3DBrowser --version`.
 - A menu entry (`com.r3dwolfie.r3dbrowser.desktop`), so R3DBrowser can be chosen as the default browser.
 - Release and CI workflows, and an Arch `PKGBUILD`.
-
-## 0.1.0
-
-- First version: tabs, ad blocking with EasyList and uBlock's lists, import from Brave, Chrome,
+- Tabs, ad blocking with EasyList and uBlock's lists, import from Brave, Chrome,
   Chromium and Firefox, passwords in the system keyring, sleeping background tabs, private
   windows, settings, session restore.
