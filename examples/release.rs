@@ -9,7 +9,8 @@ use minisign::{KeyAlgorithm, KeyPair, SecretKeyBox};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 
-const PUBLIC_KEY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/data/update.pub");
+/// Read from the directory it is run in, the top of the repository.
+const PUBLIC_KEY: &str = "data/update.pub";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();

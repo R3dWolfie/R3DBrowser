@@ -3,7 +3,7 @@
 //! Without that key, or when a package manager owns the program, nothing is ever replaced.
 use crate::app::App;
 use adw::prelude::*;
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use gtk::{gio, glib};
 use minisign_verify::{PublicKey, Signature};
 use soup::prelude::*;

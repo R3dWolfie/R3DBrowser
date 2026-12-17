@@ -1,0 +1,37 @@
+# Builds R3DBrowser from a release tag. Not yet in the AUR.
+# A copy installed this way is updated by pacman; it only says when a newer version exists.
+pkgname=r3dbrowser
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A fast, light web browser built on WebKitGTK"
+arch=('x86_64' 'aarch64')
+url="https://github.com/R3dWolfie/R3DBrowser"
+# Set this once the project has chosen its licence.
+license=('unknown')
+depends=('webkitgtk-6.0>=2.52' 'libadwaita>=1:1.6' 'gtk4>=1:4.18' 'libsecret' 'libsoup3' 'sqlite')
+optdepends=('nss: import passwords from Firefox')
+makedepends=('cargo' 'git')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname"
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+    cd "$pkgname"
+    cargo build --frozen --release --bin R3DBrowser
+}
+
+check() {
+    cd "$pkgname"
+    cargo test --frozen
+}
+
+package() {
+    cd "$pkgname"
+    install -Dm755 target/release/R3DBrowser "$pkgdir/usr/bin/R3DBrowser"
+    install -Dm644 data/com.r3dwolfie.r3dbrowser.desktop -t "$pkgdir/usr/share/applications/"
+    install -Dm644 data/logo.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/com.r3dwolfie.r3dbrowser.png"
+}
