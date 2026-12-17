@@ -115,6 +115,13 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The addresses visited since `since` (Unix seconds).
+    pub fn visited_since(&self, since: i64) -> Result<Vec<String>> {
+        let mut q = self.db.prepare_cached("SELECT url FROM history WHERE last >= ?1")?;
+        let urls = q.query_map([since], |r| r.get(0))?;
+        Ok(urls.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Forgets the pages visited since `since` (Unix seconds).
     pub fn clear_history(&self, since: i64) -> Result<usize> {
         Ok(self.db.execute("DELETE FROM history WHERE last >= ?1", [since])?)
@@ -167,6 +174,7 @@ mod tests {
         s.set_unblocked("b.test", true).unwrap();
         s.set_unblocked("a.test", true).unwrap();
         assert_eq!(s.unblocked().unwrap(), ["a.test", "b.test"]);
+        assert_eq!(s.visited_since(5).unwrap().len(), 2);
         assert_eq!(s.clear_history(6).unwrap(), 0);
         assert_eq!(s.clear_history(5).unwrap(), 2);
         assert_eq!(s.bookmarks("").unwrap().len(), 1, "clearing history keeps bookmarks");

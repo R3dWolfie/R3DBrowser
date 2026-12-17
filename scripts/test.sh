@@ -4,4 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 cargo test
 cargo test --no-run 2> /dev/null
-scripts/headless.sh 180 cargo test -- --ignored --nocapture
+# One at a time, each with its own profile and keyring: they count web processes and saved logins.
+for name in $(cargo test -- --ignored --list 2> /dev/null | sed -n 's/: test$//p'); do
+  scripts/headless.sh 180 cargo test -- --ignored --exact "$name" --nocapture
+done

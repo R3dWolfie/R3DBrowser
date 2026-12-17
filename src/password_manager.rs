@@ -186,6 +186,17 @@ impl Manager {
         self.render();
     }
 
+    #[cfg(test)]
+    pub fn problems_for_test(&self) -> HashMap<Entry, String> {
+        self.problems.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub fn search_for_test(&self, text: &str) {
+        self.search.set_text(text);
+        self.search.emit_by_name::<()>("search-changed", &[]); // Otherwise sent after a short delay.
+    }
+
     /// How many logins the list shows now.
     #[cfg(test)]
     pub fn shown(&self) -> usize {

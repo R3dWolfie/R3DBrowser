@@ -67,8 +67,9 @@ pub fn install(data_home: &Path, system_data: &[PathBuf], exec: &Path, logo: &[u
 
 /// Asks the desktop. Blocks; call it off the main thread.
 pub fn is_default() -> bool {
-    let check = Command::new("xdg-settings").args(["check", "default-web-browser", DESKTOP_FILE]).output();
-    check.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "yes")
+    // Not `xdg-settings check`: on Plasma it says "no" right after a successful `set`.
+    let current = Command::new("xdg-settings").args(["get", "default-web-browser"]).output();
+    current.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == DESKTOP_FILE)
 }
 
 /// Installs the desktop entry and makes it the default browser. Blocks; call it off the main

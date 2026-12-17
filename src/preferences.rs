@@ -909,4 +909,312 @@ mod tests {
             assert_eq!(homepage_address(typed).as_deref(), address, "{typed}");
         }
     }
+
+    const PAGE: &str = r#"<!doctype html><title>Shop</title><div id="sponsor">ad</div><p>Text</p>"#;
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..300 {
+            if done() {
+                return;
+            }
+            glib::timeout_future(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    /// The row with this title on a page of the settings window.
+    fn row<T: IsA<gtk::Widget>>(prefs: &Prefs, page: &str, title: &str) -> T {
+        let mut found = None;
+        walk(&prefs.stack.child_by_name(page).unwrap(), &mut |widget| {
+            if widget.downcast_ref::<adw::PreferencesRow>().is_some_and(|row| row.title() == title) {
+                found = widget.clone().downcast::<T>().ok();
+            }
+            true
+        });
+        found.unwrap_or_else(|| panic!("no row called {title} on the {page} page"))
+    }
+
+    fn shown_pages(prefs: &Prefs) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut row = prefs.sidebar.first_child();
+        while let Some(entry) = row {
+            if entry.is_visible() {
+                names.push(entry.widget_name().to_string());
+            }
+            row = entry.next_sibling();
+        }
+        names
+    }
+
+    /// Drives the real window: `scripts/headless.sh 180 cargo test settings_take -- --ignored`.
+    #[gtk::test]
+    #[ignore]
+    fn settings_take_effect_and_passwords_round_trip() {
+        use crate::blocker::{Blocker, LISTS};
+        use crate::passwords::{self, Entry};
+        use crate::shortcuts::{self, Accel};
+        let env = |name: &str| std::env::var(name).unwrap_or_default();
+        assert_eq!(env("SECRET_BACKEND"), "file", "refusing to touch a real keyring");
+        assert!(env("XDG_CONFIG_HOME").contains("r3dbrowser-test"), "refusing to touch the real desktop settings");
+        let data = tempfile::tempdir().unwrap();
+        // Programs started from here, such as xdg-settings, must not find the real home either.
+        unsafe { std::env::set_var("HOME", data.path().join("home")) };
+        adw::init().unwrap();
+        // Its own name: the other window test registers a nameless application in this process.
+        let gtk_app = adw::Application::builder().application_id("com.r3dwolfie.r3dbrowser.SettingsTest").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        gtk_app.register(gio::Cancellable::NONE).unwrap();
+
+        let server = soup::Server::builder().build();
+        server.add_handler(None, |_, message, path, _| {
+            let (kind, body) = match path {
+                "/file" => {
+                    message.response_headers().unwrap().append("Content-Disposition", "attachment; filename=\"report.txt\"");
+                    ("text/plain", "the report")
+                }
+                "/list.txt" => ("text/plain", "###sponsor\n"),
+                "/bad.txt" => return message.set_status(404, None),
+                _ => ("text/html", PAGE),
+            };
+            message.set_status(200, None);
+            message.set_response(Some(kind), soup::MemoryUse::Copy, body.as_bytes());
+        });
+        server.listen_local(0, soup::ServerListenOptions::IPV4_ONLY).unwrap();
+        let base = format!("http://127.0.0.1:{}", server.uris()[0].port());
+
+        glib::MainContext::default().block_on(async {
+            let dir = data.path().to_path_buf();
+            // No built-in lists, so that nothing is fetched from the internet.
+            let off: Vec<&str> = LISTS.iter().map(|l| l.2).collect();
+            std::fs::write(dir.join("settings.json"), serde_json::json!({ "disabled_lists": off }).to_string()).unwrap();
+            Blocker::new(dir.join("filters")).install(vec!["/no-such-ad/*$image\n".into()]).await.unwrap();
+            let app = App::new(&gtk_app, &dir);
+            let browser = app.front();
+            browser.window.present();
+            until("the browser to be ready", || app.ready.get()).await;
+            let on_disk = || Settings::load(&dir.join("settings.json"));
+            let js = async |script: &str| {
+                let view = app.front().current_view().unwrap();
+                view.evaluate_javascript_future(script, None, None).await.unwrap().to_str().to_string()
+            };
+
+            // The window, its pages and its search.
+            let prefs = open(&browser, "passwords");
+            assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("passwords"));
+            assert!(Rc::ptr_eq(&open(&browser, "general"), &prefs), "a second settings window opened");
+            let all = ["general", "appearance", "shortcuts", "privacy", "passwords", "extensions", "about"];
+            assert_eq!(shown_pages(&prefs), all);
+            for page in all {
+                prefs.show_page(page);
+                assert_eq!(prefs.stack.visible_child_name().as_deref(), Some(page));
+            }
+            prefs.search("cookies follow");
+            assert_eq!(shown_pages(&prefs), ["privacy"]);
+            assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("privacy"));
+            assert!(!row::<adw::SwitchRow>(&prefs, "privacy", "Block ads and trackers").is_mapped());
+            assert!(row::<adw::SwitchRow>(&prefs, "privacy", "Block cookies that follow you").is_mapped());
+            prefs.search("zoom");
+            assert_eq!(shown_pages(&prefs), ["general", "shortcuts"]);
+            prefs.search("no such setting");
+            assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("nothing"));
+            prefs.search("");
+            assert_eq!(shown_pages(&prefs), all);
+
+            // Switches and numbers act at once, in every window, and are saved.
+            let second = app.open_window(false);
+            let compact = row::<adw::SwitchRow>(&prefs, "appearance", "Compact toolbar");
+            compact.set_active(true);
+            assert!(browser.window.has_css_class("compact") && second.window.has_css_class("compact"));
+            assert!(on_disk().compact);
+            assert!(app.open_window(true).window.has_css_class("compact"), "a new window ignores the settings");
+            compact.set_active(false);
+            assert!(!second.window.has_css_class("compact") && !on_disk().compact);
+            second.window.close();
+
+            row::<adw::SpinRow>(&prefs, "appearance", "Font size").set_value(21.0);
+            row::<adw::SpinRow>(&prefs, "appearance", "Smallest font size").set_value(12.0);
+            assert_eq!((app.web_settings.default_font_size(), app.web_settings.minimum_font_size()), (21, 12));
+            app.change(|s| s.scheme = Scheme::Light);
+            assert!(!adw::StyleManager::default().is_dark());
+            app.change(|s| s.scheme = Scheme::Dark);
+            assert!(adw::StyleManager::default().is_dark());
+
+            let cookies = browser.session.cookie_manager().unwrap();
+            assert_eq!(cookies.accept_policy_future().await.unwrap(), webkit6::CookieAcceptPolicy::NoThirdParty);
+            row::<adw::SwitchRow>(&prefs, "privacy", "Block cookies that follow you").set_active(false);
+            assert_eq!(cookies.accept_policy_future().await.unwrap(), webkit6::CookieAcceptPolicy::Always);
+
+            // Shortcuts reach GTK, and a moved one leaves its old action.
+            app.change(|s| shortcuts::assign(s, "pin-tab", None, &Accel::parse("<Ctrl>t").unwrap()));
+            assert_eq!(gtk_app.accels_for_action("win.pin-tab"), ["<Control>t"]);
+            assert!(gtk_app.accels_for_action("win.new-tab").is_empty());
+            assert_eq!(gtk_app.accels_for_action("win.settings"), ["<Control>comma"]);
+            app.change(|s| s.keys.clear());
+            assert_eq!(gtk_app.accels_for_action("win.new-tab"), ["<Control>t"]);
+
+            // The homepage, typed without "https://", and new tabs that open it.
+            let home = row::<adw::EntryRow>(&prefs, "general", "Homepage address");
+            home.set_text("two words");
+            home.emit_by_name::<()>("apply", &[]);
+            assert_eq!(app.settings.borrow().homepage, "");
+            home.set_text(&format!("{base}/home"));
+            home.emit_by_name::<()>("apply", &[]);
+            assert_eq!(on_disk().homepage, format!("{base}/home"));
+            row::<adw::SwitchRow>(&prefs, "general", "Open the homepage in new tabs").set_active(true);
+            browser.new_tab();
+            until("the homepage in the new tab", || browser.current_view().is_some_and(|v| !v.is_loading() && v.uri().is_some_and(|u| u.ends_with("/home")))).await;
+
+            // The default zoom reaches open pages.
+            row::<adw::ComboRow>(&prefs, "general", "Default zoom").set_selected(8); // 150%
+            assert_eq!(app.settings.borrow().zoom, 1.5);
+            assert_eq!(browser.current_view().unwrap().zoom_level(), 1.5);
+
+            // A site on the list stays awake when everything else would sleep.
+            let never = row::<adw::EntryRow>(&prefs, "general", "Add a site, such as mail.example.com");
+            never.set_text(&format!("{base}/inbox"));
+            never.emit_by_name::<()>("apply", &[]);
+            assert!(app.settings.borrow().never_sleep.contains("127.0.0.1"));
+            row::<adw::SwitchRow>(&prefs, "general", "Open the homepage in new tabs").set_active(false);
+            browser.new_tab();
+            let loaded = browser.loaded_tabs();
+            browser.sleep_idle_tabs(Duration::ZERO, Duration::ZERO);
+            assert_eq!(browser.loaded_tabs(), loaded, "a tab of a site that never sleeps was unloaded");
+            app.change(|s| s.never_sleep.clear());
+            browser.sleep_idle_tabs(Duration::ZERO, Duration::ZERO);
+            assert_eq!(browser.loaded_tabs(), loaded - 1);
+
+            // Downloads go to the chosen folder.
+            let downloads = dir.join("my downloads");
+            app.change(|s| s.download_dir = downloads.to_str().unwrap().into());
+            browser.navigate(&format!("{base}/file"));
+            until("the download", || std::fs::read(downloads.join("report.txt")).is_ok_and(|f| f == b"the report")).await;
+
+            // A list added by address is used; one that cannot be fetched is named, and harms nothing.
+            browser.navigate(&format!("{base}/shop"));
+            until("the shop", || browser.current_view().is_some_and(|v| !v.is_loading() && v.uri().is_some_and(|u| u.ends_with("/shop")))).await;
+            assert_eq!(js("getComputedStyle(sponsor).display").await, "block");
+            let add = row::<adw::EntryRow>(&prefs, "privacy", "Add a list by its address");
+            add.set_text("not an address");
+            add.emit_by_name::<()>("apply", &[]);
+            assert!(app.settings.borrow().custom_lists.is_empty());
+            for list in ["list.txt", "bad.txt"] {
+                add.set_text(&format!("{base}/{list}"));
+                add.emit_by_name::<()>("apply", &[]);
+            }
+            assert_eq!(on_disk().custom_lists, [format!("{base}/list.txt"), format!("{base}/bad.txt")]);
+            let bad = format!("{base}/bad.txt");
+            until("the lists to be fetched", || app.blocker.failed.borrow().iter().any(|f| f.0 == bad)).await;
+            until("the page to lose its ad", || browser.current_view().is_some_and(|v| !v.is_loading())).await;
+            browser.current_view().unwrap().reload();
+            glib::timeout_future(Duration::from_millis(300)).await;
+            until("the reload", || browser.current_view().is_some_and(|v| !v.is_loading())).await;
+            assert_eq!(js("getComputedStyle(sponsor).display").await, "none");
+            until("the failed list to be marked", || row::<adw::ActionRow>(&prefs, "privacy", &bad).subtitle().is_some_and(|s| s.starts_with("Not in use"))).await;
+            assert_eq!(row::<adw::ActionRow>(&prefs, "privacy", &format!("{base}/list.txt")).subtitle().as_deref(), Some("Your own list"));
+            // Switching the blocker off shows the ad again without a restart.
+            row::<adw::SwitchRow>(&prefs, "privacy", "Block ads and trackers").set_active(false);
+            browser.current_view().unwrap().reload();
+            glib::timeout_future(Duration::from_millis(300)).await;
+            until("the reload", || browser.current_view().is_some_and(|v| !v.is_loading())).await;
+            assert_eq!(js("getComputedStyle(sponsor).display").await, "block");
+
+            // Clearing: history from the last hour and cookies go, bookmarks stay.
+            assert!(!app.store.suggest("/shop").unwrap().is_empty());
+            let cookie = soup::Cookie::new("id", "1", "127.0.0.1", "/", 3600);
+            cookies.add_cookie_future(&cookie).await.unwrap();
+            let other = soup::Cookie::new("id", "2", "unvisited.test", "/", 3600);
+            cookies.add_cookie_future(&other).await.unwrap();
+            privacy::clear(&app, privacy::Clear { history: true, cookies: true, cache: true, seconds: Some(3600) }).await.unwrap();
+            assert!(app.store.suggest("/shop").unwrap().is_empty());
+            let mut left = 1;
+            for _ in 0..100 {
+                left = cookies.cookies_future(&base).await.unwrap().len();
+                if left == 0 {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+            assert_eq!(left, 0, "the cookie is still there");
+            assert_eq!(cookies.all_cookies_future().await.unwrap().len(), 1, "a site not visited in that hour keeps its cookie");
+            privacy::clear(&app, privacy::Clear { history: false, cookies: true, cache: false, seconds: None }).await.unwrap();
+            for _ in 0..100 {
+                left = cookies.all_cookies_future().await.unwrap().len();
+                if left == 0 {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(50)).await;
+            }
+            assert_eq!(left, 0, "clearing everything left a cookie");
+
+            // Passwords, through the same code as the buttons, against libsecret's file backend.
+            for left_over in passwords::list().await.unwrap() {
+                passwords::delete(&left_over).await.unwrap();
+            }
+            let (_page, logins) = password_manager::manager(&prefs);
+            logins.reload().await;
+            assert_eq!(logins.shown(), 0);
+            let first = logins.store(None, "Shop.test/login", "me@shop.test", "kV7#mQ2$xL9@").await.unwrap();
+            assert_eq!(first, Entry { origin: "https://shop.test".into(), username: "me@shop.test".into() });
+            assert_eq!(logins.shown(), 1);
+            let found = passwords::find("https://shop.test").await.unwrap();
+            assert_eq!((found.len(), found[0].password.as_str()), (1, "kV7#mQ2$xL9@"));
+            assert!(logins.store(None, "shop.test", "me@shop.test", "another").await.is_err(), "a second login for the same name");
+            assert!(logins.store(None, "not a site", "me", "pw").await.is_err());
+            assert!(logins.store(None, "shop.test", "other", "").await.is_err());
+            assert_eq!(logins.shown(), 1);
+
+            // Editing replaces: a new name does not leave the old login behind.
+            let edited = logins.store(Some(&first), "shop.test", "me", "kV7#mQ2$xL9@").await.unwrap();
+            assert_eq!(passwords::list().await.unwrap(), [edited.clone()]);
+            logins.store(Some(&edited), "shop.test", "me", "123456").await.unwrap();
+            assert_eq!(passwords::secret(&edited).await.unwrap().as_deref(), Some("123456"));
+            logins.store(None, "http://other.test:8080", "me", "123456").await.unwrap();
+            logins.store(None, "fine.test", "me", "correct horse battery staple").await.unwrap();
+            assert_eq!(logins.shown(), 3);
+            logins.check().await;
+            let problems = logins.problems_for_test();
+            assert_eq!(problems.len(), 2);
+            assert!(problems[&edited].contains("most common") && problems[&edited].contains("Also the password for other.test:8080"));
+
+            logins.search_for_test("OTHER");
+            assert_eq!(logins.shown(), 1);
+            logins.search_for_test("");
+
+            // Export, delete everything, import: the same logins are back.
+            let csv = logins.export_csv().await.unwrap();
+            assert!(csv.contains("\"https://fine.test\",\"me\",\"correct horse battery staple\""));
+            for entry in passwords::list().await.unwrap() {
+                logins.delete(&entry).await;
+            }
+            assert_eq!(logins.shown(), 0);
+            assert!(passwords::find("https://shop.test").await.unwrap().is_empty());
+            assert_eq!(logins.import_csv(&csv).await.unwrap(), (3, 0));
+            assert_eq!(logins.shown(), 3);
+            assert_eq!(passwords::secret(&edited).await.unwrap().as_deref(), Some("123456"));
+            for entry in passwords::list().await.unwrap() {
+                passwords::delete(&entry).await.unwrap();
+            }
+
+            // A copied password says it is one, so clipboard managers leave it out of their history.
+            let clipboard = browser.window.clipboard();
+            password_manager::copy_secret(&clipboard, "s3cret");
+            assert!(clipboard.formats().contain_mime_type("x-kde-passwordManagerHint"));
+            assert_eq!(clipboard.read_text_future().await.unwrap().as_deref(), Some("s3cret"));
+
+            // Becoming the default browser, in the throwaway profile only.
+            let (data_home, logo) = (glib::user_data_dir(), include_bytes!("../data/logo.png"));
+            assert!(data_home.starts_with(env("XDG_DATA_HOME")) && !env("XDG_DATA_HOME").is_empty());
+            assert!(!gio::spawn_blocking(default_browser::is_default).await.unwrap());
+            let home = data_home.clone();
+            gio::spawn_blocking(move || default_browser::make_default(&home, &[], logo)).await.unwrap().unwrap();
+            assert!(gio::spawn_blocking(default_browser::is_default).await.unwrap());
+            let entry = std::fs::read_to_string(data_home.join("applications").join(default_browser::DESKTOP_FILE)).unwrap();
+            assert!(entry.contains("x-scheme-handler/https;") && entry.contains("\nExec=\""));
+            assert!(data_home.join("icons/hicolor/256x256/apps/com.r3dwolfie.r3dbrowser.png").exists());
+            let mime = std::fs::read_to_string(std::path::Path::new(&env("XDG_CONFIG_HOME")).join("mimeapps.list")).unwrap();
+            assert!(mime.contains("x-scheme-handler/https=com.r3dwolfie.r3dbrowser.desktop"));
+
+            prefs.window.close();
+            assert!(OPEN.with(|open| open.borrow().is_none()));
+        });
+    }
 }

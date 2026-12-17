@@ -24,7 +24,6 @@ pub fn apply(browser: &Browser) {
     if let Some(cookies) = browser.session.cookie_manager() {
         cookies.set_accept_policy(if strict { CookieAcceptPolicy::NoThirdParty } else { CookieAcceptPolicy::Always });
     }
-    browser.session.set_itp_enabled(strict);
     if settings.compact {
         browser.window.add_css_class("compact");
     } else {
@@ -117,20 +116,43 @@ pub struct Clear {
     pub seconds: Option<i64>,
 }
 
+/// Whether a cookie for `domain` (as cookies write it: `.example.com`) belongs to one of the hosts.
+fn cookie_of(domain: &str, hosts: &std::collections::BTreeSet<String>) -> bool {
+    let domain = domain.trim_start_matches('.');
+    hosts.iter().any(|host| host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.')))
+}
+
 /// Removes browsing data of normal windows. Private windows keep nothing to begin with.
-pub fn clear(app: &App, what: Clear) -> anyhow::Result<()> {
-    if what.history {
-        let now = glib::DateTime::now_utc()?.to_unix();
-        app.store.clear_history(what.seconds.map_or(0, |s| now - s))?;
-    }
+pub async fn clear(app: &App, what: Clear) -> anyhow::Result<()> {
+    let since = match what.seconds {
+        Some(seconds) => glib::DateTime::now_utc()?.to_unix() - seconds,
+        None => 0,
+    };
+    // WebKit cannot remove cookies by age, so for a time range the cookies of the sites visited
+    // in it go. The history says which, so this comes before clearing it.
     let mut kinds = WebsiteDataTypes::empty();
     if what.cookies {
-        kinds |= WebsiteDataTypes::COOKIES
-            | WebsiteDataTypes::LOCAL_STORAGE
+        kinds |= WebsiteDataTypes::LOCAL_STORAGE
             | WebsiteDataTypes::SESSION_STORAGE
             | WebsiteDataTypes::INDEXEDDB_DATABASES
             | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
             | WebsiteDataTypes::DOM_CACHE;
+        match (what.seconds, app.session.cookie_manager()) {
+            (None, _) | (_, None) => kinds |= WebsiteDataTypes::COOKIES,
+            (Some(_), Some(cookies)) => {
+                let visited = app.store.visited_since(since)?;
+                let hosts = visited.iter().filter_map(|url| host_of(url)).collect();
+                for cookie in cookies.all_cookies_future().await? {
+                    let mut cookie = cookie; // Reading a cookie's fields needs it mutable.
+                    if cookie.domain().is_some_and(|domain| cookie_of(&domain, &hosts)) {
+                        cookies.delete_cookie_future(&cookie).await?;
+                    }
+                }
+            }
+        }
+    }
+    if what.history {
+        app.store.clear_history(since)?;
     }
     if what.cache {
         kinds |= WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE;
@@ -307,7 +329,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     group.add(&switch(
         app,
         "Block cookies that follow you",
-        "Cookies from other sites than the one you are on, and other ways of tracking you across sites",
+        "Cookies from other sites than the one you are on, which is how ads track you across the web",
         |s| s.block_third_party_cookies,
         |s, on| s.block_third_party_cookies = on,
     ));
@@ -343,7 +365,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let range = adw::ComboRow::builder().title("From").model(&gtk::StringList::new(&names)).build();
     let check = |title: &str, subtitle: &str, on: bool| adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build();
     let history = check("History", "The pages you visited", true);
-    let cookies = check("Cookies and site data", "Signs you out of most sites", true);
+    let cookies = check("Cookies and site data", "Of the sites you visited in that time. Signs you out of them", true);
     let cache = check("Cached files", "Pages load a little slower the next time", false);
     let clear_row = adw::ButtonRow::builder().title("Clear…").build();
     clear_row.add_css_class("destructive-action");
@@ -374,9 +396,13 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
                 clone!(
                     #[weak]
                     prefs,
-                    move |_, _| match clear(&prefs.app, what) {
-                        Ok(()) => prefs.toast("Browsing data cleared"),
-                        Err(e) => prefs.toast(&format!("Could not clear the history: {e:#}")),
+                    move |_, _| {
+                        glib::spawn_future_local(async move {
+                            match clear(&prefs.app, what).await {
+                                Ok(()) => prefs.toast("Browsing data cleared"),
+                                Err(e) => prefs.toast(&format!("Could not clear everything: {e:#}")),
+                            }
+                        });
                     }
                 ),
             );
@@ -431,6 +457,10 @@ mod tests {
         assert!(valid_list("https://example.com/filters/list.txt"));
         for bad in ["", "example.com/list.txt", "https://example.com", "https://example.com/", "https://exa mple.com/a.txt", "file:///etc/passwd"] {
             assert!(!valid_list(bad), "{bad}");
+        }
+        let hosts = std::collections::BTreeSet::from(["www.shop.test".to_string(), "127.0.0.1".to_string()]);
+        for (domain, theirs) in [(".shop.test", true), ("www.shop.test", true), ("shop.test", true), ("127.0.0.1", true), ("other.test", false), ("op.test", false), ("cdn.www.shop.test", false)] {
+            assert_eq!(cookie_of(domain, &hosts), theirs, "{domain}");
         }
         assert_eq!([ago(5), ago(60), ago(7300), ago(3 * 86400)], ["just now", "1 minute ago", "2 hours ago", "3 days ago"]);
     }

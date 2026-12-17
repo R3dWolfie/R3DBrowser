@@ -315,11 +315,14 @@ mod tests {
     }
 
     /// Runs against libsecret's file backend: `scripts/headless.sh 60 cargo test keyring -- --ignored`.
-    #[test]
+    #[gtk::test]
     #[ignore]
     fn keyring_round_trip() {
         assert_eq!(std::env::var("SECRET_BACKEND").as_deref(), Ok("file"), "refusing to touch a real keyring");
         glib::MainContext::default().block_on(async {
+            for left_over in list().await.unwrap() {
+                delete(&left_over).await.unwrap();
+            }
             let login = |origin: &str, username: &str, password: &str| Login {
                 origin: origin.into(),
                 username: username.into(),
@@ -346,6 +349,8 @@ mod tests {
             delete(&all[1]).await.unwrap();
             assert_eq!(secret(&all[1]).await.unwrap(), None);
             assert_eq!(list().await.unwrap(), [all[0].clone(), all[2].clone()]);
+            delete(&all[0]).await.unwrap();
+            delete(&all[2]).await.unwrap();
         });
     }
 }
