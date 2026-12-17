@@ -3,10 +3,17 @@ mod app;
 mod blocker;
 mod browser;
 mod dialogs;
+mod downloads;
+mod groups;
 mod import;
+mod menu;
 mod passwords;
 mod settings;
+mod sidebar;
 mod store;
+mod tasks;
+#[cfg(test)]
+mod testing;
 
 use adw::prelude::*;
 use app::App;

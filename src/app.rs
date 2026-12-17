@@ -2,6 +2,7 @@
 use crate::actions::ACTIONS;
 use crate::blocker::Blocker;
 use crate::browser::Browser;
+use crate::downloads::Downloads;
 use crate::settings::{Scheme, Settings, Startup};
 use crate::store::Store;
 use adw::prelude::*;
@@ -23,6 +24,7 @@ pub struct App {
     pub settings: RefCell<Settings>,
     pub store: Store,
     pub blocker: Blocker,
+    pub downloads: Rc<Downloads>,
     pub context: WebContext,
     /// For normal windows. Each private window has its own, kept in memory only.
     pub session: NetworkSession,
@@ -59,6 +61,7 @@ impl App {
             settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
             store: Store::open(&data_dir.join("browser.db")).expect("cannot open R3DBrowser's database"),
             blocker: Blocker::new(data_dir.join("filters")),
+            downloads: Downloads::load(&data_dir.join("downloads.json")),
             context: WebContext::builder().memory_pressure_settings(&memory).build(),
             session,
             web_settings: webkit6::Settings::builder()
@@ -181,7 +184,8 @@ impl App {
     }
 
     fn apply_theme(&self) {
-        self.css.load_from_string(&self.settings.borrow().css(adw::StyleManager::default().is_dark()));
+        let css = self.settings.borrow().css(adw::StyleManager::default().is_dark());
+        self.css.load_from_string(&(css + &crate::groups::css()));
     }
 
     pub fn apply_keys(&self) {
