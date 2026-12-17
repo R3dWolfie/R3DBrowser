@@ -302,11 +302,13 @@ impl Browser {
         let panels = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::End).valign(gtk::Align::Start).build();
         cover.add_overlay(&panels);
         let page = self.ui.tab_view.add_page(&cover, parent);
-        if !uri.is_empty() {
+        if uri.is_empty() {
+            page.set_icon(Some(&self.app.logo));
+        } else {
             // A restored tab sleeps, so the icon cannot come from its page yet.
             let (icons, uri, page) = (self.app.icons.clone(), uri.to_string(), page.downgrade());
             glib::spawn_future_local(async move {
-                let icon = icons.find(&uri).await;
+                let icon = icons.find(&uri).await.or_else(|| crate::favicons::letter_icon(&uri));
                 if let (Some(icon), Some(page)) = (icon, page.upgrade())
                     && page.icon().is_none()
                 {
@@ -616,7 +618,11 @@ impl Browser {
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
                         this.app.spare_processes.update(|n| n + 1); // Another site means another process.
-                        tab.page.set_icon(gio::Icon::NONE);
+                    }
+                    let blank = tab.page.icon().as_ref() == Some(this.app.logo.upcast_ref());
+                    if blank || (!old.is_empty() && old != host) {
+                        // Until the page shows its own, if it has one. A restored tab keeps the one it has.
+                        tab.page.set_icon(crate::favicons::letter_icon(&view.uri().unwrap_or_default()).as_ref());
                     }
                     // Zoom belongs to the site. A private window neither reads nor writes it.
                     if old != host || !this.private {

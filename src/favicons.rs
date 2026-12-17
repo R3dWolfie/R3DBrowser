@@ -2,7 +2,7 @@
 //! anything else, imported history above all, gets a letter on the site's own colour.
 use crate::history::site;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{cairo, gdk, glib, pango};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -161,12 +161,55 @@ fn show(stack: &gtk::Stack, icon: &gdk::Texture) {
     stack.set_visible_child(&image);
 }
 
-/// The site's first letter on a colour that is always the same for that site.
-fn letter(site: &str, size: i32) -> gtk::Label {
+fn letter_of(site: &str) -> (String, usize) {
     let first = site.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
     let hue = site.bytes().fold(0u32, |sum, b| sum.wrapping_mul(31).wrapping_add(b as u32)) % 8;
+    (first.to_uppercase().to_string(), hue as usize)
+}
+
+/// The same letter as a picture, for tabs, which take nothing else.
+pub fn letter_icon(url: &str) -> Option<gdk::Texture> {
+    /// The colours of `label.letter` in style.css.
+    const COLORS: [u32; 8] = [0xbc4945, 0xa46400, 0x478638, 0x008883, 0x007cb8, 0x6e64c8, 0x9f51a4, 0x596475];
+    const SIZE: i32 = 32;
+    let name = site(url);
+    if name.is_empty() {
+        return None;
+    }
+    let (first, hue) = letter_of(name);
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, SIZE, SIZE).ok()?;
+    {
+        let (context, size) = (cairo::Context::new(&surface).ok()?, SIZE as f64);
+        let part = |shift: u32| (COLORS[hue] >> shift & 0xff) as f64 / 255.0;
+        context.set_source_rgb(part(16), part(8), part(0));
+        let (radius, turn) = (size / 4.0, std::f64::consts::FRAC_PI_2);
+        for (i, (x, y)) in [(size, 0.0), (size, size), (0.0, size), (0.0, 0.0)].into_iter().enumerate() {
+            let inward = |edge: f64| if edge == 0.0 { radius } else { edge - radius };
+            let start = turn * (i as f64 - 1.0);
+            context.arc(inward(x), inward(y), radius, start, start + turn);
+        }
+        context.fill().ok()?;
+        context.set_source_rgb(1.0, 1.0, 1.0);
+        let layout = pangocairo::functions::create_layout(&context);
+        layout.set_text(&first);
+        layout.set_font_description(Some(&pango::FontDescription::from_string("Sora, sans-serif Bold 15")));
+        let ink = layout.pixel_extents().0;
+        context.move_to(
+            (size - ink.width() as f64) / 2.0 - ink.x() as f64,
+            (size - ink.height() as f64) / 2.0 - ink.y() as f64,
+        );
+        pangocairo::functions::show_layout(&context, &layout);
+    }
+    let stride = surface.stride() as usize;
+    let pixels = glib::Bytes::from(&*surface.data().ok()?);
+    Some(gdk::MemoryTexture::new(SIZE, SIZE, gdk::MemoryFormat::B8g8r8a8Premultiplied, &pixels, stride).upcast())
+}
+
+/// The site's first letter on a colour that is always the same for that site.
+fn letter(site: &str, size: i32) -> gtk::Label {
+    let (first, hue) = letter_of(site);
     gtk::Label::builder()
-        .label(first.to_uppercase().to_string())
+        .label(first)
         .width_request(size)
         .height_request(size)
         .css_classes(["letter", &format!("hue-{hue}"), if size > 20 { "large" } else { "small" }])
@@ -176,6 +219,18 @@ fn letter(site: &str, size: i32) -> gtk::Label {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_letter_stands_in_for_a_missing_icon() {
+        let icon = letter_icon("https://archlinux.org/news/").unwrap();
+        let mut pixels = vec![0u8; 32 * 32 * 4];
+        icon.download(&mut pixels, 32 * 4);
+        let at = |x: usize, y: usize| &pixels[(y * 32 + x) * 4..][..4];
+        assert_eq!(at(0, 0)[3], 0, "the corners are round");
+        assert_eq!(at(16, 1)[3], 255);
+        assert!(pixels.chunks(4).any(|p| p == [255; 4]), "no letter was drawn");
+        assert!(letter_icon("about:blank").is_none());
+    }
 
     /// A 16 pixel icon: a centred square of `side` pixels in one colour on nothing.
     fn icon(side: usize, [r, g, b]: [u8; 3]) -> gdk::Texture {
