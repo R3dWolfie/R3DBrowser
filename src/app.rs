@@ -86,6 +86,7 @@ impl App {
                 this.blocker.load().await;
                 this.ready.set(true);
                 this.restore_session();
+                crate::update::start(&this);
                 this.update_filters(false).await;
             }
         ));
@@ -270,7 +271,9 @@ impl App {
         let first = self.windows.borrow().iter().find(|w| !w.private).cloned();
         let Some(first) = first else { return };
         let startup = self.settings.borrow().startup;
-        if startup == Startup::RestoreTabs {
+        // Left by a restart into a new version, which brings the tabs back whatever the setting.
+        let restarted = std::fs::remove_file(self.data_dir.join("restore-once")).is_ok();
+        if startup == Startup::RestoreTabs || restarted {
             let json = std::fs::read(self.data_dir.join("session.json")).unwrap_or_default();
             let json: Value = serde_json::from_slice(&json).unwrap_or_default();
             // Version 0.1 saved a single window without the list around it.

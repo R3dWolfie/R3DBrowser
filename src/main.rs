@@ -7,6 +7,7 @@ mod import;
 mod passwords;
 mod settings;
 mod store;
+mod update;
 
 use adw::prelude::*;
 use app::App;
@@ -17,6 +18,12 @@ use std::rc::Rc;
 pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
 
 fn main() -> glib::ExitCode {
+    // Answered before anything is started: installers and the updater ask a new copy this.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("R3DBrowser {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    update::remember_exe();
     let gtk =
         adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
     let app: Rc<OnceCell<Rc<App>>> = Rc::default();
@@ -32,5 +39,7 @@ fn main() -> glib::ExitCode {
         }
         browser.window.present();
     });
-    gtk.run()
+    let code = gtk.run();
+    update::restart_if_asked();
+    code
 }
