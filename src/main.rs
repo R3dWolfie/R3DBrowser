@@ -27,6 +27,7 @@ mod tasks;
 mod testing;
 mod update;
 mod urlbar;
+mod wallet;
 
 use adw::prelude::*;
 use app::App;

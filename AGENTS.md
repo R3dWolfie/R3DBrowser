@@ -31,6 +31,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |
+| `src/wallet.rs` | Payment cards and addresses, in the keyring like logins |
 | `src/dialogs.rs` | Smaller secondary windows |
 | `src/preferences.rs` | The settings window, its search, and the General, Appearance and About pages |
 | `src/shortcuts.rs` | Reading key presses, shortcut conflicts, and their settings page |

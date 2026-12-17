@@ -40,6 +40,11 @@ pub struct Settings {
     /// Minutes until background tabs are unloaded; 0 keeps them loaded.
     pub sleep_minutes: u32,
     pub offer_passwords: bool,
+    /// Fill in a site's only saved login as its page opens, without being asked.
+    pub fill_logins: bool,
+    /// Offer saved cards and addresses in forms, and to save new ones.
+    pub fill_cards: bool,
+    pub fill_addresses: bool,
     pub agent_control: bool,
     pub agent_search: bool,
     /// Shortcuts that differ from the defaults, by action name.
@@ -104,6 +109,9 @@ impl Default for Settings {
             block_ads: true,
             sleep_minutes: 1,
             offer_passwords: true,
+            fill_logins: true,
+            fill_cards: true,
+            fill_addresses: true,
             agent_control: false,
             agent_search: false,
             keys: BTreeMap::new(),
