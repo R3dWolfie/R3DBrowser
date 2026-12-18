@@ -5,6 +5,14 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Command palette: Ctrl+K, or Command Palette in the menu, opens one field that finds every
+  command with its shortcut, every open tab in any window, and the pages of the settings. A few
+  letters are enough, such as "npw" for New Private Window; Enter runs what is selected. Words
+  that match nothing else can be handed to the search of the settings.
+- Autoplay: Settings > Privacy & Ads says whether pages may start video and sound by themselves:
+  all of it, only what is silent (as before, and the default), or nothing. The lock in the
+  address bar allows it on one site. A click on a video always plays it, and a feed of short
+  videos goes on playing as you scroll once you have clicked one.
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.

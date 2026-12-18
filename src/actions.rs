@@ -100,6 +100,7 @@ pub const ACTIONS: &[Action] = &[
             }
         })
     }),
+    action("command-palette", "Command Palette", &["<Ctrl>k"], crate::palette::open),
     action("settings", "Settings", &["<Ctrl>comma"], |b| {
         crate::preferences::open(b, "general");
     }),

@@ -98,7 +98,15 @@ fn everyday_actions_are_fast() {
             })
             .await;
             browser.ui.menu.popdown();
-            results.push((tabs, switch, new_tab, typing, menu));
+            // Built anew each time, with every tab in it.
+            let close = || crate::palette::current().inspect(|_| crate::palette::open(&browser)).is_some();
+            let palette = timed(&browser, || {
+                close();
+                crate::palette::open(&browser);
+            })
+            .await;
+            close();
+            results.push((tabs, switch, new_tab, typing, menu, palette));
         }
         let start = Instant::now();
         let prefs = crate::preferences::open(&browser, "general");
@@ -107,13 +115,13 @@ fn everyday_actions_are_fast() {
         let settings = start.elapsed().as_secs_f64() * 1000.0;
         prefs.window.close();
 
-        for (tabs, switch, new_tab, typing, menu) in &results {
-            println!("BENCH {tabs:>3} tabs: switch {switch:.0} ms, new tab {new_tab:.0} ms, keystroke {typing:.0} ms, menu {menu:.0} ms");
+        for (tabs, switch, new_tab, typing, menu, palette) in &results {
+            println!("BENCH {tabs:>3} tabs: switch {switch:.0} ms, new tab {new_tab:.0} ms, keystroke {typing:.0} ms, menu {menu:.0} ms, palette {palette:.0} ms");
         }
         println!("BENCH settings window {settings:.0} ms");
         // Far looser than the goal of 100 ms: this runs unoptimised, drawing without a graphics card.
-        for (tabs, switch, new_tab, typing, menu) in results {
-            for (what, took) in [("switching tabs", switch), ("a new tab", new_tab), ("a keystroke", typing), ("the menu", menu)] {
+        for (tabs, switch, new_tab, typing, menu, palette) in results {
+            for (what, took) in [("switching tabs", switch), ("a new tab", new_tab), ("a keystroke", typing), ("the menu", menu), ("the command palette", palette)] {
                 assert!(took < 400.0, "{what} took {took:.0} ms with {tabs} tabs");
             }
         }

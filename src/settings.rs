@@ -17,6 +17,15 @@ pub enum Scheme {
     System,
 }
 
+/// What a page may start playing by itself.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Autoplay {
+    Allow,
+    /// Only what makes no sound.
+    BlockAudio,
+    BlockAll,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -73,8 +82,10 @@ pub struct Settings {
     pub custom_lists: Vec<String>,
     pub https_only: bool,
     pub block_third_party_cookies: bool,
-    /// What each site may do without asking: origin, then "camera", "microphone", "location" or
-    /// "notifications".
+    /// Sites can differ, with "autoplay" in `permissions`.
+    pub autoplay: Autoplay,
+    /// What each site may do without asking: origin, then "camera", "microphone", "location",
+    /// "notifications" or "autoplay".
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
     /// Origins where saving a password is never offered.
     pub never_save: BTreeSet<String>,
@@ -138,6 +149,7 @@ impl Default for Settings {
             custom_lists: Vec::new(),
             https_only: false,
             block_third_party_cookies: true,
+            autoplay: Autoplay::BlockAudio,
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),
             welcomed: false,

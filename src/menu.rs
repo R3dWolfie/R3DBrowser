@@ -126,6 +126,7 @@ impl Menu {
         self.action(&main, "Find in Page…", "find");
         self.zoom(&main);
         separator(&main);
+        self.action(&main, "Command Palette", "command-palette");
         self.action(&main, "Settings", "settings");
         self.submenu(&main, "More Tools", "tools");
         self.submenu(&main, "Help", "help");
