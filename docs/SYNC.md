@@ -16,6 +16,8 @@ It can see:
 - each device's name, when it signed in and when it was last seen, and the address it came from
   while a request is being served (addresses are used for rate limits, kept in memory and never
   stored);
+- for the 20 networks an account last signed in from, a keyed hash of each (not the address),
+  so that the account's owner is not locked out when others guess at the password;
 - the public keys of the account's passkeys;
 - for each record: its collection (`bookmarks`, `history`, `logins`, `passkeys`, `cards`, `addresses`, `tabs`),
   an id that is a keyed hash, its size, when it last changed, and for history when it expires.
@@ -144,25 +146,42 @@ A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/ke
   for any address, and the email is sent after the answer. An address that already has an account
   gets an email saying so. `login` and `reset/check` give the same error, after the same work,
   whether the address is unknown or the secret is wrong.
-- **Rate limits**, in memory. A caller is an IPv4 address or an IPv6 /64. Limits that protect an
-  account are on the pair of caller and email address, so that one caller cannot lock the owner
-  out; a much higher limit per address alone bounds what many callers can do together.
+- **Rate limits**, in memory. A caller is an IPv4 address or an IPv6 /64. Because a home line or
+  a tunnel hands out a whole /56 or /48, those are counted too, with twice and four times the
+  room. Limits that protect an account are on the pair of caller and email address, so that one
+  caller cannot lock the owner out.
 
 | What | Per caller and address | Per address, from anyone | Per caller |
 |---|---|---|---|
 | Wrong sign-ins (right ones are not counted) | 10 in 10 minutes | 100 in 10 minutes | 20 in 10 minutes |
-| Codes asked for | 5 an hour | 15 an hour | 10 an hour |
+| Codes asked for | | 15 an hour | 3 an hour |
 | Wrong codes | 5 in 15 minutes | 50 in 10 minutes | 20 in 10 minutes |
 
-  A sign-in is counted before its password is hashed, and at most 3 hashes run at once, with 24
-  more waiting; past that the server answers `503 busy`. It also answers 24 requests at once and
-  holds 256 connections.
-- **Limits of the whole server**, set in its environment: 30 emails an hour and 100 a day (the day's
-  count is kept in the database), 50 new accounts a day, and a database of 5 GB, after which
-  nothing new is stored (`507 server_full`).
+  The middle column has to exist, or many callers together could guess without end, and it is
+  the one thing that could lock an owner out. So a caller from a network the account signed in
+  from before is let past it for signing in and for resetting, held only by its own limits. From
+  a new place, while the account is under attack from very many networks, signing in has to wait.
+  Signing up has no such pass (it would tell who has an account): many networks together can
+  hold up one address's sign-up for an hour.
+- **Five codes can be good at once** for an address, which gives a guess five times the odds:
+  with the 50 tries a code takes from everyone, about 1 in 400 000 at the very most.
+- **Load.** A sign-in is counted before its password is hashed. At most 3 hashes run at once, with
+  24 more waiting; past that the server answers `503 busy`. A caller has 4 requests at once. A
+  request's body is read whole, within 5 seconds, before the request takes one of the 24 places
+  for requests being answered; requests that hash a password wait in the hashing queue instead
+  and take none of those. 16 bodies over 64 KiB are read at once, and 256 connections are open.
+- **Limits of the whole server**, set in its environment: 30 emails an hour and 100 a day, 50 new
+  accounts a day (both days' counts are kept in the database), and a database of 5 GB in use,
+  after which nothing new is stored (`507 server_full`) until something is deleted. Three in ten
+  of the emails are kept for notices such as "your password was changed", which asking for codes
+  cannot use up; an address gets at most 10 notices an hour. The limits per caller come first,
+  so these are a backstop. When one is reached, the log says `LIMIT REACHED`, and a notice that
+  could not be sent is logged as `NOTICE NOT SENT`.
 - **Limits**: a request is at most 2 MiB, a record 256 KiB, an upload 500 records, an answer about
-  4 MiB of records, an account 50 MB and 200 000 records. A request's head must arrive within 15
-  seconds, its body within 20, and it is answered within 45 or given up.
+  4 MiB of records, an account 50 MB and 200 000 records. A new connection has 15 seconds to send
+  its first request's head; a request is answered within 45 seconds or given up. A connection
+  that was answered may stay idle for 120 seconds, longer than the tunnel keeps its own (90), so
+  the tunnel never sends a request into a connection the server has just closed.
 
 ### Password reset
 
@@ -265,7 +284,7 @@ after any change. `docker logs r3dsync` shows the log, and `curl http://127.0.0.
 the machine says whether it runs and whether email is set up. Asked through the tunnel, `/health`
 says only that it runs.
 
-The container runs without root's rights, with a read-only file system, 512 MB of memory and logs
+The container runs without root's rights, with a read-only file system, 768 MB of memory and logs
 kept to 50 MB. Its two base images are named by digest in `server/Dockerfile`: to take newer ones,
 change the digests there (`docker buildx imagetools inspect <image>` prints the current one).
 

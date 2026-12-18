@@ -33,6 +33,22 @@ fn server_with(config: Config) -> Server {
     Server { state, mail, dir, from: Default::default() }
 }
 
+/// The same server started again: what it kept in memory is gone, its database is not.
+fn restarted(s: Server, config: Config) -> Server {
+    let Server { state, mail, dir, from } = s;
+    drop(state);
+    let db = r3dsync::db::open(&dir.path().join("r3dsync.db")).unwrap();
+    let config = Config { client_ip_header: Some("cf-connecting-ip".into()), ..config };
+    Server { state: State::new(db, mail.clone(), config).unwrap(), mail, dir, from }
+}
+
+/// An address nobody called from yet in this test.
+fn elsewhere() -> &'static str {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    Box::leak(format!("198.18.{}.{}", n / 250, n % 250 + 1).into_boxed_str())
+}
+
 impl Server {
     async fn call(&self, method: &str, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
         self.call_from(method, path, token, body, None).await
@@ -250,6 +266,7 @@ async fn nothing_tells_whether_an_address_has_an_account() {
 
     // Resetting: the same answer, no email, and the same error for any code.
     assert_eq!(s.ok("POST", "/v1/reset/start", None, json!({ "email": "nobody@example.com" })).await, json!({}));
+    s.from.set(Some(elsewhere()));
     assert_eq!(s.ok("POST", "/v1/reset/start", None, json!({ "email": "known@example.com" })).await, json!({}));
     let code = s.code("known@example.com", "reset code").await;
     assert!(s.mail.sent.lock().unwrap().is_empty(), "nothing is sent to an address without an account");
@@ -380,6 +397,7 @@ async fn reset_without_the_recovery_key_erases_the_data() {
     s.ok("POST", "/v1/sync/logins", Some(&token), json!({ "records": [record("a", 0, b"sealed")] })).await;
     let epoch = s.ok("GET", "/v1/sync/logins", Some(&token), Value::Null).await["epoch"].clone();
     let reset_token = || async {
+        s.from.set(Some(elsewhere()));
         s.ok("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" })).await;
         let code = s.code("me@example.com", "reset code").await;
         s.ok("POST", "/v1/reset/check", None, json!({ "email": "me@example.com", "code": code })).await["reset_token"].clone()
@@ -436,11 +454,12 @@ async fn attempts_are_limited() {
     s.pass(10 * MINUTE);
     s.ok("POST", "/v1/login", None, right).await;
 
-    // Codes: five emails an hour to one address.
-    for _ in 0..4 {
+    // Codes: a caller gets three an hour, for whatever address.
+    for _ in 0..2 {
         s.ok("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" })).await;
     }
     s.fails("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" }), 429, "too_many").await;
+    s.fails("POST", "/v1/signup/start", None, json!({ "email": "another@example.com" }), 429, "too_many").await;
     // And guesses at a code: five while a code would last, whoever the address belongs to.
     s.pass(60 * MINUTE);
     for _ in 0..5 {
@@ -548,27 +567,41 @@ async fn nobody_can_lock_someone_else_out() {
 
 #[tokio::test]
 async fn the_server_as_a_whole_has_limits() {
-    // Emails: so many a day in all, whoever asks and whatever for.
-    let s = server_with(Config { mail_per_day: 3, ..Config::default() });
-    for (n, ip) in ["203.0.113.1", "203.0.113.2", "203.0.113.3"].into_iter().enumerate() {
-        s.from.set(Some(ip));
+    // Emails: so many a day in all. Three in ten are kept for notices, the rest is for codes.
+    let s = server_with(Config { mail_per_day: 10, ..Config::default() });
+    let me = Secrets::new();
+    s.from.set(Some(elsewhere()));
+    let token = s.account("me@example.com", &me).await;
+    for n in 0..6 {
+        s.from.set(Some(elsewhere()));
         s.ok("POST", "/v1/signup/start", None, json!({ "email": format!("new{n}@example.com") })).await;
     }
-    s.from.set(Some("203.0.113.4"));
-    s.fails("POST", "/v1/signup/start", None, json!({ "email": "new4@example.com" }), 503, "email_busy").await;
-    s.fails("POST", "/v1/reset/start", None, json!({ "email": "new0@example.com" }), 503, "email_busy").await;
+    s.from.set(Some(elsewhere()));
+    s.fails("POST", "/v1/signup/start", None, json!({ "email": "new7@example.com" }), 503, "email_busy").await;
+    s.fails("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" }), 503, "email_busy").await;
     // The count is in the database: a restart does not hand out another day's worth.
-    let counted: i64 = s.state.db().query_row("SELECT value FROM meta WHERE key LIKE 'mail %'", [], |r| r.get(0)).unwrap();
-    assert!(counted >= 4);
-    let s = server_with(Config { mail_per_hour: 2, ..Config::default() });
-    for n in 0..2 {
+    let s = restarted(s, Config { mail_per_day: 10, ..Config::default() });
+    s.from.set(Some(elsewhere()));
+    s.fails("POST", "/v1/signup/start", None, json!({ "email": "new8@example.com" }), 503, "email_busy").await;
+    // With all of that used up, a notice still goes out: nobody can drain the emails first
+    // and then change something unannounced.
+    let new = Secrets::new();
+    let change = json!({ "auth_key": me.auth_key, "salt": new.salt, "new_auth_key": new.auth_key, "wrapped_key": new.wrapped_key });
+    s.ok("POST", "/v1/account/password", Some(&token), change).await;
+    s.mail("me@example.com", "password was changed").await;
+
+    let s = server_with(Config { mail_per_hour: 10, ..Config::default() });
+    for n in 0..7 {
+        s.from.set(Some(elsewhere()));
         s.ok("POST", "/v1/signup/start", None, json!({ "email": format!("new{n}@example.com") })).await;
     }
-    s.fails("POST", "/v1/signup/start", None, json!({ "email": "new2@example.com" }), 429, "too_many").await;
+    s.from.set(Some(elsewhere()));
+    s.fails("POST", "/v1/signup/start", None, json!({ "email": "new7@example.com" }), 429, "too_many").await;
 
-    // New accounts: so many a day.
+    // New accounts: so many a day, also across a restart.
     let s = server_with(Config { accounts_per_day: 1, ..Config::default() });
     let token = s.account("first@example.com", &Secrets::new()).await;
+    let s = restarted(s, Config { accounts_per_day: 1, ..Config::default() });
     s.ok("POST", "/v1/signup/start", None, json!({ "email": "second@example.com" })).await;
     let mut body = Secrets::new().signup();
     body["email"] = "second@example.com".into();
@@ -587,6 +620,160 @@ async fn the_server_as_a_whole_has_limits() {
     body["email"] = "full@example.com".into();
     body["code"] = s.code("full@example.com", "R3D code").await.into();
     s.fails("POST", "/v1/signup/finish", None, body, 507, "server_full").await;
+    // What was deleted makes room again: the file does not shrink, but its free pages count.
+    let s = server_with(Config { max_database: 2 << 20, ..Config::default() });
+    let me = Secrets::new();
+    let token = s.account("me@example.com", &me).await;
+    let chunk = vec![7u8; 200 << 10];
+    let fill = |from: usize| (from..from + 6).map(|n| record(&format!("r{n}"), 0, &chunk)).collect::<Vec<Value>>();
+    s.ok("POST", "/v1/sync/tabs", Some(&token), json!({ "records": fill(0) })).await;
+    s.ok("POST", "/v1/sync/tabs", Some(&token), json!({ "records": fill(6) })).await;
+    s.fails("POST", "/v1/sync/tabs", Some(&token), json!({ "records": fill(12) }), 507, "server_full").await;
+    s.ok("DELETE", "/v1/sync", Some(&token), json!({ "auth_key": me.auth_key })).await;
+    s.ok("POST", "/v1/sync/tabs", Some(&token), json!({ "records": fill(12) })).await;
+}
+
+/// Found by the second review: a caller who hung up while waiting for a hash was never taken
+/// off the count of those waiting, and after 24 of them no password was looked at any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn hanging_up_while_waiting_leaves_no_trace() {
+    let s = server();
+    let state = s.state.clone();
+    let ask = |state: Arc<State>, from: &'static str| async move {
+        // Each for another address, so that only the hashing is what they wait for.
+        let body = Body::from(json!({ "email": format!("{}@example.com", b64(&random::<8>())), "auth_key": b64(&random::<32>()) }).to_string());
+        let request = Request::builder().method("POST").uri("/v1/login").header("content-type", "application/json").header("cf-connecting-ip", from);
+        app(state).oneshot(request.body(body).unwrap()).await.unwrap().status().as_u16()
+    };
+    for _ in 0..6 {
+        // More than can hash at once, each from somewhere else; then all of them hang up.
+        let waiting: Vec<_> = (0..20).map(|_| tokio::spawn(ask(state.clone(), elsewhere()))).collect();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        waiting.iter().for_each(|w| w.abort());
+        for w in waiting {
+            let _ = w.await;
+        }
+    }
+    // The hashes that had begun run out, and then the server is as it was.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    for _ in 0..3 {
+        assert_eq!(ask(state.clone(), elsewhere()).await, 401);
+    }
+}
+
+/// A body that never finishes arriving.
+fn stalled_body() -> Body {
+    use http_body_util::StreamBody;
+    let first = async { Ok::<_, std::convert::Infallible>(axum::body::Bytes::from_static(b"{")) };
+    let stream = tokio_stream_once(first);
+    Body::new(StreamBody::new(stream))
+}
+
+/// One chunk, and then nothing, for ever.
+fn tokio_stream_once(first: impl Future<Output = Result<axum::body::Bytes, std::convert::Infallible>> + Send + 'static) -> impl futures_core::Stream<Item = Result<hyper::body::Frame<axum::body::Bytes>, std::convert::Infallible>> + Send + 'static {
+    let mut first = Some(Box::pin(first));
+    futures_util::stream::poll_fn(move |cx| match first.as_mut() {
+        Some(pending) => match pending.as_mut().poll(cx) {
+            std::task::Poll::Ready(chunk) => {
+                first = None;
+                std::task::Poll::Ready(Some(chunk.map(hyper::body::Frame::data)))
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        },
+        None => std::task::Poll::Pending,
+    })
+}
+
+/// Found by the second review: 24 requests whose bodies trickled in held every place for
+/// requests, and nobody else was answered.
+#[tokio::test]
+async fn slow_bodies_hold_nothing_up() {
+    let s = server_with(Config { body: std::time::Duration::from_millis(400), ..Config::default() });
+    let token = s.account("me@example.com", &Secrets::new()).await;
+    let slow = |from: &'static str| {
+        let request = Request::builder().method("POST").uri("/v1/sync/bookmarks").header("content-type", "application/json");
+        let request = request.header("cf-connecting-ip", from).header("transfer-encoding", "chunked").body(stalled_body()).unwrap();
+        tokio::spawn(app(s.state.clone()).oneshot(request))
+    };
+    // One caller gets four requests at once, slow or not.
+    let mine: Vec<_> = (0..4).map(|_| slow("203.0.113.77")).collect();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    s.from.set(Some("203.0.113.77"));
+    s.fails("GET", "/v1/account", Some(&token), Value::Null, 429, "too_many").await;
+    // Many callers, each stalling: only so many large bodies are read at once, and none of
+    // them holds a place for requests being answered.
+    let theirs: Vec<_> = (0..40).map(|_| slow(elsewhere())).collect();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    s.from.set(Some(elsewhere()));
+    s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
+    s.ok("POST", "/v1/sync/bookmarks", Some(&token), json!({ "records": [record("a", 0, b"sealed")] })).await;
+    // Each stalled one is given up when its time is over, however slowly it trickles.
+    let mut answers = Vec::new();
+    for request in mine.into_iter().chain(theirs) {
+        answers.push(request.await.unwrap().unwrap().status().as_u16());
+    }
+    assert!(answers.iter().all(|a| *a == 408 || *a == 503), "{answers:?}");
+    assert_eq!(answers.iter().filter(|a| **a == 408).count(), 16, "{answers:?}");
+    s.from.set(Some("203.0.113.77"));
+    s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
+}
+
+/// Found by the second review: a home line or a tunnel has a /56 or a /48, which is 256 or
+/// 65 536 "callers" if only the /64 counts.
+#[tokio::test]
+async fn a_whole_network_is_held_back_too() {
+    let s = server();
+    let me = Secrets::new();
+    s.from.set(Some("203.0.113.10"));
+    s.account("me@example.com", &me).await;
+    let wrong = || json!({ "email": "me@example.com", "auth_key": b64(&random::<32>()) });
+    let right = json!({ "email": "me@example.com", "auth_key": me.auth_key });
+    let net = |a: u32, b: u32| -> &'static str { Box::leak(format!("2001:db8:{a:x}:{b:x}::1").into_boxed_str()) };
+    // From one /48, a new /64 for every try: 40 wrong sign-ins for one address, not 10 each.
+    let mut looked_at = 0;
+    for n in 0..120 {
+        s.from.set(Some(net(1, n * 7)));
+        looked_at += (s.call("POST", "/v1/login", None, wrong()).await.0.as_u16() == 401) as u32;
+    }
+    assert_eq!(looked_at, 40);
+    // Inside one /56 it is 20.
+    let mut looked_at = 0;
+    for n in 0..60 {
+        s.from.set(Some(net(2, 0x1200 + n)));
+        looked_at += (s.call("POST", "/v1/login", None, wrong()).await.0.as_u16() == 401) as u32;
+    }
+    assert_eq!(looked_at, 20);
+    // Asking for codes: 3 an hour from a /64, 6 from its /56, 12 from its /48.
+    let mut sent = 0;
+    for n in 0..40 {
+        s.from.set(Some(net(3, n * 0x100)));
+        sent += (s.call("POST", "/v1/signup/start", None, json!({ "email": format!("new{n}@example.com") })).await.0.as_u16() == 200) as u32;
+    }
+    assert_eq!(sent, 12);
+
+    // Many networks together reach what an address takes from anyone. Then strangers are
+    // refused even with the right password, but not the owner where they signed in before.
+    s.pass(10 * MINUTE);
+    s.from.set(Some("203.0.113.10"));
+    s.ok("POST", "/v1/login", None, right.clone()).await;
+    for n in 0..5 {
+        for m in 0..40 {
+            s.from.set(Some(net(0x100 + n, m)));
+            let _ = s.call("POST", "/v1/login", None, wrong()).await;
+        }
+    }
+    s.from.set(Some(elsewhere()));
+    s.fails("POST", "/v1/login", None, right.clone(), 429, "too_many").await;
+    s.from.set(Some("203.0.113.10"));
+    s.ok("POST", "/v1/login", None, right.clone()).await;
+    // Being let past is not a way to guess: the owner's own network has its own ten tries.
+    for _ in 0..10 {
+        s.fails("POST", "/v1/login", None, wrong(), 401, "wrong_login").await;
+    }
+    s.fails("POST", "/v1/login", None, right, 429, "too_many").await;
+    // No address is kept for this, only a keyed hash.
+    let kept: Vec<u8> = s.state.db().query_row("SELECT net FROM known_callers", [], |r| r.get(0)).unwrap();
+    assert!(kept.len() == 16 && !kept.windows(4).any(|w| w == b"203."));
 }
 
 #[tokio::test]
@@ -1136,6 +1323,40 @@ async fn it_serves_connections() {
         assert!(ask(prelogin.clone()).await.starts_with("HTTP/1.1 200"));
     }
     assert!(ask(prelogin).await.starts_with("HTTP/1.1 429"));
+    stop.send(()).unwrap();
+    serving.await.unwrap();
+}
+
+/// A new connection has a short time to ask its first request. One that was answered may then
+/// stay idle for longer than the proxy in front keeps its connections.
+#[tokio::test]
+async fn idle_connections_outlast_the_proxy() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let patience = Config { first_head: std::time::Duration::from_millis(300), idle: std::time::Duration::from_secs(20), ..Config::default() };
+    let s = server_with(patience);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(r3dsync::serve(listener, s.state.clone(), async { drop(stopped.await) }));
+    let health = b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n";
+    async fn answer(stream: &mut tokio::net::TcpStream) -> String {
+        let mut buffer = vec![0; 4096];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buffer)).await.unwrap().unwrap();
+        String::from_utf8_lossy(&buffer[..n]).to_string()
+    }
+    // One that says nothing, and one that sends half a head: both are closed after the short time.
+    let mut silent = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut half = tokio::net::TcpStream::connect(address).await.unwrap();
+    half.write_all(b"GET /health HTTP/1.1\r\nHost:").await.unwrap();
+    // One that asked and was answered stays, well past that time, and is answered again.
+    let mut kept = tokio::net::TcpStream::connect(address).await.unwrap();
+    kept.write_all(health).await.unwrap();
+    assert!(answer(&mut kept).await.starts_with("HTTP/1.1 200"));
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert_eq!(answer(&mut silent).await, "", "the silent connection was not closed");
+    assert!(!answer(&mut half).await.starts_with("HTTP/1.1 200"));
+    kept.write_all(health).await.unwrap();
+    assert!(answer(&mut kept).await.starts_with("HTTP/1.1 200"), "the idle connection was closed");
     stop.send(()).unwrap();
     serving.await.unwrap();
 }

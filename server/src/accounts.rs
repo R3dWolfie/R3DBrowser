@@ -1,6 +1,6 @@
 //! Signing up, in and out, devices, and changing, resetting and deleting.
 use crate::db::{self, User};
-use crate::{Answer, Auth, Bytes, Caller, DAY, Error, HOUR, MINUTE, State, b64, bad, mail, random, refused, same, sha256};
+use crate::{Answer, Auth, Bytes, Caller, Error, HOUR, MINUTE, State, b64, bad, mail, random, refused, same, sha256};
 use axum::Json;
 use axum::extract::{Path, State as S};
 use axum::http::StatusCode;
@@ -72,10 +72,18 @@ async fn right_auth(state: &State, user: Option<&User>, auth_key: Vec<u8>) -> Re
         .await
 }
 
-/// An address together with who asks. Limits on the pair hold back one caller; nobody else
-/// can use them to lock the address's owner out.
-fn pair(email: &str, caller: &str) -> String {
-    format!("{email} {caller}")
+/// What an address is held to from everyone together. It has to exist, or many callers could
+/// guess without end; and it must not become a way to lock the owner out. So a caller from a
+/// network the account was signed in to before is let past it, held only by its own limits.
+/// Returns whether it was counted.
+fn ceiling(state: &State, what: &str, email: &str, user: Option<&User>, caller: &Caller, max: u32, window: i64) -> Result<bool, Error> {
+    match state.limit(what, email, max, window) {
+        Ok(()) => Ok(true),
+        Err(e) => match user {
+            Some(user) if db::caller_is_known(&state.db(), &user.id, &state.net_tag(caller))? => Ok(false),
+            _ => Err(e),
+        },
+    }
 }
 
 // ---- Codes ----
@@ -97,9 +105,9 @@ fn code_hash(state: &State, email: &str, kind: &str, code: &str) -> Vec<u8> {
 
 /// Whether `code` is one of those waiting for this address. A caller gets a few wrong tries
 /// per address; a right one does not count.
-fn right_code(state: &State, email: &str, kind: &str, code: &str, caller: &str) -> Result<bool, Error> {
-    let who = format!("{kind} {}", pair(email, caller));
-    state.limit("tries", &who, CODE_TRIES, CODE_MINUTES * MINUTE)?;
+fn right_code(state: &State, email: &str, kind: &str, code: &str, caller: &Caller) -> Result<bool, Error> {
+    let who = format!("{kind} {email}");
+    state.limit_caller("tries", &who, caller, CODE_TRIES, CODE_MINUTES * MINUTE)?;
     let waiting = db::try_codes(&state.db(), email, kind, state.now(), CODE_TRIES_IN_ALL)?;
     let given = code_hash(state, email, kind, code);
     // Compared also when none is waiting, and against each, so that all take equally long.
@@ -108,18 +116,18 @@ fn right_code(state: &State, email: &str, kind: &str, code: &str, caller: &str) 
         right |= same(stored, &given) && !waiting.is_empty();
     }
     if right {
-        state.refund("tries", &who);
+        state.refund_caller("tries", &who, caller);
     }
     Ok(right)
 }
 
-/// What asking for a code is held to: per caller, per caller and address, per address from
-/// anyone, and what the server sends in all.
-fn may_send(state: &State, email: &str, caller: &str) -> Result<(), Error> {
+/// What asking for a code is held to: a few an hour per caller, so that the limits on what
+/// the server sends in all are a backstop and not the first thing one caller runs into; so
+/// many per address from anyone; and then those limits.
+fn may_send(state: &State, email: &str, user: Option<&User>, caller: &Caller) -> Result<(), Error> {
     mail_ready(state)?;
-    state.limit("send-ip", caller, 10, HOUR)?;
-    state.limit("send", &pair(email, caller), 5, HOUR)?;
-    state.limit("send-email", email, 15, HOUR)?;
+    state.limit_caller("send-ip", "", caller, 3, HOUR)?;
+    ceiling(state, "send-email", email, user, caller, 15, HOUR)?;
     state.mail_budget()
 }
 
@@ -162,9 +170,10 @@ pub struct Email {
     email: String,
 }
 
-pub async fn signup_start(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<Email>) -> Answer {
+pub async fn signup_start(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Email>) -> Answer {
     let email = email(&body.email)?;
-    may_send(&state, &email, &caller)?;
+    // Nobody is let past the address's ceiling here: that would tell who has an account.
+    may_send(&state, &email, None, &caller)?;
     let known = db::user_by_email(&state.db(), &email)?.is_some();
     // The same work either way: a code is made and hashed even if it is thrown away.
     let code = new_code();
@@ -191,7 +200,7 @@ pub struct SignupFinish {
     device: String,
 }
 
-pub async fn signup_finish(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<SignupFinish>) -> Answer {
+pub async fn signup_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<SignupFinish>) -> Answer {
     let email = email(&body.email)?;
     sized(&body.salt, 16, "bad_salt")?;
     sized(&body.auth_key, 32, "bad_key")?;
@@ -199,13 +208,17 @@ pub async fn signup_finish(S(state): S<Arc<State>>, Caller(caller): Caller, Json
     sized(&body.recovery_wrapped_key, WRAPPED, "bad_key")?;
     sized(&body.recovery_verifier, 32, "bad_key")?;
     sized(&body.recovery_escrow, WRAPPED, "bad_key")?;
-    state.limit("code-ip", &caller, 20, TEN_MINUTES)?;
+    state.limit_caller("code-ip", "", &caller, 20, TEN_MINUTES)?;
     state.limit("code-email", &email, 50, TEN_MINUTES)?;
     if !right_code(&state, &email, "signup", &body.code, &caller)? {
         return Err(bad("wrong_code"));
     }
     state.room(&state.db())?;
-    state.limit("accounts", "day", state.config.accounts_per_day, DAY)?;
+    // Counted in the database, so that a restart does not start the day over.
+    if db::count_up(&state.db(), &format!("accounts {}", crate::date(state.now())))? > state.config.accounts_per_day as i64 {
+        state.say("as many accounts were made today as may be: sign-up is off until tomorrow");
+        return Err(Error { status: StatusCode::TOO_MANY_REQUESTS, code: "too_many", retry: Some(3600) });
+    }
     let user = User {
         id: uuid::Uuid::new_v4().to_string(),
         email: email.clone(),
@@ -228,9 +241,9 @@ pub async fn signup_finish(S(state): S<Arc<State>>, Caller(caller): Caller, Json
 
 // ---- Signing in ----
 
-pub async fn prelogin(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<Email>) -> Answer {
+pub async fn prelogin(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Email>) -> Answer {
     let email = email(&body.email)?;
-    state.limit("prelogin-ip", &caller, 60, TEN_MINUTES)?;
+    state.limit_caller("prelogin-ip", "", &caller, 60, TEN_MINUTES)?;
     let salt = match db::user_by_email(&state.db(), &email)? {
         Some(user) => user.salt,
         // Always the same for an address, as a real one would be.
@@ -247,23 +260,26 @@ pub struct Login {
     device: String,
 }
 
-pub async fn login(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<Login>) -> Answer {
+pub async fn login(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Login>) -> Answer {
     let email = email(&body.email)?;
     // Counted before the password is looked at, and given back if it was right: tries that
     // arrive together cannot all get through before any of them is counted.
-    let who = pair(&email, &caller);
-    state.limit("login-ip", &caller, 20, TEN_MINUTES)?;
-    state.limit("login", &who, 10, TEN_MINUTES)?;
-    state.limit("login-email", &email, 100, TEN_MINUTES)?;
+    state.limit_caller("login-ip", "", &caller, 20, TEN_MINUTES)?;
+    state.limit_caller("login", &email, &caller, 10, TEN_MINUTES)?;
     let user = db::user_by_email(&state.db(), &email)?;
+    let counted = ceiling(&state, "login-email", &email, user.as_ref(), &caller, 100, TEN_MINUTES)?;
     if !right_auth(&state, user.as_ref(), body.auth_key.0).await? {
         println!("sign-in refused for {}", state.tag(&email));
         return Err(refused(StatusCode::UNAUTHORIZED, "wrong_login"));
     }
-    state.refund("login-ip", &caller);
-    state.refund("login", &who);
-    state.refund("login-email", &email);
-    signed_in(&state, &user.expect("checked with the key"), &body.device)
+    state.refund_caller("login-ip", "", &caller);
+    state.refund_caller("login", &email, &caller);
+    if counted {
+        state.refund("login-email", &email);
+    }
+    let user = user.expect("checked with the key");
+    db::know_caller(&state.db(), &user.id, &state.net_tag(&caller), state.now())?;
+    signed_in(&state, &user, &body.device)
 }
 
 pub async fn logout(S(state): S<Arc<State>>, auth: Auth) -> Answer {
@@ -362,10 +378,11 @@ pub async fn sign_out_others(S(state): S<Arc<State>>, auth: Auth) -> Answer {
 
 // ---- Resetting the password ----
 
-pub async fn reset_start(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<Email>) -> Answer {
+pub async fn reset_start(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Email>) -> Answer {
     let email = email(&body.email)?;
-    may_send(&state, &email, &caller)?;
-    let known = db::user_by_email(&state.db(), &email)?.is_some();
+    let user = db::user_by_email(&state.db(), &email)?;
+    may_send(&state, &email, user.as_ref(), &caller)?;
+    let known = user.is_some();
     let code = new_code();
     let hash = code_hash(&state, &email, "reset", &code);
     // An address without an account gets no email: whoever asked learns nothing either way.
@@ -383,11 +400,11 @@ pub struct ResetCheck {
     code: String,
 }
 
-pub async fn reset_check(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<ResetCheck>) -> Answer {
+pub async fn reset_check(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<ResetCheck>) -> Answer {
     let email = email(&body.email)?;
-    state.limit("code-ip", &caller, 20, TEN_MINUTES)?;
-    state.limit("code-email", &email, 50, TEN_MINUTES)?;
+    state.limit_caller("code-ip", "", &caller, 20, TEN_MINUTES)?;
     let user = db::user_by_email(&state.db(), &email)?;
+    ceiling(&state, "code-email", &email, user.as_ref(), &caller, 50, TEN_MINUTES)?;
     let right = right_code(&state, &email, "reset", &body.code, &caller)?;
     let Some(user) = user.filter(|_| right) else { return Err(bad("wrong_code")) };
     let token = b64(&random::<32>());
@@ -413,7 +430,7 @@ pub struct ResetFinish {
     device: String,
 }
 
-pub async fn reset_finish(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<ResetFinish>) -> Answer {
+pub async fn reset_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<ResetFinish>) -> Answer {
     sized(&body.salt, 16, "bad_salt")?;
     sized(&body.auth_key, 32, "bad_key")?;
     sized(&body.wrapped_key, WRAPPED, "bad_key")?;
@@ -427,7 +444,7 @@ pub async fn reset_finish(S(state): S<Arc<State>>, Caller(caller): Caller, Json(
         }
         _ => return Err(bad("bad_key")),
     };
-    state.limit("code-ip", &caller, 20, TEN_MINUTES)?;
+    state.limit_caller("code-ip", "", &caller, 20, TEN_MINUTES)?;
     let expired = || bad("reset_expired");
     // Looked up before the costly hash: a made-up token gets no work out of the server.
     let token = sha256(body.reset_token.as_bytes());

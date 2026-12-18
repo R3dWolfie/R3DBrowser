@@ -98,6 +98,10 @@ pub fn open(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS pending_codes(
              email TEXT NOT NULL, kind TEXT NOT NULL, hash BLOB NOT NULL, expires INTEGER NOT NULL,
              tries INTEGER NOT NULL, PRIMARY KEY(email, kind, hash));
+         -- Where an account was signed in to from, as keyed hashes of networks, never addresses.
+         CREATE TABLE IF NOT EXISTS known_callers(
+             user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, net BLOB NOT NULL, seen INTEGER NOT NULL,
+             PRIMARY KEY(user, net)) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS resets(
              token_hash BLOB PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
              expires INTEGER NOT NULL);
@@ -133,9 +137,14 @@ pub fn private(path: &Path) {
     }
 }
 
-/// The size of the database file, in bytes.
+/// How much of the database file is in use, in bytes.
 pub fn size(db: &Connection) -> Result<i64> {
-    db.query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get(0))
+    // Without the pages that deletions left free: those are filled again before the file grows.
+    db.query_row(
+        "SELECT (page_count - freelist_count) * page_size FROM pragma_page_count(), pragma_freelist_count(), pragma_page_size()",
+        [],
+        |r| r.get(0),
+    )
 }
 
 /// Adds one to a counter that outlives a restart, and returns what it is now.
@@ -241,6 +250,22 @@ pub fn take_reset(db: &Connection, token_hash: &[u8], now: i64) -> Result<Option
         .optional()?;
     db.execute("DELETE FROM resets WHERE token_hash=?1", [token_hash])?;
     Ok(user)
+}
+
+// ---- Where an account signs in from ----
+
+/// Notes that the account was signed in to from this network. The twenty used last are kept.
+pub fn know_caller(db: &Connection, user: &str, net: &[u8], now: i64) -> Result<()> {
+    db.execute("INSERT OR REPLACE INTO known_callers VALUES(?1, ?2, ?3)", params![user, net, now])?;
+    db.execute(
+        "DELETE FROM known_callers WHERE user=?1 AND net NOT IN (SELECT net FROM known_callers WHERE user=?1 ORDER BY seen DESC LIMIT 20)",
+        [user],
+    )
+    .map(drop)
+}
+
+pub fn caller_is_known(db: &Connection, user: &str, net: &[u8]) -> Result<bool> {
+    db.prepare_cached("SELECT 1 FROM known_callers WHERE user=?1 AND net=?2")?.exists(params![user, net])
 }
 
 // ---- Sessions ----
@@ -402,7 +427,9 @@ pub fn sweep(db: &mut Connection, now: i64, session_idle: i64, session_life: i64
     tx.execute("DELETE FROM pending_codes WHERE expires <= ?1", [now])?;
     tx.execute("DELETE FROM resets WHERE expires <= ?1", [now])?;
     tx.execute("DELETE FROM sessions WHERE seen <= ?1 OR created <= ?2", [now - session_idle, now - session_life])?;
-    tx.execute("DELETE FROM meta WHERE key LIKE 'mail %' AND key < ?1", [format!("mail {today}")])?;
+    for kind in ["mail", "notices", "accounts"] {
+        tx.execute("DELETE FROM meta WHERE key LIKE ?1 AND key < ?2", [format!("{kind} %"), format!("{kind} {today}")])?;
+    }
     tx.commit()?;
     Ok(expired.len() == 1000)
 }
