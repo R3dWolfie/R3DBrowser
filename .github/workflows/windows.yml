@@ -77,8 +77,12 @@ jobs:
         # Opens a window and drives pages from a server of its own, for half a minute. The one test
         # that notices when another build of WebKit has changed its interface. Its output is shown,
         # because what it was waiting for when it stopped is the only clue.
+        # This computer has no graphics card, so whether a page is painted is not checked here:
+        # run the test on a real Windows computer for that.
         working-directory: windows
         timeout-minutes: 10
+        env:
+          R3DBROWSER_TEST_NO_PICTURE: "1"
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages
