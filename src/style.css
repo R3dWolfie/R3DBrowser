@@ -325,3 +325,8 @@ window.task-manager { background: var(--ink-0); color: var(--ink-800); }
 popover.form-fill > contents { padding: 5px; }
 popover.form-fill list.suggestions > row { min-height: 40px; }
 popover.form-fill list.suggestions > row.section { min-height: 34px; margin-top: 4px; }
+
+/* Reader view: the bar over the article. */
+.reader { background: var(--ink-0); }
+.reader-bar { padding: 4px 8px 4px 16px; background: var(--ink-50); border-bottom: 1px solid var(--ink-200); }
+.reader-bar .heading { color: var(--ink-500); }

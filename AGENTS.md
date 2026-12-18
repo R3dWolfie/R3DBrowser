@@ -16,6 +16,9 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/panels.rs` | Panels in a page's corner that wait for an answer: saving a password, a blocked pop-up |
 | `src/browser/autofill.rs` | Filling in logins, cards and addresses, and the list under a field. `src/page.js` finds the fields, `src/fill.js` fills them |
 | `src/browser/context.rs` | The right-click menu of a page |
+| `src/browser/reader.rs` | Reader view: the article in a second view in front of the page. `reader.css` styles it |
+| `src/readability/` | Mozilla's Readability 0.6.0, unchanged (Apache-2.0). Runs in a script world of its own |
+| `src/browser/screenshot.rs` | Screenshot of a whole page, saved and copied |
 | `src/browser/bench.rs` | A test that times everyday actions |
 | `src/sidebar.rs` | Vertical tabs. Shows what the tab view holds; owns no tabs |
 | `src/groups.rs` | The rules of tab groups. No GTK widgets here |

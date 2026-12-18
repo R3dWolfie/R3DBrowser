@@ -1,0 +1,38 @@
+/* Reader view. The --red-* and --ink-* colours and --size come from reader.rs, in front of this. */
+html {
+  background: var(--ink-0);
+  color: var(--ink-800);
+  font: calc(18px * var(--size)) / 1.65 "Sora", system-ui, sans-serif;
+  -webkit-text-size-adjust: none;
+}
+body { margin: 0; padding: 3rem 1.5rem 6rem; overflow-wrap: break-word; }
+/* About 70 letters to a line, at any text size. */
+main { max-width: 38rem; margin: 0 auto; }
+
+header { margin-bottom: 2rem; padding-bottom: 1.2rem; border-bottom: 1px solid var(--ink-200); }
+header .site { margin: 0 0 0.6rem; color: var(--red-400); font-size: 0.75rem; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; }
+header h1 { margin: 0; font-size: 2rem; line-height: 1.2; }
+header .about { margin: 0.9rem 0 0; color: var(--ink-500); font-size: 0.85rem; }
+
+h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 2em 0 0.6em; }
+article h1 { font-size: 1.6rem; }
+h2 { font-size: 1.4rem; }
+h3 { font-size: 1.15rem; }
+h4, h5, h6 { font-size: 1rem; }
+p, ul, ol, dl, pre, table, figure, blockquote { margin: 0 0 1.2em; }
+a { color: var(--red-400); text-decoration-thickness: 1px; text-underline-offset: 0.15em; }
+a:hover { color: var(--red-500); }
+::selection { background: color-mix(in srgb, var(--red-500) 35%, transparent); }
+
+img, video, svg, iframe { max-width: 100%; height: auto; border-radius: 6px; }
+figure { margin-left: 0; margin-right: 0; }
+figcaption { margin-top: 0.5em; color: var(--ink-500); font-size: 0.85rem; }
+blockquote { margin-left: 0; margin-right: 0; padding-left: 1.2em; border-left: 3px solid var(--red-500); color: var(--ink-500); }
+code, pre, kbd, samp { font-family: ui-monospace, monospace; font-size: 0.85em; }
+code, kbd, samp { padding: 0.1em 0.3em; border-radius: 4px; background: var(--ink-100); }
+pre { padding: 1em; border-radius: 8px; background: var(--ink-100); overflow-x: auto; line-height: 1.5; }
+pre code { padding: 0; background: none; font-size: 1em; }
+table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 0.9em; }
+th, td { padding: 0.4em 0.7em; border: 1px solid var(--ink-200); text-align: start; }
+th { background: var(--ink-100); }
+hr { margin: 2em 0; border: 0; border-top: 1px solid var(--ink-200); }

@@ -68,6 +68,8 @@ pub struct Settings {
     /// For pages, in pixels. A page never shows text smaller than the minimum; 0 for no minimum.
     pub font_size: u32,
     pub min_font_size: u32,
+    /// Text in reader view, in percent of its usual size.
+    pub reader_text_size: u32,
     /// Built-in filter lists that are switched off, and lists the user added, by address.
     pub disabled_lists: BTreeSet<String>,
     pub custom_lists: Vec<String>,
@@ -134,6 +136,7 @@ impl Default for Settings {
             compact: false,
             font_size: 16,
             min_font_size: 0,
+            reader_text_size: 100,
             disabled_lists: BTreeSet::new(),
             custom_lists: Vec::new(),
             https_only: false,
@@ -183,6 +186,11 @@ impl Settings {
 
     /// The palette as CSS variables: R3D-Renderer-Website's dark inks, R3DPrints' light ones.
     pub fn css(&self, dark: bool) -> String {
+        format!("{}{}", self.palette(dark), include_str!("style.css"))
+    }
+
+    /// The colours alone, for what is styled apart from the windows: reader view.
+    pub fn palette(&self, dark: bool) -> String {
         let hue = self.accent_hue;
         let colors: &[(&str, &str, &str)] = &[
             ("red-400", "0.66 0.185", "0.50 0.200"),
@@ -199,7 +207,7 @@ impl Settings {
             .iter()
             .map(|(name, d, l)| format!("--{name}: oklch({} {hue});\n", if dark { d } else { l }))
             .collect();
-        format!(":root {{\n{vars}}}\n{}", include_str!("style.css"))
+        format!(":root {{\n{vars}}}\n")
     }
 }
 

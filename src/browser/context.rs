@@ -17,6 +17,7 @@ pub(super) enum Command {
     SearchSelection,
     SavePage,
     Print,
+    Screenshot,
 }
 
 /// WebKit's entries that open a window of their own, or do what a plain click does.
@@ -52,7 +53,7 @@ pub(super) fn first_entries(link: Option<&str>, image: Option<&str>, media: Opti
 pub(super) fn entries_after(stock: Stock, selection: bool, search_engine: &str) -> Vec<(String, Command)> {
     match stock {
         Stock::Copy if selection => vec![(format!("Search {search_engine} for Selection"), Command::SearchSelection)],
-        Stock::Reload => vec![("Save Page As…".into(), Command::SavePage), ("Print…".into(), Command::Print)],
+        Stock::Reload => vec![("Save Page As…".into(), Command::SavePage), ("Print…".into(), Command::Print), ("Screenshot of Whole Page".into(), Command::Screenshot)],
         _ => vec![],
     }
 }
@@ -124,6 +125,7 @@ impl Browser {
             }
             Command::SavePage => self.save_page(),
             Command::Print => self.print(),
+            Command::Screenshot => self.screenshot(),
         }
     }
 }

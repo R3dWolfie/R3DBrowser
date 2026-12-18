@@ -57,6 +57,10 @@ never replaces itself; at most it says that a newer version exists.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.
+- **Reader view** (`src/browser/reader.rs`): Ctrl+Alt+R, or the book button that appears on articles, shows the
+  article alone in R3D colours. Nothing in it runs, and Back returns to the page as it was.
+- **Screenshots** (`src/browser/screenshot.rs`): Ctrl+Shift+S saves the whole page, top to bottom, in
+  Pictures/Screenshots and copies it.
 - **Low memory** (`src/app.rs`, `src/footprint.rs`): background tabs sleep after a minute (five for the one used
   last), or sooner while the browser takes more than 600 MB, and reload when opened. Tabs that are pinned, playing
   sound, or hold typed text stay loaded. `scripts/bench-memory.sh` measures it.
@@ -86,4 +90,5 @@ visit, the filter list downloads, and the update check, which carries no identif
 
 ## Licence
 
-Not chosen yet.
+Not chosen yet. Reader view uses Mozilla's [Readability](https://github.com/mozilla/readability) 0.6.0, unchanged,
+under the Apache License 2.0: see `src/readability/LICENSE.md`.

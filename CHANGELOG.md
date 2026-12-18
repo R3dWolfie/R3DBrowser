@@ -12,6 +12,13 @@ release whose number is higher than its own.
 - A copy installed by a package manager (under `/usr`, or in a Nix or Guix store) no longer checks
   for updates by itself, and its settings say who updates it. Check for Updates still answers.
 
+- Reader view: an article alone, in R3D colours, with its title, author, site and reading time. A
+  book button in the toolbar offers it when the page in front looks like an article; Ctrl+Alt+R and
+  the menu open it on any page. A− and A+ change the text size, which is kept. Back, or the button
+  again, returns to the page as it was. The article runs no scripts.
+- Screenshot of Whole Page, in the menu, the right-click menu and on Ctrl+Shift+S: the page from
+  top to bottom as a PNG in Pictures/Screenshots, and on the clipboard. A page taller than 16,000
+  pixels is cut there, and the message says so.
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.
