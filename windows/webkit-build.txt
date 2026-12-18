@@ -1,7 +1,10 @@
-WebKit's own Windows build, as published by its build server for every commit.
+WebKit's own Windows build, as published by its build server for every commit. The server deletes
+a build after about two weeks, so a copy is kept among this repository's releases, and that copy
+is what a build downloads. windows/renew-webkit.sh moves these lines to a newer build.
 
 revision  330696@main (a37536415be76536016ddacf4fd16a02b289367c), 17 December 2026
-address   https://s3-us-west-2.amazonaws.com/archives.webkit.org/win-x86_64-release/330696@main.zip
+from      https://s3-us-west-2.amazonaws.com/archives.webkit.org/win-x86_64-release/330696@main.zip
+address   https://github.com/R3dWolfie/R3DBrowser/releases/download/webkit-330696/webkit-win-x86_64-330696.zip
 sha256    4ae6fb9de907cefa7141ab3b364fe6c86b643a92c6e3b934a90162207f89cbc1 (as downloaded; WebKit publishes none)
 
 GTK       https://github.com/wingtk/gvsbuild/releases/download/2026.10.0/GTK4_Gvsbuild_2026.10.0_x64.zip

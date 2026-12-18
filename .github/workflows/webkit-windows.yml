@@ -1,0 +1,80 @@
+name: WebKit for Windows
+# Once a month, looks for a newer build of WebKit for Windows. If there is one, keeps a copy of
+# it as a pre-release named webkit-<revision>, and proposes it in a pull request whose checks
+# build and test the Windows version with it. Nothing reaches master until that is merged.
+on:
+  schedule:
+    - cron: "17 5 3 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: webkit-windows
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    name: Look for a newer build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # A pre-release and a branch, a pull request, and starting the Windows workflow on it.
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Find and download
+        id: found
+        run: windows/renew-webkit.sh "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+      - name: Stop if it is proposed already
+        id: proposed
+        if: steps.found.outputs.revision
+        env:
+          REVISION: ${{ steps.found.outputs.revision }}
+        run: |
+          if git ls-remote --exit-code --heads origin "webkit/$REVISION" > /dev/null; then
+            echo "::notice::WebKit $REVISION@main is proposed already, on the branch webkit/$REVISION."
+            echo "already=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Keep a copy as a pre-release
+        if: steps.found.outputs.revision && !steps.proposed.outputs.already
+        env:
+          REVISION: ${{ steps.found.outputs.revision }}
+          COMMIT: ${{ steps.found.outputs.commit }}
+          ZIP: ${{ steps.found.outputs.zip }}
+        # A pre-release is never GitHub's "latest", which installed copies update from.
+        run: |
+          if ! gh release view "webkit-$REVISION" > /dev/null 2>&1; then
+            gh release create "webkit-$REVISION" --prerelease --target "$GITHUB_SHA" \
+              --title "WebKit for Windows $REVISION@main" \
+              --notes "A copy of WebKit's own Windows build of https://github.com/WebKit/WebKit/commit/$COMMIT, unchanged, as its build server published it. The Windows version of R3DBrowser is built with it; windows/webkit-build.txt has its checksum. Not a release of R3DBrowser."
+          fi
+          gh release upload "webkit-$REVISION" "$ZIP" --clobber
+      - name: Propose it
+        if: steps.found.outputs.revision && !steps.proposed.outputs.already
+        env:
+          REVISION: ${{ steps.found.outputs.revision }}
+          COMMIT: ${{ steps.found.outputs.commit }}
+        run: |
+          branch=webkit/$REVISION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -m "Windows: WebKit $REVISION@main" windows/webkit-build.txt windows/installer/THIRD-PARTY.txt
+          git push origin "$branch"
+          # A push made by a workflow starts no other workflow, so the build is started by name.
+          gh workflow run windows.yml --ref "$branch"
+          body="The newest build of WebKit for Windows, https://github.com/WebKit/WebKit/commit/$COMMIT, with its copy in the pre-release webkit-$REVISION.
+
+          The Windows check on this branch builds the installer with it and runs the tests, the one that opens pages included. WebKit's C interface changes without notice: if the check is red, windows/src/webkit.rs needs work before this can be merged. Push fixes to this branch, or close this and wait for next month's.
+
+          The checksum is of the file as WebKit's build server sent it; WebKit publishes none to compare with."
+          if ! gh pr create --head "$branch" --title "Windows: WebKit $REVISION@main" --body "$body"; then
+            echo "::error::The branch $branch is pushed and its build has started, but this workflow may not open pull requests. Open it at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1 and, to have it opened by itself next time, allow it under Settings > Actions > General > Allow GitHub Actions to create and approve pull requests."
+            exit 1
+          fi

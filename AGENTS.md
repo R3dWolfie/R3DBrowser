@@ -80,6 +80,7 @@ WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK and WebKit; setting up a build; building the installer with Inno Setup |
 | `.github/workflows/windows.yml` | Builds the installer on GitHub. Release calls it and signs the result |
+| `windows/renew-webkit.sh`, `.github/workflows/webkit-windows.yml` | Monthly: a newer WebKit for Windows, kept as a pre-release and proposed in a pull request |
 | `packaging/aur/` | The AUR packages `r3dbrowser-bin` and `r3dbrowser`, and `update.sh`, which points them at a release |
 
 The sync server is a crate of its own in `server/`: accounts and encrypted records over HTTP, in

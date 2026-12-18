@@ -4,6 +4,9 @@ name: Windows
 on:
   workflow_dispatch:
   workflow_call:
+  # A branch that proposes another build of WebKit (see webkit-windows.yml), and fixes pushed to it.
+  push:
+    branches: ["webkit/**"]
 
 permissions: {}
 
@@ -70,6 +73,14 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked
+      - name: Test with real pages
+        # Opens a window and drives pages from a server of its own, for half a minute. The one test
+        # that notices when another build of WebKit has changed its interface.
+        working-directory: windows
+        timeout-minutes: 10
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored real_pages
       - name: Build the installer
         run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
       - name: Install it, start it, remove it
