@@ -5,8 +5,12 @@ release whose number is higher than its own.
 
 ## Unreleased
 
-- The main process hands memory it no longer needs back to the system whenever it has grown, as
-  after starting, a search through a long history, or closing Settings: often 50 to 80 MB.
+- Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
+  While it does, the tab used last sleeps too after a minute; going back and forth between two
+  tabs stays instant.
+- The main process hands memory it no longer needs back to the system whenever it has grown or
+  freed much since the last time, as after starting, a search through a long history, closing
+  Settings or updating the ad blocker's lists: often 50 to 80 MB.
 
 ## 0.1.1 (17 December 2026)
 

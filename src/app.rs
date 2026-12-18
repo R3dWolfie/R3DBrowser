@@ -30,6 +30,8 @@ pub const SPARE_PAGE: Duration = Duration::from_secs(15);
 const SINCE_LAST_LOAD: Duration = Duration::from_secs(4);
 /// How long a tab in the background stays, at the least, when memory runs short.
 const LEAST_AWAKE: Duration = Duration::from_secs(15);
+/// How long the tab used last stays when memory runs short: long enough to go back and forth.
+const BACK_AND_FORTH: Duration = Duration::from_secs(60);
 
 pub struct App {
     pub gtk: adw::Application,
@@ -221,19 +223,19 @@ impl App {
     /// Puts the background tabs used longest ago to sleep early while the whole browser takes more
     /// memory than it should.
     async fn keep_to_budget(self: Rc<Self>) {
-        // The tab used last is left out: going back and forth between two tabs must stay instant.
         let candidates = || {
             let mut tabs = self.sleepy_tabs(Duration::ZERO);
-            tabs.pop();
+            let last = tabs.pop().filter(|(_, tab)| tab.last_used().elapsed() >= BACK_AND_FORTH);
             tabs.retain(|(_, tab)| tab.last_used().elapsed() >= LEAST_AWAKE);
+            tabs.extend(last);
             tabs
         };
         if candidates().is_empty() {
             return; // Nothing to gain, so nothing to measure.
         }
-        let Ok((used, budget)) = gio::spawn_blocking(|| (tasks::used(), tasks::budget())).await else { return };
+        let Ok(used) = gio::spawn_blocking(tasks::used).await else { return };
         let tabs = candidates();
-        for (window, tab) in tabs.iter().take(too_many(used, budget, tabs.len() as u64 + 2)) {
+        for (window, tab) in tabs.iter().take(too_many(used, tasks::BUDGET, tabs.len() as u64 + 2)) {
             window.sleep(tab);
         }
     }
@@ -524,6 +526,6 @@ mod tests {
         assert_eq!(too_many(1001, 1000, 3), 1);
         assert_eq!(too_many(4000, 2000, 8), 4);
         assert_eq!(too_many(0, 1000, 1), 0);
-        assert!(tasks::used() > 1 << 20 && (768 << 20..=1 << 30).contains(&tasks::budget()));
+        assert!(tasks::used() > 1 << 20);
     }
 }

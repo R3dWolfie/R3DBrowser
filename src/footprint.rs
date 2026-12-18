@@ -62,17 +62,26 @@ pub async fn give_back() {
     let _ = gtk::gio::spawn_blocking(trim_heap).await;
 }
 
-/// The same, if the process has grown noticeably since the last time: after a start, a visit to the
-/// settings or a search through a long history, half of what it holds can be freed memory.
+/// The same, if the process has grown noticeably since the last time, or freed as much since then:
+/// after a start, a visit to the settings or a search through a long history, half of what it
+/// holds can be freed memory, and the ad filters free 50 MB once their compiling is over.
 pub async fn give_back_if_grown() {
+    let _ = gtk::gio::spawn_blocking(trim_if_needed).await;
+}
+
+fn trim_if_needed() -> bool {
     const GROWN: u64 = 12 << 20;
-    if own_memory() > KEPT.load(Ordering::Relaxed) + GROWN {
-        give_back().await;
+    let needed = own_memory() > KEPT.load(Ordering::Relaxed) + GROWN || free_in_heap() > FREE.load(Ordering::Relaxed) + GROWN;
+    if needed {
+        trim_heap();
     }
+    needed
 }
 
 /// What was left after the last time, in bytes.
 static KEPT: AtomicU64 = AtomicU64::new(0);
+/// What glibc counted as free after the last time, in bytes. Most of it was given back already.
+static FREE: AtomicU64 = AtomicU64::new(0);
 
 /// Takes a few milliseconds, which is most of a frame, so it has a thread of its own.
 fn trim_heap() {
@@ -82,6 +91,30 @@ fn trim_heap() {
     // SAFETY: malloc_trim has no preconditions and may run beside other threads.
     unsafe { malloc_trim(0) };
     KEPT.store(own_memory(), Ordering::Relaxed);
+    FREE.store(free_in_heap(), Ordering::Relaxed);
+}
+
+/// The freed memory glibc keeps, in bytes, whether it is still in memory or was given back. Up to
+/// 3 ms, during which other threads wait to allocate.
+fn free_in_heap() -> u64 {
+    #[repr(C)]
+    struct Mallinfo2 {
+        arena: usize,
+        ordblks: usize,
+        smblks: usize,
+        hblks: usize,
+        hblkhd: usize,
+        usmblks: usize,
+        fsmblks: usize,
+        uordblks: usize,
+        fordblks: usize,
+        keepcost: usize,
+    }
+    unsafe extern "C" {
+        fn mallinfo2() -> Mallinfo2;
+    }
+    // SAFETY: mallinfo2 (glibc 2.33) has no preconditions and may run beside other threads.
+    unsafe { mallinfo2() }.fordblks as u64
 }
 
 /// What this process has in memory that belongs to it alone, in bytes. Quick enough for any thread.
@@ -107,12 +140,28 @@ mod tests {
     #[test]
     fn freed_memory_goes_back() {
         // Small pieces with one kept now and then, which is what keeps glibc from returning the rest.
-        let mut pieces: Vec<Vec<u8>> = (0..400_000).map(|_| vec![1; 300]).collect();
+        let pieces = || (0..400_000).map(|_| vec![1u8; 300]).collect::<Vec<_>>();
+        let thin = |pieces: &mut Vec<Vec<u8>>| {
+            let mut i = 0;
+            pieces.retain(|_| {
+                i += 1;
+                i % 500 == 0
+            })
+        };
+        let mut early = pieces();
         let full = own_memory();
-        let mut i = 0;
-        pieces.retain(|_| { i += 1; i % 500 == 0 });
+        thin(&mut early);
         trim_heap();
         assert!(full - own_memory() > 80 << 20, "{} of {} MB left", own_memory() >> 20, full >> 20);
-        assert_eq!(pieces.len(), 800);
+
+        // Freed only after the last time, as the ad filters do: the process has not grown since.
+        let mut late = pieces();
+        trim_heap();
+        let full = own_memory();
+        thin(&mut late);
+        assert!(trim_if_needed(), "memory freed since the last time went unnoticed");
+        assert!(full - own_memory() > 80 << 20, "{} of {} MB left", own_memory() >> 20, full >> 20);
+        assert!(!trim_if_needed(), "nothing new to give back");
+        assert_eq!(early.len() + late.len(), 1600);
     }
 }

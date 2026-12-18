@@ -97,12 +97,8 @@ pub fn used() -> u64 {
     snapshot(std::process::id()).iter().map(|p| p.memory).sum()
 }
 
-/// What it should take at most, a few busy moments aside: room for two heavy pages.
-pub fn budget() -> u64 {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
-    (total.unwrap_or_default() * 1024 / 16).clamp(768 << 20, 1 << 30)
-}
+/// What it should take at most, a few busy moments aside: room for one heavy page and a few light ones.
+pub const BUDGET: u64 = 600 << 20;
 
 /// The sandbox's small helpers as one entry, with process number 0: nobody needs them one by one.
 fn merge_helpers(processes: Vec<Process>) -> Vec<Process> {
