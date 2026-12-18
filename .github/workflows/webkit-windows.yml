@@ -47,14 +47,16 @@ jobs:
           REVISION: ${{ steps.found.outputs.revision }}
           COMMIT: ${{ steps.found.outputs.commit }}
           ZIP: ${{ steps.found.outputs.zip }}
-        # A pre-release is never GitHub's "latest", which installed copies update from.
+        # A pre-release is never GitHub's "latest", which installed copies update from. Made with
+        # its file in one step: this repository's releases cannot be changed once published.
         run: |
-          if ! gh release view "webkit-$REVISION" > /dev/null 2>&1; then
-            gh release create "webkit-$REVISION" --prerelease --target "$GITHUB_SHA" \
+          if gh release view "webkit-$REVISION" --json assets --jq '.assets[].name' 2> /dev/null | grep -qxF "$(basename "$ZIP")"; then
+            echo "The pre-release webkit-$REVISION holds this build already."
+          else
+            gh release create "webkit-$REVISION" "$ZIP" --prerelease --target "$GITHUB_SHA" \
               --title "WebKit for Windows $REVISION@main" \
               --notes "A copy of WebKit's own Windows build of https://github.com/WebKit/WebKit/commit/$COMMIT, unchanged, as its build server published it. The Windows version of R3DBrowser is built with it; windows/webkit-build.txt has its checksum. Not a release of R3DBrowser."
           fi
-          gh release upload "webkit-$REVISION" "$ZIP" --clobber
       - name: Propose it
         if: steps.found.outputs.revision && !steps.proposed.outputs.already
         env:
