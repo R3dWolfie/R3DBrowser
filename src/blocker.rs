@@ -6,6 +6,7 @@
 use adblock::content_blocking::{CbAction, CbRule, CbTrigger, CbType};
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use anyhow::{Context, Result, ensure};
+use futures_channel::oneshot::{self, Receiver};
 use gtk::{gio, glib};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -76,6 +77,16 @@ pub struct Blocker {
     /// The user's lists that were left out of the last update, each with the reason.
     pub failed: RefCell<Vec<(String, String)>>,
     hiding: RefCell<SiteHiding>,
+    /// What `new` began to read, until `load` takes it.
+    reading: RefCell<Option<Reading>>,
+}
+
+/// The filters of an earlier run on their way from the disk. They are 50 MB, and no tab loads
+/// before they are here, so the reading starts with the browser and goes on beside it.
+struct Reading {
+    filters: Vec<Receiver<Option<UserContentFilter>>>,
+    https_only: Receiver<Option<UserContentFilter>>,
+    hiding: gio::JoinHandle<SiteHiding>,
 }
 
 /// Selectors to hide, by site. Subdomains are included.
@@ -84,7 +95,7 @@ type SiteHiding = HashMap<String, Vec<String>>;
 impl Blocker {
     pub fn new(dir: PathBuf) -> Self {
         std::fs::create_dir_all(&dir).expect("cannot create filter directory");
-        Self {
+        let this = Self {
             store: UserContentFilterStore::new(dir.to_str().expect("data path is not UTF-8")),
             stamp: dir.join("updated"),
             chosen: dir.join("lists"),
@@ -92,25 +103,36 @@ impl Blocker {
             https_only: RefCell::default(),
             failed: RefCell::default(),
             hiding: RefCell::default(),
-        }
+            reading: RefCell::default(),
+        };
+        let read = |id: &str| {
+            let (sender, receiver) = oneshot::channel();
+            this.store.load(id, gio::Cancellable::NONE, move |filter| drop(sender.send(filter.ok())));
+            receiver
+        };
+        let hiding = this.hiding_path();
+        this.reading.replace(Some(Reading {
+            filters: this.installed().iter().filter(|id| id.starts_with(VERSION)).map(|id| read(id)).collect(),
+            https_only: read(&format!("{VERSION}-https-only")),
+            hiding: gio::spawn_blocking(move || serde_json::from_slice(&std::fs::read(hiding).unwrap_or_default()).unwrap_or_default()),
+        }));
+        this
     }
 
-    /// Loads the filters compiled by an earlier run.
+    /// Waits for the filters compiled by an earlier run, which `new` began to read.
     pub async fn load(&self) {
+        let Some(reading) = self.reading.take() else { return };
         let mut filters = Vec::new();
-        for id in self.installed().iter().filter(|id| id.starts_with(VERSION)) {
-            if let Ok(filter) = self.store.load_future(id).await {
-                filters.push(filter);
-            }
+        for filter in reading.filters {
+            filters.extend(filter.await.ok().flatten());
         }
         self.filters.replace(filters);
-        let https_only = match self.store.load_future(&format!("{VERSION}-https-only")).await {
-            Ok(filter) => Some(filter),
-            Err(_) => self.store.save_future(&format!("{VERSION}-https-only"), &glib::Bytes::from_static(HTTPS_ONLY.as_bytes())).await.ok(),
+        let https_only = match reading.https_only.await.ok().flatten() {
+            Some(filter) => Some(filter),
+            None => self.store.save_future(&format!("{VERSION}-https-only"), &glib::Bytes::from_static(HTTPS_ONLY.as_bytes())).await.ok(),
         };
         self.https_only.replace(https_only);
-        let hiding = std::fs::read(self.hiding_path()).unwrap_or_default();
-        self.hiding.replace(serde_json::from_slice(&hiding).unwrap_or_default());
+        self.hiding.replace(reading.hiding.await.unwrap_or_default());
     }
 
     fn hiding_path(&self) -> PathBuf {
