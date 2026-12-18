@@ -82,7 +82,7 @@ impl Container {
 }
 
 /// A shape of `ICONS`, filled.
-fn picture(shape: &str, color: &gdk::RGBA) -> gdk::Paintable {
+pub(crate) fn picture(shape: &str, color: &gdk::RGBA) -> gdk::Paintable {
     let snapshot = gtk::Snapshot::new();
     if let Ok(path) = gsk::Path::parse(shape) {
         snapshot.append_fill(&path, gsk::FillRule::EvenOdd, color);

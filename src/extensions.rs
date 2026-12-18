@@ -580,7 +580,7 @@ pub fn closed(browser: &Browser, tab: &Tab) {
             rt.event(
                 &browser.app,
                 "tabs.onRemoved",
-                json!([tab.id,{"windowId":tabs::window_id(browser),"isWindowClosing":browser.tab_view().n_pages()==1}]),
+                json!([tab.id,{"windowId":tabs::window_id(browser),"isWindowClosing":browser.tabs.borrow().len()==1}]),
             );
         }
         let view = tab.view.borrow().clone();

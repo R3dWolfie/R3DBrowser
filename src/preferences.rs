@@ -581,6 +581,26 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         let app = app.clone();
         move |at| app.change(|s| s.sleep_minutes = times[at])
     }));
+    let mut days = crate::tidy::ARCHIVE_DAYS.to_vec();
+    if !days.contains(&settings.archive_days) {
+        days.push(settings.archive_days);
+        days.sort();
+    }
+    let labels: Vec<String> = days
+        .iter()
+        .map(|d| match *d {
+            0 => "Never".into(),
+            1 => "1 day".into(),
+            d => format!("{d} days"),
+        })
+        .collect();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let at = days.iter().position(|d| *d == settings.archive_days).unwrap_or(0);
+    let about = "They are closed and listed under Archived Tabs. Pinned tabs, tabs playing sound and sites that never sleep stay";
+    group.add(&choice("Archive tabs not used for", about, &labels, at, {
+        let app = app.clone();
+        move |at| app.change(|s| s.archive_days = days[at])
+    }));
 
     let group = prefs.group(&page, "Sites That Never Sleep", "For chat, mail and anything else that must keep running in the background.");
     let add_current = gtk::Button::builder().label("Add Current Site").css_classes(["flat"]).build();

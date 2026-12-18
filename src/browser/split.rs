@@ -103,16 +103,6 @@ impl Browser {
             }
         ));
         self.window.add_action(&with);
-        // A tab that leaves for another window leaves its split view behind.
-        self.ui.tab_view.connect_page_detached(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_, page, _| {
-                if let Some(pair) = this.tab_of(page).and_then(|tab| this.pair_of(&tab)) {
-                    this.unsplit(&pair);
-                }
-            }
-        ));
         // The bar makes its tabs anew when it gets the tabs back from the sidebar.
         self.ui.tab_bar.connect_view_notify(clone!(
             #[weak(rename_to = this)]
@@ -123,6 +113,13 @@ impl Browser {
                 }
             }
         ));
+    }
+
+    /// A tab that leaves for another window or workspace leaves its split view behind.
+    pub(super) fn split_left(&self, page: &adw::TabPage) {
+        if let Some(pair) = self.tab_of(page).and_then(|tab| self.pair_of(&tab)) {
+            self.unsplit(&pair);
+        }
     }
 
     fn pair_of(&self, tab: &Tab) -> Option<Rc<Pair>> {
@@ -142,7 +139,8 @@ impl Browser {
 
     /// Whether the user can see the tab's page: it is in front, or next to the tab in front.
     pub(crate) fn on_screen(&self, tab: &Tab) -> bool {
-        tab.page.is_selected() || self.split_partner(tab).is_some_and(|p| p.page.is_selected())
+        // The tab in front of a workspace that is not shown is not on screen.
+        self.in_front(tab) || self.split_partner(tab).is_some_and(|p| self.in_front(&p))
     }
 
     // ---- Commands ----
@@ -162,7 +160,7 @@ impl Browser {
             return self.unsplit(&pair);
         }
         let previous = self.split.previous.borrow().upgrade();
-        let ours = |other: &Rc<Tab>| self.tabs.borrow().iter().any(|t| Rc::ptr_eq(t, other));
+        let ours = |other: &Rc<Tab>| self.tabs.borrow().iter().any(|t| Rc::ptr_eq(t, other)) && other.workspace.get() == tab.workspace.get();
         match previous.filter(|p| !Rc::ptr_eq(p, &tab) && ours(p) && self.split_side(p).is_none()) {
             Some(previous) => self.split(&tab, &previous),
             None => self.split_with_new_tab(&tab),
@@ -173,13 +171,14 @@ impl Browser {
         let new = self.add_tab("", "", Some(&tab.page));
         self.split(tab, &new);
         // In front, for an address to be typed.
-        self.ui.tab_view.set_selected_page(&new.page);
+        self.select(&new);
     }
 
     /// Shows two tabs side by side from now on, `left` where it is among the tabs and `right`
     /// after it.
     pub(crate) fn split(self: &Rc<Self>, left: &Rc<Tab>, right: &Rc<Tab>) {
-        if Rc::ptr_eq(left, right) {
+        // Both are tabs of one workspace.
+        if Rc::ptr_eq(left, right) || left.workspace.get() != right.workspace.get() {
             return;
         }
         self.join(left, right, 0.5);
@@ -192,7 +191,7 @@ impl Browser {
                     view.grab_focus();
                 }
             }
-            None => self.ui.tab_view.set_selected_page(&left.page),
+            None => self.select(left),
         }
         self.app.save_session_soon();
     }
@@ -205,7 +204,7 @@ impl Browser {
         }
         // The two are one thing among the tabs: next to each other, so in one group or pinned both.
         if right.page.is_pinned() != left.page.is_pinned() {
-            self.ui.tab_view.set_page_pinned(&right.page, left.page.is_pinned());
+            self.view_of(right).set_page_pinned(&right.page, left.page.is_pinned());
         }
         right.group.set(left.group.get());
         let pair = Rc::new(Pair {
@@ -233,9 +232,7 @@ impl Browser {
                     tab.slot.set_child(Some(&tab.cover));
                 }
             }
-            if let Some(over) = self.ui.tab_view.parent().and_downcast::<gtk::Overlay>() {
-                over.remove_overlay(&panes.paned);
-            }
+            self.ui.over.remove_overlay(&panes.paned);
         }
         for tab in pair.tabs.iter().filter_map(Weak::upgrade) {
             tab.last_used.set(Instant::now());
@@ -288,7 +285,7 @@ impl Browser {
         if let Some(panes) = panes {
             panes.paned.set_visible(true);
             for (side, tab) in panes.sides.iter().zip(&tabs) {
-                if tab.page.is_selected() {
+                if self.in_front(tab) {
                     side.add_css_class("active");
                 } else {
                     side.remove_css_class("active");
@@ -312,7 +309,7 @@ impl Browser {
                 self,
                 #[weak]
                 tab,
-                move |_, _, _, _| this.ui.tab_view.set_selected_page(&tab.page)
+                move |_, _, _, _| this.select(&tab)
             ));
             side.add_controller(click);
             let focus = gtk::EventControllerFocus::new();
@@ -321,7 +318,7 @@ impl Browser {
                 self,
                 #[weak]
                 tab,
-                move |_| this.ui.tab_view.set_selected_page(&tab.page)
+                move |_| this.select(&tab)
             ));
             side.add_controller(focus);
             side
@@ -368,13 +365,12 @@ impl Browser {
                 glib::ControlFlow::Break
             }
         ));
-        if let Some(over) = self.ui.tab_view.parent().and_downcast::<gtk::Overlay>() {
-            over.add_overlay(&paned);
-            // So that the window cannot get narrower than the two sides.
-            over.set_measure_overlay(&paned, true);
-            // Under the address of a link, which is shown over the page.
-            paned.insert_after(&over, Some(&self.ui.tab_view));
-        }
+        let over = &self.ui.over;
+        over.add_overlay(&paned);
+        // So that the window cannot get narrower than the two sides.
+        over.set_measure_overlay(&paned, true);
+        // Under the address of a link, which is shown over the page.
+        paned.insert_after(over, Some(&self.ui.views));
         Panes { paned, sides }
     }
 
@@ -427,7 +423,7 @@ impl Browser {
         let other = self.split_partner(tab);
         self.unsplit(&pair);
         if let Some(other) = other.filter(|_| tab.page.is_selected()) {
-            self.ui.tab_view.set_selected_page(&other.page);
+            self.select(&other);
         }
     }
 
@@ -444,12 +440,16 @@ impl Browser {
         if pairs.is_empty() {
             return;
         }
-        let view = &self.ui.tab_view;
+        let view = &self.tab_view();
         for pair in &pairs {
             let Some(tabs) = pair.both() else {
                 self.unsplit(pair);
                 continue;
             };
+            // Those of other workspaces were put right while theirs was on screen.
+            if tabs[0].workspace.get() != self.workspace() {
+                continue;
+            }
             let kind = |tab: &Tab| (tab.group.get(), tab.page.is_pinned());
             let moved = pair.moved.take();
             // The side that was pinned, unpinned or put in a group leads; else the one that moved.
@@ -486,7 +486,7 @@ impl Browser {
         };
         with.append_item(&item("New Tab", 0)); // No tab has this number.
         let mut others: Vec<_> =
-            self.tabs.borrow().iter().filter(|t| !std::ptr::eq(&***t, tab) && self.split_side(t).is_none()).cloned().collect();
+            self.pages().into_iter().filter(|t| !std::ptr::eq(&**t, tab) && self.split_side(t).is_none()).collect();
         others.sort_by_key(|t| std::cmp::Reverse(t.last_used.get()));
         let tabs = gio::Menu::new();
         for other in others.iter().take(OFFERED) {
@@ -567,8 +567,8 @@ mod tests {
         let app = testing::app(dir).await;
         let browser = app.front();
         let tabs: Vec<_> = (0..5).map(|i| browser.add_tab(&format!("{base}/{i}"), &format!("Tab {i}"), None)).collect();
-        browser.ui.tab_view.close_page(&browser.pages()[0].page); // The blank one it started with.
-        browser.ui.tab_view.set_selected_page(&tabs[0].page);
+        browser.tab_view().close_page(&browser.pages()[0].page); // The blank one it started with.
+        browser.select(&tabs[0]);
         loaded(&tabs[0]).await;
         (app, browser, tabs)
     }
@@ -596,9 +596,9 @@ mod tests {
         glib::MainContext::default().block_on(async {
             let (app, browser, tabs) = five_tabs(data.path(), &base).await;
             // The command takes the tab used before this one.
-            browser.ui.tab_view.set_selected_page(&tabs[3].page);
+            browser.select(&tabs[3]);
             loaded(&tabs[3]).await;
-            browser.ui.tab_view.set_selected_page(&tabs[1].page);
+            browser.select(&tabs[1]);
             let loads = requests.borrow().len();
             act(&browser, "split-view");
             assert_eq!(titles(&browser), "0 1 3 2 4", "the other side goes next to the tab");
@@ -606,14 +606,14 @@ mod tests {
             let (left, right) = (loaded(&tabs[1]).await, loaded(&tabs[3]).await);
             pause(500).await;
             assert!(left.is_mapped() && right.is_mapped(), "both pages are on screen");
-            let whole = browser.ui.tab_view.width();
+            let whole = browser.tab_view().width();
             assert!((left.width() - right.width()).abs() < 8 && left.width() + right.width() > whole - 20, "{} + {} of {whole}", left.width(), right.width());
             let x = |view: &WebView| view.compute_point(&browser.window, &gtk::graphene::Point::zero()).unwrap().x();
             assert!(x(&left) < x(&right));
             assert_eq!(requests.borrow().len(), loads + 1, "only the tab that slept was loaded");
             // The address of a link under the mouse is shown over both.
             let paned = left.ancestor(gtk::Paned::static_type()).unwrap();
-            assert!(paned.prev_sibling().is_some_and(|w| w == browser.ui.tab_view) && paned.next_sibling().is_some_and(|w| w == browser.ui.link));
+            assert!(paned.prev_sibling().is_some_and(|w| w == browser.ui.views) && paned.next_sibling().is_some_and(|w| w == browser.ui.link));
             assert_eq!(browser.loaded_tabs(), 3);
 
             // Neither side sleeps while it is on screen, whatever else does.
@@ -639,7 +639,7 @@ mod tests {
             assert_eq!(browser.tab_info(&tabs[0].page).split, None);
 
             // Going to another tab hides both; coming back to either shows both again.
-            browser.ui.tab_view.set_selected_page(&tabs[4].page);
+            browser.select(&tabs[4]);
             loaded(&tabs[4]).await;
             pause(300).await;
             assert!(!left.is_mapped() && !right.is_mapped() && tabs[4].view().unwrap().is_mapped());
@@ -649,18 +649,18 @@ mod tests {
             assert_eq!(browser.sleepy_tabs().len(), 2);
             browser.sleep(&tabs[1]);
             browser.sleep(&tabs[3]);
-            browser.ui.tab_view.set_selected_page(&tabs[3].page);
+            browser.select(&tabs[3]);
             let (left, right) = (loaded(&tabs[1]).await, loaded(&tabs[3]).await);
             pause(300).await;
             assert!(left.is_mapped() && right.is_mapped() && x(&left) < x(&right));
             assert!(browser.current().is_some_and(|t| Rc::ptr_eq(&t, &tabs[3])));
 
             // The pair stays together among the tabs: moved, grouped, pinned.
-            browser.ui.tab_view.reorder_first(&tabs[3].page);
+            browser.tab_view().reorder_first(&tabs[3].page);
             assert_eq!(titles(&browser), "1 3 0 2 4");
-            browser.ui.tab_view.reorder_page(&tabs[1].page, 3);
+            browser.tab_view().reorder_page(&tabs[1].page, 3);
             assert_eq!(titles(&browser), "0 2 1 3 4");
-            browser.ui.tab_view.reorder_page(&tabs[4].page, 3);
+            browser.tab_view().reorder_page(&tabs[4].page, 3);
             assert_eq!(titles(&browser), "0 2 1 3 4", "a tab was put between the two");
             let group = browser.start_group(&tabs[3]);
             assert_eq!((tabs[1].group.get(), tabs[3].group.get()), (Some(group), Some(group)));
@@ -761,7 +761,7 @@ mod tests {
             assert!((0.25..0.45).contains(&share), "{saved}");
 
             // A page that fills the screen has the window to itself, and gives it back.
-            let whole = browser.ui.tab_view.width();
+            let whole = browser.tab_view().width();
             browser.split_full_screen(&tabs[2], true);
             pause(300).await;
             assert!(!left.is_mapped() && right.width() == whole, "{} of {whole}", right.width());
@@ -778,7 +778,7 @@ mod tests {
         let (_server, base, requests) = serve_tabs();
         glib::MainContext::default().block_on(async {
             let (app, browser, tabs) = five_tabs(data.path(), &base).await;
-            let whole = browser.ui.tab_view.width();
+            let whole = browser.tab_view().width();
             let full = |tab: &Tab| tab.view().is_some_and(|v| v.is_mapped() && v.width() == whole);
 
             // From the menu of a tab, with one of the other tabs.
@@ -803,7 +803,7 @@ mod tests {
             assert_eq!(titles(&browser), "0 2 1 3 4");
             assert!(full(&tabs[0]) && !right.is_mapped() && tabs[2].view().as_ref() == Some(&right));
             assert!(browser.split_partner(&tabs[0]).is_none() && browser.tab_info(&tabs[2].page).split.is_none());
-            browser.ui.tab_view.set_selected_page(&tabs[2].page);
+            browser.select(&tabs[2]);
             pause(300).await;
             assert!(full(&tabs[2]) && !left.is_mapped());
             assert_eq!(requests.borrow().len(), loads, "a page was loaded again");
@@ -811,8 +811,8 @@ mod tests {
 
             // Two selected tabs, from their menu. Closing the side in front leaves the other.
             browser.pick(&tabs[0].page, false, true);
-            browser.ui.tab_view.emit_by_name::<()>("setup-menu", &[&Some(tabs[2].page.clone())]);
-            let menu = browser.ui.tab_view.menu_model().unwrap();
+            browser.tab_view().emit_by_name::<()>("setup-menu", &[&Some(tabs[2].page.clone())]);
+            let menu = browser.tab_view().menu_model().unwrap();
             let sections: Vec<_> = (0..menu.n_items()).filter_map(|i| menu.item_link(i, "section")?.downcast::<gio::Menu>().ok()).collect();
             assert!(sections.iter().any(|s| labels(s) == ["Open in Split View"]), "{:?}", sections.iter().map(labels).collect::<Vec<_>>());
             act(&browser, "split-view");
@@ -843,7 +843,7 @@ mod tests {
             pause(500).await;
             assert!(full(&tabs[0]) && browser.split_partner(&tabs[0]).is_none());
             assert!(Rc::ptr_eq(&other.pages()[0], &tabs[1]) && tabs[1].view().as_ref() == Some(&moved) && moved.is_mapped());
-            assert_eq!(moved.width(), other.ui.tab_view.width());
+            assert_eq!(moved.width(), other.tab_view().width());
             assert_eq!(requests.borrow().len(), loads + 2);
 
             // With a new tab: that is in front, for an address.
@@ -864,12 +864,12 @@ mod tests {
             browser.split(&tabs[1], &tabs[2]);
             browser.split(&tabs[3], &tabs[0]);
             assert_eq!(titles(&browser), "1 2 3 0 4");
-            browser.ui.tab_view.set_selected_page(&tabs[2].page);
+            browser.select(&tabs[2]);
             loaded(&tabs[1]).await;
             browser.pair_of(&tabs[1]).unwrap().share.set(0.3);
             let saved = browser.session_json();
-            assert_eq!(saved["tabs"][0], json!({ "uri": format!("{base}/1"), "title": "Tab 1", "pinned": false, "split": 0, "split_share": 0.3 }));
-            assert_eq!(saved["tabs"][1], json!({ "uri": format!("{base}/2"), "title": "Tab 2", "pinned": false, "split": 0 }));
+            assert_eq!(testing::tabs(&saved)[0], json!({ "uri": format!("{base}/1"), "title": "Tab 1", "pinned": false, "split": 0, "split_share": 0.3 }));
+            assert_eq!(testing::tabs(&saved)[1], json!({ "uri": format!("{base}/2"), "title": "Tab 2", "pinned": false, "split": 0 }));
             assert_eq!((&saved["tabs"][3]["split"], &saved["tabs"][4]["split"]), (&json!(1), &Value::Null));
             app.save_session();
 
@@ -883,14 +883,14 @@ mod tests {
             pause(500).await;
             assert!(restored.current().is_some_and(|t| Rc::ptr_eq(&t, &pages[1])));
             assert!(left.is_mapped() && right.is_mapped());
-            let share = left.width() as f64 / restored.ui.tab_view.width() as f64;
+            let share = left.width() as f64 / restored.tab_view().width() as f64;
             assert!((share - 0.3).abs() < 0.02, "the left side has {share} of the width");
             // The other pair costs nothing until it is opened.
             assert_eq!(restored.loaded_tabs(), 2);
             assert!(restored.pair_of(&pages[2]).is_some_and(|p| p.panes.borrow().is_none()));
             assert!(restored.split_partner(&pages[2]).is_some_and(|t| Rc::ptr_eq(&t, &pages[3])));
-            assert_eq!(restored.session_json()["tabs"], saved["tabs"]);
-            restored.ui.tab_view.set_selected_page(&pages[3].page);
+            assert_eq!(testing::tabs(&restored.session_json()), testing::tabs(&saved));
+            restored.select(&pages[3]);
             let (left, right) = (loaded(&pages[2]).await, loaded(&pages[3]).await);
             pause(300).await;
             assert!(left.is_mapped() && right.is_mapped() && (left.width() - right.width()).abs() < 8);

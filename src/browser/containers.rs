@@ -69,7 +69,7 @@ impl Browser {
         }
         self.sleep(tab);
         self.set_container(tab, container);
-        if tab.page.is_selected() {
+        if self.in_front(tab) {
             self.wake(tab);
             self.refresh();
         }
@@ -77,15 +77,16 @@ impl Browser {
 
     /// Closes the tabs of a container that is being deleted, and forgets those closed earlier.
     pub(crate) fn close_container(self: &Rc<Self>, container: u32) {
-        let (theirs, others): (Vec<_>, Vec<_>) = self.pages().into_iter().partition(|t| t.container.get() == Some(container));
+        // In every workspace.
+        let (theirs, others): (Vec<_>, Vec<_>) = self.all_pages().into_iter().partition(|t| t.container.get() == Some(container));
         if theirs.is_empty() {
             return;
         }
         if others.is_empty() {
-            self.open("", true); // The window stays.
+            self.open_in(None, "", true); // The window stays.
         }
         for tab in theirs {
-            self.ui.tab_view.close_page(&tab.page);
+            self.close(&tab);
         }
         self.closed.borrow_mut().retain(|closed| closed.2 != Some(container));
         self.closed_together.take();
@@ -206,24 +207,25 @@ impl Browser {
         Chip { root, image, label, shown: RefCell::new((None, false)) }
     }
 
+    /// A tab arrived in a tab view of this window. The tab bar makes a new widget for it, as it
+    /// does for one that is pinned or comes back with the bar.
+    pub(super) fn container_arrived(&self, page: &adw::TabPage) {
+        // One that comes from another window may be the first here to be in a container.
+        if self.tab_of(page).is_some_and(|t| t.container.get().is_some()) {
+            self.containers.used.set(true);
+        }
+        self.mark_soon();
+    }
+
+    /// Tabs changed places or were pinned.
+    pub(super) fn container_marks_moved(&self) {
+        self.mark_soon();
+    }
+
     // ---- Menus ----
 
     pub(super) fn connect_containers(self: &Rc<Self>) {
         let ui = &self.ui;
-        // The tab bar makes a new widget for a tab that arrives, is pinned, or comes back with the bar.
-        ui.tab_view.connect_page_attached(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_, page, _| {
-                // One that comes from another window may be the first here to be in a container.
-                if this.tab_of(page).is_some_and(|t| t.container.get().is_some()) {
-                    this.containers.used.set(true);
-                }
-                this.mark_soon();
-            }
-        ));
-        ui.tab_view.connect_page_reordered(clone!(#[weak(rename_to = this)] self, move |_, _, _| this.mark_soon()));
-        ui.tab_view.connect_n_pinned_pages_notify(clone!(#[weak(rename_to = this)] self, move |_| this.mark_soon()));
         ui.tab_bar.connect_view_notify(clone!(#[weak(rename_to = this)] self, move |_| this.mark_soon()));
         if self.private {
             return; // A private window keeps nothing, so it has nothing to keep apart.
@@ -248,10 +250,11 @@ impl Browser {
         });
 
         // Right-click or a long press on either new-tab button lists the containers.
-        let mut buttons: Vec<gtk::Widget> = ui.tab_bar.end_action_widget().into_iter().collect();
+        let mut buttons: Vec<gtk::Widget> = vec![];
         let mut below: Vec<gtk::Widget> = self.sidebar().map(|s| s.root.clone().upcast()).into_iter().collect();
+        below.extend(ui.tab_bar.end_action_widget());
         while let Some(widget) = below.pop() {
-            if widget.has_css_class("sidebar-new-tab") {
+            if widget.has_css_class("sidebar-new-tab") || widget.has_css_class("new-tab-button") {
                 buttons.push(widget);
             } else {
                 below.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling()));
@@ -439,10 +442,10 @@ mod tests {
             // What is opened from a tab stays in its container: a link in a new tab, a copy.
             let linked = browser.add_tab(&format!("{base}/next"), "", Some(&work_tab.page));
             assert_eq!(linked.container(), Some(WORK));
-            browser.tab_view().set_selected_page(&linked.page);
+            browser.select(&linked);
             let view = loaded(&browser).await;
             assert_eq!(js(&view, "document.getElementById('sent').textContent").await, "who=employee");
-            browser.tab_view().set_selected_page(&personal_tab.page);
+            browser.select(&personal_tab);
             browser.duplicate_tab();
             assert_eq!(browser.current().unwrap().container(), Some(PERSONAL));
             assert_eq!(known(&loaded(&browser).await).await, "who=me|me|db-me");
@@ -457,13 +460,13 @@ mod tests {
             browser.set_container(&fresh, Some(3));
             assert!(browser.housemate(&fresh, &base).is_none(), "a tab would join another container's session");
             // Plain new tabs, and tabs opened from elsewhere, are in no container.
-            browser.tab_view().set_selected_page(&work_tab.page);
+            browser.select(&work_tab);
             browser.open(&base, false);
             browser.new_tab();
             assert!(browser.tabs.borrow().iter().rev().take(2).all(|t| t.container().is_none()), "the two newest tabs");
 
             // The tab says where it is: in the address bar, the tab bar and the sidebar.
-            browser.tab_view().set_selected_page(&work_tab.page);
+            browser.select(&work_tab);
             let chip = || browser.containers.chip.borrow().as_ref().map(|c| (c.root.is_visible(), c.label.text().to_string()));
             assert_eq!(chip(), Some((true, "Work".into())));
             pause(200).await;
@@ -475,7 +478,7 @@ mod tests {
             assert_eq!(marked(&work_tab), (true, true, false), "Work is orange");
             assert_eq!(marked(&personal_tab), (true, false, true), "Personal is blue");
             assert_eq!(marked(&plain_tab), (false, false, false));
-            browser.tab_view().set_selected_page(&plain_tab.page);
+            browser.select(&plain_tab);
             assert_eq!(chip(), Some((false, "Work".into())), "a normal tab shows a container");
             app.change(|s| s.vertical_tabs = true);
             let sidebar = browser.sidebar().unwrap();
@@ -488,7 +491,7 @@ mod tests {
             assert_eq!(marked(&work_tab), (true, true, false), "the line was lost with the tab bar");
 
             // The address bar works as before under the container's name.
-            browser.tab_view().set_selected_page(&work_tab.page);
+            browser.select(&work_tab);
             let bar = browser.urlbar().clone();
             bar.focus();
             bar.entry.set_text(&format!("{base}/typed"));
@@ -503,7 +506,7 @@ mod tests {
             // Moved to another container, the same address is another visit.
             browser.fill_tab_menu(&work_tab);
             let mut labels = vec![];
-            let mut models: Vec<gio::MenuModel> = browser.ui.tab_view.menu_model().into_iter().collect();
+            let mut models: Vec<gio::MenuModel> = browser.tab_view().menu_model().into_iter().collect();
             while let Some(model) = models.pop() {
                 for i in 0..model.n_items() {
                     labels.extend(model.item_attribute_value(i, "label", None).and_then(|l| l.get::<String>()));
@@ -568,7 +571,7 @@ mod tests {
             loaded(&browser).await;
             browser.sleep(&tab);
             assert!(tab.view().is_none() && tab.container() == Some(WORK));
-            browser.tab_view().set_selected_page(&tab.page);
+            browser.select(&tab);
             assert_eq!(known(&loaded(&browser).await).await, "who=employee|employee|db-employee");
 
             // Closed and reopened, alone and with others.
@@ -590,7 +593,7 @@ mod tests {
             browser.move_page_to_new_window(&tab.page);
             let window = app.windows.borrow().last().unwrap().clone();
             assert!(Rc::ptr_eq(&window.pages()[0], &tab) && tab.container() == Some(WORK));
-            window.tab_view().set_selected_page(&tab.page);
+            window.select(&tab);
             assert_eq!(known(&loaded(&window).await).await, "who=employee|employee|db-employee");
             pause(200).await;
             let bar = selection::bar_tabs(&window.ui.tab_bar);
@@ -611,7 +614,7 @@ mod tests {
             let restored = again.windows.borrow().iter().find(|w| w.pages().iter().any(|t| t.container().is_some())).cloned();
             let restored = restored.expect("no restored tab is in a container");
             assert_eq!(restored.pages()[0].container(), Some(WORK));
-            restored.tab_view().set_selected_page(&restored.pages()[0].page);
+            restored.select(&restored.pages()[0]);
             let view = loaded(&restored).await;
             assert_eq!(view.network_session(), again.container_session(WORK));
             assert_eq!(js(&view, "document.cookie").await, "who=employee", "the container's cookies did not last");
@@ -704,7 +707,7 @@ mod tests {
                 loaded(&browser).await;
                 browser.tab_view().set_page_pinned(&browser.current().unwrap().page, pinned);
             }
-            browser.tab_view().set_selected_page(&browser.pages()[3].page);
+            browser.select(&browser.pages()[3]);
             let dark = |dark: bool| app.change(|s| s.scheme = if dark { crate::settings::Scheme::Dark } else { crate::settings::Scheme::Light });
             for (name, is_dark) in [("light", false), ("dark", true)] {
                 dark(is_dark);
@@ -732,7 +735,7 @@ mod tests {
             assert!(!browser.ui.menu.popover().unwrap().is_visible());
 
             // A right click on the new-tab button does too, and a plain click still opens a plain tab.
-            let button = browser.ui.tab_bar.end_action_widget().unwrap();
+            let button = browser.ui.tab_bar.end_action_widget().and_then(|end| end.first_child()).unwrap();
             let input = testing::Input::new();
             input.click(&button, 3, &[]);
             until("the list of containers", || inside::<gtk::Popover>(&button, |p| p.is_visible()).is_some()).await;

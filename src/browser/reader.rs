@@ -489,7 +489,7 @@ mod tests {
             until("the article to load", || !view.is_loading() && view.title().is_some()).await;
             pause(300).await;
             assert_eq!(tab.readerable.get(), None, "a background tab was looked at");
-            browser.tab_view().set_selected_page(&tab.page);
+            browser.select(&tab);
             until("the article to be found", || tab.readerable.get() == Some(true)).await;
             assert!(button.is_visible(), "an article offers no reader view");
             // What every page in front pays for the button.

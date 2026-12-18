@@ -52,6 +52,14 @@ pub struct App {
     pub session: NetworkSession,
     /// Tabs with cookies of their own. Each container's session is made when it is first used.
     pub containers: crate::containers::Containers,
+    /// The sets of tabs a window can show. Each window has its own tabs in them.
+    pub workspaces: crate::workspaces::Workspaces,
+    /// The time that tabs age by on their way to the archive.
+    pub(crate) clock: Cell<crate::tidy::Clock>,
+    /// When the browser started, or the computer last woke.
+    awake_since: Cell<Instant>,
+    /// The session file as it was at the start, until the tabs are restored from it.
+    saved_session: RefCell<Value>,
     pub web_settings: webkit6::Settings,
     /// Added to views where ads are blocked.
     pub youtube_script: UserScript,
@@ -104,7 +112,15 @@ impl App {
         let display = gdk::Display::default().expect("no display");
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
+        let saved_session: Value =
+            std::fs::read(data_dir.join("session.json")).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default();
+        // Read before the first tab, which notes the time it is made.
+        let clock = serde_json::from_value(saved_session["clock"].clone()).unwrap_or_default();
         let this = Rc::new(Self {
+            workspaces: crate::workspaces::Workspaces::load(data_dir),
+            clock: Cell::new(clock),
+            awake_since: Cell::new(Instant::now()),
+            saved_session: RefCell::new(saved_session),
             gtk: gtk.clone(),
             data_dir: data_dir.into(),
             settings: RefCell::new(Settings::load(&data_dir.join("settings.json"))),
@@ -144,6 +160,7 @@ impl App {
             css,
         });
         this.apply_settings();
+        this.read_clock();
         // Spelling is checked in the languages the system is set to; WebKit skips those it has
         // no dictionary for.
         let names = glib::language_names();
@@ -211,8 +228,42 @@ impl App {
         };
         every(5, |this| this.save_memory());
         every(10, |_| drop(glib::spawn_future_local(crate::footprint::give_back_if_grown())));
-        every(30, |this| this.save_session());
+        every(30, |this| {
+            this.archive_idle_tabs();
+            this.save_session();
+        });
         this
+    }
+
+    /// Brings the archive's clock up to date. Returns the setting, in seconds.
+    fn read_clock(&self) -> u64 {
+        let after = self.settings.borrow().archive_days as u64 * 24 * 60 * 60;
+        let mut clock = self.clock.get();
+        if clock.advance(crate::history::now().max(0) as u64, after) {
+            self.awake_since.set(Instant::now());
+        }
+        self.clock.set(clock);
+        after
+    }
+
+    /// Closes the tabs that were not used for as long as the settings say into the archive.
+    /// Runs every half minute, which is also what keeps the clock going.
+    fn archive_idle_tabs(&self) {
+        let after = self.read_clock();
+        let windows = self.windows.borrow().clone();
+        let archived: usize = windows.iter().map(|w| w.archive_idle_tabs(self.now(), after, self.awake_since.get().elapsed())).sum();
+        if archived > 0 {
+            let tabs = if archived == 1 { "1 tab".to_string() } else { format!("{archived} tabs") };
+            self.toast(&format!("Archived {tabs} not used for a while"));
+        }
+    }
+
+    /// The same without waiting for the browser to have run for a while.
+    #[cfg(test)]
+    pub(crate) fn archive_now(&self) -> usize {
+        let after = self.read_clock();
+        let windows = self.windows.borrow().clone();
+        windows.iter().map(|w| w.archive_idle_tabs(self.now(), after, crate::tidy::GRACE)).sum()
     }
 
     fn save_memory(self: &Rc<Self>) {
@@ -400,7 +451,7 @@ impl App {
         for window in windows {
             let found = window.tabs.borrow().iter().find(|t| t.id == tab).cloned();
             if let Some(found) = found {
-                window.tab_view().set_selected_page(found.page());
+                window.show_tab(&found);
                 window.window.present();
             }
         }
@@ -496,7 +547,7 @@ impl App {
         }
         // Write, then rename: a crash midway must not lose the previous session.
         let new = self.data_dir.join("session.json.new");
-        if std::fs::write(&new, json!({ "windows": windows }).to_string()).is_ok() {
+        if std::fs::write(&new, json!({ "windows": windows, "clock": self.clock.get() }).to_string()).is_ok() {
             let _ = std::fs::rename(new, self.data_dir.join("session.json"));
         }
     }
@@ -508,8 +559,7 @@ impl App {
         // Left by a restart into a new version, which brings the tabs back whatever the setting.
         let restarted = std::fs::remove_file(self.data_dir.join("restore-once")).is_ok();
         if startup == Startup::RestoreTabs || restarted {
-            let json = std::fs::read(self.data_dir.join("session.json")).unwrap_or_default();
-            let json: Value = serde_json::from_slice(&json).unwrap_or_default();
+            let json = self.saved_session.take();
             // Version 0.1 saved a single window without the list around it.
             let windows = json["windows"].as_array().cloned().unwrap_or_else(|| vec![json]);
             for (i, window) in windows.iter().enumerate() {
@@ -522,6 +572,7 @@ impl App {
                 }
             }
         }
+        self.saved_session.take();
         for window in self.windows.borrow().clone() {
             window.start(startup);
         }

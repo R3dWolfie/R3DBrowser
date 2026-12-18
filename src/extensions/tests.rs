@@ -349,7 +349,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
             .unwrap();
     let owned = tabs::find(&app, own_id).unwrap().1;
     assert!(owned.view.borrow().is_none());
-    browser.tab_view().set_selected_page(&owned.page);
+    browser.select(&owned);
     let page = browser.current_view().unwrap();
     until(&page, "document.title", "Answer 42").await;
     assert_eq!(run(&page, "return (await browser.tabs.getCurrent()).id").await, own_id.to_string());
@@ -584,7 +584,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     assert_eq!(js(&view, "typeof document.documentElement.dataset.result").await, "undefined");
     let controlled = browser.add_tab(&format!("{base}/test"), "Controlled", None);
     controlled.mark_controlled();
-    browser.tab_view().set_selected_page(&controlled.page);
+    browser.select(&controlled);
     let controlled_view = browser.current_view().unwrap();
     until(&controlled_view, "document.readyState", "complete").await;
     enable(&app, &id, true).await;

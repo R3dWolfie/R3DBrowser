@@ -20,6 +20,19 @@ pub struct Bookmark {
     pub title: String,
 }
 
+/// A tab that was closed because it had not been used for long.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Archived {
+    pub id: i64,
+    pub url: String,
+    pub title: String,
+    pub container: Option<u32>,
+    /// The workspace it was in.
+    pub workspace: u32,
+    /// Unix seconds.
+    pub archived: i64,
+}
+
 pub fn data_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("r3dbrowser")
 }
@@ -44,7 +57,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS bookmarks(url TEXT PRIMARY KEY, title TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS unblocked(host TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS certificates(host TEXT PRIMARY KEY, pem TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS zoom(host TEXT PRIMARY KEY, level REAL NOT NULL);",
+             CREATE TABLE IF NOT EXISTS zoom(host TEXT PRIMARY KEY, level REAL NOT NULL);
+             CREATE TABLE IF NOT EXISTS archived_tabs(
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, title TEXT NOT NULL, container INTEGER,
+                 workspace INTEGER NOT NULL, archived INTEGER NOT NULL);",
         )?;
         crate::history::migrate(&db)?;
         Ok(Self { db })
@@ -161,6 +177,43 @@ impl Store {
         Ok(())
     }
 
+    /// Puts a tab in the archive, and drops the oldest ones beyond `keep`. Its icon is the one
+    /// `favicons` has for the address.
+    pub fn archive(&self, url: &str, title: &str, container: Option<u32>, workspace: u32, now: i64, keep: usize) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO archived_tabs(url, title, container, workspace, archived) VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![url, title, container, workspace, now],
+        )?;
+        self.db.execute(
+            "DELETE FROM archived_tabs WHERE id NOT IN (SELECT id FROM archived_tabs ORDER BY archived DESC, id DESC LIMIT ?1)",
+            [keep as i64],
+        )?;
+        Ok(())
+    }
+
+    /// The archived tabs, newest first.
+    pub fn archived(&self) -> Result<Vec<Archived>> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT id, url, title, container, workspace, archived FROM archived_tabs ORDER BY archived DESC, id DESC")?;
+        let rows = q.query_map([], |r| {
+            Ok(Archived { id: r.get(0)?, url: r.get(1)?, title: r.get(2)?, container: r.get(3)?, workspace: r.get(4)?, archived: r.get(5)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Takes a tab out of the archive and returns it, if it was there.
+    pub fn unarchive(&self, id: i64) -> Option<Archived> {
+        let found = self.archived().ok()?.into_iter().find(|a| a.id == id)?;
+        self.db.execute("DELETE FROM archived_tabs WHERE id=?1", [id]).ok()?;
+        Some(found)
+    }
+
+    pub fn clear_archive(&self) -> Result<()> {
+        self.db.execute("DELETE FROM archived_tabs", [])?;
+        Ok(())
+    }
+
     pub fn is_unblocked(&self, host: &str) -> bool {
         self.db
             .query_row("SELECT 1 FROM unblocked WHERE host=?1", [host], |_| Ok(()))
@@ -193,6 +246,32 @@ mod tests {
             private_dir(&dir).unwrap();
             assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700, "{}", dir.display());
         }
+    }
+
+    #[test]
+    fn the_archive_keeps_the_newest_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("t.db")).unwrap();
+        for i in 0..6 {
+            s.archive(&format!("https://a.test/{i}"), &format!("Page {i}"), (i == 4).then_some(2), 1 + i % 2, 100 + i as i64, 4).unwrap();
+        }
+        let all = s.archived().unwrap();
+        let urls: Vec<_> = all.iter().map(|a| a.url.trim_start_matches("https://a.test/")).collect();
+        assert_eq!(urls, ["5", "4", "3", "2"], "newest first, the oldest dropped");
+        assert_eq!((all[1].container, all[1].workspace, all[1].archived, all[1].title.as_str()), (Some(2), 1, 104, "Page 4"));
+        // Archived in the same second: the one archived later counts as newer.
+        s.archive("https://a.test/same", "", None, 1, 105, 4).unwrap();
+        assert_eq!(s.archived().unwrap()[0].url, "https://a.test/same");
+        let taken = s.unarchive(all[1].id).unwrap();
+        assert_eq!(taken, all[1]);
+        assert!(s.unarchive(all[1].id).is_none());
+        assert_eq!(s.archived().unwrap().len(), 3);
+        // The file is opened again as it is.
+        drop(s);
+        let s = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(s.archived().unwrap().len(), 3);
+        s.clear_archive().unwrap();
+        assert!(s.archived().unwrap().is_empty());
     }
 
     #[test]

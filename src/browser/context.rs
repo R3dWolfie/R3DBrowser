@@ -119,7 +119,7 @@ impl Browser {
                     if !text.is_empty() {
                         let uri = search_uri(&text.chars().take(300).collect::<String>(), &this.app.settings.borrow().search);
                         let new = this.add_tab(&uri, text, Some(&tab.page));
-                        this.tab_view().set_selected_page(&new.page);
+                        this.select(&new);
                     }
                 });
             }

@@ -287,7 +287,7 @@ pub(crate) fn open_new_tab(browser: &Rc<Browser>, select: bool) -> bool {
     let tab = browser.add_tab(&uri, &rt.name, None);
     browser.replace_tab(&tab, &uri, Some(id));
     if select {
-        browser.tab_view().set_selected_page(&tab.page);
+        browser.select(&tab);
     }
     true
 }

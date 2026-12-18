@@ -48,6 +48,8 @@ pub struct Settings {
     pub block_ads: bool,
     /// Minutes until background tabs are unloaded; 0 keeps them loaded.
     pub sleep_minutes: u32,
+    /// Days until a tab that was not used is closed into the archive; 0 never archives.
+    pub archive_days: u32,
     pub offer_passwords: bool,
     /// Fill in a site's only saved login as its page opens, without being asked.
     pub fill_logins: bool,
@@ -144,6 +146,7 @@ impl Default for Settings {
             zoom: 1.0,
             block_ads: true,
             sleep_minutes: 1,
+            archive_days: 7,
             offer_passwords: true,
             fill_logins: true,
             fill_cards: true,

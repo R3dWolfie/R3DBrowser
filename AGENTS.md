@@ -22,17 +22,22 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/readability/` | Mozilla's Readability 0.6.0, unchanged (Apache-2.0). Runs in a script world of its own |
 | `src/browser/screenshot.rs` | Screenshot of a whole page, saved and copied |
 | `src/browser/containers.rs` | Containers in a window: opening a tab in one, moving a tab, the line on its tab and the name in the address bar |
+| `src/browser/workspaces.rs` | Workspaces in a window: a tab view for each, switching, moving tabs, the switchers and the editor. Its top says how they fit together |
+| `src/browser/overview.rs` | The tab overview: libadwaita's grid, given the tabs only while it is open |
+| `src/browser/tidy.rs` | Closing duplicate tabs, archiving tabs left alone for long, and the list of archived tabs |
 | `src/browser/bench.rs` | A test that times everyday actions |
-| `src/sidebar.rs` | Vertical tabs. Shows what the tab view holds; owns no tabs |
+| `src/sidebar.rs` | Vertical tabs, and the row of workspaces. Shows what the tab view on screen holds; owns no tabs |
 | `src/containers.rs` | Containers: the list, a WebKit session for each one in use, deleting one, and their part of the settings |
 | `src/groups.rs` | The rules of tab groups. No GTK widgets here |
+| `src/workspaces.rs` | Workspaces: the list (`workspaces.json`) and their pictures. No GTK widgets here |
+| `src/tidy.rs` | Which tabs are duplicates and which are due for the archive, and the clock tabs age by. No GTK widgets here |
 | `src/menu.rs` | The main menu, built each time it opens |
 | `src/downloads.rs` | Downloads: the shared list, the toolbar button and its panel |
 | `src/tasks.rs` | Task manager |
 | `src/testing.rs` | Helpers for tests that drive real pages |
 | `src/actions.rs` | `ACTIONS`: every command, once. Menus, shortcuts and their settings come from it |
 | `src/settings.rs` | `Settings` (settings.json) and the theme palette. Change only through `App::change` |
-| `src/store.rs` | SQLite: history, bookmarks, per-site exceptions |
+| `src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
 | `src/history.rs` | Searching and ranking history, past searches, most used sites. `Places` reads off the main thread |
 | `src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star |
 | `src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
@@ -106,6 +111,9 @@ one SQLite file. `docs/SYNC.md` is its protocol; change both together.
 - A tab in a container (`Tab::container`) loads in that container's session, never in `Browser::session`;
   ask `Browser::session_of`. What a tab opens stays in its container.
 - A background tab or a blank tab must not own a web process. Do not add work to every page load.
+- A window has one tab view for each workspace it has tabs in. `Browser::tab_view` is the one on screen;
+  for a given tab use `Browser::view_of`, `select`, `close` and `show_tab`, as the tab may be in another.
+  `tab.page.is_selected()` is true for the tab in front of every workspace; ask `Browser::in_front`.
 - Passwords never go to logs, the clipboard history, or an automation client.
 - Plain code over clever code. No speculative options. Comments say why, not what. User-visible text
   is short, plain and in sentence case with title-case headings, like the existing dialogs.

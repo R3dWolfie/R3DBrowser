@@ -476,7 +476,7 @@ document.addEventListener("r3d-passkeys-reply", () => window.answered = true);
             browser.open("", true);
             until("the dialog to go with its tab", || browser.window.visible_dialog().is_none()).await;
             let blank = browser.current().unwrap();
-            browser.tab_view().set_selected_page(tab.page());
+            browser.select(&tab);
             browser.close_page(blank.page());
             until("the first tab in front again", || browser.current().is_some_and(|front| Rc::ptr_eq(&front, &tab))).await;
 

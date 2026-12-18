@@ -35,10 +35,12 @@ mod tasks;
 mod translate;
 #[cfg(test)]
 mod testing;
+mod tidy;
 mod update;
 mod urlbar;
 mod wallet;
 mod wallet_page;
+mod workspaces;
 
 use adw::prelude::*;
 use app::App;

@@ -314,7 +314,7 @@ async fn dispatch(app: &Rc<App>, owner: u32, selected: &mut Option<u32>, params:
     };
     if name == "close_tab" {
         c.cancel();
-        browser.ui.tab_view.close_page(&tab.page);
+        browser.close(&tab);
         if *selected == Some(c.id) {
             *selected = None
         }
@@ -322,7 +322,7 @@ async fn dispatch(app: &Rc<App>, owner: u32, selected: &mut Option<u32>, params:
     }
     if matches!(name, "open_tab" | "select_tab") {
         *selected = Some(c.id);
-        browser.ui.tab_view.set_selected_page(&tab.page);
+        browser.show_tab(&tab);
         browser.selected();
         browser.window.present();
         if args["url"].is_null() {

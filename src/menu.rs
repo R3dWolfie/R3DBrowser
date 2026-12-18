@@ -122,7 +122,7 @@ impl Menu {
         separator(&main);
         self.submenu(&main, "History", "history");
         self.submenu(&main, "Bookmarks", "bookmarks");
-        self.submenu(&main, "Tab Groups", "groups");
+        self.submenu(&main, "Tabs", "groups");
         self.action(&main, "Downloads", "downloads");
         self.action(&main, "Passwords", "passwords");
         self.action(&main, "Extensions and Themes", "extensions");
@@ -146,6 +146,10 @@ impl Menu {
         let history = self.page("history", Some("History"));
         self.action(&history, "Show All History", "history");
         self.action(&history, "Reopen Closed Tab", "reopen-tab");
+        // Not in a private window, which is shown nothing of what was open before.
+        if !self.browser.private {
+            self.action(&history, "Archived Tabs", "archived-tabs");
+        }
         let closed = self.browser.recently_closed();
         if !closed.is_empty() {
             separator(&history);
@@ -200,8 +204,13 @@ impl Menu {
             self.link(&bookmarks, &mark.title, &mark.url);
         }
 
-        let groups = self.page("groups", Some("Tab Groups"));
+        let groups = self.page("groups", Some("Tabs"));
         self.action(&groups, "Add This Tab to New Group", "new-group");
+        self.action(&groups, "Tab Overview", "tab-overview");
+        self.action(&groups, "Close Duplicate Tabs", "close-duplicate-tabs");
+        if !self.browser.private {
+            self.action(&groups, "New Workspace", "new-workspace");
+        }
         let all = self.browser.groups();
         if !all.is_empty() {
             separator(&groups);

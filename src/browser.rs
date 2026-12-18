@@ -43,7 +43,12 @@ mod passkeys;
 pub(crate) mod selection;
 mod split;
 mod tabs;
+mod overview;
+mod tidy;
+pub use tidy::archived_tabs;
 mod translate;
+mod workspaces;
+pub(crate) use workspaces::icon as workspace_icon;
 pub(crate) use translate::settings as translation_settings;
 
 /// Isolated script world, so pages cannot reach the password code.
@@ -82,10 +87,20 @@ pub struct Browser {
     chrome: OnceCell<tabs::Chrome>,
     /// What shows a tab's container. Empty until a container is used in this window.
     containers: containers::Marks,
+    /// The workspaces this window has tabs in, and which of them is on screen.
+    spaces: workspaces::State,
+    /// This window, for what has to hold on to it.
+    me: Weak<Browser>,
 }
 
 struct Ui {
-    tab_view: adw::TabView,
+    /// The tabs of the workspace on screen. Every workspace has a tab view of its own, in `views`.
+    tab_view: RefCell<adw::TabView>,
+    views: gtk::Stack,
+    /// Holds `views`, and over it the address of a link and the split views.
+    over: gtk::Overlay,
+    /// The grid of tabs, around everything else. It has no tab view while it is closed.
+    overview: adw::TabOverview,
     toolbar: adw::ToolbarView,
     toasts: adw::ToastOverlay,
     back: gtk::Button,
@@ -133,6 +148,13 @@ pub struct Tab {
     /// the document it holds.
     pub(crate) provisional: Cell<bool>,
     last_used: Cell<Instant>,
+    /// When the tab was last in front, on `tidy::Clock`. Kept in the session file.
+    used: Cell<u64>,
+    /// The workspace whose tab view holds the tab.
+    workspace: Cell<u32>,
+    /// The tab overview has drawn its page once. From then on the tab view itself notes when
+    /// the page has changed and is to be drawn again.
+    pictured: Cell<bool>,
     pub(crate) edited: Cell<bool>,
     login_form: Cell<bool>,
     /// What was typed into a login form, until the form is sent. Its origin is that of the
@@ -237,7 +259,11 @@ impl Browser {
         }
         let extension_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         if !private { ui.header.pack_end(&extension_bar); }
-        let this = Rc::new(Self {
+        let workspace = if private { crate::workspaces::NONE } else { app.front_workspace() };
+        let spaces = workspaces::State::new(workspace, ui.tab_view.borrow().clone());
+        let this = Rc::new_cyclic(|me| Self {
+            me: me.clone(),
+            spaces,
             extension_bar,
             app: app.clone(),
             window,
@@ -330,17 +356,27 @@ impl Browser {
     }
 
     pub(crate) fn current(&self) -> Option<Rc<Tab>> {
-        self.tab_of(&self.ui.tab_view.selected_page()?)
+        self.tab_of(&self.tab_view().selected_page()?)
     }
 
-    pub(crate) fn tab_view(&self) -> &adw::TabView { &self.ui.tab_view }
+    /// The tabs of the workspace on screen.
+    pub(crate) fn tab_view(&self) -> adw::TabView {
+        self.ui.tab_view.borrow().clone()
+    }
 
     pub fn current_view(&self) -> Option<WebView> {
         self.current()?.view.borrow().clone()
     }
 
-    /// Adds a tab without loading it. It starts loading when it is first selected.
+    /// Adds a tab without loading it. It starts loading when it is first selected. It is in the
+    /// workspace of the tab that opened it, or else in the one on screen.
     pub(crate) fn add_tab(&self, uri: &str, title: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
+        let workspace = parent.and_then(|p| self.tab_of(p)).map_or(self.spaces.current(), |t| t.workspace.get());
+        self.add_tab_in(workspace, uri, title, parent)
+    }
+
+    /// The same, in a workspace.
+    fn add_tab_in(&self, workspace: u32, uri: &str, title: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let bin = adw::Bin::new();
         if uri.is_empty() {
             bin.set_child(Some(&newtab::page(&self.app, self.private)));
@@ -349,7 +385,7 @@ impl Browser {
         let panels = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::End).valign(gtk::Align::Start).build();
         cover.add_overlay(&panels);
         let slot = adw::Bin::builder().child(&cover).build();
-        let page = self.ui.tab_view.add_page(&slot, parent);
+        let page = self.space_view(workspace).add_page(&slot, parent);
         if uri.is_empty() {
             page.set_icon(Some(&self.app.logo));
         } else {
@@ -384,6 +420,9 @@ impl Browser {
             committed: RefCell::default(),
             provisional: Cell::default(),
             last_used: Cell::new(Instant::now()),
+            used: Cell::new(self.app.now()),
+            workspace: Cell::new(workspace),
+            pictured: Cell::default(),
             edited: Cell::default(),
             login_form: Cell::default(),
             typed_login: RefCell::default(),
@@ -410,19 +449,20 @@ impl Browser {
         tab
     }
 
-    /// An empty address uses the approved extension or a native blank tab.
+    /// An empty address uses the approved extension or a native blank tab. The tab is in the
+    /// container of the workspace on screen, if that has one.
     pub fn open(self: &Rc<Self>, uri: &str, select: bool) {
-        self.open_in(None, uri, select);
+        self.open_in(self.workspace_container(), uri, select);
     }
 
     /// The same, in a container if one is given.
     pub(crate) fn open_in(self: &Rc<Self>, container: Option<u32>, uri: &str, select: bool) {
         if uri.is_empty() && container.is_none() && extensions::open_new_tab(self, select) { return; }
-        let parent = self.ui.tab_view.selected_page().filter(|_| !uri.is_empty());
+        let parent = self.tab_view().selected_page().filter(|_| !uri.is_empty());
         let tab = self.add_tab(uri, uri, parent.as_ref());
         self.set_container(&tab, container);
         if select {
-            self.ui.tab_view.set_selected_page(&tab.page);
+            self.select(&tab);
             self.selected();
         } else {
             self.wake(&tab);
@@ -813,10 +853,10 @@ impl Browser {
             }
             let new = this.add_tab("", "", Some(&tab.page));
             let child = this.make_view(&new, Some(view));
-            this.ui.tab_view.set_selected_page(&new.page);
+            this.select(&new);
             Some(child.upcast())
         }));
-        view.connect_close(on!(|this, tab, _| this.ui.tab_view.close_page(&tab.page)));
+        view.connect_close(on!(|this, tab, _| this.close(&tab)));
         view.connect_context_menu(on!(false, |this, tab, _, menu, hit| {
             if !tab.controlled() {
                 this.fill_context_menu(&tab, menu, hit);
@@ -1038,7 +1078,7 @@ impl Browser {
 
     /// Runs once the browser is ready to load pages.
     pub fn start(self: &Rc<Self>, startup: Startup) {
-        if self.ui.tab_view.n_pages() > 0 {
+        if self.tab_view().n_pages() > 0 {
             self.selected();
         } else if startup == Startup::Homepage {
             let homepage = self.app.settings.borrow().homepage.clone();
@@ -1066,8 +1106,10 @@ impl Browser {
         // Idle time counts from leaving a tab, not from opening it.
         if let Some(left) = self.front.replace(Rc::downgrade(&tab)).upgrade() {
             left.last_used.set(Instant::now());
+            left.used.set(self.app.now());
         }
         tab.last_used.set(Instant::now());
+        tab.used.set(self.app.now());
         self.ui.find.set_search_mode(false);
         self.ui.urlbar.reset();
         self.look_for_article(&tab);
@@ -1122,27 +1164,6 @@ impl Browser {
                 clone!(#[weak(rename_to = $this)] self, move |$($arg),*| { $body; })
             };
         }
-        ui.tab_view.connect_selected_page_notify(on!(|this, _| this.selected()));
-        ui.tab_view.connect_close_page(clone!(
-            #[weak(rename_to = this)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |tab_view, page| {
-                if let Some(tab) = this.tab_of(page) {
-                    extensions::closed(&this, &tab);
-                    agent::detach(&tab);
-                    this.split_closing(&tab);
-                    if tab.extension.borrow().is_none() && !tab.uri().is_empty() {
-                        this.closed.borrow_mut().push((tab.uri(), tab.page.title().into(), tab.container.get()));
-                    }
-                    this.tabs.borrow_mut().retain(|t| t.page != *page);
-                    this.app.spared(SPARE_TAB);
-                }
-                tab_view.close_page_finish(page, true);
-                glib::Propagation::Stop
-            }
-        ));
         ui.back.connect_clicked(on!(|this, _| this.go_back()));
         ui.forward.connect_clicked(on!(|this, _| this.with_view(|v| v.go_forward())));
         // The side buttons of a mouse, anywhere in the window. Taken before the page sees them.
@@ -1241,7 +1262,7 @@ impl Browser {
     pub fn switch_to(self: &Rc<Self>, uri: &str) -> bool {
         let tab = self.tabs.borrow().iter().find(|t| t.uri() == uri).cloned();
         let Some(tab) = tab else { return false };
-        self.ui.tab_view.set_selected_page(&tab.page);
+        self.show_tab(&tab);
         self.window.present();
         true
     }
@@ -1249,11 +1270,14 @@ impl Browser {
     /// The tab in front, if it is blank and not the window's only one.
     pub fn blank_tab(&self) -> Option<adw::TabPage> {
         let tab = self.current().filter(|t| t.uri().is_empty() && t.view.borrow().is_none())?;
-        (self.ui.tab_view.n_pages() > 1).then(|| tab.page.clone())
+        (self.tab_view().n_pages() > 1).then(|| tab.page.clone())
     }
 
     pub fn close_page(&self, page: &adw::TabPage) {
-        self.ui.tab_view.close_page(page);
+        match self.tab_of(page) {
+            Some(tab) => self.close(&tab),
+            None => self.tab_view().close_page(page),
+        }
     }
 
     #[cfg(test)]
@@ -1338,6 +1362,8 @@ impl Browser {
 impl Ui {
     fn new() -> Self {
         let tab_view = adw::TabView::new();
+        let views = gtk::Stack::new();
+        views.add_child(&tab_view);
         let back = button("go-previous-symbolic", "Back");
         let forward = button("go-next-symbolic", "Forward");
         let reload = button("view-refresh-symbolic", "Reload");
@@ -1385,7 +1411,7 @@ impl Ui {
             .can_target(false)
             .visible(false)
             .build();
-        let overlay = gtk::Overlay::builder().child(&tab_view).build();
+        let overlay = gtk::Overlay::builder().child(&views).build();
         overlay.add_overlay(&link);
 
         overlay.set_hexpand(true);
@@ -1400,11 +1426,12 @@ impl Ui {
         toolbar.add_top_bar(&find);
         let layer = gtk::Overlay::builder().child(&toolbar).build();
         urlbar.attach(&layer);
+        let overview = adw::TabOverview::builder().child(&layer).enable_new_tab(true).build();
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&layer));
+        toasts.set_child(Some(&overview));
         Self {
-            tab_view, toolbar, toasts, back, forward, reload, home, urlbar, header, tab_bar, body, menu, key, reader, shield, find,
-            find_entry, find_count, link, agent_bar,
+            tab_view: RefCell::new(tab_view), views, over: overlay, overview, toolbar, toasts, back, forward, reload, home, urlbar,
+            header, tab_bar, body, menu, key, reader, shield, find, find_entry, find_count, link, agent_bar,
         }
     }
 }
@@ -1751,10 +1778,10 @@ mod tests {
             browser.sleep_idle_tabs(now, now);
             assert!(tab.view.borrow().is_some(), "a tab with typed text was put to sleep");
             tab.edited.set(false);
-            browser.ui.tab_view.set_page_pinned(&tab.page, true);
+            browser.tab_view().set_page_pinned(&tab.page, true);
             browser.sleep_idle_tabs(now, now);
             assert!(tab.view.borrow().is_some(), "a pinned tab was put to sleep");
-            browser.ui.tab_view.set_page_pinned(&tab.page, false);
+            browser.tab_view().set_page_pinned(&tab.page, false);
             assert!(tab.last_used.get().elapsed() < Duration::from_secs(1), "idle time must start on leaving the tab");
             browser.sleep_idle_tabs(Duration::from_secs(60), now);
             assert!(tab.view.borrow().is_some(), "the tab used last sleeps later than the others");
@@ -1763,7 +1790,7 @@ mod tests {
             until("the view to be freed", || weak.upgrade().is_none()).await;
             app.free_spare_processes();
             until("its process to end", || page_processes() <= 1).await; // WebKit keeps one ready.
-            browser.ui.tab_view.set_selected_page(&tab.page);
+            browser.select(&tab);
             let view = tab.view.borrow().clone().expect("selecting a sleeping tab wakes it");
             until("the tab to wake", || !view.is_loading() && view.uri().is_some_and(|u| u.ends_with("/two"))).await;
             assert!(view.can_go_back());
@@ -1784,7 +1811,7 @@ mod tests {
             // The session and history are on disk.
             app.save_session();
             let saved: Value = serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
-            assert_eq!(saved["windows"][0]["tabs"], json!([{"uri": format!("{base}/two"), "title": "Shop", "pinned": false}]));
+            assert_eq!(crate::testing::tabs(&saved["windows"][0]), json!([{"uri": format!("{base}/two"), "title": "Shop", "pinned": false}]));
             assert_eq!(history::list(&app.store.db, "/one", 0, 9).unwrap().len(), 1);
 
             // A private window can allow ads on a site without anything being saved.

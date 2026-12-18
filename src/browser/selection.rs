@@ -45,7 +45,7 @@ impl Browser {
     }
 
     pub(super) fn in_selection(&self, tab: &Tab) -> bool {
-        tab.picked.get() || (tab.page.is_selected() && self.tabs.borrow().iter().any(|t| t.picked.get()))
+        tab.picked.get() || (self.in_front(tab) && self.tabs.borrow().iter().any(|t| t.picked.get()))
     }
 
     /// The selection if `tab` is part of it, or else only `tab`.
@@ -84,7 +84,7 @@ impl Browser {
             // The tab in front is always selected, so another has to come to the front for it.
             next.picked.set(false);
             self.keep_selection.set(true);
-            self.ui.tab_view.set_selected_page(&next.page);
+            self.select(next);
             self.keep_selection.set(false);
         }
         self.show_selection();
@@ -121,7 +121,7 @@ impl Browser {
         let Some(from) = pages.iter().position(|t| t.page.is_selected() && goes(t)) else { return };
         let after = pages[from..].iter().find(|t| !goes(t));
         if let Some(next) = after.or_else(|| pages[..from].iter().rev().find(|t| !goes(t))) {
-            self.ui.tab_view.set_selected_page(&next.page);
+            self.select(next);
         }
     }
 
@@ -139,7 +139,7 @@ impl Browser {
         // If no other tab is left, the one in front still is one of these. It goes last.
         tabs.sort_by_key(|t| t.page.is_selected());
         for tab in &tabs {
-            self.ui.tab_view.close_page(&tab.page);
+            self.tab_view().close_page(&tab.page);
         }
         let after = self.closed.borrow().len();
         self.closed_together.set((after, after - before));
@@ -150,7 +150,7 @@ impl Browser {
     pub(super) fn receive(self: &Rc<Self>, front: &Tab, bring: impl FnOnce()) {
         self.arriving.set(true);
         bring();
-        self.ui.tab_view.set_selected_page(&front.page);
+        self.select(front);
         self.arriving.set(false);
         self.selected();
     }
@@ -197,17 +197,14 @@ impl Browser {
         }
     }
 
-    pub(super) fn connect_selection(self: &Rc<Self>) {
-        self.ui.tab_view.connect_selected_page_notify(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_| {
-                if !this.keep_selection.get() {
-                    this.clear_selection();
-                }
-            }
-        ));
+    /// Another tab came to the front, which ends the selection unless this code brought it there.
+    pub(super) fn selection_moved(&self) {
+        if !self.keep_selection.get() {
+            self.clear_selection();
+        }
+    }
 
+    pub(super) fn connect_selection(self: &Rc<Self>) {
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         keys.connect_key_pressed(clone!(
             #[weak(rename_to = this)]
@@ -323,7 +320,7 @@ mod tests {
             let browser = app.front();
             let input = Input::new();
             let tabs: Vec<_> = (0..8).map(|i| browser.add_tab(&format!("{base}/{i}"), &format!("Tab {i}"), None)).collect();
-            browser.ui.tab_view.close_page(&browser.pages()[0].page); // The blank one it started with.
+            browser.tab_view().close_page(&browser.pages()[0].page); // The blank one it started with.
             let click = async |tab: &Tab, button: u32, keys: &[&str]| {
                 input.click(&shown(&browser, tab).await, button, keys);
                 pause(250).await;
@@ -335,7 +332,7 @@ mod tests {
             for (vertical, narrow) in [(true, false), (true, true), (false, false)] {
                 println!("vertical tabs: {vertical}, icons only: {narrow}");
                 app.change(|s| (s.vertical_tabs, s.sidebar_collapsed) = (vertical, narrow));
-                browser.ui.tab_view.set_selected_page(&tabs[0].page);
+                browser.select(&tabs[0]);
                 pause(500).await;
 
                 click(&tabs[2], 1, CTRL).await;
@@ -372,7 +369,7 @@ mod tests {
                 is("3 4", "3");
 
                 // The menu of a selected tab is for all of them; that of another is for that one.
-                let menu = || labels(browser.ui.tab_view.menu_model().unwrap().upcast_ref());
+                let menu = || labels(browser.tab_view().menu_model().unwrap().upcast_ref());
                 click(&tabs[4], 3, NONE).await;
                 for label in ["Close 2 Tabs", "Mute 2 Tabs", "Pin 2 Tabs", "Put 1 Tab to Sleep", "Add 2 Tabs to New Group", "Move 2 Tabs to New Window"] {
                     assert!(menu().contains(&label.to_string()), "no {label}: {:?}", menu());
@@ -390,18 +387,18 @@ mod tests {
 
             // Pinned tabs are buttons in the sidebar, which would open on the same click.
             app.change(|s| s.vertical_tabs = true);
-            browser.ui.tab_view.set_page_pinned(&tabs[0].page, true);
-            browser.ui.tab_view.set_selected_page(&tabs[2].page);
+            browser.tab_view().set_page_pinned(&tabs[0].page, true);
+            browser.select(&tabs[2]);
             click(&tabs[0], 1, CTRL).await;
             is("0 2", "2");
             assert!(shown(&browser, &tabs[0]).await.has_css_class("picked"));
             click(&tabs[0], 1, NONE).await;
             is("", "0");
-            browser.ui.tab_view.set_page_pinned(&tabs[0].page, false);
+            browser.tab_view().set_page_pinned(&tabs[0].page, false);
 
             // What a collapsed group hides is not selected unseen.
             let run = |action: &str| gio::prelude::ActionGroupExt::activate_action(&browser.window, action, None);
-            browser.ui.tab_view.set_selected_page(&tabs[0].page);
+            browser.select(&tabs[0]);
             let group = browser.start_group(&tabs[2]);
             browser.set_group(&tabs[3], Some(group));
             browser.toggle_group_collapsed(group);
@@ -418,7 +415,7 @@ mod tests {
             // Each command acts on all of them, and they go where the clicked one goes.
             let pick = |front: usize, others: &[usize]| {
                 browser.clear_selection();
-                browser.ui.tab_view.set_selected_page(&tabs[front].page);
+                browser.select(&tabs[front]);
                 others.iter().for_each(|i| browser.pick(&tabs[*i].page, false, true));
             };
             pick(1, &[3, 4]);
@@ -431,7 +428,7 @@ mod tests {
             run("sleep-tab");
             assert!(tabs[1].view().is_some() && tabs[3].view().is_none());
             run("pin-tab");
-            assert_eq!((names(&browser.pages()), browser.ui.tab_view.n_pinned_pages()), ("1 3 4 0 2 5 6 7".into(), 3));
+            assert_eq!((names(&browser.pages()), browser.tab_view().n_pinned_pages()), ("1 3 4 0 2 5 6 7".into(), 3));
             assert!(browser.sidebar().unwrap().widget(&tabs[3].page).unwrap().has_css_class("picked"));
             run("new-group");
             browser.window.visible_dialog().expect("it asks for the group's name").force_close();
@@ -444,7 +441,7 @@ mod tests {
             run("duplicate-tab");
             assert_eq!(names(&browser.pages()), "1 3 3 4 4 0 2 5 6 7");
             for copy in [4, 2] {
-                browser.ui.tab_view.close_page(&browser.pages()[copy].page);
+                browser.tab_view().close_page(&browser.pages()[copy].page);
             }
 
             pick(4, &[0, 2]);
@@ -468,7 +465,7 @@ mod tests {
                     let tabs = browser.pages();
                     let order = names(&tabs);
                     tabs.iter().filter(|t| !t.page.is_selected()).for_each(|t| browser.sleep(t));
-                    browser.ui.tab_view.set_selected_page(&tabs[4].page);
+                    browser.select(&tabs[4]);
                     browser.sleep(&tabs[1]);
                     browser.pick(&tabs[5].page, false, true);
                     browser.pick(&tabs[6].page, false, true);
@@ -491,13 +488,13 @@ mod tests {
                     assert_eq!(names(&browser.pages()), format!("{kept} {}", names(&tabs[4..7])), "from {order}");
                 }
             }
-            browser.ui.tab_view.close_page(&browser.pages()[0].page);
+            browser.tab_view().close_page(&browser.pages()[0].page);
             browser.reopen_closed();
             assert_eq!(browser.pages().len(), 8, "one closed alone comes back alone");
 
             // Moved to a window of their own, in order, with the same tab in front.
             let tabs = browser.pages();
-            browser.ui.tab_view.set_selected_page(&tabs[3].page);
+            browser.select(&tabs[3]);
             browser.pick(&tabs[1].page, false, true);
             browser.pick(&tabs[6].page, false, true);
             run("move-tab-to-window");

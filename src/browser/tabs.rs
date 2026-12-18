@@ -3,6 +3,7 @@
 use super::{Browser, Tab};
 use crate::groups::{self, Group};
 use crate::sidebar::{self, Item, Sidebar, Target};
+use crate::workspaces::HOME;
 use crate::{downloads, menu};
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -76,7 +77,7 @@ fn dot(color: usize) -> gdk::Texture {
 impl Browser {
     pub(super) fn build_chrome(self: &Rc<Self>) {
         let ui = &self.ui;
-        let sidebar = Sidebar::new(self, &ui.tab_view);
+        let sidebar = Sidebar::new(self, &self.tab_view());
         let handle = gtk::Box::builder().css_classes(["sidebar-handle"]).width_request(5).build();
         handle.set_cursor_from_name(Some("col-resize"));
         ui.body.prepend(&handle);
@@ -98,16 +99,18 @@ impl Browser {
         let new_tab = super::button("tab-new-symbolic", "New tab");
         new_tab.set_action_name(Some("win.new-tab"));
         new_tab.add_css_class("new-tab-button");
-        ui.tab_bar.set_end_action_widget(Some(&new_tab));
-        // Every tab shortcut is an action, so that the user can change it.
-        ui.tab_view.set_shortcuts(adw::TabViewShortcuts::empty());
+        let overview = super::button("view-grid-symbolic", "Tab overview");
+        overview.set_action_name(Some("win.tab-overview"));
+        let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        end.append(&new_tab);
+        end.append(&overview);
+        ui.tab_bar.set_end_action_widget(Some(&end));
 
         let downloads = downloads::Button::new(self);
         ui.header.pack_end(&downloads.root);
         menu::attach(self, &ui.menu);
 
         let menu = gio::Menu::new();
-        ui.tab_view.set_menu_model(Some(&menu));
         let menu_popover = gtk::PopoverMenu::builder().menu_model(&menu).has_arrow(false).halign(gtk::Align::Start).build();
         menu_popover.set_parent(&sidebar.root);
         menu_popover.connect_closed(clone!(
@@ -132,10 +135,76 @@ impl Browser {
         if self.chrome.set(chrome).is_err() {
             unreachable!("the window is built once");
         }
+        self.watch_view(&self.tab_view());
         self.connect_tabs();
         self.connect_containers();
         self.connect_selection();
+        self.connect_workspaces();
+        self.connect_overview();
         self.apply_tab_layout();
+    }
+
+    /// Gives a workspace's tab view the menu of a tab.
+    pub(super) fn set_tab_menu(&self, view: &adw::TabView) {
+        if let Some(chrome) = self.chrome.get() {
+            view.set_menu_model(Some(&chrome.menu));
+        }
+    }
+
+    /// A tab arrived in one of this window's tab views: from another window, or from another
+    /// workspace.
+    pub(super) fn attached(self: &Rc<Self>, view: &adw::TabView, page: &adw::TabPage) {
+        if self.tab_of(page).is_none() {
+            self.adopt(page, view);
+        }
+        self.tidy_soon();
+        self.container_arrived(page);
+    }
+
+    pub(super) fn detached(self: &Rc<Self>, view: &adw::TabView, page: &adw::TabPage) {
+        if view.n_pages() == 0 {
+            // Later than anything a transfer still has to do with this window.
+            glib::idle_add_local_full(glib::Priority::LOW, clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[weak]
+                view,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    if view.n_pages() == 0 {
+                        this.emptied(&view);
+                    }
+                    glib::ControlFlow::Break
+                }
+            ));
+        }
+        self.tidy_soon();
+        self.split_left(page);
+    }
+
+    /// Runs when a tab is about to close.
+    pub(super) fn closing(self: &Rc<Self>, page: &adw::TabPage) {
+        let Some(tab) = self.tab_of(page) else { return };
+        crate::extensions::closed(self, &tab);
+        super::agent::detach(&tab);
+        self.split_closing(&tab);
+        if tab.extension.borrow().is_none() && !tab.uri().is_empty() {
+            self.closed.borrow_mut().push((tab.uri(), tab.page.title().into(), tab.container.get()));
+        }
+        self.tabs.borrow_mut().retain(|t| t.page != *page);
+        self.app.spared(crate::app::SPARE_TAB);
+    }
+
+    pub(super) fn setup_tab_menu(&self, page: Option<&adw::TabPage>) {
+        let tab = page.and_then(|p| self.tab_of(p));
+        if let Some(tab) = &tab {
+            if !self.in_selection(tab) {
+                self.clear_selection();
+            }
+            self.fill_tab_menu(tab);
+        }
+        self.menu_tab.replace(tab.as_ref().map(Rc::downgrade).unwrap_or_default());
     }
 
     fn connect_tabs(self: &Rc<Self>) {
@@ -146,54 +215,6 @@ impl Browser {
                 clone!(#[weak(rename_to = $this)] self, move |$($arg),*| { $body; })
             };
         }
-        ui.tab_view.connect_page_attached(on!(|this, _, page, _| {
-            if this.tab_of(page).is_none() {
-                this.adopt(page);
-            }
-            this.tidy_soon();
-        }));
-        ui.tab_view.connect_page_detached(on!(|this, view, _, _| {
-            if view.n_pages() == 0 {
-                // Later than anything a transfer still has to do with this window.
-                glib::idle_add_local_full(glib::Priority::LOW, clone!(
-                    #[weak]
-                    this,
-                    #[upgrade_or]
-                    glib::ControlFlow::Break,
-                    move || {
-                        if this.ui.tab_view.n_pages() == 0 {
-                            this.window.close();
-                        }
-                        glib::ControlFlow::Break
-                    }
-                ));
-            }
-            this.tidy_soon();
-        }));
-        ui.tab_view.connect_page_reordered(on!(|this, _, page, _| this.reordered(page)));
-        ui.tab_view.connect_n_pinned_pages_notify(on!(|this, _| this.tidy_soon()));
-        ui.tab_view.connect_indicator_activated(on!(|this, _, page| this.toggle_mute_page(page)));
-        ui.tab_view.connect_create_window(clone!(
-            #[weak(rename_to = this)]
-            self,
-            #[upgrade_or]
-            None,
-            move |_| {
-                let new = this.app.open_window(this.private);
-                new.window.present();
-                Some(new.ui.tab_view.clone())
-            }
-        ));
-        ui.tab_view.connect_setup_menu(on!(|this, _, page| {
-            let tab = page.and_then(|p| this.tab_of(p));
-            if let Some(tab) = &tab {
-                if !this.in_selection(tab) {
-                    this.clear_selection();
-                }
-                this.fill_tab_menu(tab);
-            }
-            this.menu_tab.replace(tab.as_ref().map(Rc::downgrade).unwrap_or_default());
-        }));
         // The bar lays its tabs out when it first appears, and then shows the newest ones.
         ui.tab_bar.connect_map(on!(|this, _| this.reveal_selected_tab()));
         // A page in full screen hides the bars; the sidebar goes with them.
@@ -293,7 +314,8 @@ impl Browser {
         if vertical {
             ui.tab_bar.set_visible(false);
         }
-        let bar_view = (!vertical).then_some(&ui.tab_view);
+        let view = self.tab_view();
+        let bar_view = (!vertical).then_some(&view);
         if ui.tab_bar.view().as_ref() != bar_view {
             self.clear_selection();
             ui.tab_bar.set_view(bar_view);
@@ -304,6 +326,11 @@ impl Browser {
         chrome.sidebar.root.set_visible(shown);
         chrome.handle.set_visible(shown && !narrow);
         chrome.sidebar.set_active(vertical);
+        // The workspaces are in the sidebar, or else behind a button in the header bar.
+        let button = self.workspace_button();
+        if let Some(button) = button {
+            button.set_visible(!vertical && !self.private && self.app.workspaces.all().len() > 1);
+        }
     }
 
     /// Scrolls the tab bar to the tab in front. The bar does that itself when the user changes
@@ -312,7 +339,7 @@ impl Browser {
     fn reveal_selected_tab(&self) {
         glib::timeout_add_local_once(std::time::Duration::from_millis(300), clone!(
             #[weak(rename_to = view)]
-            self.ui.tab_view,
+            self.tab_view(),
             #[weak(rename_to = bar)]
             self.ui.tab_bar,
             move || {
@@ -350,7 +377,7 @@ impl Browser {
     pub(crate) fn pages(&self) -> Vec<Rc<Tab>> {
         let tabs = self.tabs.borrow();
         let by_page: HashMap<_, _> = tabs.iter().map(|t| (t.page.clone(), t)).collect();
-        let view = &self.ui.tab_view;
+        let view = &self.tab_view();
         (0..view.n_pages()).filter_map(|i| by_page.get(&view.nth_page(i)).map(|t| (*t).clone())).collect()
     }
 
@@ -441,7 +468,7 @@ impl Browser {
     pub fn close_other_tabs(&self) {
         let keep = self.targets();
         for tab in self.pages().iter().filter(|t| !keep.iter().any(|k| Rc::ptr_eq(t, k)) && !t.page.is_pinned()) {
-            self.ui.tab_view.close_page(&tab.page);
+            self.tab_view().close_page(&tab.page);
         }
     }
 
@@ -450,7 +477,7 @@ impl Browser {
         let tabs = self.pages();
         let position = tabs.iter().position(|t| Rc::ptr_eq(t, &from)).unwrap_or(tabs.len());
         for tab in tabs.iter().skip(position + 1).filter(|t| !t.page.is_pinned()) {
-            self.ui.tab_view.close_page(&tab.page);
+            self.tab_view().close_page(&tab.page);
         }
     }
 
@@ -483,7 +510,7 @@ impl Browser {
         let tabs: Vec<_> = closed.iter().map(|(uri, title, _)| self.add_tab(uri, title, None)).collect();
         tabs.iter().zip(&closed).for_each(|(tab, closed)| self.set_container(tab, closed.2));
         if let Some(last) = tabs.last() {
-            self.ui.tab_view.set_selected_page(&last.page);
+            self.select(last);
         }
     }
 
@@ -493,7 +520,7 @@ impl Browser {
             if pin {
                 tab.group.set(None);
             }
-            self.ui.tab_view.set_page_pinned(&tab.page, pin);
+            self.tab_view().set_page_pinned(&tab.page, pin);
             self.tab_changed(&tab);
         }
         self.tidy_groups();
@@ -519,7 +546,7 @@ impl Browser {
         let tabs = self.targets();
         let copies: Vec<_> = tabs.iter().map(|tab| self.copy_of(tab)).collect();
         if let [copy] = &copies[..] {
-            self.ui.tab_view.set_selected_page(&copy.page);
+            self.select(copy);
         }
     }
 
@@ -539,9 +566,9 @@ impl Browser {
         let Some(tab) = self.target() else { return self.new_tab() };
         let new = self.add_tab("", "", Some(&tab.page));
         // Directly next to it, not after the tabs it opened earlier.
-        let position = self.ui.tab_view.page_position(&tab.page) + 1;
-        self.ui.tab_view.reorder_page(&new.page, position.max(self.ui.tab_view.n_pinned_pages()));
-        self.ui.tab_view.set_selected_page(&new.page);
+        let position = self.tab_view().page_position(&tab.page) + 1;
+        self.tab_view().reorder_page(&new.page, position.max(self.tab_view().n_pinned_pages()));
+        self.select(&new);
     }
 
     pub fn sleep_tab(&self) {
@@ -561,19 +588,19 @@ impl Browser {
 
     pub fn select_tab(&self, index: usize) {
         if let Some(tab) = self.pages().get(index) {
-            self.ui.tab_view.set_selected_page(&tab.page);
+            self.select(tab);
         }
     }
 
     pub fn select_last_tab(&self) {
         if let Some(tab) = self.pages().last() {
-            self.ui.tab_view.set_selected_page(&tab.page);
+            self.select(tab);
         }
     }
 
     /// Goes to the next or previous tab, around the ends.
     pub fn cycle_tab(&self, forward: bool) {
-        let view = &self.ui.tab_view;
+        let view = &self.tab_view();
         let moved = if forward { view.select_next_page() } else { view.select_previous_page() };
         if !moved {
             let tabs = self.pages();
@@ -585,7 +612,7 @@ impl Browser {
 
     pub fn move_tab(&self, forward: bool) {
         let Some(tab) = self.current() else { return };
-        let view = &self.ui.tab_view;
+        let view = &self.tab_view();
         if forward { view.reorder_forward(&tab.page) } else { view.reorder_backward(&tab.page) };
     }
 
@@ -598,7 +625,7 @@ impl Browser {
     pub(crate) fn move_page_to_new_window(self: &Rc<Self>, page: &adw::TabPage) {
         let Some(tab) = self.tab_of(page) else { return };
         let tabs = self.with_selection(tab);
-        if self.ui.tab_view.n_pages() as usize == tabs.len() {
+        if self.tabs.borrow().len() == tabs.len() {
             return; // They have their own window already.
         }
         let front = tabs.iter().find(|t| t.page.is_selected()).unwrap_or(&tabs[0]).clone();
@@ -606,7 +633,7 @@ impl Browser {
         let new = self.app.open_window(self.private);
         new.receive(&front, || {
             for (position, tab) in tabs.iter().enumerate() {
-                self.ui.tab_view.transfer_page(&tab.page, &new.ui.tab_view, position as i32);
+                self.tab_view().transfer_page(&tab.page, &new.tab_view(), position as i32);
             }
         });
         new.window.present();
@@ -620,8 +647,8 @@ impl Browser {
         true
     }
 
-    /// Takes over a tab that was dragged or moved here from another window.
-    fn adopt(self: &Rc<Self>, page: &adw::TabPage) {
+    /// Takes over a tab that was dragged or moved here from another window, into `view`.
+    fn adopt(self: &Rc<Self>, page: &adw::TabPage, view: &adw::TabView) {
         let windows = self.app.windows.borrow().clone();
         let from = windows.iter().find(|w| !Rc::ptr_eq(w, self) && w.tab_of(page).is_some());
         let Some(from) = from else { return }; // A new tab of our own, still being made.
@@ -630,6 +657,7 @@ impl Browser {
         tab.owner.replace(Rc::downgrade(self));
         tab.group.set(None);
         tab.picked.set(false);
+        tab.workspace.set(self.workspace_of_view(view));
         self.tabs.borrow_mut().push(tab.clone());
         self.tab_changed(&tab);
         if tab.control.borrow().is_some() {
@@ -637,7 +665,7 @@ impl Browser {
             let (this, tab) = (self.clone(), tab.clone());
             glib::idle_add_local_once(move || super::agent::revoke(&this, &tab));
         }
-        if page.is_selected() {
+        if self.in_front(&tab) {
             self.selected(); // The toolbar could not show a tab this window did not have yet.
         }
         let returning = self.chrome.get().is_some_and(|c| c.returning.take());
@@ -648,7 +676,7 @@ impl Browser {
                 if let Some(chrome) = from.chrome.get() {
                     chrome.returning.set(true);
                 }
-                this.ui.tab_view.transfer_page(&page, &from.ui.tab_view, from.ui.tab_view.n_pages());
+                this.tab_view().transfer_page(&page, &from.tab_view(), from.tab_view().n_pages());
                 this.toast("Tabs cannot move between private and normal windows");
             });
         }
@@ -663,8 +691,12 @@ impl Browser {
         Some((group, count))
     }
 
+    /// The groups of the workspace on screen.
     pub fn groups(&self) -> Vec<Group> {
-        self.groups.borrow().clone()
+        let here = self.workspace();
+        let tabs = self.tabs.borrow();
+        let used = |g: &&Group| tabs.iter().any(|t| t.group.get() == Some(g.id) && t.workspace.get() == here);
+        self.groups.borrow().iter().filter(used).cloned().collect()
     }
 
     fn group_tabs(&self, id: u32) -> Vec<Rc<Tab>> {
@@ -698,17 +730,17 @@ impl Browser {
     pub(crate) fn set_group(&self, tab: &Rc<Tab>, group: Option<u32>) {
         let group = group.filter(|id| self.groups.borrow().iter().any(|g| g.id == *id));
         if group.is_some() && tab.page.is_pinned() {
-            self.ui.tab_view.set_page_pinned(&tab.page, false);
+            self.tab_view().set_page_pinned(&tab.page, false);
         }
         if let Some(last) = group.and_then(|id| self.group_tabs(id).pop()) {
             // Join at the end of the group.
-            let from = self.ui.tab_view.page_position(&tab.page);
-            let to = self.ui.tab_view.page_position(&last.page);
+            let from = self.tab_view().page_position(&tab.page);
+            let to = self.tab_view().page_position(&last.page);
             self.reorder(&tab.page, if from < to { to } else { to + 1 });
         } else if group.is_none() && let Some(last) = tab.group.get().and_then(|id| self.group_tabs(id).pop()) {
             // Leave past the end of the group, not from its middle.
-            let from = self.ui.tab_view.page_position(&tab.page);
-            self.reorder(&tab.page, self.ui.tab_view.page_position(&last.page).max(from));
+            let from = self.tab_view().page_position(&tab.page);
+            self.reorder(&tab.page, self.tab_view().page_position(&last.page).max(from));
         }
         tab.group.set(group);
         self.tab_changed(tab);
@@ -718,12 +750,12 @@ impl Browser {
     pub(super) fn reorder(&self, page: &adw::TabPage, position: i32) {
         let Some(chrome) = self.chrome.get() else { return };
         chrome.adjusting.set(true);
-        self.ui.tab_view.reorder_page(page, position);
+        self.tab_view().reorder_page(page, position);
         chrome.adjusting.set(false);
     }
 
     /// The user moved a tab along the tab bar.
-    fn reordered(&self, page: &adw::TabPage) {
+    pub(super) fn reordered(&self, page: &adw::TabPage) {
         let Some(chrome) = self.chrome.get() else { return };
         if chrome.adjusting.get() {
             return;
@@ -752,10 +784,10 @@ impl Browser {
                 self.toast("Tabs cannot move between private and normal windows");
                 return;
             }
-            from.ui.tab_view.transfer_page(page, &self.ui.tab_view, self.ui.tab_view.n_pages());
+            from.tab_view().transfer_page(page, &self.tab_view(), self.tab_view().n_pages());
         }
         let Some(tab) = self.tab_of(page) else { return };
-        let view = &self.ui.tab_view;
+        let view = &self.tab_view();
         let (anchor, after, group) = match target {
             Target::Before(anchor) => (anchor, false, None),
             Target::After(anchor) => (anchor, true, None),
@@ -786,7 +818,7 @@ impl Browser {
         }
     }
 
-    fn change_group(&self, id: u32, edit: impl FnOnce(&mut Group)) {
+    pub(super) fn change_group(&self, id: u32, edit: impl FnOnce(&mut Group)) {
         if let Some(group) = self.groups.borrow_mut().iter_mut().find(|g| g.id == id) {
             edit(group);
         }
@@ -806,7 +838,7 @@ impl Browser {
 
     pub(crate) fn close_group(&self, id: u32) {
         for tab in self.group_tabs(id) {
-            self.ui.tab_view.close_page(&tab.page);
+            self.tab_view().close_page(&tab.page);
         }
         self.tidy_groups();
     }
@@ -815,11 +847,11 @@ impl Browser {
     pub(crate) fn show_group(&self, id: u32) {
         self.change_group(id, |g| g.collapsed = false);
         if let Some(tab) = self.group_tabs(id).first() {
-            self.ui.tab_view.set_selected_page(&tab.page);
+            self.select(tab);
         }
     }
 
-    fn tidy_soon(self: &Rc<Self>) {
+    pub(super) fn tidy_soon(self: &Rc<Self>) {
         let Some(chrome) = self.chrome.get() else { return };
         self.app.save_session_soon();
         if !chrome.tidy_queued.replace(true) {
@@ -836,7 +868,7 @@ impl Browser {
         let Some(chrome) = self.chrome.get() else { return };
         chrome.tidy_queued.set(false);
         self.tidy_splits();
-        let view = &self.ui.tab_view;
+        let view = &self.tab_view();
         let tabs: Vec<_> = self.pages().into_iter().filter(|t| !t.page.is_pinned()).collect();
         let order = groups::contiguous(&tabs.iter().map(|t| t.group.get()).collect::<Vec<_>>());
         if order.iter().enumerate().any(|(position, from)| position != *from) {
@@ -971,7 +1003,7 @@ impl Browser {
         );
         let grouping = section(&[("Add to New Group", "new-group")]);
         let others = gio::Menu::new();
-        for group in self.groups.borrow().iter().filter(|g| Some(g.id) != tab.group.get()) {
+        for group in self.groups().iter().filter(|g| Some(g.id) != tab.group.get()) {
             let item = gio::MenuItem::new(Some(group.label()), None);
             item.set_action_and_target_value(Some("win.move-to-group"), Some(&group.id.to_variant()));
             others.append_item(&item);
@@ -983,9 +1015,10 @@ impl Browser {
             grouping.append(Some("Remove from Group"), Some("win.ungroup-tab"));
             grouping.append(Some("Edit Group…"), Some("win.edit-group"));
         }
-        if self.ui.tab_view.n_pages() > 1 {
+        if self.tabs.borrow().len() > 1 {
             grouping.append(Some("Move to New Window"), Some("win.move-tab-to-window"));
         }
+        self.add_workspace_menu(&grouping, "Move to Workspace");
         self.add_container_menu(tab, &grouping);
         menu.append_section(None, &grouping);
         menu.append_section(None, &self.split_menu(tab));
@@ -995,6 +1028,7 @@ impl Browser {
                 ("Close", "close-tab"),
                 ("Close Other Tabs", "close-other-tabs"),
                 ("Close Tabs to the Right", "close-tabs-right"),
+                ("Close Duplicate Tabs", "close-duplicate-tabs"),
                 ("Reopen Closed Tab", "reopen-tab"),
             ]),
         );
@@ -1024,7 +1058,7 @@ impl Browser {
 
         let grouping = section(&[(format!("Add {count} Tabs to New Group"), "new-group")]);
         let others = gio::Menu::new();
-        for group in self.groups.borrow().iter().filter(|g| !tabs.iter().all(|t| t.group.get() == Some(g.id))) {
+        for group in self.groups().iter().filter(|g| !tabs.iter().all(|t| t.group.get() == Some(g.id))) {
             let item = gio::MenuItem::new(Some(group.label()), None);
             item.set_action_and_target_value(Some("win.move-to-group"), Some(&group.id.to_variant()));
             others.append_item(&item);
@@ -1037,9 +1071,10 @@ impl Browser {
             1 => grouping.append(Some("Remove 1 Tab from Group"), Some("win.ungroup-tab")),
             grouped => grouping.append(Some(&format!("Remove {grouped} Tabs from Group")), Some("win.ungroup-tab")),
         }
-        if self.ui.tab_view.n_pages() as usize > count {
+        if self.tabs.borrow().len() > count {
             grouping.append(Some(&format!("Move {count} Tabs to New Window")), Some("win.move-tab-to-window"));
         }
+        self.add_workspace_menu(&grouping, &format!("Move {count} Tabs to Workspace"));
         chrome.menu.append_section(None, &grouping);
         if let [first, second] = tabs {
             let together = self.split_side(first).is_some() && self.split_partner(first).is_some_and(|p| Rc::ptr_eq(&p, second));
@@ -1051,6 +1086,7 @@ impl Browser {
             &section(&[
                 (format!("Close {count} Tabs"), "close-tab"),
                 ("Close Other Tabs".into(), "close-other-tabs"),
+                ("Close Duplicate Tabs".into(), "close-duplicate-tabs"),
                 ("Reopen Closed Tab".into(), "reopen-tab"),
             ]),
         );
@@ -1075,12 +1111,22 @@ impl Browser {
     pub fn session_json(&self) -> Value {
         // Pages of extensions are theirs to open again.
         let keep = |t: &Rc<Tab>| t.extension.borrow().is_none() && !t.uri().is_empty();
-        let tabs: Vec<_> = self.pages().into_iter().filter(keep).collect();
-        let selected = self.ui.tab_view.selected_page();
+        // Of every workspace, one after the other.
+        let tabs: Vec<_> = self.all_pages().into_iter().filter(keep).collect();
+        let selected = self.tab_view().selected_page();
+        let here = self.workspace();
         let tab = |t: &Rc<Tab>| {
-            let mut tab = json!({ "uri": t.uri(), "title": t.page.title().as_str(), "pinned": t.page.is_pinned() });
+            let mut tab =
+                json!({ "uri": t.uri(), "title": t.page.title().as_str(), "pinned": t.page.is_pinned(), "used": t.used.get() });
             if let Some(group) = t.group.get() {
                 tab["group"] = json!(group);
+            }
+            // Files from before workspaces have neither, and their tabs are in Home.
+            if t.workspace.get() != HOME {
+                tab["workspace"] = json!(t.workspace.get());
+            }
+            if t.workspace.get() != here && t.page.is_selected() {
+                tab["front"] = json!(true);
             }
             self.split_json(t, &mut tab);
             if let Some(container) = t.container.get() {
@@ -1097,22 +1143,43 @@ impl Browser {
         if !groups.is_empty() {
             window["groups"] = json!(groups);
         }
+        if here != HOME {
+            window["workspace"] = json!(here);
+        }
         window
     }
 
     /// Adds the tabs of a saved window, asleep.
     pub fn restore(&self, json: &Value) {
         // A link from another program may have opened a tab already; that one stays in front.
-        let already_open = self.ui.tab_view.n_pages() > 0;
+        let already_open = !self.tabs.borrow().is_empty();
+        // A workspace that was deleted since: its tabs are in the first one.
+        let known = self.app.workspaces.ids();
+        let space = |saved: &Value| {
+            let id = saved["workspace"].as_u64().map_or(HOME, |id| id as u32);
+            if self.private {
+                self.workspace()
+            } else if known.contains(&id) {
+                id
+            } else {
+                self.app.workspaces.first()
+            }
+        };
+        if !already_open {
+            self.restore_workspace(space(json));
+        }
+        let now = self.app.now();
         // Files from before groups existed have none, and nothing here depends on the field.
         let mut groups: Vec<Group> = serde_json::from_value(json["groups"].clone()).unwrap_or_default();
         let taken = self.groups.borrow().iter().map(|g| g.id).max().unwrap_or(0);
         let mut seen = std::collections::HashSet::new();
         groups.retain(|g| seen.insert(g.id));
         let tabs = json["tabs"].as_array().into_iter().flatten().map(|t| {
-            let tab = self.add_tab(t["uri"].as_str().unwrap_or_default(), t["title"].as_str().unwrap_or_default(), None);
+            let tab = self.add_tab_in(space(t), t["uri"].as_str().unwrap_or_default(), t["title"].as_str().unwrap_or_default(), None);
             let pinned = t["pinned"] == true;
-            self.ui.tab_view.set_page_pinned(&tab.page, pinned);
+            self.view_of(&tab).set_page_pinned(&tab.page, pinned);
+            // A time that lies ahead is of another clock; such a tab was used now.
+            tab.used.set(t["used"].as_u64().filter(|used| *used <= now).unwrap_or(now));
             let group = t["group"].as_u64().map(|id| id as u32).filter(|id| !pinned && seen.contains(id));
             tab.group.set(group.map(|id| id + taken));
             self.set_container(&tab, t["container"].as_u64().map(|id| id as u32));
@@ -1122,8 +1189,14 @@ impl Browser {
         groups.iter_mut().for_each(|g| g.id += taken);
         self.groups.borrow_mut().extend(groups);
         self.restore_splits(json, &tabs);
-        if let Some(tab) = tabs.get(json["selected"].as_u64().unwrap_or(0) as usize).filter(|_| !already_open) {
-            self.ui.tab_view.set_selected_page(&tab.page);
+        // The tab in front of each workspace that is not on screen.
+        let saved = json["tabs"].as_array().into_iter().flatten();
+        for (tab, _) in tabs.iter().zip(saved).filter(|(tab, saved)| saved["front"] == true && tab.workspace.get() != self.workspace()) {
+            self.select(tab);
+        }
+        let front = tabs.get(json["selected"].as_u64().unwrap_or(0) as usize);
+        if let Some(tab) = front.filter(|tab| !already_open && tab.workspace.get() == self.workspace()) {
+            self.select(tab);
         }
         self.tidy_groups();
         self.reveal_selected_tab();
@@ -1192,9 +1265,9 @@ mod tests {
             assert_eq!(tabs[4].page.indicator_tooltip(), "Work");
 
             // Dragged along the tab bar into a group, and out again.
-            browser.ui.tab_view.reorder_page(&tabs[5].page, 3);
+            browser.tab_view().reorder_page(&tabs[5].page, 3);
             assert_eq!(tabs[5].group.get(), Some(work));
-            browser.ui.tab_view.reorder_last(&tabs[5].page);
+            browser.tab_view().reorder_last(&tabs[5].page);
             assert_eq!(tabs[5].group.get(), None);
             assert_eq!(titles(&browser), "New Tab,Tab 0,Tab 1,Tab 4,Tab 2,Tab 3,Tab 5");
 
@@ -1238,8 +1311,8 @@ mod tests {
 
             // All of it is in the session file, and comes back.
             let saved = browser.session_json();
-            assert_eq!(saved["tabs"][0], json!({ "uri": format!("{base}/2"), "title": "Tab 2", "pinned": true }));
-            assert_eq!(saved["tabs"][2], json!({ "uri": format!("{base}/1"), "title": "Tab 1", "pinned": false, "group": work }));
+            assert_eq!(testing::tabs(&saved)[0], json!({ "uri": format!("{base}/2"), "title": "Tab 2", "pinned": true }));
+            assert_eq!(testing::tabs(&saved)[2], json!({ "uri": format!("{base}/1"), "title": "Tab 1", "pinned": false, "group": work }));
             assert_eq!(saved["groups"][0], json!({ "id": work, "name": "Work", "color": 5, "collapsed": false }));
             assert_eq!((saved["groups"][1]["name"].as_str(), saved["groups"][1]["collapsed"].as_bool()), (Some("Play"), Some(true)));
             app.save_session();
@@ -1249,7 +1322,7 @@ mod tests {
             until("the tabs to come back", || restored.pages().len() == 6).await;
             let view = restored.current_view().expect("the tab in front is awake");
             until("the tab in front to load", || !view.is_loading() && view.title().is_some_and(|t| t == "Tab 2")).await;
-            assert_eq!(restored.session_json()["tabs"], saved["tabs"]);
+            assert_eq!(testing::tabs(&restored.session_json()), testing::tabs(&saved));
             assert_eq!(restored.session_json()["groups"], saved["groups"]);
             assert_eq!(listed(&restored), "Tab 5,[Work],Tab 1,Tab 4,Tab 0,[Play]");
 
@@ -1308,12 +1381,12 @@ mod tests {
             assert!((1..300).contains(&rows), "{rows} row widgets for {listed} tabs");
             assert_eq!(requests.borrow().len(), loads, "a background tab was loaded");
             assert_eq!(browser.tab_info(&browser.pages()[10].page).asleep, true);
-            browser.ui.tab_view.set_selected_page(&browser.pages()[603].page);
+            browser.select(&browser.pages()[603]);
             pause(300).await;
             assert!(sidebar.counts().0 < 300);
             let last = browser.current_view().unwrap();
             until("the last tab", || !last.is_loading() && last.title().is_some_and(|t| t == "Tab s599")).await;
-            browser.ui.tab_view.set_selected_page(&browser.pages()[3].page);
+            browser.select(&browser.pages()[3]);
 
             app.change(|s| s.sidebar_collapsed = true);
             assert_eq!(sidebar.root.width_request(), sidebar::NARROW);
@@ -1329,10 +1402,10 @@ mod tests {
             assert!(browser.drop_link(&format!("# a comment\r\n{base}/dropped\r\n{base}/second")));
             assert_eq!((browser.pages().len(), browser.current().unwrap().uri()), (count + 1, format!("{base}/dropped")));
             browser.close_tab();
-            browser.ui.tab_view.set_selected_page(&browser.pages()[3].page);
+            browser.select(&browser.pages()[3]);
 
             // "Close other tabs" spares pinned ones.
-            browser.ui.tab_view.set_page_pinned(&browser.pages()[1].page, true);
+            browser.tab_view().set_page_pinned(&browser.pages()[1].page, true);
             browser.menu_tab.replace(Rc::downgrade(&browser.pages()[3]));
             browser.close_other_tabs();
             browser.menu_tab.take();
@@ -1362,23 +1435,23 @@ mod tests {
             // Private and normal windows do not mix: the tab goes back.
             let private = app.open_window(true);
             private.window.present();
-            other.ui.tab_view.transfer_page(&moved.page, &private.ui.tab_view, 0);
+            other.tab_view().transfer_page(&moved.page, &private.tab_view(), 0);
             until("the tab to return", || other.pages().len() == 1 && private.pages().is_empty()).await;
             assert_eq!(moved.view().as_ref(), Some(&kept_c));
             assert!(Rc::ptr_eq(&moved.owner().unwrap(), &other));
 
             // Dragged back into the first window, with its process seen by the task manager.
-            other.ui.tab_view.transfer_page(&moved.page, &browser.ui.tab_view, 1);
+            other.tab_view().transfer_page(&moved.page, &browser.tab_view(), 1);
             assert_eq!(titles(&browser), "Tab a,Moved");
             until("the emptied windows to close", || app.windows.borrow().len() == 1).await;
             let me = std::process::id();
             let processes = gio::spawn_blocking(move || crate::tasks::snapshot(me)).await.unwrap();
             assert!(processes.iter().any(|p| crate::tasks::kind(&p.name) == "Web pages" && p.memory > 1_000_000));
-            browser.ui.tab_view.set_selected_page(&browser.pages()[0].page);
+            browser.select(&browser.pages()[0]);
             browser.sleep_page(&moved.page);
             assert!(moved.view().is_none() && moved.muted.get());
             drop(kept_c);
-            browser.ui.tab_view.set_selected_page(&moved.page);
+            browser.select(&moved);
             assert!(moved.view().unwrap().is_muted(), "waking a muted tab unmuted it");
             let _ = kept_a;
         });
@@ -1397,7 +1470,7 @@ mod tests {
             until("the page", || !view.is_loading() && view.title().is_some_and(|t| t == "Tab one")).await;
             until("the visit to be recorded", || app.store.recent(5).unwrap().len() == 1).await;
             browser.open(&format!("{base}/two"), false);
-            browser.ui.tab_view.close_page(&browser.pages()[1].page);
+            browser.tab_view().close_page(&browser.pages()[1].page);
 
             let open = || {
                 browser.ui.menu.popup();

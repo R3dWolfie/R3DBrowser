@@ -78,6 +78,15 @@ pub fn button(root: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> 
     None
 }
 
+/// The tabs of a window in the session file, without when each was last used.
+pub fn tabs(window: &serde_json::Value) -> serde_json::Value {
+    let mut tabs = window["tabs"].clone();
+    for tab in tabs.as_array_mut().into_iter().flatten() {
+        tab.as_object_mut().map(|tab| tab.remove("used"));
+    }
+    tabs
+}
+
 pub fn page(message: &soup::ServerMessage, html: &str) {
     message.set_response(Some("text/html"), soup::MemoryUse::Copy, html.as_bytes());
 }

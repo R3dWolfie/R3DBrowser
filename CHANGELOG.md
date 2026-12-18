@@ -5,6 +5,34 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Workspaces: separate sets of tabs, such as Work, Games and School, each with its own tabs, pinned
+  tabs and groups, a name, a picture or an emoji, a colour, and if you like a container that its
+  new tabs open in. The sidebar has them in a row at the bottom, with a "+" for a new one; with
+  horizontal tabs a button in the toolbar lists them once there is a second. Ctrl+Alt+Page Down
+  and Ctrl+Alt+Page Up go to the next and the one before, and the command palette finds a tab in
+  any workspace and goes there. A tab's menu moves it, or all selected ones, to another
+  workspace. Right-click a workspace to rename or change it; deleting one asks first and offers
+  to move its tabs to another. The tabs of a workspace that is not shown are left alone, keep
+  playing, and sleep like any tab in the background, the one that was in front too, so a
+  workspace out of sight costs what its sleeping tabs cost. Windows remember their workspace and
+  the session brings all of them back. A new profile has one, Home, and shows nothing more of all
+  this than the "+". Private windows have none, and workspaces are not synced.
+- Tab overview: Ctrl+Shift+A, or the grid button next to the tabs, shows the tabs of the workspace
+  as a grid of pictures to pick from, with a search and a button for a new tab. A sleeping tab
+  shows its icon and title and is not woken for a picture. A page is drawn for its picture the
+  first time the overview opens, and after that only if it has been on screen since.
+- Close Duplicate Tabs, in a tab's menu, the main menu and the command palette, closes the tabs
+  that show a page another tab of the workspace shows too, in the same container; a part of a
+  page after "#" is no difference. Of each page the tab used last stays, or the pinned one, and
+  Undo in the message brings the others back.
+- Tabs not used for a week are closed into an archive. Settings > General > Sleeping Tabs has
+  "Archive tabs not used for": never, 1 day, 7 days or 30 days. Pinned tabs, tabs playing sound,
+  tabs holding typed text, sites that never sleep, the tab in front and private windows are left
+  alone. Archived Tabs, in the History menu and the command palette, lists the last 500 with
+  Reopen, Remove and Clear All, and the palette finds them by name and address; a tab reopens in
+  the workspace and the container it was in. Time while the browser is not running or the
+  computer sleeps counts for a day at the most, and nothing is archived in the first ten minutes
+  after a start or a wake-up, so coming back from a holiday does not find every tab archived.
 - R3DBrowser is open source under the Mozilla Public License 2.0, the licence Firefox uses.
 - Cookie pop-ups are answered with "reject": DuckDuckGo's autoconsent knows the consent platforms
   of most sites and presses "Reject all", or unticks every purpose and saves. On a pop-up it does

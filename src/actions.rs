@@ -62,6 +62,13 @@ pub const ACTIONS: &[Action] = &[
     action("tab-7", "Go to Tab 7", &["<Ctrl>7"], |b| b.select_tab(6)),
     action("tab-8", "Go to Tab 8", &["<Ctrl>8"], |b| b.select_tab(7)),
     action("last-tab", "Go to Last Tab", &["<Ctrl>9"], |b| b.select_last_tab()),
+    action("close-duplicate-tabs", "Close Duplicate Tabs", &[], |b| b.close_duplicate_tabs()),
+    action("archived-tabs", "Archived Tabs", &[], crate::browser::archived_tabs),
+    action("tab-overview", "Tab Overview", &["<Ctrl><Shift>a"], |b| b.toggle_overview()),
+    action("next-workspace", "Next Workspace", &["<Ctrl><Alt>Page_Down"], |b| b.cycle_workspace(true)),
+    action("previous-workspace", "Previous Workspace", &["<Ctrl><Alt>Page_Up"], |b| b.cycle_workspace(false)),
+    action("new-workspace", "New Workspace", &[], |b| b.new_workspace()),
+    action("edit-workspace", "Edit Workspace", &[], |b| b.edit_workspace(b.workspace())),
     action("split-view", "Split View", &["<Ctrl><Alt>s"], |b| b.toggle_split()),
     action("vertical-tabs", "Vertical Tabs", &[], |b| b.app.change(|s| s.vertical_tabs = !s.vertical_tabs)),
     action("toggle-sidebar", "Show or Hide Tab Titles in the Sidebar", &["<Ctrl><Alt>z"], |b| {

@@ -63,6 +63,12 @@ never replaces itself; at most it says that a newer version exists.
 - **Containers** (`src/containers.rs`, `src/browser/containers.rs`): tabs with their own cookies and site data,
   for a second account on the same site. Each has a colour, shown on its tabs and in the address bar. History,
   bookmarks and passwords are shared.
+- **Workspaces** (`src/workspaces.rs`, `src/browser/workspaces.rs`): separate sets of tabs, such as Work and
+  Games, each with its own tabs, pinned tabs and groups. Switch in the sidebar's bottom row, with the button in
+  the toolbar, or with Ctrl+Alt+Page Up and Page Down. The tabs of the others sleep like any background tab.
+- **Tab overview** (`src/browser/overview.rs`): Ctrl+Shift+A shows the tabs of the workspace as a grid to pick from.
+- **Tidy tabs** (`src/tidy.rs`, `src/browser/tidy.rs`): Close Duplicate Tabs, with Undo. Tabs not used for a week
+  are closed into an archive, where the command palette and Archived Tabs find them; Settings says after how long.
 - **Translation** (`src/translate.rs`, `src/browser/translate.rs`): a page in another language than yours is
   offered for translation with Kagi Translate, which needs a Kagi account (the free kind is enough). The
   browser adds Kagi's own extension when it is first wanted, and never talks to Kagi itself.

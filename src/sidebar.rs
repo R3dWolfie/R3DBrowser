@@ -1,5 +1,6 @@
-//! Vertical tabs: pinned tabs as a grid of icons, then a recycling list of tabs and group headers.
-//! The tab view stays the one owner of the tabs and their order; this only shows them.
+//! Vertical tabs: pinned tabs as a grid of icons, then a recycling list of tabs and group headers,
+//! and at the bottom the workspaces. The tab view of the workspace on screen stays the one owner
+//! of its tabs and their order; this only shows them.
 use crate::browser::Browser;
 use crate::browser::selection::picks;
 use crate::groups;
@@ -28,7 +29,8 @@ pub enum Target {
 pub struct Sidebar {
     pub root: gtk::Box,
     browser: Weak<Browser>,
-    view: adw::TabView,
+    /// The tabs of the workspace on screen.
+    view: RefCell<adw::TabView>,
     store: gio::ListStore,
     /// What `store` holds, for comparing.
     items: RefCell<Vec<Item>>,
@@ -41,6 +43,8 @@ pub struct Sidebar {
     /// of hundred around them, however many tabs there are.
     rows: RefCell<Vec<Rc<Row>>>,
     footer: gtk::Box,
+    /// One button for each workspace, and one for a new workspace.
+    spaces: gtk::Box,
     new_tab_label: gtk::Label,
     toggle: gtk::Button,
     narrow: Cell<bool>,
@@ -107,20 +111,29 @@ impl Sidebar {
             .css_classes(["flat", "sidebar-new-tab"])
             .build();
         let toggle = gtk::Button::builder().action_name("win.toggle-sidebar").css_classes(["flat"]).build();
+        let overview = gtk::Button::builder()
+            .icon_name("view-grid-symbolic")
+            .tooltip_text("Tab overview")
+            .action_name("win.tab-overview")
+            .css_classes(["flat"])
+            .build();
         let footer = gtk::Box::builder().spacing(2).css_classes(["sidebar-footer"]).build();
         footer.append(&new_tab);
+        footer.append(&overview);
         footer.append(&toggle);
+        let spaces = gtk::Box::builder().spacing(2).css_classes(["workspaces"]).build();
 
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["tab-sidebar"]).build();
         root.set_hexpand(false); // Not as wide as its longest title would like.
         root.append(&pinned);
         root.append(&scroll);
         root.append(&footer);
+        root.append(&spaces);
 
         let this = Rc::new(Self {
             root,
             browser: Rc::downgrade(browser),
-            view: view.clone(),
+            view: RefCell::new(view.clone()),
             store,
             items: RefCell::default(),
             list: RefCell::default(),
@@ -129,6 +142,7 @@ impl Sidebar {
             pinned_pages: RefCell::default(),
             rows: RefCell::default(),
             footer,
+            spaces,
             new_tab_label,
             toggle,
             narrow: Cell::default(),
@@ -229,14 +243,6 @@ impl Sidebar {
     }
 
     fn connect(self: &Rc<Self>) {
-        self.view.connect_selected_page_notify(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_| {
-                // A collapsed group shows only its selected tab, so the rows may change.
-                this.sync();
-            }
-        ));
         // Dropping below the last tab moves a tab to the end.
         let drop = gtk::DropTarget::new(adw::TabPage::static_type(), gdk::DragAction::MOVE);
         drop.connect_drop(clone!(
@@ -467,7 +473,61 @@ impl Sidebar {
         if let Some(browser) = self.browser.upgrade() {
             browser.clear_selection();
         }
-        self.view.set_selected_page(page);
+        let view = self.view.borrow().clone();
+        view.set_selected_page(page);
+    }
+
+    /// Shows the tabs of another workspace.
+    pub fn set_view(self: &Rc<Self>, view: &adw::TabView) {
+        self.view.replace(view.clone());
+        self.sync_now();
+    }
+
+    /// Lists the workspaces under the tabs. With only one there is nothing to choose, so only
+    /// the button for a new one is there.
+    pub fn show_workspaces(self: &Rc<Self>, all: &[crate::workspaces::Workspace], current: u32) {
+        while let Some(child) = self.spaces.first_child() {
+            self.spaces.remove(&child);
+        }
+        let Some(browser) = self.browser.upgrade() else { return };
+        self.spaces.set_visible(!browser.private);
+        for workspace in all.iter().filter(|_| all.len() > 1) {
+            let button = gtk::Button::builder()
+                .child(&crate::browser::workspace_icon(workspace, 16))
+                .tooltip_text(workspace.label())
+                .css_classes(["flat".to_string(), "workspace".to_string(), workspace.class()])
+                .build();
+            if workspace.id == current {
+                button.add_css_class("selected");
+            }
+            let id = workspace.id;
+            button.connect_clicked(clone!(
+                #[weak]
+                browser,
+                move |_| browser.show_workspace(id)
+            ));
+            let menu = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            menu.connect_pressed(clone!(
+                #[weak]
+                browser,
+                move |gesture, _, _, _| {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    browser.edit_workspace(id);
+                }
+            ));
+            button.add_controller(menu);
+            self.spaces.append(&button);
+        }
+        let add = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("New workspace")
+            .action_name("win.new-workspace")
+            .css_classes(["flat", "workspace-add"])
+            .build();
+        // At the end of the row, away from the workspaces.
+        add.set_hexpand(true);
+        add.set_halign(if self.narrow.get() { gtk::Align::Fill } else { gtk::Align::End });
+        self.spaces.append(&add);
     }
 
     /// Marks the tabs that are selected now.
@@ -500,7 +560,7 @@ impl Sidebar {
                 row.count.set_visible(false);
                 row.spinner.set_visible(loading);
                 row.icon.set_visible(!loading);
-                set_favicon(&row.icon, &page, &self.view);
+                set_favicon(&row.icon, &page, &self.view.borrow());
                 row.title.set_visible(!narrow);
                 row.title.set_hexpand(true);
                 row.title.set_max_width_chars(1); // Titles fill the sidebar; they do not widen it.
@@ -617,7 +677,7 @@ impl Sidebar {
     }
 
     fn reveal_selected(&self) {
-        let selected = self.view.selected_page();
+        let selected = self.view.borrow().selected_page();
         let position = self.items.borrow().iter().position(|i| matches!(i, Item::Tab(p) if Some(p) == selected.as_ref()));
         if let Some(position) = position {
             if let Some(list) = &*self.list.borrow() {
@@ -628,8 +688,9 @@ impl Sidebar {
 
     fn fill_pinned(self: &Rc<Self>, force: bool) {
         let Some(browser) = self.browser.upgrade() else { return };
+        let view = self.view.borrow().clone();
         let pages: Vec<adw::TabPage> = if self.active.get() {
-            (0..self.view.n_pinned_pages()).map(|i| self.view.nth_page(i)).collect()
+            (0..view.n_pinned_pages()).map(|i| view.nth_page(i)).collect()
         } else {
             vec![]
         };
@@ -647,7 +708,7 @@ impl Sidebar {
                 adw::Spinner::builder().width_request(16).height_request(16).build().upcast()
             } else {
                 let image = gtk::Image::builder().pixel_size(16).build();
-                set_favicon(&image, &page, &self.view);
+                set_favicon(&image, &page, &view);
                 image.upcast()
             };
             let button = gtk::Button::builder()
@@ -753,7 +814,12 @@ impl Sidebar {
         self.toggle.set_icon_name(icon);
         self.toggle.set_tooltip_text(Some(if narrow { "Show tab titles" } else { "Show only icons" }));
         self.new_tab_label.set_visible(!narrow);
-        self.footer.set_orientation(if narrow { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
+        let orientation = if narrow { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal };
+        self.footer.set_orientation(orientation);
+        self.spaces.set_orientation(orientation);
+        if let Some(add) = self.spaces.last_child() {
+            add.set_halign(if narrow { gtk::Align::Fill } else { gtk::Align::End });
+        }
         if narrow {
             self.root.add_css_class("narrow");
         } else {

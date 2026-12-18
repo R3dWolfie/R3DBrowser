@@ -232,7 +232,7 @@ impl Browser {
                 tab.translate.waiting.replace(uri);
                 tab.translate.sent_to_sign_in.set(true);
                 let new = self.add_tab(SIGN_IN, SIGN_IN, Some(&tab.page));
-                self.tab_view().set_selected_page(&new.page);
+                self.select(&new);
                 self.toast("Sign in to Kagi, then come back to the tab to translate");
             }
             return false;
@@ -509,7 +509,7 @@ mod tests {
             let (behind, _) = open(format!("{base}/plain"), false).await;
             pause(500).await;
             assert!(behind.panel(PANEL).is_none() && behind.translate.seen.borrow().is_empty(), "a background tab was looked at");
-            browser.tab_view().set_selected_page(&behind.page);
+            browser.select(&behind);
             until("the offer in the tab that came to the front", || behind.panel(PANEL).is_some()).await;
             assert!(says(&behind, "This page is in French"));
 
@@ -643,7 +643,7 @@ mod tests {
             // The extension opens a page of its own. In the tab, the translation that was asked
             // for goes on: to Kagi's sign-in, without an account.
             pause(3000).await;
-            browser.tab_view().set_selected_page(&tab.page);
+            browser.select(&tab);
             until("Kagi's sign-in", || browser.open_pages().iter().any(|p| host(&p.0).ends_with("kagi.com"))).await;
             if std::env::var_os("R3D_SCREENSHOT").is_some() {
                 pause(4000).await;
@@ -651,7 +651,7 @@ mod tests {
             }
             // Coming back without having signed in does not lead there again.
             let tabs = browser.pages().len();
-            browser.tab_view().set_selected_page(&tab.page);
+            browser.select(&tab);
             pause(1500).await;
             assert_eq!(browser.pages().len(), tabs);
         });

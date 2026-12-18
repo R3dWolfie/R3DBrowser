@@ -72,7 +72,7 @@ impl Runtime {
 
     pub(super) fn tab_info(&self, window: &Browser, tab: &Tab) -> Value {
         let view = tab.view.borrow().clone();
-        let mut info = json!({"id":tab.id,"windowId":window_id(window),"index":window.tab_view().page_position(&tab.page),
+        let mut info = json!({"id":tab.id,"windowId":window_id(window),"index":window.view_of(tab).page_position(&tab.page),
             "incognito":false,"active":window.current().is_some_and(|t|t.id==tab.id),"pinned":tab.page.is_pinned(),
             "discarded":view.is_none(),"status":if view.is_some_and(|v|v.is_loading()){"loading"}else{"complete"}});
         let uri = tab.uri();
@@ -287,17 +287,17 @@ impl Runtime {
                     }
                 }
                 if props["active"].as_bool().unwrap_or(create) {
-                    window.tab_view().set_selected_page(&tab.page);
+                    window.show_tab(&tab);
                 }
                 if let Some(pin) = props["pinned"].as_bool() {
-                    window.tab_view().set_page_pinned(&tab.page, pin);
+                    window.view_of(&tab).set_page_pinned(&tab.page, pin);
                 }
                 Ok(self.tab_info(&window, &tab))
             }
             "tabs.remove" => {
                 for item in first.as_array().map(|v| v.as_slice()).unwrap_or(std::slice::from_ref(first)) {
                     let (window, tab) = find(app, id(item)?).context("Unknown tab")?;
-                    window.tab_view().close_page(&tab.page);
+                    window.close(&tab);
                 }
                 Ok(Value::Null)
             }

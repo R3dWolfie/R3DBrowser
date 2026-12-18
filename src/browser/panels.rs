@@ -128,7 +128,7 @@ impl Browser {
             move || {
                 if let Some(uri) = &uri {
                     let new = this.add_tab(uri, uri, Some(&tab.page));
-                    this.tab_view().set_selected_page(&new.page);
+                    this.select(&new);
                 }
             }
         );

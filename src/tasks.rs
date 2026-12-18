@@ -240,9 +240,10 @@ impl Window {
         let mut awake = vec![];
         let mut asleep = 0;
         for browser in &windows {
-            for tab in browser.pages() {
+            // Of every workspace: one that is out of sight can have tabs awake too.
+            for tab in browser.all_pages() {
                 match tab.view() {
-                    Some(view) => awake.push((browser.clone(), tab.page().clone(), view)),
+                    Some(view) => awake.push((browser.clone(), tab.page().clone(), view, browser.on_screen(&tab))),
                     None => asleep += 1,
                 }
             }
@@ -253,13 +254,13 @@ impl Window {
             awake.len(),
             if tabs == 1 { "tab" } else { "tabs" }
         ));
-        let listed: Vec<_> = awake.iter().map(|(_, page, _)| (page.clone(), page.title().to_string(), page.is_selected())).collect();
+        let listed: Vec<_> = awake.iter().map(|(_, page, _, front)| (page.clone(), page.title().to_string(), *front)).collect();
         if *self.listed.borrow() == listed {
             return;
         }
         self.listed.replace(listed);
         self.tabs.remove_all();
-        for (browser, page, view) in awake {
+        for (browser, page, view, front) in awake {
             let uri = view.uri().unwrap_or_default();
             let mut about = vec![host(&uri)];
             if view.is_playing_audio() {
@@ -283,8 +284,8 @@ impl Window {
             let sleep = gtk::Button::builder()
                 .label("Put to sleep")
                 .valign(gtk::Align::Center)
-                .sensitive(!page.is_selected())
-                .tooltip_text(if page.is_selected() { "The tab in front of a window cannot sleep" } else { "Frees its memory; the page comes back when you return to it" })
+                .sensitive(!front)
+                .tooltip_text(if front { "The tab in front of a window cannot sleep" } else { "Frees its memory; the page comes back when you return to it" })
                 .build();
             let end = gtk::Button::builder()
                 .label("End")
