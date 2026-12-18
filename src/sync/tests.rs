@@ -86,6 +86,18 @@ fn second_device(dir: &Path, step: &str, password: &str) {
     assert!(status.success(), "the second device failed at: {step}");
 }
 
+/// Answers the dialog the browser's passkeys ask with, once it shows.
+async fn answer(app: &Rc<App>, heading: &str, response: &str) {
+    use adw::prelude::*;
+    let window = app.front().window.clone();
+    testing::until(heading, || window.visible_dialog().is_some()).await;
+    let dialog = window.visible_dialog().and_downcast::<adw::AlertDialog>().unwrap();
+    assert_eq!(dialog.heading().unwrap(), heading);
+    dialog.set_close_response(response);
+    dialog.close();
+    testing::until("the dialog to go", || window.visible_dialog().is_none()).await;
+}
+
 /// Waits for the sync that signing in starts by itself, then syncs once more.
 async fn sync(app: &Rc<App>) {
     testing::until("the sync under way to end", || !app.sync.running.get()).await;
@@ -207,26 +219,54 @@ fn two_devices() {
         assert_eq!(password("wolf (other password)").await.as_deref(), Some("changed-on-second"));
         sync(&app).await;
 
-        // A device that signed in with a passkey has no sync key until it is unlocked.
-        let passkey = account::sign_in_with_passkey(&app, app.front().window.upcast_ref()).await.unwrap_err();
-        assert_eq!(account::explain(&passkey), "No passkey was used.");
-        let mut secrets = keyring::load().await.unwrap().unwrap();
-        let sync_key = secrets.sync_key.take();
-        keyring::save(&secrets).await.unwrap();
+        // No passkey for the account yet: the browser says so, and nobody is signed in by it.
+        let window: gtk::Window = app.front().window.clone().upcast();
+        let none = futures_util::join!(account::sign_in_with_passkey(&app, &window), answer(&app, "No passkey for sync.r3dwolfie.com", "cancel")).0;
+        assert_eq!(account::explain(&none.unwrap_err()), "No passkey was used.");
+        // Adding one takes the password, then the browser asks before it saves the passkey.
+        let wrong = account::add_passkey(&window, "not the password").await.unwrap_err();
+        assert_eq!(account::explain(&wrong), "Wrong password.");
+        let unsaved = futures_util::join!(account::add_passkey(&window, "moon howl seven pines"), answer(&app, "Save a passkey for sync.r3dwolfie.com?", "cancel")).0;
+        assert_eq!(account::explain(&unsaved.unwrap_err()), "No passkey was made.");
+        assert!(account::account_passkeys().await.unwrap().is_empty());
+        let added = futures_util::join!(account::add_passkey(&window, "moon howl seven pines"), answer(&app, "Save a passkey for sync.r3dwolfie.com?", "yes")).0;
+        added.unwrap();
+        assert_eq!(account::account_passkeys().await.unwrap().len(), 1);
+        assert_eq!(crate::passkeys::at("sync.r3dwolfie.com").await.unwrap()[0].user_name, EMAIL);
+        sync(&app).await;
+        let sync_key = keyring::load().await.unwrap().unwrap().sync_key;
+
+        // Signed out, and in again with the passkey alone: a session, but no key to the data yet.
+        account::sign_out(&app).await;
+        assert!(!signed_in(&app) && keyring::load().await.unwrap().is_none());
+        let heading = "Sign in to sync.r3dwolfie.com with your passkey?";
+        let refused = futures_util::join!(account::sign_in_with_passkey(&app, &window), answer(&app, heading, "cancel")).0;
+        assert!(refused.is_err() && !signed_in(&app));
+        let locked = futures_util::join!(account::sign_in_with_passkey(&app, &window), answer(&app, heading, "yes")).0;
+        assert!(locked.unwrap(), "a passkey must not unlock the synced data");
+        assert_eq!(app.settings.borrow().sync_email, EMAIL);
+        let devices = account::devices().await.unwrap();
+        assert_eq!((devices.len(), devices.iter().filter(|d| d.current).count()), (2, 1), "this computer's new session, and the second device");
+        let secrets = keyring::load().await.unwrap().unwrap();
+        assert!(secrets.sync_key.is_none());
         assert!(run(&app).await.unwrap_err().contains("unlock"));
         assert!(app.sync.status.borrow().locked);
         assert!(account::unlock(&app, Unlock::Password("not the password")).await.is_err());
         assert!(account::unlock(&app, Unlock::Recovery(&Recovery::new())).await.is_err());
         account::unlock(&app, Unlock::Recovery(&recovery)).await.unwrap();
         assert_eq!(keyring::load().await.unwrap().unwrap().sync_key, sync_key);
+        // Unlocking starts a sync by itself: let it end before the keyring is written again.
+        testing::pause(300).await;
+        sync(&app).await;
         keyring::save(&secrets).await.unwrap();
         account::unlock(&app, Unlock::Password("moon howl seven pines")).await.unwrap();
         assert_eq!(keyring::load().await.unwrap().unwrap().sync_key, sync_key);
         sync(&app).await;
         assert_eq!(account::recovery_key("moon howl seven pines").await.unwrap(), recovery);
         assert!(account::recovery_key("not the password").await.is_err());
-        assert_eq!(account::devices().await.unwrap().iter().filter(|d| d.current).count(), 1);
-        assert_eq!(account::devices().await.unwrap().len(), 2);
+        // Everything is still here and on the server after signing in afresh.
+        assert_eq!(password("wolf").await.as_deref(), Some("changed-on-first"));
+        assert_eq!(bookmarks(&app), [("https://second.test/".into(), "Second".into())]);
 
         // A forgotten password, with the recovery key: the data stays on the server.
         let (records, _) = on_server().await;
@@ -376,6 +416,9 @@ async fn screenshots(app: &Rc<App>, dir: &str, state: &str) {
             shot(format!("unlock-{look}")).await;
             form.dialog.force_close();
         } else {
+            let form = super::dialogs::add_passkey(app, &window);
+            shot(format!("add-passkey-{look}")).await;
+            form.dialog.force_close();
             let form = super::dialogs::delete_account(app, &window);
             shot(format!("delete-account-{look}")).await;
             form.dialog.force_close();

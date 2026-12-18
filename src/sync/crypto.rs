@@ -13,6 +13,8 @@ pub type Key = [u8; 32];
 /// The least the browser accepts from a server: a hostile one must not get an easy hash.
 pub const KDF: Kdf = Kdf { m: 64 * 1024, t: 3, p: 1 };
 
+const MOST: Kdf = Kdf { m: 256 * 1024, t: 10, p: 4 };
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Kdf {
     /// KiB of memory.
@@ -50,8 +52,9 @@ pub struct PasswordKeys {
 /// Stretches the password. Takes a fifth of a second and 64 MiB: never on the main thread.
 pub fn password_keys(password: &str, salt: &[u8], kdf: Kdf) -> Result<PasswordKeys> {
     ensure!(kdf.m >= KDF.m && kdf.t >= KDF.t && kdf.p >= 1, "the server asked for a weaker password hash than this browser accepts");
-    // Nor one so heavy that the browser would hang or run out of memory.
-    ensure!(kdf.m <= 1024 * 1024 && kdf.t <= 16 && kdf.p <= 4, "the server asked for a heavier password hash than this browser accepts");
+    // Nor one so heavy that the browser would hang or run out of memory: 256 MiB, 10 passes
+    // and 4 lanes at most, each well above what the server asks today.
+    ensure!(kdf.m <= MOST.m && kdf.t <= MOST.t && kdf.p <= MOST.p, "the server asked for a heavier password hash than this browser accepts");
     ensure!(salt.len() >= 16, "the salt is too short");
     let params = argon2::Params::new(kdf.m, kdf.t, kdf.p, Some(32)).map_err(|e| anyhow!("{e}"))?;
     let mut master = [0; 32];
@@ -245,7 +248,7 @@ mod tests {
         assert_ne!(keys.auth, keys.wrap);
 
         // A server cannot talk the browser into a cheap hash, nor into one that would stall it.
-        for weak in [Kdf { m: 1024, ..KDF }, Kdf { t: 1, ..KDF }, Kdf { p: 0, ..KDF }, Kdf { m: 8 << 20, ..KDF }, Kdf { t: 1000, ..KDF }] {
+        for weak in [Kdf { m: 1024, ..KDF }, Kdf { t: 1, ..KDF }, Kdf { p: 0, ..KDF }, Kdf { m: 8 << 20, ..KDF }, Kdf { m: 256 * 1024 + 1, ..KDF }, Kdf { t: 11, ..KDF }, Kdf { p: 5, ..KDF }] {
             assert!(password_keys("x", b"0123456789abcdef", weak).is_err(), "{weak:?}");
         }
         assert!(password_keys("x", b"short", KDF).is_err());

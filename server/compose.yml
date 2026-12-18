@@ -6,10 +6,10 @@ services:
     image: r3dsync
     container_name: r3dsync
     restart: unless-stopped
-    # Where Docker is rootless, as on the owner's machine, "root" in the container is the ordinary user
-    # outside, who owns the data folder. Under a Docker that runs as root, set R3DSYNC_USER to that
-    # folder's owner, as "1000:1000".
-    user: "${R3DSYNC_USER:-0:0}"
+    # Never root on the machine. Under a Docker that runs as root this is the data folder's owner.
+    # Where Docker is rootless, "root" in the container is the ordinary user outside, who owns
+    # the data folder: server/deploy.sh notices and sets R3DSYNC_USER=0:0 in .env next to this file.
+    user: "${R3DSYNC_USER:-1000:1000}"
     ports:
       - "127.0.0.1:8791:8787"
     # The sender address and the SMTP server. Not in the repository.
@@ -26,4 +26,12 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 256m
+    # Three password hashes of 19 MiB at once, 24 requests of up to 2 MiB being read and
+    # answered with up to 4 MiB each, and SQLite: under 300 MiB at the very worst.
+    mem_limit: 512m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

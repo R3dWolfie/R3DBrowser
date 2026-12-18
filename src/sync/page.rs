@@ -213,15 +213,7 @@ impl Page {
         }
 
         let group = self.group("Signing In", "");
-        let add = self.opens(&group, "Passkey", "Sign in on this computer without typing your password", "Add a Passkey", |_, _| {});
-        add.connect_clicked(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_| {
-                let window = this.window.clone();
-                this.act(async move { account::add_passkey(window.upcast_ref()).await });
-            }
-        ));
+        self.opens(&group, "Passkey", "Sign in on this computer without typing your password", "Add a Passkey", |app, over| drop(dialogs::add_passkey(app, over)));
         for (id, name, created) in self.passkeys.borrow().iter() {
             let line = row(&format!("Passkey of {name}"), &format!("Added {}", ago(*created, now)));
             let remove = crate::password_manager::icon_button("user-trash-symbolic", "Remove");

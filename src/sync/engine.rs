@@ -21,6 +21,8 @@ const PAGE: usize = 1000;
 /// Records in one request, and their size together: well under the server's 2 MiB.
 const BATCH: usize = 200;
 const BATCH_BYTES: usize = 1 << 20;
+/// An account holds 50 MB on the server, which is 67 MB as it travels. Twice that is no account.
+const MOST_FETCHED: usize = 140 << 20;
 /// The server takes no record over 256 KiB. One that large (a bookmark of a page kept whole in
 /// its address, say) stays on this device, and the rest syncs without it.
 const LARGEST: usize = 340_000;
@@ -88,8 +90,14 @@ fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched:
         let opened = (|| {
             let plain = keys.open(id, &un64(record["payload"].as_str().context("no payload")?)?)?;
             let payload: Value = serde_json::from_slice(&plain)?;
-            let deleted = record["deleted"].as_bool().unwrap_or(false);
-            let value = if deleted { None } else { Some(payload.get("v").cloned().context("no value")?) };
+            // Whether it is a deletion is read from what a device sealed, never from what the
+            // server says next to it: a server could mark any record deleted. What it says
+            // must agree, or the record is left alone. A sealed record opens only under the id
+            // it was made for, so neither kind can be passed off as another record.
+            let value = payload.get("v").cloned();
+            if value.is_none() != record["deleted"].as_bool().unwrap_or(false) {
+                bail!("the server and the record disagree on whether it is deleted");
+            }
             let natural = payload["id"].as_str().map(String::from);
             // The id must be the one this natural id gives, or one record could pass for another.
             if value.is_some() && natural.as_deref().map(|n| keys.id(n)).as_deref() != Some(id) {
@@ -129,13 +137,20 @@ fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched:
 
 /// Everything the server has in the collection that is newer than `since`, and its epoch.
 async fn fetch(api: &Api, token: &str, kind: Kind, mut since: i64) -> Result<(Vec<Value>, i64, String)> {
-    let mut records = Vec::new();
+    let (mut records, mut size) = (Vec::new(), 0);
     loop {
         let mut answer = api.get(&format!("/v1/sync/{}?since={since}&limit={PAGE}", kind.name()), Some(token)).await?;
         let epoch = answer["epoch"].as_str().unwrap_or_default().to_string();
         let page = answer["records"].as_array_mut().map(std::mem::take).unwrap_or_default();
-        since = page.iter().filter_map(|r| r["modified"].as_i64()).fold(since, i64::max);
-        let more = answer["more"].as_bool().unwrap_or(false) && !page.is_empty();
+        let reached = page.iter().filter_map(|r| r["modified"].as_i64()).fold(since, i64::max);
+        // A server that says "more" for ever, or sends more than an account can hold, is not
+        // followed until the memory is gone.
+        size += page.iter().map(|r| r["payload"].as_str().map_or(0, str::len)).sum::<usize>();
+        if size > MOST_FETCHED {
+            bail!("the server sent more than an account can hold");
+        }
+        let more = answer["more"].as_bool().unwrap_or(false) && !page.is_empty() && reached > since;
+        since = reached;
         records.extend(page);
         if !more {
             return Ok((records, since, epoch));
@@ -261,6 +276,35 @@ mod tests {
         moved["id"] = crypto::Collection::new(&key, "bookmarks").id("https://bank.test/").into();
         for (kind, record) in [(Kind::Bookmarks, moved), (Kind::Logins, fetched[0].clone())] {
             let refused = prepare(kind, &key, &second, read(&[]), false, vec![record], 9500).unwrap();
+            assert_eq!((refused.apply.len(), refused.unreadable), (0, 1));
+        }
+        // A server that marks a live record as deleted, to have every device delete it: the
+        // record itself says otherwise, so nothing is deleted. Nor the other way round.
+        Mirror::open(&second).unwrap().agree("bookmarks", &taken.agreed, None).unwrap();
+        let had = prepare(Kind::Bookmarks, &key, &second, read(&[("https://a.test/", "A2")]), false, fetched.clone(), 9600).unwrap();
+        assert!(had.apply.is_empty() && had.uploads.is_empty());
+        let mut forged = fetched[0].clone();
+        forged["deleted"] = true.into();
+        forged["modified"] = 8.into();
+        let refused = prepare(Kind::Bookmarks, &key, &second, read(&[("https://a.test/", "A2")]), false, vec![forged], 9700).unwrap();
+        assert_eq!((refused.apply.len(), refused.uploads.len(), refused.agreed.len(), refused.unreadable), (0, 0, 0, 1));
+        // A real deletion, made on the first device, is taken, but only for the record it was made for.
+        let third = dir.path().join("third.db");
+        let synced = prepare(Kind::Bookmarks, &key, &third, read(&[("https://a.test/", "A2"), ("https://b.test/", "B")]), false, vec![], 100).unwrap();
+        let mut mirror = Mirror::open(&third).unwrap();
+        let known: Vec<_> = synced.uploads.iter().enumerate().map(|(n, u)| (u.id.clone(), Known { hash: u.hash.clone(), modified: n as i64 + 1, expires: None })).collect();
+        mirror.agree("bookmarks", &known, None).unwrap();
+        let deleting = prepare(Kind::Bookmarks, &key, &third, read(&[("https://b.test/", "B")]), false, vec![], 200).unwrap();
+        assert_eq!((deleting.uploads.len(), &deleting.uploads[0].record["deleted"]), (1, &json!(true)));
+        let tombstone = served(&deleting.uploads[0], 9);
+        let taken = prepare(Kind::Bookmarks, &key, &second, read(&[("https://a.test/", "A2"), ("https://b.test/", "B")]), false, vec![tombstone.clone()], 9900).unwrap();
+        assert_eq!(taken.apply, [("https://a.test/".to_string(), None)]);
+        let mut moved = tombstone.clone();
+        moved["id"] = crypto::Collection::new(&key, "bookmarks").id("https://b.test/").into();
+        let mut undeleted = tombstone;
+        undeleted["deleted"] = false.into();
+        for record in [moved, undeleted] {
+            let refused = prepare(Kind::Bookmarks, &key, &second, read(&[("https://a.test/", "A2"), ("https://b.test/", "B")]), false, vec![record], 9950).unwrap();
             assert_eq!((refused.apply.len(), refused.unreadable), (0, 1));
         }
         // A record too large for the server is left out, and the others still go.

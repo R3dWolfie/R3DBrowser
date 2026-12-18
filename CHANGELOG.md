@@ -68,6 +68,8 @@ release whose number is higher than its own.
   are kept.
 - Nothing of sync runs, and nothing of it is on disk, until you sign in. Private windows are never
   synced.
+- Adding a passkey to your R3D account asks for your password, and the account gets an email when
+  one is added. A computer that is signed out, from anywhere, forgets the key to your synced data.
 - For developers: the sync server is in `server/`, to host yourself; `docs/SYNC.md` has the
   protocol, the encryption and what the server can see.
 

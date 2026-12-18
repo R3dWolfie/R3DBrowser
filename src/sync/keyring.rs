@@ -8,10 +8,8 @@ use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Secrets {
-    /// Whose they are. The sync key outlives a session the server ended, so that signing in
-    /// again with a passkey needs no password; it is only used for the same account.
+    /// Whose they are.
     pub email: String,
-    /// Empty once the server has ended the session.
     pub token: String,
     /// Missing after signing in with a passkey, until the password or recovery key was given once.
     pub sync_key: Option<Key>,

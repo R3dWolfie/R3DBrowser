@@ -533,11 +533,16 @@ pub async fn housekeeping(state: Arc<State>, backups: std::path::PathBuf) {
 
 /// Removes the backups made on or before `last`, a date. Their names sort by date.
 fn prune(backups: &std::path::Path, last: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(backups, std::fs::Permissions::from_mode(0o700));
     let last = format!("r3dsync-{last}.db");
     for entry in std::fs::read_dir(backups).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("r3dsync-") && name.ends_with(".db") && name <= last {
             let _ = std::fs::remove_file(entry.path());
+        } else {
+            // Also those written before backups were made private.
+            db::private(&entry.path());
         }
     }
 }

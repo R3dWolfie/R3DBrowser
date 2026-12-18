@@ -137,12 +137,9 @@ pub async fn sign_in_with_passkey(app: &Rc<App>, window: &gtk::Window) -> Result
     let challenge = bytes(&start["options"]["publicKey"], "challenge")?;
     let credential = passkeys::authenticate(window, RP_ID, ORIGIN, &challenge, &[]).await.map_err(|_| anyhow!("No passkey was used."))?;
     let answer = api.post("/v1/passkeys/login/finish", None, json!({ "id": start["id"], "credential": credential, "device": device_name() })).await?;
-    // The sync key of an earlier session is still good if it opens what the account keeps under it.
-    let kept = keyring::load().await.ok().flatten().filter(|s| Some(s.email.as_str()) == answer["email"].as_str()).and_then(|s| s.sync_key);
-    let escrow = bytes(&answer, "recovery_escrow")?;
-    let sync_key = kept.filter(|key| Recovery::from_escrow(key, &escrow).is_ok());
-    signed_in(app, &answer, sync_key).await?;
-    Ok(sync_key.is_none())
+    // A passkey proves who signs in, and opens nothing: the sync key has to be unlocked.
+    signed_in(app, &answer, None).await?;
+    Ok(true)
 }
 
 pub enum Unlock<'a> {
@@ -188,12 +185,10 @@ pub async fn sign_out(app: &Rc<App>) {
     super::stop(app);
 }
 
-/// The server no longer knows this session. The sync key is kept for the next sign-in.
+/// The server no longer knows this session. Nothing of the account stays in the keyring: a
+/// device that was signed out from elsewhere must not go on holding the key to the data.
 pub(super) async fn session_ended(app: &Rc<App>) {
-    if let Ok(Some(mut secrets)) = keyring::load().await {
-        secrets.token.clear();
-        let _ = keyring::save(&secrets).await;
-    }
+    let _ = keyring::clear().await;
     super::stop(app);
 }
 
@@ -328,9 +323,11 @@ pub async fn account_passkeys() -> Result<Vec<(String, String, i64)>> {
 }
 
 /// Makes a passkey in this browser and adds it to the account.
-pub async fn add_passkey(window: &gtk::Window) -> Result<()> {
+/// The server asks for the password again: a passkey outlives the session that adds it.
+pub async fn add_passkey(window: &gtk::Window, password: &str) -> Result<()> {
     let (api, secrets) = session().await?;
-    let start = api.post("/v1/passkeys/register/start", Some(&secrets.token), json!({})).await?;
+    let (keys, _) = derive_here(&api, &secrets.token, password).await?;
+    let start = api.post("/v1/passkeys/register/start", Some(&secrets.token), json!({ "auth_key": b64(&keys.auth) })).await?;
     let options = &start["options"]["publicKey"];
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     let exclude: Vec<Vec<u8>> = options["excludeCredentials"].as_array().into_iter().flatten().filter_map(|c| un64(c["id"].as_str()?).ok()).collect();

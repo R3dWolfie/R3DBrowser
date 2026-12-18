@@ -27,8 +27,27 @@ login's site and username) under a key only the devices have.
 Someone who takes over the server, or its database, can delete or hold back data and can count
 records and watch when they change. They cannot read or forge a record: a changed, swapped or
 replayed-into-another-place record fails to decrypt, because each one is bound to its collection
-and id. They can serve an old version of a record again; a device then sees an old value. To guess
-the password from the database they have to run Argon2id with 64 MiB for every guess.
+and id. Nor can they make devices delete something: whether a record is a deletion is read from
+what a device sealed, not from what the server says about it.
+
+What they can do is roll back: serve again something a device really made earlier. An old version
+of a record makes a device see an old value, and an old, genuine deletion of a record that was
+made again since makes devices delete it again. Nothing in the protocol stops that; the copy on
+each device, and what other devices send afterwards, is what is left. To guess the password from
+the database they have to run Argon2id with 64 MiB for every guess.
+
+Cloudflare is between the browser and the server: it ends the TLS connection and passes requests
+on through the tunnel. It can therefore see everything the server sees on the wire: email
+addresses, authKey at sign-in (enough to sign in as the account, not to read its data), session
+tokens and the encrypted records. It cannot see the password, wrapKey, the sync key or the
+recovery key, which never travel, so it cannot read synced data either.
+
+The sync key stays the same for the life of the data. Changing the password, signing a device out
+or resetting with the recovery key wraps the same key anew; none of them makes a new one. A device
+that once held the sync key and kept a copy of it (a stolen, unlocked computer, say) could still
+read records it gets hold of later. Only a reset without the recovery key makes a new key, and
+erases what the old one opened. A device that signs out, or is signed out from elsewhere, deletes
+the sync key and its session from its keyring.
 
 Someone who controls the account's mailbox can reset the password. Without the recovery key that
 erases the synced data on the server; it never reveals it. They can then sign in to an empty
@@ -102,7 +121,7 @@ request carries `Authorization: Bearer <token>`. Errors are `{"error": "<code>"}
 | `POST /v1/reset/start` | `email` | always `{}`; a code is emailed |
 | `POST /v1/reset/check` | `email, code` | `reset_token, recovery_wrapped_key` |
 | `POST /v1/reset/finish` | `reset_token, salt, auth_key, wrapped_key`, and either `recovery_auth` or `recovery_wrapped_key, recovery_verifier, recovery_escrow` | session |
-| `POST /v1/passkeys/register/start` | | `id, options` (WebAuthn creation options) |
+| `POST /v1/passkeys/register/start` | `auth_key` | `id, options` (WebAuthn creation options) |
 | `POST /v1/passkeys/register/finish` | `id, credential, name` | `{}` |
 | `GET /v1/passkeys` | | `passkeys: [{id, name, created}]` |
 | `DELETE /v1/passkeys/{id}` | | `{}` |
@@ -111,16 +130,39 @@ request carries `Authorization: Bearer <token>`. Errors are `{"error": "<code>"}
 
 A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/keys`.
 
-- **Codes** are 8 digits, good for 15 minutes and 5 tries, and kept as a hash. Asking for a new one
-  replaces the old one.
+- **Codes** are 8 digits, good for 15 minutes, and kept as a hash. Asking for another leaves the
+  earlier ones good (up to five at once), so nobody can spoil someone's sign-up or reset by asking
+  in their name. A caller gets 5 wrong tries per address while a code lasts; a code is dead after
+  50 wrong tries from anyone.
+- **Sessions** end after 90 days without use, and in any case a year after signing in.
+- **The password is asked again** (`auth_key`) to add a passkey, erase the synced data, change the
+  password and delete the account: a session token that leaked is not enough for any of them.
+  Adding a passkey, changing or resetting the password and deleting the account each send an
+  email. Changing the password also ends a reset that was under way.
 - **Tokens** are 32 random bytes. The server keeps their SHA-256 and compares in constant time.
 - **No telling who has an account.** `signup/start`, `reset/start` and `prelogin` answer the same
   for any address, and the email is sent after the answer. An address that already has an account
   gets an email saying so. `login` and `reset/check` give the same error, after the same work,
   whether the address is unknown or the secret is wrong.
-- **Rate limits**, per address of the caller and per account, in memory: sign-in 10 per 10 minutes,
-  codes sent 5 per hour, code checks 10 per 10 minutes, sign-ups started 10 per hour per caller.
-- **Limits**: a request is at most 2 MiB, a record 256 KiB, an account 50 MB and 200 000 records.
+- **Rate limits**, in memory. A caller is an IPv4 address or an IPv6 /64. Limits that protect an
+  account are on the pair of caller and email address, so that one caller cannot lock the owner
+  out; a much higher limit per address alone bounds what many callers can do together.
+
+| What | Per caller and address | Per address, from anyone | Per caller |
+|---|---|---|---|
+| Wrong sign-ins (right ones are not counted) | 10 in 10 minutes | 100 in 10 minutes | 20 in 10 minutes |
+| Codes asked for | 5 an hour | 15 an hour | 10 an hour |
+| Wrong codes | 5 in 15 minutes | 50 in 10 minutes | 20 in 10 minutes |
+
+  A sign-in is counted before its password is hashed, and at most 3 hashes run at once, with 24
+  more waiting; past that the server answers `503 busy`. It also answers 24 requests at once and
+  holds 256 connections.
+- **Limits of the whole server**, set in its environment: 30 emails an hour and 100 a day (the day's
+  count is kept in the database), 50 new accounts a day, and a database of 5 GB, after which
+  nothing new is stored (`507 server_full`).
+- **Limits**: a request is at most 2 MiB, a record 256 KiB, an upload 500 records, an answer about
+  4 MiB of records, an account 50 MB and 200 000 records. A request's head must arrive within 15
+  seconds, its body within 20, and it is answered within 45 or given up.
 
 ### Password reset
 
@@ -153,7 +195,7 @@ The server requires user verification and accepts ES256 with no attestation.
 |---|---|
 | `GET /v1/sync/{collection}?since=<ms>&limit=<n>` | `records: [{id, modified, deleted, payload}], more, epoch` — those changed after `since`, oldest first |
 | `POST /v1/sync/{collection}` with `records: [{id, base, deleted, payload, ttl}]` | `stored: {id: modified}, conflicts: [id]` |
-| `DELETE /v1/sync` | `{}`: every record of the account is removed |
+| `DELETE /v1/sync` with `auth_key` | `{}`: every record of the account is removed |
 
 - `modified` is the server's clock in milliseconds, and never repeats or goes back within an account.
   The browser remembers the largest it has seen for each collection and asks for what came after.
@@ -220,7 +262,12 @@ bound to `127.0.0.1:8791`, with a Cloudflare tunnel in front.
 
 `server/deploy.sh <host>` copies the source, builds it there in Docker and starts it; run it again
 after any change. `docker logs r3dsync` shows the log, and `curl http://127.0.0.1:8791/health` on
-the machine says whether it runs and whether email is set up.
+the machine says whether it runs and whether email is set up. Asked through the tunnel, `/health`
+says only that it runs.
+
+The container runs without root's rights, with a read-only file system, 512 MB of memory and logs
+kept to 50 MB. Its two base images are named by digest in `server/Dockerfile`: to take newer ones,
+change the digests there (`docker buildx imagetools inspect <image>` prints the current one).
 
 ### Making it public
 
@@ -252,13 +299,24 @@ cloudflared-r3dsync.service`.
 | `R3DSYNC_SMTP_HOST`, `R3DSYNC_SMTP_PORT`, `R3DSYNC_SMTP_USER` | the mailbox's SMTP server (TLS from the first byte), and its user if not the sender |
 | `R3DSYNC_SMTP_PASSWORD_FILE` | a file holding the SMTP password |
 | `R3DSYNC_CLIENT_IP_HEADER` | the header a trusted proxy puts the caller's address in, such as `CF-Connecting-IP`. Unset when nothing is in front |
+| `R3DSYNC_MAIL_PER_HOUR`, `R3DSYNC_MAIL_PER_DAY` | emails sent in all; default 30 and 100. Keep the day well under what the mailbox allows |
+| `R3DSYNC_ACCOUNTS_PER_DAY` | new accounts in all; default 50 |
+| `R3DSYNC_MAX_DATABASE_MB` | how large the database may grow; default 5120 |
 
 Without a sender, an SMTP host or the password file, the server runs but sign-up and reset answer
 `email_not_set_up`. The password file is read again for every email, so it can be added or changed
-while the server runs.
+while the server runs; the server notices within half a minute.
 
 - **Backup.** Once a day the server writes a consistent copy to `backups/r3dsync-YYYY-MM-DD.db` and
-  removes copies older than 14 days. A backup holds only what the server can see.
+  removes copies older than 14 days. The database and its backups can be read by their owner only.
+  A backup holds what the server holds: email addresses, the hashes of authKeys and session tokens,
+  the wrapped sync keys, the encrypted records, and the server's own secret (which makes the
+  codes' hashes and the made-up salts). An account that was deleted stays in the backups for 14
+  days. Treat them like the database itself.
+- **There is no copy off the machine.** The backups are on the same disk as the database: they
+  help against a mistake or a damaged file, not against losing the disk. Every signed-in browser
+  holds its own data and sends it again to a server that lost it, but accounts would have to be
+  made anew. Copying `~/r3dsync/backups/` somewhere else is up to the owner.
 - **Restore.** In `~/r3dsync-src`: `docker compose stop`, copy a backup over `~/r3dsync/r3dsync.db`,
   remove `r3dsync.db-wal` and `r3dsync.db-shm`, then `docker compose run --rm r3dsync new-epoch` and
   `docker compose start`. The new epoch tells every device that the server went back in time, and

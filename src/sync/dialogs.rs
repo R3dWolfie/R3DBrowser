@@ -441,6 +441,33 @@ pub fn change_password(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
     form
 }
 
+pub fn add_passkey(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
+    let text = "A passkey signs you in to your R3D account on this computer without typing your password. \
+                R3DBrowser keeps it in your system keyring. Enter your password to add one.";
+    let form = Form::new("Add a Passkey", text, "Continue");
+    let password = form.password("Password");
+    form.on_go(clone!(
+        #[weak]
+        app,
+        #[weak]
+        over,
+        #[upgrade_or_panic]
+        move |form| {
+            let password = password.clone();
+            async move {
+                // The dialog that saves the passkey shows over this one, which stays until it is done.
+                account::add_passkey(&over, &password.text()).await?;
+                form.dialog.close();
+                app.toast("Passkey added");
+                super::notify(&app);
+                Ok(())
+            }
+        }
+    ));
+    form.present(over);
+    form
+}
+
 pub fn recovery_key(over: &gtk::Window) -> Rc<Form> {
     let form = Form::new("Show Recovery Key", "Enter your password to see your recovery key.", "Show");
     let password = form.password("Password");

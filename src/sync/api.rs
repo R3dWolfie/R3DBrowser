@@ -51,6 +51,8 @@ impl std::fmt::Display for Failure {
             "email_not_set_up" => "The sync server cannot send email yet. Try again later.",
             "signed_out" => "This computer was signed out. Sign in again.",
             "account_full" => "Your sync storage is full.",
+            "server_full" => "The sync server is full. Try again later.",
+            "busy" | "email_busy" => "The sync server is busy. Try again in a while.",
             "passkey_refused" | "passkey_expired" => "The passkey was not accepted.",
             "passkey_known" => "That passkey is already added.",
             "too_many_passkeys" => "This account has as many passkeys as it can hold.",

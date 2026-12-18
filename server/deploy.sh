@@ -29,6 +29,8 @@ ssh "$host" 'set -e
   [ -e ~/.config/systemd/user/cloudflared-r3dsync.service ] || [ ! -d ~/.config/systemd/user ] ||
     cp ~/r3dsync-src/deploy/cloudflared-r3dsync.service ~/.config/systemd/user/cloudflared-r3dsync.service
   cd ~/r3dsync-src
+  # Rootless Docker: "root" inside is this user outside, the only one who can write the data.
+  if docker info --format "{{.SecurityOptions}}" | grep -q rootless; then echo "R3DSYNC_USER=0:0" > .env; fi
   docker compose up -d --build
   for try in 1 2 3 4 5 6 7 8 9 10; do
     sleep 1
