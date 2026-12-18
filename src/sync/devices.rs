@@ -429,6 +429,8 @@ pub fn show_sent(app: &Rc<App>, url: &str) {
 /// again, it starts over in place of the one before.
 pub(super) fn watch(app: &Rc<App>) {
     let weak = Rc::downgrade(app);
+    let mine = app.sync.watch_count.get() + 1;
+    app.sync.watch_count.set(mine);
     let task = glib::spawn_future_local(async move {
         glib::timeout_future(AFTER_START).await;
         let Ok(Some(secrets)) = keyring::load().await else { return };
@@ -477,7 +479,8 @@ pub(super) fn watch(app: &Rc<App>) {
                         // tabs now. Noted here, after that sync, so that the next one starts
                         // the waiting again and a server that keeps saying this is asked no
                         // more often than syncs come round.
-                        if super::signed_in(&app) {
+                        // Unless another watcher was started meanwhile: its handle stays.
+                        if super::signed_in(&app) && app.sync.watch_count.get() == mine {
                             app.sync.watching.take();
                         }
                     });

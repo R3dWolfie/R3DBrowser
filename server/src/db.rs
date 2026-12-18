@@ -515,6 +515,8 @@ mod tests {
             .collect::<Result<_>>()
             .unwrap();
         assert!(plan.iter().any(|step| step.contains("COVERING INDEX records_changed")), "{plan:?}");
+        // Rows stream out in order: a sort would hold whole payloads before the 4 MiB cut-off.
+        assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "{plan:?}");
     }
 
     /// Found by the second review: the first start after the upgrade makes an index over every

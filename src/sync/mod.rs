@@ -45,6 +45,8 @@ pub struct Sync {
     pub(crate) devices: RefCell<Vec<devices::Device>>,
     /// What asks the server whether a tab was sent here.
     watching: RefCell<Option<glib::JoinHandle<()>>>,
+    /// Counts the watchers started, so one that gave up clears only its own handle.
+    watch_count: Cell<u64>,
     /// How far the sent tabs were read, by the server's clock.
     sent_read: Cell<i64>,
     /// Called after every sync and change of account, until they return false.
