@@ -1395,6 +1395,39 @@ mod tests {
 
     #[gtk::test]
     #[ignore]
+    fn sleeping_tabs_let_go_of_their_page() {
+        let data = tempfile::tempdir().unwrap();
+        let (_server, base, _) = crate::testing::serve(|path, message| {
+            crate::testing::page(message, &format!("<!doctype html><title>{path}</title><p>{path}"));
+        });
+        glib::MainContext::default().block_on(async {
+            let app = crate::testing::app(data.path()).await;
+            let browser = app.front();
+            let mut views = Vec::new();
+            for i in 0..3 {
+                browser.open(&format!("{base}/{i}"), true);
+                let view = browser.current_view().unwrap();
+                until("a page", || !view.is_loading() && view.title().is_some_and(|t| t == format!("/{i}"))).await;
+                views.push(view.downgrade());
+            }
+            let sleepy = browser.sleepy_tabs();
+            assert_eq!(sleepy.len(), 2);
+            for tab in &sleepy {
+                browser.sleep(tab);
+            }
+            for _ in 0..20 {
+                crate::testing::pause(100).await;
+                if views[..2].iter().all(|v| v.upgrade().is_none()) {
+                    break;
+                }
+            }
+            let kept: Vec<_> = views.iter().map(|v| v.upgrade().is_some()).collect();
+            assert_eq!(kept, [false, false, true], "a sleeping tab's page stays in memory");
+        });
+    }
+
+    #[gtk::test]
+    #[ignore]
     fn tabs_of_a_site_share_a_process_and_dead_ones_go() {
         let data = tempfile::tempdir().unwrap();
         let (_server, base, _) = crate::testing::serve(|path, message| {
