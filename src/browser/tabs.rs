@@ -104,11 +104,15 @@ impl Browser {
         let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         end.append(&new_tab);
         end.append(&overview);
-        ui.tab_bar.set_end_action_widget(Some(&end));
+        if !self.is_app() {
+            ui.tab_bar.set_end_action_widget(Some(&end));
+        }
 
         let downloads = downloads::Button::new(self);
         ui.header.pack_end(&downloads.root);
-        menu::attach(self, &ui.menu);
+        if !self.is_app() {
+            menu::attach(self, &ui.menu);
+        }
 
         let menu = gio::Menu::new();
         let menu_popover = gtk::PopoverMenu::builder().menu_model(&menu).has_arrow(false).halign(gtk::Align::Start).build();
@@ -309,6 +313,8 @@ impl Browser {
             (settings.vertical_tabs, settings.sidebar_collapsed, settings.sidebar_width)
         };
         let ui = &self.ui;
+        // An app has no tabs to lay out. Its bar shows by itself while a pop-up is open.
+        let vertical = vertical && !self.is_app();
         let shown = vertical && ui.toolbar.reveals_top_bars();
         // Whichever is not shown is cut off from the tabs, so it costs nothing with many of them.
         // Hidden before it lets go of the tabs: hiding ends its animations, which need them.

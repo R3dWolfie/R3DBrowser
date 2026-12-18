@@ -133,7 +133,8 @@ pub async fn read(kind: Kind, app: &Rc<App>, device: &str, now: i64) -> Result<R
             // While signing out, this device's own list is left out, which deletes it for the others.
             if !app.sync.leaving.get() {
                 let windows = app.windows.borrow().clone();
-                let pages = windows.iter().filter(|w| !w.private).flat_map(|w| w.open_pages());
+                // The tabs of the browser's own windows: not private ones, and not apps.
+                let pages = windows.iter().filter(|w| w.normal()).flat_map(|w| w.open_pages());
                 let tabs: Vec<Value> = pages
                     .filter(|(url, _)| (url.starts_with("http://") || url.starts_with("https://")) && url.len() <= 2000)
                     .take(MOST_TABS)

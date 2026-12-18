@@ -88,6 +88,7 @@ pub const ACTIONS: &[Action] = &[
     action("reader-view", "Reader View", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
     action("picture-in-picture", "Picture-in-Picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
     action("dark-site", "Dark Pages On or Off for This Site", &["<Ctrl><Alt>d"], |b| b.toggle_dark_site()),
+    action("install-app", "Install as App", &[], |b| b.install_app()),
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("agent-control", "Agent Control", &[], crate::browser::agent::preferences),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),

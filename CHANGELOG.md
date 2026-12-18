@@ -62,6 +62,23 @@ release whose number is higher than its own.
   the workspace and the container it was in. Time while the browser is not running or the
   computer sleeps counts for a day at the most, and nothing is archived in the first ten minutes
   after a start or a wake-up, so coming back from a holiday does not find every tab archived.
+- Install as App: any site can have its own entry in your app launcher and a window of its own.
+  "Install as App…" in the menu or the command palette shows the name and icon, from the site's
+  web app manifest if it has one, otherwise the page's title and icon; change the name and press
+  Install. The app's window has no tabs and no address bar, only Back, Reload, the page's name and
+  a small menu, and its own place and icon in the taskbar. It is one more window of the running
+  browser, not a second browser: the same cookies, logins, passwords, ad blocker, extensions and
+  zoom, so an app is signed in wherever the browser is. Links to other sites open in the browser;
+  pages of the same site and sign-in pop-ups stay, and the header names the site whenever it is
+  not the app's own. Minimised for long, an app sleeps like a background tab. Started from its
+  launcher with the browser closed, an app opens alone. Settings > Apps lists the apps, opens
+  and uninstalls them. Not in private windows.
+- Mouse gestures: hold the right mouse button over a page and draw. Left is Back, right Forward,
+  up New Tab, down opens the link under the pointer in a new tab, down then right closes the tab,
+  up then down reloads, down then left reopens the closed tab. A red trail follows the pointer
+  and names what will happen. A right click without moving opens the menu as ever, now when the
+  button comes up. A page that uses the right button itself, such as a game or a map, keeps all
+  of it. Settings > General lists the gestures and switches them off.
 - R3DBrowser is open source under the Mozilla Public License 2.0, the licence Firefox uses.
 - Cookie pop-ups are answered with "reject": DuckDuckGo's autoconsent knows the consent platforms
   of most sites and presses "Reject all", or unticks every purpose and saves. On a pop-up it does

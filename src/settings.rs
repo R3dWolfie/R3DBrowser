@@ -134,6 +134,8 @@ pub struct Settings {
     pub sync_device: String,
     /// What is not synced, by collection: "bookmarks", "history", "logins", "cards", "addresses", "tabs".
     pub sync_off: BTreeSet<String>,
+    /// Shapes drawn over a page with the right mouse button held run commands.
+    pub mouse_gestures: bool,
     /// The size of the window used last, and whether it filled the screen.
     pub window_size: (i32, i32),
     pub maximized: bool,
@@ -211,6 +213,7 @@ impl Default for Settings {
             sync_email: String::new(),
             sync_device: String::new(),
             sync_off: BTreeSet::new(),
+            mouse_gestures: true,
             window_size: (1200, 800),
             maximized: false,
             pip_width: 400,

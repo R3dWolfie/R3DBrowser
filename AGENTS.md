@@ -26,9 +26,14 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/workspaces.rs` | Workspaces in a window: a tab view for each, switching, moving tabs, the switchers and the editor. Its top says how they fit together |
 | `src/browser/overview.rs` | The tab overview: libadwaita's grid, given the tabs only while it is open |
 | `src/browser/tidy.rs` | Closing duplicate tabs, archiving tabs left alone for long, and the list of archived tabs |
+| `src/browser/gestures.rs` | Mouse gestures over a page: following the right button, the trail, and when the right-click menu opens |
+| `src/browser/webapp.rs` | A site installed as an app: the offer to install the page in front, and the window an app runs in |
 | `src/browser/bench.rs` | A test that times everyday actions |
 | `src/sidebar.rs` | Vertical tabs, and the row of workspaces. Shows what the tab view on screen holds; owns no tabs |
 | `src/containers.rs` | Containers: the list, a WebKit session for each one in use, deleting one, and their part of the settings |
+| `src/gestures.rs` | Which shape a mouse gesture is and what it does. No GTK widgets here |
+| `src/apps.rs` | Installed apps: reading a site's manifest, and the launcher entry and icon an app consists of. No GTK widgets here |
+| `src/apps_page.rs` | The Apps page of the settings |
 | `src/groups.rs` | The rules of tab groups. No GTK widgets here |
 | `src/workspaces.rs` | Workspaces: the list (`workspaces.json`) and their pictures. No GTK widgets here |
 | `src/tidy.rs` | Which tabs are duplicates and which are due for the archive, and the clock tabs age by. No GTK widgets here |

@@ -32,6 +32,7 @@ pub const PAGES: &[(&str, &str, &str)] = &[
     ("passwords", "Passwords & Autofill", "dialog-password-symbolic"),
     ("sync", "Sync", "emblem-synchronizing-symbolic"),
     ("extensions", "Extensions", "application-x-addon-symbolic"),
+    ("apps", "Apps", "view-grid-symbolic"),
     ("agents", "AI Agents", "system-run-symbolic"),
     ("about", "About & Updates", "help-about-symbolic"),
 ];
@@ -129,6 +130,7 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
         password_manager::page(&prefs),
         crate::sync::page::page(&prefs),
         crate::extensions_page::page(&prefs.app),
+        crate::apps_page::page(&prefs),
         agents(&prefs),
         about(&prefs),
     ];
@@ -661,6 +663,28 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
             None => prefs.toast("The tab in front has no web page"),
         }
     ));
+
+    let group = prefs.group(
+        &page,
+        "Mouse Gestures",
+        "Hold the right mouse button over a page and draw a shape. A right click without moving opens the menu as ever.",
+    );
+    let gestures = adw::ExpanderRow::builder().title("Mouse gestures").show_enable_switch(true).expanded(true).build();
+    gestures.set_enable_expansion(settings.mouse_gestures);
+    gestures.connect_enable_expansion_notify(clone!(
+        #[weak]
+        app,
+        move |row| app.change(|s| s.mouse_gestures = row.enables_expansion())
+    ));
+    for (shape, gesture) in crate::gestures::GESTURES {
+        let row = adw::ActionRow::builder().title(gesture.label()).build();
+        if gesture.action().is_none() {
+            row.set_subtitle("Start on a link");
+        }
+        row.add_suffix(&gtk::Label::builder().label(crate::gestures::arrows(shape)).css_classes(["keycap"]).build());
+        gestures.add_row(&row);
+    }
+    group.add(&gestures);
     page
 }
 
@@ -1111,7 +1135,7 @@ mod tests {
             let prefs = open(&browser, "passwords");
             assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("passwords"));
             assert!(Rc::ptr_eq(&open(&browser, "general"), &prefs), "a second settings window opened");
-            let all = ["general", "appearance", "shortcuts", "privacy", "passwords", "sync", "extensions", "agents", "about"];
+            let all = ["general", "appearance", "shortcuts", "privacy", "passwords", "sync", "extensions", "apps", "agents", "about"];
 
             // Turning agents off also takes back their access to history.
             app.change(|s| s.agent_search = true);

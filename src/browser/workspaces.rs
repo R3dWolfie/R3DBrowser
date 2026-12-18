@@ -231,7 +231,7 @@ impl Browser {
 
     /// Shows the tabs of another workspace. Those of the one left stay as they are.
     pub fn show_workspace(self: &Rc<Self>, workspace: u32) {
-        if self.private || workspace == self.workspace() || self.app.workspaces.get(workspace).is_none() {
+        if !self.normal() || workspace == self.workspace() || self.app.workspaces.get(workspace).is_none() {
             return;
         }
         self.leave_overview();
@@ -249,7 +249,7 @@ impl Browser {
 
     /// The same for a window whose tabs are about to be restored: nothing is opened in it.
     pub(super) fn restore_workspace(&self, workspace: u32) {
-        if !self.private && workspace != self.workspace() && self.app.workspaces.get(workspace).is_some() {
+        if self.normal() && workspace != self.workspace() && self.app.workspaces.get(workspace).is_some() {
             self.set_workspace(workspace);
             if let Some(this) = self.me.upgrade() {
                 this.show_workspaces();
@@ -265,7 +265,7 @@ impl Browser {
 
     /// Moves tabs to another workspace of this window, where they are the last ones.
     pub(crate) fn move_to_workspace(self: &Rc<Self>, tabs: &[Rc<Tab>], workspace: u32) {
-        let Some(to) = self.app.workspaces.get(workspace).filter(|_| !self.private) else { return };
+        let Some(to) = self.app.workspaces.get(workspace).filter(|_| self.normal()) else { return };
         let tabs: Vec<_> = tabs.iter().filter(|t| t.workspace.get() != workspace).cloned().collect();
         if tabs.is_empty() {
             return;
@@ -337,7 +337,7 @@ impl Browser {
         if let Some(sidebar) = self.sidebar() {
             sidebar.show_workspaces(&all, self.workspace());
         }
-        let wanted = !self.private && all.len() > 1;
+        let wanted = self.normal() && all.len() > 1;
         if wanted && self.spaces.button.borrow().is_none() {
             let button = gtk::MenuButton::builder().css_classes(["flat", "workspace-button"]).build();
             button.set_create_popup_func(clone!(
@@ -411,7 +411,7 @@ impl Browser {
     /// "Move to Workspace" for a tab's menu, if there is another workspace.
     pub(super) fn add_workspace_menu(&self, menu: &gio::Menu, label: &str) {
         let others = gio::Menu::new();
-        for workspace in self.app.workspaces.all().iter().filter(|w| w.id != self.workspace() && !self.private) {
+        for workspace in self.app.workspaces.all().iter().filter(|w| w.id != self.workspace() && self.normal()) {
             let item = gio::MenuItem::new(Some(&workspace.label().replace('_', "__")), None);
             item.set_action_and_target_value(Some("win.move-to-workspace"), Some(&workspace.id.to_variant()));
             others.append_item(&item);
@@ -454,7 +454,7 @@ impl Browser {
 
     /// The window for a workspace's name, picture, colour and container, and for deleting it.
     pub fn edit_workspace(self: &Rc<Self>, id: u32) {
-        let Some(workspace) = self.app.workspaces.get(id).filter(|_| !self.private) else { return };
+        let Some(workspace) = self.app.workspaces.get(id).filter(|_| self.normal()) else { return };
         let app = self.app.clone();
         let change = move |edit: &dyn Fn(&mut Workspace)| {
             if let Err(e) = app.workspaces.edit(id, edit) {
@@ -664,7 +664,7 @@ impl crate::app::App {
     pub fn front_workspace(&self) -> u32 {
         let active = self.gtk.active_window();
         let windows = self.windows.borrow();
-        let mut normal = windows.iter().filter(|w| !w.private);
+        let mut normal = windows.iter().filter(|w| w.normal());
         let front = normal.clone().find(|w| Some(w.window.upcast_ref()) == active.as_ref()).or(normal.next());
         front.map_or(self.workspaces.first(), |w| w.workspace())
     }

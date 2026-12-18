@@ -131,6 +131,10 @@ impl Menu {
         self.action(&main, "Print…", "print");
         self.action(&main, "Save Page As…", "save-page");
         self.action(&main, "Screenshot of Whole Page", "screenshot");
+        // Nothing done in a private window is written to disk.
+        if !self.browser.private {
+            self.action(&main, "Install as App…", "install-app");
+        }
         self.action(&main, "Find in Page…", "find");
         self.action(&main, "Reader View", "reader-view");
         self.action(&main, "Translate Page", "translate-page");

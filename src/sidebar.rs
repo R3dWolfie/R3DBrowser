@@ -490,7 +490,8 @@ impl Sidebar {
             self.spaces.remove(&child);
         }
         let Some(browser) = self.browser.upgrade() else { return };
-        self.spaces.set_visible(!browser.private);
+        // Private windows have no workspaces, and neither have apps.
+        self.spaces.set_visible(browser.normal());
         for workspace in all.iter().filter(|_| all.len() > 1) {
             let button = gtk::Button::builder()
                 .child(&crate::browser::workspace_icon(workspace, 16))

@@ -35,6 +35,7 @@ mod bench;
 mod containers;
 mod context;
 mod errors;
+mod gestures;
 mod panels;
 mod reader;
 pub use reader::SIZES as READER_SIZES;
@@ -51,6 +52,8 @@ mod translate;
 mod workspaces;
 pub(crate) use workspaces::icon as workspace_icon;
 pub(crate) use translate::settings as translation_settings;
+mod webapp;
+pub(crate) use webapp::confirm_uninstall;
 
 /// Isolated script world, so pages cannot reach the password code.
 const WORLD: &str = "r3dbrowser";
@@ -63,6 +66,9 @@ pub struct Browser {
     pub window: adw::ApplicationWindow,
     /// Nothing done in a private window is remembered.
     pub private: bool,
+    /// The installed app this window is, if it is one: a site in a window of its own, without
+    /// tabs or an address bar.
+    pub(crate) web_app: Option<crate::apps::Installed>,
     pub session: NetworkSession,
     pub(crate) tabs: RefCell<Vec<Rc<Tab>>>,
     pub(crate) extension_bar: gtk::Box,
@@ -92,6 +98,9 @@ pub struct Browser {
     spaces: workspaces::State,
     /// This window, for what has to hold on to it.
     me: Weak<Browser>,
+    /// Mouse gestures. Empty while they are switched off.
+    gestures: gestures::State,
+    app_state: webapp::State,
 }
 
 struct Ui {
@@ -122,6 +131,8 @@ struct Ui {
     find_count: gtk::Label,
     link: gtk::Label,
     agent_bar: adw::Banner,
+    /// The page's name in the header of an app's window, where the address bar would be.
+    app_title: Option<adw::WindowTitle>,
 }
 
 pub struct Tab {
@@ -252,21 +263,26 @@ pub fn button(icon: &str, tooltip: &str) -> gtk::Button {
 
 impl Browser {
     pub fn new(app: &Rc<App>, private: bool) -> Rc<Self> {
-        let ui = Ui::new();
+        Self::build(app, private, None)
+    }
+
+    fn build(app: &Rc<App>, private: bool, web_app: Option<crate::apps::Installed>) -> Rc<Self> {
+        let ui = Ui::new(web_app.is_some());
         let window = adw::ApplicationWindow::builder()
             .application(&app.gtk)
-            .title("R3DBrowser")
+            .title(web_app.as_ref().map_or("R3DBrowser", |a| &a.name))
             .default_width(app.settings.borrow().window_size.0.max(400))
             .default_height(app.settings.borrow().window_size.1.max(300))
-            .maximized(app.settings.borrow().maximized)
+            // An app opens as a window: it is not the browser, whose last size is its own.
+            .maximized(app.settings.borrow().maximized && web_app.is_none())
             .content(&ui.toasts)
             .build();
         if private {
             window.add_css_class("private");
         }
         let extension_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        if !private { ui.header.pack_end(&extension_bar); }
-        let workspace = if private { crate::workspaces::NONE } else { app.front_workspace() };
+        if !private && web_app.is_none() { ui.header.pack_end(&extension_bar); }
+        let workspace = if private || web_app.is_some() { crate::workspaces::NONE } else { app.front_workspace() };
         let spaces = workspaces::State::new(workspace, ui.tab_view.borrow().clone());
         let this = Rc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -275,6 +291,7 @@ impl Browser {
             app: app.clone(),
             window,
             private,
+            web_app,
             session: if private { NetworkSession::new_ephemeral() } else { app.session.clone() },
             tabs: RefCell::default(),
             closed: RefCell::default(),
@@ -289,6 +306,8 @@ impl Browser {
             groups: RefCell::default(),
             chrome: OnceCell::new(),
             containers: Default::default(),
+            gestures: Default::default(),
+            app_state: Default::default(),
         });
         this.connect_ui();
         this.build_chrome();
@@ -296,7 +315,7 @@ impl Browser {
         agent::connect_bar(&this);
         extensions::toolbar(&this);
         extensions::window_event(&this, "windows.onCreated");
-        for action in ACTIONS {
+        for action in ACTIONS.iter().filter(|a| !this.is_app() || webapp::ACTIONS.contains(&a.name)) {
             let entry = gio::SimpleAction::new(action.name, None);
             entry.connect_activate(clone!(
                 #[weak]
@@ -305,6 +324,7 @@ impl Browser {
             ));
             this.window.add_action(&entry);
         }
+        this.connect_app();
         this.apply_settings();
         this.session.connect_download_started(clone!(
             #[weak]
@@ -314,7 +334,7 @@ impl Browser {
                 let view = download.web_view();
                 let ours = view.is_some() && this.tabs.borrow().iter().any(|t| *t.view.borrow() == view);
                 // A private window has its session to itself.
-                if ours || (view.is_none() && (this.private || Rc::ptr_eq(&this.app.front(), &this))) {
+                if ours || (view.is_none() && (this.private || (!this.is_app() && Rc::ptr_eq(&this.app.front(), &this)))) {
                     downloads::start(&this, download);
                 }
             }
@@ -325,7 +345,7 @@ impl Browser {
     /// Notes the window's size for the next one. Called when it closes and when the browser quits.
     pub fn remember_size(&self) {
         let (maximized, size) = (self.window.is_maximized(), self.window.default_size());
-        if !self.private && !self.window.is_fullscreen() {
+        if self.normal() && !self.window.is_fullscreen() {
             self.app.change(|s| {
                 s.maximized = maximized;
                 if !maximized {
@@ -335,8 +355,9 @@ impl Browser {
         }
     }
 
-    pub fn apply_settings(&self) {
+    pub fn apply_settings(self: &Rc<Self>) {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
+        self.apply_gestures();
         self.apply_tab_layout();
         self.restyle_readers();
         self.apply_dark_pages();
@@ -873,6 +894,10 @@ impl Browser {
                 this.popup_blocked(&tab, action.request().and_then(|r| r.uri()).map(Into::into).filter(|u: &String| u.starts_with("http")));
                 return None;
             }
+            // From an app, a link that asks for a new window on another site opens in the browser.
+            if this.leaves_app(&tab, action) {
+                return None;
+            }
             let new = this.add_tab("", "", Some(&tab.page));
             let child = this.make_view(&new, Some(view));
             this.select(&new);
@@ -880,9 +905,14 @@ impl Browser {
         }));
         view.connect_close(on!(|this, tab, _| this.close(&tab)));
         view.connect_context_menu(on!(false, |this, tab, _, menu, hit| {
-            if !tab.controlled() {
-                this.fill_context_menu(&tab, menu, hit);
+            if tab.controlled() {
+                return false;
             }
+            // While a gesture may be drawn, the menu waits for the button to come up.
+            if this.gesture_menu(&tab, hit.link_uri().map(Into::into)) {
+                return true;
+            }
+            this.fill_context_menu(&tab, menu, hit);
             false
         }));
         view.connect_show_notification(on!(false, |this, tab, _, notification| {
@@ -935,13 +965,19 @@ impl Browser {
                 decision.ignore();
                 return true;
             }
+            if self.leaves_app(tab, &action) {
+                decision.ignore();
+                return true;
+            }
             let held = |key: gdk::ModifierType| action.modifiers() & key.bits() != 0;
             let (ctrl, shift) = (held(gdk::ModifierType::CONTROL_MASK), held(gdk::ModifierType::SHIFT_MASK));
             let link = action.navigation_type() == webkit6::NavigationType::LinkClicked;
             // As everywhere: middle or Ctrl for a tab behind this one, with Shift to go there;
             // Shift alone for a window.
             if link && (action.mouse_button() == gdk::BUTTON_MIDDLE || ctrl) {
-                self.open_in(tab.container.get(), &uri, shift);
+                // An app's window has no tabs to open one behind.
+                let window = if self.is_app() { self.app.front() } else { self.clone() };
+                window.open_in(tab.container.get(), &uri, shift || self.is_app());
             } else if link && shift {
                 let window = self.app.open_window(self.private);
                 window.open_in(tab.container.get(), &uri, true);
@@ -1181,7 +1217,10 @@ impl Browser {
         } else {
             "Ads are allowed on this site. Click to block them"
         }));
-        self.window.set_title(Some(&format!("{} — R3DBrowser", tab.page.title())));
+        match &self.web_app {
+            Some(app) => self.show_app_title(app, &tab, &uri),
+            None => self.window.set_title(Some(&format!("{} — R3DBrowser", tab.page.title()))),
+        }
     }
 
     fn connect_ui(self: &Rc<Self>) {
@@ -1388,7 +1427,8 @@ impl Browser {
 }
 
 impl Ui {
-    fn new() -> Self {
+    /// An app's window gets a slim header: no address bar, no tabs, no toolbar buttons.
+    fn new(web_app: bool) -> Self {
         let tab_view = adw::TabView::new();
         let views = gtk::Stack::new();
         views.add_child(&tab_view);
@@ -1404,15 +1444,26 @@ impl Ui {
 
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
 
-        let header = adw::HeaderBar::builder().title_widget(&urlbar.entry).build();
+        let app_title = web_app.then(|| adw::WindowTitle::new("", ""));
+        let header = adw::HeaderBar::new();
         header.pack_start(&back);
-        header.pack_start(&forward);
-        header.pack_start(&reload);
-        header.pack_start(&home);
-        header.pack_end(&menu);
-        header.pack_end(&shield);
-        header.pack_end(&key);
-        header.pack_end(&reader);
+        match &app_title {
+            Some(title) => {
+                header.set_title_widget(Some(title));
+                header.pack_start(&reload);
+                header.pack_end(&menu);
+            }
+            None => {
+                header.set_title_widget(Some(&urlbar.entry));
+                header.pack_start(&forward);
+                header.pack_start(&reload);
+                header.pack_start(&home);
+                header.pack_end(&menu);
+                header.pack_end(&shield);
+                header.pack_end(&key);
+                header.pack_end(&reader);
+            }
+        }
 
         let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
         let find_count = gtk::Label::builder().width_chars(11).xalign(0.0).css_classes(["dim-label", "numeric"]).build();
@@ -1446,20 +1497,23 @@ impl Ui {
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.append(&overlay);
         let toolbar = adw::ToolbarView::builder().content(&body).build();
-        let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(false).build();
+        // In an app the bar shows only while a pop-up, such as a sign-in, is open beside the page.
+        let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(web_app).build();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&tab_bar);
         let agent_bar = adw::Banner::builder().title("An agent is controlling this tab").button_label("Stop").build();
         toolbar.add_top_bar(&agent_bar);
         toolbar.add_top_bar(&find);
         let layer = gtk::Overlay::builder().child(&toolbar).build();
-        urlbar.attach(&layer);
+        if !web_app {
+            urlbar.attach(&layer);
+        }
         let overview = adw::TabOverview::builder().child(&layer).enable_new_tab(true).build();
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&overview));
         Self {
             tab_view: RefCell::new(tab_view), views, over: overlay, overview, toolbar, toasts, back, forward, reload, home, urlbar,
-            header, tab_bar, body, menu, key, reader, shield, find, find_entry, find_count, link, agent_bar,
+            header, tab_bar, body, menu, key, reader, shield, find, find_entry, find_count, link, agent_bar, app_title,
         }
     }
 }

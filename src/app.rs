@@ -73,6 +73,10 @@ pub struct App {
     pub last_load: Cell<Instant>,
     /// Notifications of pages that are on the desktop now, by WebKit's number for them.
     notifications: RefCell<std::collections::HashMap<u64, webkit6::Notification>>,
+    /// Whether the tabs of last time have been brought back, so that there is a session to
+    /// save. Not yet, if the browser was started for an app alone and has had no window of its
+    /// own since.
+    restored: Cell<bool>,
     save_queued: Cell<bool>,
     css: gtk::CssProvider,
 }
@@ -96,6 +100,16 @@ fn web_context() -> WebContext {
 
 impl App {
     pub fn new(gtk: &adw::Application, data_dir: &Path) -> Rc<Self> {
+        Self::start(gtk, data_dir, None)
+    }
+
+    /// The browser started from an app's launcher: with the app's window and none of its own,
+    /// until it is asked for one.
+    pub fn for_app(gtk: &adw::Application, data_dir: &Path, app: crate::apps::Installed) -> Rc<Self> {
+        Self::start(gtk, data_dir, Some(app))
+    }
+
+    fn start(gtk: &adw::Application, data_dir: &Path, only: Option<crate::apps::Installed>) -> Rc<Self> {
         let dir = |name: &str| data_dir.join(name).to_str().expect("data path is not UTF-8").to_string();
         let cache = glib::user_cache_dir().join("r3dbrowser");
         for dir in [data_dir, &cache] {
@@ -156,6 +170,7 @@ impl App {
             free_at: Cell::default(),
             last_load: Cell::new(Instant::now()),
             notifications: RefCell::default(),
+            restored: Cell::default(),
             save_queued: Cell::default(),
             css,
         });
@@ -199,7 +214,10 @@ impl App {
         ));
         crate::extensions::register(&this);
         this.tidy_containers();
-        this.open_window(false);
+        match only {
+            Some(app) => this.app_window(app).window.present(),
+            None => drop(this.open_window(false)),
+        }
         glib::spawn_future_local(clone!(
             #[weak]
             this,
@@ -207,7 +225,7 @@ impl App {
                 this.blocker.load().await;
                 crate::extensions::load(&this).await;
                 this.ready.set(true);
-                this.restore_session();
+                this.restore_session(true);
                 agent::sync(&this);
                 if !agent::headless() {
                     crate::update::start(&this);
@@ -328,19 +346,77 @@ impl App {
         window
     }
 
-    /// The window used last, for links from other programs. Never a private one.
+    /// The window used last, for links from other programs. Never a private one or an app's.
     pub fn front(self: &Rc<Self>) -> Rc<Browser> {
         let active = self.gtk.active_window();
         let windows = self.windows.borrow().clone();
-        let mut normal = windows.iter().filter(|w| !w.private);
+        let mut normal = windows.iter().filter(|w| w.normal());
         let front = normal.clone().find(|w| Some(w.window.upcast_ref()) == active.as_ref()).or(normal.next());
-        front.cloned().unwrap_or_else(|| self.open_window(false))
+        front.cloned().unwrap_or_else(|| {
+            let window = self.open_window(false);
+            // The browser's own first window while apps or private windows were all that was open,
+            // as after a start for an app alone: it begins as the browser does, with its tabs.
+            if self.ready.get() {
+                self.restore_session(false);
+            }
+            window
+        })
+    }
+
+    /// Shows the browser itself, as its launcher asks: the window used last, or a new one with
+    /// what a start shows if apps and private windows are all that is open.
+    pub fn activate(self: &Rc<Self>) {
+        let window = self.front();
+        if self.ready.get() && window.tab_view().n_pages() == 0 {
+            window.start(self.settings.borrow().startup);
+        }
+        window.window.present();
+    }
+
+    // ---- Apps ----
+
+    /// Where launcher entries and their icons go: the user's data folder. Tests get a folder of
+    /// their own, whatever the environment says, so that none can reach the real launcher.
+    pub fn launcher_home(&self) -> PathBuf {
+        if cfg!(test) { self.data_dir.join("launcher") } else { glib::user_data_dir() }
+    }
+
+    fn app_window(self: &Rc<Self>, app: crate::apps::Installed) -> Rc<Browser> {
+        let window = Browser::for_app(self, app);
+        self.windows.borrow_mut().push(window.clone());
+        window
+    }
+
+    /// Shows the window of an installed app, opening it if it has none. Returns it, or nothing
+    /// if no such app is installed.
+    pub fn open_app(self: &Rc<Self>, id: &str) -> Option<Rc<Browser>> {
+        let open = self.windows.borrow().iter().find(|w| w.web_app.as_ref().is_some_and(|a| a.id == id)).cloned();
+        let window = match open {
+            Some(window) => window,
+            None => {
+                let window = self.app_window(crate::apps::find(&self.launcher_home(), id)?);
+                if self.ready.get() {
+                    window.start(self.settings.borrow().startup);
+                }
+                window
+            }
+        };
+        window.window.present();
+        Some(window)
+    }
+
+    /// Closes the windows of an app that was uninstalled.
+    pub fn close_app(&self, id: &str) {
+        let windows = self.windows.borrow().clone();
+        for window in windows.iter().filter(|w| w.web_app.as_ref().is_some_and(|a| a.id == id)) {
+            window.window.close();
+        }
     }
 
     /// Called while a window closes.
     pub fn closed(self: &Rc<Self>, window: &Rc<Browser>) {
         // The last window's tabs come back at the next start; those of earlier ones are done with.
-        if self.windows.borrow().iter().filter(|w| !w.private).count() == 1 && !window.private {
+        if self.windows.borrow().iter().filter(|w| w.normal()).count() == 1 && window.normal() {
             self.save_session();
         }
         let (this, window) = (self.clone(), window.clone());
@@ -545,10 +621,11 @@ impl App {
     }
 
     pub fn save_session(&self) {
+        // An app is opened from its launcher, not with the tabs of last time.
         let windows: Vec<Value> =
-            self.windows.borrow().iter().filter(|w| !w.private).map(|w| w.session_json()).collect();
-        if !self.ready.get() || windows.is_empty() {
-            return; // Nothing has been restored yet, or only private windows are left.
+            self.windows.borrow().iter().filter(|w| w.normal()).map(|w| w.session_json()).collect();
+        if !self.ready.get() || !self.restored.get() || windows.is_empty() {
+            return; // Nothing has been restored yet, or only private windows and apps are left.
         }
         // Write, then rename: a crash midway must not lose the previous session.
         let new = self.data_dir.join("session.json.new");
@@ -557,28 +634,39 @@ impl App {
         }
     }
 
-    fn restore_session(self: &Rc<Self>) {
-        let first = self.windows.borrow().iter().find(|w| !w.private).cloned();
-        let Some(first) = first else { return };
+    /// Brings back the tabs of last time, and starts the windows that wait for that. At the
+    /// start of the browser that is every window. Later, when the browser was started for an app
+    /// alone and now gets a window of its own, it is that window; the others are long running.
+    fn restore_session(self: &Rc<Self>, at_start: bool) {
         let startup = self.settings.borrow().startup;
-        // Left by a restart into a new version, which brings the tabs back whatever the setting.
-        let restarted = std::fs::remove_file(self.data_dir.join("restore-once")).is_ok();
-        if startup == Startup::RestoreTabs || restarted {
-            let json = self.saved_session.take();
-            // Version 0.1 saved a single window without the list around it.
-            let windows = json["windows"].as_array().cloned().unwrap_or_else(|| vec![json]);
-            for (i, window) in windows.iter().enumerate() {
-                if i == 0 {
-                    first.restore(window);
+        let mut waiting: Vec<_> = self.windows.borrow().iter().filter(|w| at_start || w.normal()).cloned().collect();
+        if let Some(first) = waiting.iter().find(|w| w.normal()).cloned() {
+            self.restored.set(true);
+            // Left by a restart into a new version, which brings the tabs back whatever the setting.
+            let restarted = std::fs::remove_file(self.data_dir.join("restore-once")).is_ok();
+            if startup == Startup::RestoreTabs || restarted {
+                // What was read at the start, or what the browser's last window left when it closed.
+                let json = if at_start {
+                    self.saved_session.take()
                 } else {
-                    let next = self.open_window(false);
-                    next.restore(window);
-                    next.window.present();
+                    std::fs::read(self.data_dir.join("session.json")).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
+                };
+                // Version 0.1 saved a single window without the list around it.
+                let windows = json["windows"].as_array().cloned().unwrap_or_else(|| vec![json]);
+                for (i, window) in windows.iter().enumerate() {
+                    if i == 0 {
+                        first.restore(window);
+                    } else {
+                        let next = self.open_window(false);
+                        next.restore(window);
+                        next.window.present();
+                        waiting.push(next);
+                    }
                 }
             }
         }
         self.saved_session.take();
-        for window in self.windows.borrow().clone() {
+        for window in waiting {
             window.start(startup);
         }
     }

@@ -94,6 +94,11 @@ never replaces itself; at most it says that a newer version exists.
   article alone in R3D colours. Nothing in it runs, and Back returns to the page as it was.
 - **Screenshots** (`src/browser/screenshot.rs`): Ctrl+Shift+S saves the whole page, top to bottom, in
   Pictures/Screenshots and copies it.
+- **Sites as apps** (`src/apps.rs`, `src/browser/webapp.rs`): "Install as App…" gives a site its own entry in
+  your app launcher, and a window without tabs or address bar that shares the browser's logins, ad blocker and
+  extensions. Settings > Apps lists and uninstalls them.
+- **Mouse gestures** (`src/gestures.rs`, `src/browser/gestures.rs`): draw with the right button held: left for
+  Back, right for Forward, down then right to close the tab, and the rest of Vivaldi's and Opera's.
 - **Low memory** (`src/app.rs`, `src/footprint.rs`): background tabs sleep after a minute (five for the one used
   last), or sooner while the browser takes more than 600 MB, and reload when opened. Tabs that are pinned, playing
   sound, or hold typed text stay loaded. `scripts/bench-memory.sh` measures it.

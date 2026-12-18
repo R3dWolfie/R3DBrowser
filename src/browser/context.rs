@@ -99,12 +99,19 @@ impl Browser {
         }
     }
 
+    /// Opens a link of this tab's page in a tab behind it, as a middle click does.
+    pub(super) fn open_link_behind(self: &Rc<Self>, tab: &Rc<Tab>, uri: &str) {
+        if self.is_app() {
+            // An app has no tabs: the link opens in the browser.
+            return self.open_in_browser(uri);
+        }
+        let new = self.add_tab(uri, uri, Some(&tab.page));
+        self.wake(&new);
+    }
+
     fn run_menu_command(self: &Rc<Self>, tab: &Rc<Tab>, command: &Command) {
         match command {
-            Command::NewTab(uri) => {
-                let new = self.add_tab(uri, uri, Some(&tab.page));
-                self.wake(&new);
-            }
+            Command::NewTab(uri) => self.open_link_behind(tab, uri),
             Command::NewWindow(uri) | Command::PrivateWindow(uri) => {
                 let private = self.private || matches!(command, Command::PrivateWindow(_));
                 let window = self.app.open_window(private);
@@ -122,6 +129,9 @@ impl Browser {
                     let text = text.trim();
                     if !text.is_empty() {
                         let uri = search_uri(&text.chars().take(300).collect::<String>(), &this.app.settings.borrow().search);
+                        if this.is_app() {
+                            return this.open_in_browser(&uri);
+                        }
                         let new = this.add_tab(&uri, text, Some(&tab.page));
                         this.select(&new);
                     }

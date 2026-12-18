@@ -66,7 +66,8 @@ impl Browser {
     /// clock, and `running` how long the browser has run since it started or the computer woke.
     /// Returns how many went.
     pub(crate) fn archive_idle_tabs(&self, now: u64, after: u64, running: Duration) -> usize {
-        if self.private {
+        // An app's page is the app: out of sight for a week it sleeps, but stays open.
+        if !self.normal() {
             return 0;
         }
         let tabs = self.tabs.borrow().clone();
@@ -101,7 +102,7 @@ impl App {
     /// of the archive. A private window has neither, so its tabs come back in a normal one.
     pub fn reopen_archived(self: &Rc<Self>, window: &Rc<Browser>, id: i64) {
         let Some(tab) = self.store.unarchive(id) else { return };
-        let window = if window.private { self.front() } else { window.clone() };
+        let window = if window.normal() { window.clone() } else { self.front() };
         window.show_workspace(tab.workspace);
         // In the new tab in front, if there is one: a workspace that was left empty has just got one.
         match window.current().filter(|front| front.uri().is_empty() && front.view().is_none()) {

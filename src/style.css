@@ -413,3 +413,15 @@ window.pip { background: #000; }
   transition: background 120ms, color 120ms;
 }
 .pip-controls button:hover { color: var(--ink-0); background: var(--red-500); }
+
+/* A mouse gesture being drawn over a page, and what it will do. */
+.gesture-trail { color: color-mix(in srgb, var(--red-500) 85%, transparent); }
+.gesture-name {
+  padding: 8px 18px;
+  border: 1px solid var(--red-500);
+  border-radius: 999px;
+  background: var(--ink-100);
+  color: var(--ink-800);
+  font-weight: bold;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 35%);
+}

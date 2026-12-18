@@ -11,7 +11,7 @@ const ICON: &str = "com.r3dwolfie.r3dbrowser";
 ///
 /// A plain path stays as it is. Outside Plasma, `xdg-settings` takes the quotes for a part of the
 /// name, does not find the program, and refuses to make it the default browser.
-fn quote_exec(path: &str) -> String {
+pub(crate) fn quote_exec(path: &str) -> String {
     if path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
         return path.into();
     }

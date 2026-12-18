@@ -226,6 +226,11 @@ fn ask_version(program: &Path) -> std::io::Result<std::process::Output> {
 
 // ---- The running browser ----
 
+/// The program that is running, where it was when it started.
+pub fn exe() -> Option<&'static Path> {
+    EXE.get().map(PathBuf::as_path)
+}
+
 /// Call first in `main`.
 pub fn remember_exe() {
     if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize) {

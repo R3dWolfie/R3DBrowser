@@ -139,8 +139,9 @@ impl Browser {
 
     /// Whether the user can see the tab's page: it is in front, or next to the tab in front.
     pub(crate) fn on_screen(&self, tab: &Tab) -> bool {
-        // The tab in front of a workspace that is not shown is not on screen.
-        self.in_front(tab) || self.split_partner(tab).is_some_and(|p| self.in_front(&p))
+        // The tab in front of a workspace that is not shown is not on screen, and the window of an
+        // app that is minimised shows nothing at all.
+        !self.out_of_sight() && (self.in_front(tab) || self.split_partner(tab).is_some_and(|p| self.in_front(&p)))
     }
 
     // ---- Commands ----

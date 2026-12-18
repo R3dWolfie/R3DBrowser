@@ -169,17 +169,24 @@ fn letter_of(site: &str) -> (String, usize) {
 
 /// The same letter as a picture, for tabs, which take nothing else.
 pub fn letter_icon(url: &str) -> Option<gdk::Texture> {
+    letter_icon_of(url, 32)
+}
+
+/// The same at any size, for the launcher of a site that has no icon of its own.
+pub fn letter_icon_of(url: &str, size: i32) -> Option<gdk::Texture> {
     /// The colours of `label.letter` in style.css.
     const COLORS: [u32; 8] = [0xbc4945, 0xa46400, 0x478638, 0x008883, 0x007cb8, 0x6e64c8, 0x9f51a4, 0x596475];
     const SIZE: i32 = 32;
+    let scale = size as f64 / SIZE as f64;
     let name = site(url);
     if name.is_empty() {
         return None;
     }
     let (first, hue) = letter_of(name);
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, SIZE, SIZE).ok()?;
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).ok()?;
     {
         let (context, size) = (cairo::Context::new(&surface).ok()?, SIZE as f64);
+        context.scale(scale, scale);
         let part = |shift: u32| (COLORS[hue] >> shift & 0xff) as f64 / 255.0;
         context.set_source_rgb(part(16), part(8), part(0));
         let (radius, turn) = (size / 4.0, std::f64::consts::FRAC_PI_2);
@@ -202,7 +209,7 @@ pub fn letter_icon(url: &str) -> Option<gdk::Texture> {
     }
     let stride = surface.stride() as usize;
     let pixels = glib::Bytes::from(&*surface.data().ok()?);
-    Some(gdk::MemoryTexture::new(SIZE, SIZE, gdk::MemoryFormat::B8g8r8a8Premultiplied, &pixels, stride).upcast())
+    Some(gdk::MemoryTexture::new(size, size, gdk::MemoryFormat::B8g8r8a8Premultiplied, &pixels, stride).upcast())
 }
 
 /// The site's first letter on a colour that is always the same for that site.

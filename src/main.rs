@@ -1,6 +1,8 @@
 mod actions;
 mod address;
 mod app;
+mod apps;
+mod apps_page;
 mod autoplay;
 mod blocker;
 mod browser;
@@ -15,6 +17,7 @@ mod extensions_page;
 mod favicons;
 mod fingerprint;
 mod footprint;
+mod gestures;
 mod groups;
 mod history;
 mod history_view;
@@ -47,7 +50,7 @@ mod workspaces;
 use adw::prelude::*;
 use app::App;
 use gtk::{gio, glib};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
@@ -75,23 +78,72 @@ fn main() -> glib::ExitCode {
         // Only the copy that stays gets here, not one that hands its links to a running browser.
         gtk.connect_startup(|_| scope::claim());
     }
+    // `--app <id>` opens an installed app. A browser that is already running opens it as one more
+    // window; this copy only passes the id on. Without one, this copy becomes the browser, with
+    // the app's window alone.
+    gtk.add_main_option("app", glib::Char::from(0), glib::OptionFlags::NONE, glib::OptionArg::String, "Open an installed app", Some("ID"));
+    let first_app: Rc<RefCell<Option<String>>> = Rc::default();
+    gtk.connect_handle_local_options({
+        let first_app = first_app.clone();
+        move |gtk, options| {
+            use std::ops::ControlFlow::{Break, Continue};
+            let Ok(Some(id)) = options.lookup::<String>("app") else { return Continue(()) };
+            if gtk.register(gio::Cancellable::NONE).is_err() {
+                return Break(glib::ExitCode::FAILURE);
+            }
+            if gtk.is_remote() {
+                gtk.activate_action("open-app", Some(&id.to_variant()));
+                // The request is on its way before this copy ends.
+                let _ = gtk.dbus_connection().map(|bus| bus.flush_sync(gio::Cancellable::NONE));
+                return Break(glib::ExitCode::SUCCESS);
+            }
+            first_app.replace(Some(id));
+            Continue(())
+        }
+    });
     let app: Rc<OnceCell<Rc<App>>> = Rc::default();
-    let start = move |gtk: &adw::Application| {
-        let app = app.get_or_init(|| {
+    let start = move |gtk: &adw::Application, first_app: Option<String>| {
+        app.get_or_init(|| {
             // WebKit writes what some pages store (claude.ai, for one) to the folder the browser runs
             // in. Not earlier than here: files on the command line are named from the folder before.
             let cache = glib::user_cache_dir().join("r3dbrowser");
             let _ = store::private_dir(&cache).map(|_| std::env::set_current_dir(cache));
-            App::new(gtk, &store::data_dir())
-        });
-        app.front()
+            // An app that is no longer installed, as from a launcher entry left behind, starts the browser.
+            let installed = first_app.filter(|id| apps::valid_id(id)).and_then(|id| apps::find(&glib::user_data_dir(), &id));
+            match installed {
+                Some(installed) => App::for_app(gtk, &store::data_dir(), installed),
+                None => App::new(gtk, &store::data_dir()),
+            }
+        })
+        .clone()
     };
     gtk.connect_activate({
         let start = start.clone();
-        move |gtk| start(gtk).window.present()
+        move |gtk| {
+            let for_app = first_app.take();
+            let app = start(gtk, for_app.clone());
+            // Started for an app: its window, which is showing already, is all there is to show.
+            let only_app = for_app.is_some() && app.windows.borrow().iter().all(|w| w.is_app());
+            if !only_app {
+                app.activate();
+            }
+        }
     });
+    let open_app = gio::SimpleAction::new("open-app", Some(glib::VariantTy::STRING));
+    open_app.connect_activate({
+        let (start, gtk) = (start.clone(), gtk.downgrade());
+        move |_, id| {
+            let Some(gtk) = gtk.upgrade() else { return };
+            let Some(id) = id.and_then(|id| id.get::<String>()).filter(|id| apps::valid_id(id)) else { return };
+            let app = start(&gtk, None);
+            if app.open_app(&id).is_none() {
+                app.toast("That app is no longer installed");
+            }
+        }
+    });
+    gtk.add_action(&open_app);
     gtk.connect_open(move |gtk, files, _| {
-        let browser = start(gtk);
+        let browser = start(gtk, None).front();
         for file in files {
             browser.open(&file.uri(), true);
         }
