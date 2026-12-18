@@ -28,6 +28,10 @@ fn mailer() -> Arc<dyn mail::Mailer> {
         from,
         password_file: setting("R3DSYNC_SMTP_PASSWORD_FILE").unwrap_or_else(|| "/run/secrets/smtp-password".into()).into(),
     };
+    if !smtp.sender_is_valid() {
+        println!("R3DSYNC_MAIL_FROM is not an address: sign-up and password reset are off");
+        return Arc::new(mail::NoMail);
+    }
     if !mail::Mailer::ready(&smtp) {
         println!("the SMTP password file is missing or empty: sign-up and password reset are off until it is there");
     }

@@ -1,0 +1,13 @@
+[Unit]
+Description=Cloudflare Tunnel - r3dsync (sync.r3dwolfie.com -> 127.0.0.1:8791)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/cloudflared --config %h/.cloudflared/r3dsync.yml tunnel run
+Restart=always
+RestartSec=5s
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

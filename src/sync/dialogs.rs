@@ -26,7 +26,7 @@ impl Form {
     fn new(title: &str, text: &str, go: &str) -> Rc<Self> {
         let group = adw::PreferencesGroup::builder().description(text).build();
         let problem = gtk::Label::builder().wrap(true).xalign(0.0).visible(false).css_classes(["error"]).build();
-        let extras = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).halign(gtk::Align::Start).build();
+        let extras = gtk::Box::builder().spacing(6).halign(gtk::Align::Start).build();
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).build();
         for margin in [gtk::Box::set_margin_top, gtk::Box::set_margin_bottom, gtk::Box::set_margin_start, gtk::Box::set_margin_end] {
             margin(&content, 18);
@@ -67,7 +67,7 @@ impl Form {
 
     /// A quieter thing to do instead, under the fields.
     fn link(&self, label: &str, clicked: impl Fn() + 'static) {
-        let button = gtk::Button::builder().label(label).css_classes(["flat", "link-button"]).build();
+        let button = gtk::Button::builder().label(label).css_classes(["flat"]).build();
         button.connect_clicked(move |_| clicked());
         self.extras.append(&button);
     }
@@ -176,6 +176,7 @@ pub fn show_recovery(over: &gtk::Window, recovery: &Recovery) -> adw::Dialog {
     let key = gtk::Label::builder().label(lines.join("\n")).selectable(true).justify(gtk::Justification::Center).css_classes(["recovery-key"]).build();
     let text = gtk::Label::builder().label(KEEP_IT).wrap(true).xalign(0.0).build();
     let copy = gtk::Button::builder().label("Copy").build();
+    let copy_button = copy.clone();
     let save = gtk::Button::builder().label("Save to File…").build();
     let buttons = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).build();
     buttons.append(&copy);
@@ -233,6 +234,8 @@ pub fn show_recovery(over: &gtk::Window, recovery: &Recovery) -> adw::Dialog {
         }
     ));
     dialog.present(Some(over));
+    // Not the key itself, which would show selected from end to end.
+    dialog.set_focus(Some(&copy_button));
     dialog
 }
 

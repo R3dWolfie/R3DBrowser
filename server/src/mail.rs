@@ -36,6 +36,11 @@ pub struct Smtp {
 }
 
 impl Smtp {
+    /// Whether the sender is an address at all. Checked at the start, not at the first email.
+    pub fn sender_is_valid(&self) -> bool {
+        self.from.parse::<lettre::message::Mailbox>().is_ok()
+    }
+
     fn password(&self) -> Option<String> {
         let password = std::fs::read_to_string(&self.password_file).ok()?;
         Some(password.trim().to_string()).filter(|p| !p.is_empty())

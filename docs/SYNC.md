@@ -132,7 +132,8 @@ A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/ke
    record and both wrapped keys before storing the new ones. The device that signs in next uploads
    its own data again.
 
-Either way every session and passkey sign-in on other devices ends, and the account gets an email.
+Either way every session ends, the account's passkeys are removed, and the account gets an email.
+A device whose session ended keeps its sync key in the keyring, marked with the account it is for.
 
 ### Passkeys for the account
 
@@ -140,7 +141,8 @@ A passkey replaces the password for signing in, not for decrypting: it cannot de
 relying party is `sync.r3dwolfie.com`, origin `https://sync.r3dwolfie.com`, and credentials are
 discoverable, so signing in needs no email address. After a passkey sign-in, a device whose keyring
 has no sync key asks once for the password or the recovery key, and unwraps the sync key from
-`/v1/account/keys`.
+`/v1/account/keys`. A key left from an earlier session of the same account is used again if it still
+opens `recovery_escrow`.
 
 WebKitGTK has no WebAuthn, so the browser makes and uses these passkeys itself (`src/passkeys.rs`).
 The server requires user verification and accepts ES256 with no attestation.
@@ -155,6 +157,8 @@ The server requires user verification and accepts ES256 with no attestation.
 
 - `modified` is the server's clock in milliseconds, and never repeats or goes back within an account.
   The browser remembers the largest it has seen for each collection and asks for what came after.
+- `epoch` changes when the server lost records of the account: erased by a reset, or put back from
+  a backup. A device that sees a new one forgets its mirror and merges everything again.
 - `base` is the `modified` the browser last saw for that record, or 0 for one it believes is new.
   If the server's differs, the record is not written and its id comes back in `conflicts`: the
   browser fetches, merges and sends again.
@@ -170,9 +174,10 @@ a tombstone has no `v`.
 | `bookmarks` | the address | `title` |
 | `history` | the address | `title, visits, last` — the last 90 days, at most 5000 pages |
 | `logins` | site + line break + username | `password` |
-| `cards` | the card's id | the card, never a security code |
-| `addresses` | the address's id | the address |
-| `tabs` | the device's id | `name, tabs: [{url, title}]` — one record per device |
+| `cards` | the card's number | `name, number, month, year`, never a security code |
+| `addresses` | the address, as canonical JSON | the address |
+| `cards` and `addresses` | | A card is known by its number and an address by its content, not by the id a device gave it: the same one saved on two computers is one record |
+| `tabs` | a random id the profile makes once | `name, tabs: [{url, title}]` — one record per device, at most 200 tabs, none from private windows |
 | `passkeys` | (reserved) | see `PASSKEYS` in `src/sync/collections.rs` |
 
 ### How a device syncs
@@ -185,22 +190,58 @@ secrets are in it.
 2. Compare three things per record: the server's, the device's, and the mirror.
    - Only the server's changed: take it.
    - Only the device's changed: send it.
-   - Both changed: the one changed last wins, by the `t` inside the payloads. The device's `t` is
-     when the browser noticed the change, at most a minute after it was made.
+   - Both changed: the one changed last wins, by the `t` inside the payloads; the server's on a tie.
+     A device's `t` is when the browser noticed the change: at the next sync, which for bookmarks,
+     logins, cards and addresses is at most a minute after it was made. What a device already had
+     at its first sync counts as older than anything on the server.
    - Both changed a login to different passwords: the later one wins, and the other is kept as a
      second login named `username (other password)`. A login deleted on one side and changed on
      the other is kept. No password is ever dropped by a merge.
    - History merges instead of choosing: the larger visit count and the later visit.
 3. Send what the device changed, with `base`. Conflicts go round again, up to three times.
 
-It runs 30 seconds after the browser starts, every 15 minutes, and a minute after something that
-syncs was changed. Signed out, none of this exists: no timer, no file, no keyring lookup. Private
+It runs 30 seconds after the browser starts, every 15 minutes, and a minute after a bookmark, login,
+card or address was changed. History and tabs change with every page, so they wait for the next
+quarter of an hour. Signed out, none of this exists: no timer, no file, no keyring lookup. Private
 windows are never read. Key derivation, encryption and the database run on background threads.
 
 ## Operations
 
-The server is one program and one SQLite file. On the owner's machine it runs in Docker, bound to
-`127.0.0.1`, behind a Cloudflare tunnel; see `server/README.md` for the commands.
+The server is one program and one SQLite file. On the owner's machine (foofpc) it runs in Docker,
+bound to `127.0.0.1:8791`, with a Cloudflare tunnel in front.
+
+| Where on foofpc | What |
+|---|---|
+| `~/r3dsync-src/` | the source, as `server/deploy.sh` copied it. `compose.yml` runs it |
+| `~/r3dsync/` | `r3dsync.db` and `backups/` |
+| `~/.config/r3dsync/r3dsync.env` | the sender and the SMTP server |
+| `~/.config/r3dsync/smtp-password` | the mailbox's password, `chmod 600`. Until it is there, sign-up and reset answer `email_not_set_up` |
+| `~/.cloudflared/r3dsync.yml`, `~/.config/systemd/user/cloudflared-r3dsync.service` | the tunnel, prepared and not started |
+
+`server/deploy.sh` copies the source, builds it there in Docker and starts it; run it again after
+any change. `docker logs r3dsync` shows the log, and `curl http://127.0.0.1:8791/health` on foofpc
+says whether it runs and whether email is set up.
+
+### Making it public
+
+On foofpc, once:
+
+```
+cloudflared tunnel create r3dsync
+# It prints the tunnel's id and writes ~/.cloudflared/<id>.json. Put the id in the config:
+sed -i 's/TUNNEL_ID/<id>/g' ~/.cloudflared/r3dsync.yml
+cloudflared tunnel route dns r3dsync sync.r3dwolfie.com
+systemctl --user daemon-reload
+systemctl --user enable --now cloudflared-r3dsync.service
+curl https://sync.r3dwolfie.com/health
+```
+
+`route dns` makes the record in the zone that `~/.cloudflared/cert.pem` was made for. If that is
+not r3dwolfie.com, add it by hand in Cloudflare instead: a proxied CNAME `sync` pointing at
+`<id>.cfargotunnel.com`. To take it offline again: `systemctl --user disable --now
+cloudflared-r3dsync.service`.
+
+### Settings
 
 | Setting (environment) | Meaning |
 |---|---|
@@ -218,8 +259,9 @@ while the server runs.
 
 - **Backup.** Once a day the server writes a consistent copy to `backups/r3dsync-YYYY-MM-DD.db` and
   removes copies older than 14 days. A backup holds only what the server can see.
-- **Restore.** Stop the server, copy a backup over `r3dsync.db`, remove `r3dsync.db-wal` and
-  `r3dsync.db-shm`, start it. Devices notice that the server went back in time (its newest
-  `modified` is older than theirs) and send everything again.
-- **Logs** go to standard output: one line per request with method, path, status and time. Never a
+- **Restore.** In `~/r3dsync-src`: `docker compose stop`, copy a backup over `~/r3dsync/r3dsync.db`,
+  remove `r3dsync.db-wal` and `r3dsync.db-shm`, then `docker compose run --rm r3dsync new-epoch` and
+  `docker compose start`. The new epoch tells every device that the server went back in time, and
+  they send again what it lost.
+- **Logs** go to standard output (`docker logs r3dsync`): one line per request with method, path, status and time. Never a
   password, key, token, code or email body; email addresses appear only as a short keyed hash.

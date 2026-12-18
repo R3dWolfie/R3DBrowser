@@ -44,6 +44,20 @@ jobs:
           chown -R tester .
           su tester -c scripts/test.sh
 
+  server:
+    name: Sync server
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets
+
   package:
     name: Release build (Debian 13, oldest supported)
     runs-on: ubuntu-latest

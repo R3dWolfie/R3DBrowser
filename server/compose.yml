@@ -1,0 +1,29 @@
+# The sync server on the owner's machine: reachable from that machine only, on 127.0.0.1:8791.
+# A Cloudflare tunnel in front of it makes it https://sync.r3dwolfie.com. See docs/SYNC.md.
+services:
+  r3dsync:
+    build: .
+    image: r3dsync
+    container_name: r3dsync
+    restart: unless-stopped
+    # Docker on foofpc is rootless: "root" in the container is the ordinary user outside, who
+    # owns the data folder. Under a Docker that runs as root, set R3DSYNC_USER to that
+    # folder's owner, as "1000:1000".
+    user: "${R3DSYNC_USER:-0:0}"
+    ports:
+      - "127.0.0.1:8791:8787"
+    # The sender address and the SMTP server. Not in the repository.
+    env_file:
+      - ${HOME}/.config/r3dsync/r3dsync.env
+    environment:
+      R3DSYNC_SMTP_PASSWORD_FILE: /config/smtp-password
+      # Only the tunnel reaches the port, and Cloudflare names the caller in this header.
+      R3DSYNC_CLIENT_IP_HEADER: CF-Connecting-IP
+    volumes:
+      - ${HOME}/r3dsync:/data
+      # The whole folder, so that the password file can be put there after the server started.
+      - ${HOME}/.config/r3dsync:/config:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m

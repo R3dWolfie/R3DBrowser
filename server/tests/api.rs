@@ -619,11 +619,34 @@ async fn without_email_set_up_it_says_so() {
         from: "R3D <sender@example.com>".into(),
         password_file: file.clone(),
     };
+    assert!(smtp.sender_is_valid());
+    assert!(!r3dsync::mail::Smtp { from: "R3D <nowhere>".into(), host: String::new(), port: 0, user: String::new(), password_file: file.clone() }.sender_is_valid());
     assert!(!smtp.ready());
     std::fs::write(&file, "\n").unwrap();
     assert!(!smtp.ready());
     std::fs::write(&file, "secret\n").unwrap();
     assert!(smtp.ready());
+}
+
+/// Talks to a real mail server, with a login that cannot be right: it must get as far as being
+/// refused. `R3DSYNC_TEST_SMTP_HOST=smtp.example.com cargo test -- --ignored smtp`
+#[tokio::test]
+#[ignore]
+async fn smtp_reaches_the_mail_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("smtp-password");
+    std::fs::write(&file, "not-a-password").unwrap();
+    let smtp = r3dsync::mail::Smtp {
+        host: std::env::var("R3DSYNC_TEST_SMTP_HOST").expect("R3DSYNC_TEST_SMTP_HOST names the server"),
+        port: 465,
+        user: "nobody@example.com".into(),
+        from: "R3D <nobody@example.com>".into(),
+        password_file: file,
+    };
+    let refused = smtp.send("someone@example.com", "Test", "Test").await.unwrap_err();
+    assert!(!refused.contains("someone@example.com"), "the recipient is in the error: {refused}");
+    let refused = refused.to_lowercase();
+    assert!(refused.contains("auth") || refused.contains("535") || refused.contains("credentials"), "not refused at the login: {refused}");
 }
 
 #[tokio::test]

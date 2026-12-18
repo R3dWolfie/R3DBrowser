@@ -1,7 +1,7 @@
 //! One round of sync for one collection: fetch, compare, write here, send. The comparing,
 //! the encryption and the mirror's database all run on a background thread.
 use super::api::Api;
-use super::collections::{self, Item};
+use super::collections::{self, Item, Read};
 use super::crypto::{self, Key, b64, un64};
 use super::keyring::Secrets;
 use super::merge::{self, Kind, Local, Remote, canonical};
@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use gtk::gio;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::Rc;
 
 /// Both changed the same record at once, and again while that was sorted out: after this many
@@ -57,14 +57,14 @@ pub fn now() -> i64 {
 
 /// Opens what the server sent and decides what to do with it. `first` is a device's first sync
 /// of this collection: what it had before then does not count as changed just now.
-fn prepare(kind: Kind, key: &Key, path: &PathBuf, items: Vec<Item>, floor: i64, first: bool, fetched: Vec<Value>, now: i64) -> Result<Prepared> {
+fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched: Vec<Value>, now: i64) -> Result<Prepared> {
     let keys = crypto::Collection::new(key, kind.name());
     let hash = |value: &Value| keys.fingerprint(&canonical(value));
     let mut mirror = Mirror::open(path)?;
-    let known = mirror.known(kind.name(), floor)?;
+    let known = mirror.known(kind.name(), read.floor)?;
 
     let mut local = HashMap::new();
-    for Item { natural, value } in items {
+    for Item { natural, value } in read.items {
         local.insert(keys.id(&natural), Local { hash: hash(&value), natural, value });
     }
     // When each change here was first seen. One that is still the same change keeps its time.
@@ -165,7 +165,7 @@ pub async fn sync(app: &Rc<App>, api: &Api, secrets: &Secrets, key: Key, kind: K
         let read = collections::read(kind, app, &device, time).await?;
         let prepared = blocking({
             let path = path.clone();
-            move || prepare(kind, &key, &path, read.items, read.floor, first, fetched, time)
+            move || prepare(kind, &key, &path, read, first, fetched, time)
         })
         .await?;
         done.taken += prepared.apply.len();

@@ -52,6 +52,9 @@ never replaces itself; at most it says that a newer version exists.
   and Firefox, including Flatpak and Snap installs. Source profiles are copied, never modified.
 - **Passwords** (`src/passwords.rs`): kept in the system keyring. Pages cannot reach the code that fills
   them in, and a login is only filled on the exact site it was saved for.
+- **Sync** (`src/sync/`, `server/`): bookmarks, history, passwords, cards, addresses and open tabs, the same on all
+  your computers, encrypted with your password before they leave this one. The server is in this repository and
+  cannot read what it keeps; [docs/SYNC.md](docs/SYNC.md) says how it works.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.

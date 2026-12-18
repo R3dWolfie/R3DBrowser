@@ -43,7 +43,7 @@ pub async fn save(secrets: &Secrets) -> Result<()> {
     libsecret::password_store_future(
         Some(&schema()),
         HashMap::from([KIND]),
-        Some(&libsecret::COLLECTION_DEFAULT),
+        Some(libsecret::COLLECTION_DEFAULT),
         "R3DBrowser: sync",
         &serde_json::to_string(&stored)?,
     )

@@ -1,0 +1,10 @@
+# The tunnel for https://sync.r3dwolfie.com. Not in use until the tunnel exists and TUNNEL_ID
+# below is its id: docs/SYNC.md, "Making it public", has the commands.
+tunnel: TUNNEL_ID
+credentials-file: /home/foof/.cloudflared/TUNNEL_ID.json
+protocol: http2
+metrics: 127.0.0.1:36510
+ingress:
+  - hostname: sync.r3dwolfie.com
+    service: http://127.0.0.1:8791
+  - service: http_status:404

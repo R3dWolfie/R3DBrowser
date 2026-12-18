@@ -62,8 +62,8 @@ impl Server {
     /// The code in the newest email whose subject has `subject` in it.
     fn code(&self, subject: &str) -> String {
         let mails = std::fs::read_to_string(&self.mail).unwrap_or_default();
-        let mails = mails.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
-        let mail = mails.filter(|m| m["to"] == EMAIL && m["subject"].as_str().unwrap().contains(subject)).last().expect("an email with a code");
+        let mut mails = mails.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+        let mail = mails.rfind(|m| m["to"] == EMAIL && m["subject"].as_str().unwrap().contains(subject)).expect("an email with a code");
         let text = mail["text"].as_str().unwrap();
         text.lines().find(|line| line.starts_with("    ")).unwrap().chars().filter(char::is_ascii_digit).collect()
     }

@@ -45,6 +45,13 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/feed.js` | Feeds of full-height videos: one notch of the wheel is one video |
 | `src/footprint.rs` | Tells GTK, the graphics loader and the JavaScript engine to stay small |
 | `src/scope.rs` | Moves the browser out of its launcher's systemd service |
+| `src/sync/mod.rs` | R3D accounts and sync: when it runs, and what the rest of the browser sees of it. Nothing runs signed out |
+| `src/sync/crypto.rs` | The keys of sync and what they seal. Must do exactly what `docs/SYNC.md` says |
+| `src/sync/merge.rs` | Who wins when two devices changed a record. No keys, network or GTK here |
+| `src/sync/collections.rs` | Reading and writing each synced kind on this device. Passkeys plug in here |
+| `src/sync/engine.rs`, `mirror.rs` | One round of sync, and what device and server last agreed on (`sync.db`) |
+| `src/sync/account.rs`, `api.rs`, `keyring.rs` | Signing up, in and out, reset; the server's HTTP interface; the session and sync key in the keyring |
+| `src/sync/page.rs`, `dialogs.rs` | The Sync page of the settings, and the account's dialogs |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
 The Windows version is a crate of its own in `windows/`, around WebKit's Windows build instead of
@@ -58,6 +65,17 @@ WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/env.ps1`, `package.ps1` | Setting up a build; building the installer with Inno Setup |
+
+The sync server is a crate of its own in `server/`: accounts and encrypted records over HTTP, in
+one SQLite file. `docs/SYNC.md` is its protocol; change both together.
+
+| File | Holds |
+|---|---|
+| `server/src/lib.rs` | The routes, rate limits, the log, backups |
+| `server/src/accounts.rs`, `passkeys.rs`, `records.rs` | Accounts and sessions; passkeys of the account; the encrypted records |
+| `server/src/db.rs`, `mail.rs` | Every query; the emails and how they are sent |
+| `server/tests/api.rs` | The whole server through its HTTP interface |
+| `server/deploy.sh`, `compose.yml`, `Dockerfile`, `deploy/` | Running it on the owner's machine |
 
 ## Rules
 
@@ -83,6 +101,9 @@ in `~/.local/share/r3dbrowser`, and never read real browser profiles or the real
 Tests of real pages start with `testing::app` and run one per process, as `scripts/test.sh` does.
 The keyring in tests is libsecret's file backend, which locks up when something is stored while
 something else is being read: let a page finish its first read before saving in a test.
+`cargo test` in `server/` tests the sync server. `sync::tests::two_devices` runs two browsers against
+it, and builds it first if `scripts/test.sh` has not. The server never logs a password, key, token,
+code or email body, and an email address only as a keyed hash.
 Look at a screenshot of any interface you change.
 `scripts/bench-memory.sh` measures memory; compare a release build with the one before, twice. The
 virtual display draws in software, which adds 50 to 150 MB to each process that a real card does not.
