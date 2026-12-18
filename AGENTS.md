@@ -49,6 +49,9 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
 | `src/history_view.rs` | The history window |
 | `src/favicons.rs` | Site icons for lists, with a letter where WebKit has none |
+| `src/summarize.rs` | The address of Kagi's summary of a page, and which pages Kagi can reach. No GTK widgets here |
+| `src/browser/summarize.rs` | Summarize with Kagi: the summary beside its page, in a split view or the next tab |
+| `src/browser/send.rs` | Sending a tab or link to another device: the commands and menu entries. The QR code of a page |
 | `src/translate.rs` | Which language a page is in, from its `lang` and a sample of its text. No GTK widgets here |
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
 | `src/consent.rs` | Rejecting cookie pop-ups: the rules autoconsent gets for a frame. `src/consent.js` watches a page for a pop-up and only then starts autoconsent |
@@ -78,6 +81,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/sync/collections.rs` | Reading and writing each synced kind on this device. Passkeys plug in here |
 | `src/sync/engine.rs`, `mirror.rs` | One round of sync, and what device and server last agreed on (`sync.db`) |
 | `src/sync/account.rs`, `api.rs`, `keyring.rs` | Signing up, in and out, reset; the server's HTTP interface; the session and sync key in the keyring |
+| `src/sync/devices.rs` | The account's devices by name, sending a tab to one, and the one request that waits for a tab sent here |
 | `src/sync/page.rs`, `dialogs.rs` | The Sync page of the settings, and the account's dialogs |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
@@ -136,7 +140,7 @@ in `~/.local/share/r3dbrowser`, and never read real browser profiles or the real
 Tests of real pages start with `testing::app` and run one per process, as `scripts/test.sh` does.
 The keyring in tests is libsecret's file backend, which locks up when something is stored while
 something else is being read: let a page finish its first read before saving in a test.
-`cargo test` in `server/` tests the sync server. `sync::tests::two_devices` runs two browsers against
+`cargo test` in `server/` tests the sync server. `sync::tests::two_devices` and `sync::tests::sent_tabs` run two browsers against
 it, and builds it first if `scripts/test.sh` has not. The server never logs a password, key, token,
 code or email body, and an email address only as a keyed hash.
 Look at a screenshot of any interface you change.

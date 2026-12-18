@@ -1029,6 +1029,7 @@ impl Browser {
         self.add_container_menu(tab, &grouping);
         menu.append_section(None, &grouping);
         menu.append_section(None, &self.split_menu(tab));
+        menu.append_section(None, &self.send_menu(&[tab]));
         menu.append_section(
             None,
             &section(&[
@@ -1088,6 +1089,7 @@ impl Browser {
             let label = if together { "Close Split View" } else { "Open in Split View" };
             chrome.menu.append_section(None, &section(&[(label.into(), "split-view")]));
         }
+        chrome.menu.append_section(None, &self.send_menu(&tabs.iter().map(|tab| &**tab).collect::<Vec<_>>()));
         chrome.menu.append_section(
             None,
             &section(&[

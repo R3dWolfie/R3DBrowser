@@ -43,7 +43,9 @@ mod screenshot;
 mod passkeys;
 mod pip;
 pub(crate) mod selection;
+mod send;
 mod split;
+mod summarize;
 mod tabs;
 mod overview;
 mod tidy;
@@ -312,6 +314,7 @@ impl Browser {
         this.connect_ui();
         this.build_chrome();
         this.connect_split();
+        this.connect_send();
         agent::connect_bar(&this);
         extensions::toolbar(&this);
         extensions::window_event(&this, "windows.onCreated");

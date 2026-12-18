@@ -19,6 +19,10 @@ const RP_ID: &str = "sync.r3dwolfie.com";
 const RP_NAME: &str = "R3D Sync";
 const ORIGIN: &str = "https://sync.r3dwolfie.com";
 
+/// Sent when signing in, for a server from before device names were encrypted, which wants a
+/// name there. The real one is a sealed record (`devices.rs`); this says nothing of the computer.
+const DEVICE: &str = "R3DBrowser";
+
 pub const SHORTEST_PASSWORD: usize = 10;
 
 pub fn check_email(email: &str) -> Result<String> {
@@ -58,7 +62,7 @@ async fn derive_here(api: &Api, token: &str, password: &str) -> Result<(Password
     Ok((derive(password, bytes(&keys, "salt")?, kdf(&keys)).await?, keys))
 }
 
-async fn session() -> Result<(Api, Secrets)> {
+pub(super) async fn session() -> Result<(Api, Secrets)> {
     let secrets = keyring::load().await?.filter(|s| !s.token.is_empty()).context("This computer is not signed in.")?;
     Ok((Api::new(), secrets))
 }
@@ -111,7 +115,7 @@ pub async fn sign_up_finish(app: &Rc<App>, email: &str, password: &str, code: &s
         "recovery_wrapped_key": b64(&recovery.wrap(&sync_key)),
         "recovery_verifier": b64(&recovery.verifier()),
         "recovery_escrow": b64(&recovery.escrow(&sync_key)),
-        "device": device_name(),
+        "device": DEVICE,
     });
     let answer = Api::new().post("/v1/signup/finish", None, body).await?;
     signed_in(app, &answer, Some(sync_key)).await?;
@@ -124,7 +128,7 @@ pub async fn sign_in(app: &Rc<App>, email: &str, password: &str) -> Result<()> {
     let api = Api::new();
     let salt = api.post("/v1/prelogin", None, json!({ "email": email })).await?;
     let keys = derive(password, bytes(&salt, "salt")?, kdf(&salt)).await?;
-    let answer = api.post("/v1/login", None, json!({ "email": email, "auth_key": b64(&keys.auth), "device": device_name() })).await?;
+    let answer = api.post("/v1/login", None, json!({ "email": email, "auth_key": b64(&keys.auth), "device": DEVICE })).await?;
     let sync_key = crypto::unwrap(&keys.wrap, &bytes(&answer, "wrapped_key")?).context("The server's copy of your sync key does not open with this password")?;
     signed_in(app, &answer, Some(sync_key)).await
 }
@@ -136,7 +140,7 @@ pub async fn sign_in_with_passkey(app: &Rc<App>, window: &gtk::Window) -> Result
     let start = api.post("/v1/passkeys/login/start", None, json!({})).await?;
     let challenge = bytes(&start["options"]["publicKey"], "challenge")?;
     let credential = passkeys::authenticate(window, RP_ID, ORIGIN, &challenge, &[]).await.map_err(|_| anyhow!("No passkey was used."))?;
-    let answer = api.post("/v1/passkeys/login/finish", None, json!({ "id": start["id"], "credential": credential, "device": device_name() })).await?;
+    let answer = api.post("/v1/passkeys/login/finish", None, json!({ "id": start["id"], "credential": credential, "device": DEVICE })).await?;
     // A passkey proves who signs in, and opens nothing: the sync key has to be unlocked.
     signed_in(app, &answer, None).await?;
     Ok(true)
@@ -163,6 +167,8 @@ pub async fn unlock(app: &Rc<App>, with: Unlock<'_>) -> Result<()> {
     secrets.sync_key = Some(sync_key);
     keyring::save(&secrets).await?;
     app.sync.status.borrow_mut().locked = false;
+    // Tabs that were sent here meanwhile can be opened now.
+    super::devices::watch(app);
     let app = app.clone();
     glib::spawn_future_local(async move { drop(super::run(&app).await) });
     Ok(())
@@ -257,7 +263,7 @@ pub async fn reset_check(email: &str, code: &str) -> Result<Ticket> {
 pub async fn reset_finish(app: &Rc<App>, ticket: Ticket, password: &str, recovery: Option<&Recovery>) -> Result<Option<Recovery>> {
     let salt = crypto::random::<16>();
     let keys = derive(password, salt.to_vec(), crypto::KDF).await?;
-    let mut body = json!({ "reset_token": ticket.token, "salt": b64(&salt), "auth_key": b64(&keys.auth), "device": device_name() });
+    let mut body = json!({ "reset_token": ticket.token, "salt": b64(&salt), "auth_key": b64(&keys.auth), "device": DEVICE });
     let (sync_key, fresh) = match recovery {
         Some(recovery) => {
             let sync_key = recovery.unwrap(&ticket.recovery_wrapped_key).map_err(|_| anyhow!("That recovery key does not belong to this account."))?;
@@ -283,23 +289,6 @@ pub async fn reset_finish(app: &Rc<App>, ticket: Ticket, password: &str, recover
 }
 
 // ---- Devices and passkeys ----
-
-pub struct Device {
-    pub id: String,
-    pub name: String,
-    /// Unix seconds.
-    pub seen: i64,
-    pub current: bool,
-}
-
-pub async fn devices() -> Result<Vec<Device>> {
-    let (api, secrets) = session().await?;
-    let answer = api.get("/v1/devices", Some(&secrets.token)).await?;
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    let devices = answer["devices"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let device = |d: &Value| Device { id: text(&d["id"]), name: text(&d["name"]), seen: d["seen"].as_i64().unwrap_or(0) / 1000, current: d["current"] == true };
-    Ok(devices.iter().map(device).collect())
-}
 
 pub async fn sign_out_device(id: &str) -> Result<()> {
     let (api, secrets) = session().await?;

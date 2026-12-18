@@ -348,6 +348,11 @@ button.menu-item:focus-visible { outline: 2px solid color-mix(in srgb, var(--red
 .zoom-row .zoom-level { min-width: 52px; font-weight: normal; }
 .zoom-row separator { margin: 6px 4px; background: var(--ink-300); }
 
+/* ---- QR code ---- */
+popover.qr-code > contents { padding: 14px; border-radius: 14px; }
+popover.qr-code picture { border-radius: 6px; }
+.qr-address { color: var(--ink-500); font-size: 0.88em; }
+
 /* ---- Downloads ---- */
 .download-ring { color: var(--red-400); }
 popover.downloads-panel > contents { padding: 8px; }

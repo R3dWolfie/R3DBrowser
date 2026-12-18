@@ -60,6 +60,38 @@ pub fn now() -> i64 {
     gtk::glib::real_time() / 1000
 }
 
+/// Opens one record the server sent: its natural id and its value (neither for a deletion),
+/// and when a device changed it.
+pub(super) fn open(keys: &crypto::Collection, record: &Value) -> Result<(Option<String>, Option<Value>, i64)> {
+    let id = record["id"].as_str().context("no id")?;
+    let plain = keys.open(id, &un64(record["payload"].as_str().context("no payload")?)?)?;
+    let payload: Value = serde_json::from_slice(&plain)?;
+    // Whether it is a deletion is read from what a device sealed, never from what the
+    // server says next to it: a server could mark any record deleted. What it says
+    // must agree, or the record is left alone. A sealed record opens only under the id
+    // it was made for, so neither kind can be passed off as another record.
+    let value = payload.get("v").cloned();
+    if value.is_none() != record["deleted"].as_bool().unwrap_or(false) {
+        bail!("the server and the record disagree on whether it is deleted");
+    }
+    let natural = payload["id"].as_str().map(String::from);
+    // The id must be the one this natural id gives, or one record could pass for another.
+    if value.is_some() && natural.as_deref().map(|n| keys.id(n)).as_deref() != Some(id) {
+        bail!("the record is not what its id says");
+    }
+    Ok((natural.filter(|_| value.is_some()), value, payload["t"].as_i64().unwrap_or(0)))
+}
+
+/// Seals a record for the server: `value` under its natural id, or a deletion without one.
+pub(super) fn seal(keys: &crypto::Collection, id: &str, natural: Option<&str>, value: Option<&Value>, changed: i64) -> String {
+    let mut payload = json!({ "t": changed });
+    if let (Some(natural), Some(value)) = (natural, value) {
+        payload["id"] = natural.into();
+        payload["v"] = value.clone();
+    }
+    b64(&keys.seal(id, payload.to_string().as_bytes()))
+}
+
 /// Opens what the server sent and decides what to do with it. `first` is a device's first sync
 /// of this collection: what it had before then does not count as changed just now.
 fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched: Vec<Value>, now: i64) -> Result<Prepared> {
@@ -87,25 +119,10 @@ fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched:
     let (mut remote, mut unreadable) = (HashMap::new(), 0);
     for record in &fetched {
         let (Some(id), Some(modified)) = (record["id"].as_str(), record["modified"].as_i64()) else { continue };
-        let opened = (|| {
-            let plain = keys.open(id, &un64(record["payload"].as_str().context("no payload")?)?)?;
-            let payload: Value = serde_json::from_slice(&plain)?;
-            // Whether it is a deletion is read from what a device sealed, never from what the
-            // server says next to it: a server could mark any record deleted. What it says
-            // must agree, or the record is left alone. A sealed record opens only under the id
-            // it was made for, so neither kind can be passed off as another record.
-            let value = payload.get("v").cloned();
-            if value.is_none() != record["deleted"].as_bool().unwrap_or(false) {
-                bail!("the server and the record disagree on whether it is deleted");
-            }
-            let natural = payload["id"].as_str().map(String::from);
-            // The id must be the one this natural id gives, or one record could pass for another.
-            if value.is_some() && natural.as_deref().map(|n| keys.id(n)).as_deref() != Some(id) {
-                bail!("the record is not what its id says");
-            }
+        let opened = open(&keys, record).map(|(natural, value, changed)| {
             let hash = value.as_ref().map(&hash).unwrap_or_default();
-            Ok(Remote { modified, natural: natural.filter(|_| value.is_some()), changed: payload["t"].as_i64().unwrap_or(0), value, hash })
-        })();
+            Remote { modified, natural, changed, value, hash }
+        });
         match opened {
             Ok(there) => drop(remote.insert(id.to_string(), there)),
             Err(_) => unreadable += 1,
@@ -115,12 +132,7 @@ fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched:
     let plan = merge::merge(kind, &local, &known, &still, &remote, now, &hash);
     let mut uploads = Vec::new();
     for out in plan.upload {
-        let mut payload = json!({ "t": out.changed });
-        if let (Some(natural), Some(value)) = (&out.natural, &out.value) {
-            payload["id"] = natural.as_str().into();
-            payload["v"] = value.clone();
-        }
-        let sealed = b64(&keys.seal(&out.id, payload.to_string().as_bytes()));
+        let sealed = seal(&keys, &out.id, out.natural.as_deref(), out.value.as_ref(), out.changed);
         if sealed.len() > LARGEST {
             continue;
         }

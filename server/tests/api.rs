@@ -279,7 +279,7 @@ async fn nothing_tells_whether_an_address_has_an_account() {
 async fn sessions_and_devices() {
     let s = server();
     let me = Secrets::new();
-    let first = s.account("me@example.com", &me).await;
+    s.account("me@example.com", &me).await;
     let login = json!({ "email": "me@example.com", "auth_key": me.auth_key, "device": "Laptop\n" });
     let second = s.ok("POST", "/v1/login", None, login.clone()).await;
     assert_eq!(second["wrapped_key"], me.wrapped_key);
@@ -289,17 +289,23 @@ async fn sessions_and_devices() {
 
     let devices = s.ok("GET", "/v1/devices", Some(second), Value::Null).await;
     let devices = devices["devices"].as_array().unwrap();
-    let mut names: Vec<_> = devices.iter().map(|d| (d["name"].as_str().unwrap(), d["current"].as_bool().unwrap())).collect();
-    names.sort();
-    assert_eq!(names, [("Desktop", false), ("Laptop", false), ("Laptop", true)]);
+    assert_eq!(devices.iter().filter(|d| d["current"] == true).count(), 1);
+    assert_eq!(devices.len(), 3);
+    // What a device is called is not the server's to know: it neither keeps nor tells it.
+    assert!(devices.iter().all(|d| d.get("name").is_none()), "{devices:?}");
+    let file = std::fs::read(s.dir.path().join("r3dsync.db")).unwrap();
+    assert!(!file.windows(6).any(|w| w == b"Laptop"), "a device's name is in the database");
 
     // One device signs another out; it cannot reach into another account.
-    let desktop = devices.iter().find(|d| d["name"] == "Desktop").unwrap()["id"].as_str().unwrap();
+    let mine = s.ok("POST", "/v1/login", None, json!({ "email": "me@example.com", "auth_key": me.auth_key })).await;
+    let desktop = mine["device_id"].as_str().unwrap();
+    let first = mine["token"].as_str().unwrap().to_string();
     let other = s.account("other@example.com", &Secrets::new()).await;
     s.fails("DELETE", &format!("/v1/devices/{desktop}"), Some(&other), Value::Null, 404, "not_found").await;
     s.ok("DELETE", &format!("/v1/devices/{desktop}"), Some(second), Value::Null).await;
     s.fails("GET", "/v1/account", Some(&first), Value::Null, 401, "signed_out").await;
 
+    assert_eq!(s.ok("GET", "/v1/devices", Some(second), Value::Null).await["devices"].as_array().unwrap().len(), 3);
     s.ok("POST", "/v1/devices/signout-others", Some(second), Value::Null).await;
     s.fails("GET", "/v1/account", Some(&third), Value::Null, 401, "signed_out").await;
     s.ok("GET", "/v1/account", Some(second), Value::Null).await;
@@ -1423,4 +1429,203 @@ async fn one_network_cannot_fill_the_limiter() {
     s.from.set(Some("203.0.113.200"));
     s.fails("POST", "/v1/login", None, json!({ "email": "me@example.com", "auth_key": b64(&random::<32>()) }), 401, "wrong_login").await;
     assert_eq!(s.ok("POST", "/v1/passkeys/login/start", None, Value::Null).await["options"]["publicKey"]["rpId"], "sync.r3dwolfie.com");
+}
+
+// ---- Waiting for news ----
+
+/// A session made in the database itself, without the password hash that signing in costs.
+fn session(s: &Server, user: &str) -> String {
+    let token = b64(&random::<32>());
+    r3dsync::db::add_session(&s.state.db(), &b64(&random::<12>()), user, &r3dsync::sha256(token.as_bytes()), s.state.now()).unwrap();
+    token
+}
+
+/// The account a token signs in to.
+async fn user_of(s: &Server, token: &str) -> String {
+    let hash = r3dsync::sha256(token.as_bytes());
+    let _ = s.ok("GET", "/v1/account", Some(token), Value::Null).await;
+    r3dsync::db::session(&s.state.db(), &hash).unwrap().unwrap().0.user
+}
+
+/// Asks to be told of news in `tabs`, and gives the status, the answer and `Retry-After`.
+fn wait(s: &Server, token: &str, from: &'static str, since: i64) -> tokio::task::JoinHandle<(u16, Value, i64)> {
+    let (state, token) = (s.state.clone(), token.to_string());
+    tokio::spawn(async move {
+        let request = Request::builder().uri(format!("/v1/sync/tabs/wait?since={since}")).header("authorization", format!("Bearer {token}")).header("cf-connecting-ip", from);
+        let response = app(state).oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        let retry = response.headers().get("retry-after").map_or(0, |v| v.to_str().unwrap().parse().unwrap());
+        let status = response.status().as_u16();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null), retry)
+    })
+}
+
+async fn waiting(s: &Server, count: usize) {
+    for _ in 0..400 {
+        if s.state.waiting() == count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("{} wait, not {count}", s.state.waiting());
+}
+
+#[tokio::test]
+async fn a_waiting_device_is_told_when_something_is_stored() {
+    let s = server_with(Config { wait: std::time::Duration::from_millis(400), ..Config::default() });
+    let first = s.account("me@example.com", &Secrets::new()).await;
+    let second = session(&s, &user_of(&s, &first).await);
+    let other = s.account("other@example.com", &Secrets::new()).await;
+    let from = elsewhere();
+
+    // Only for someone signed in, and only for what could be a collection.
+    s.fails("GET", "/v1/sync/tabs/wait", None, Value::Null, 401, "signed_out").await;
+    s.fails("GET", "/v1/sync/tabs/wait", Some("made-up"), Value::Null, 401, "signed_out").await;
+    s.fails("GET", "/v1/sync/Tabs/wait", Some(&first), Value::Null, 400, "bad_collection").await;
+    assert_eq!(s.state.waiting(), 0);
+
+    // Nothing there: the answer comes when the wait is over, and says so.
+    let start = std::time::Instant::now();
+    assert_eq!(wait(&s, &first, from, 0).await.unwrap(), (200, json!({ "changed": false }), 0));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(350), "{:?}", start.elapsed());
+
+    // Something stored while a device waits wakes it at once. Another account's news does not,
+    // nor does news in another collection.
+    let asked = wait(&s, &second, from, 0);
+    waiting(&s, 1).await;
+    s.ok("POST", "/v1/sync/tabs", Some(&other), json!({ "records": [record("theirs", 0, b"x")] })).await;
+    s.ok("POST", "/v1/sync/bookmarks", Some(&first), json!({ "records": [record("mark", 0, b"x")] })).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!asked.is_finished(), "woken by something that was not for it");
+    let start = std::time::Instant::now();
+    let stored = s.ok("POST", "/v1/sync/tabs", Some(&first), json!({ "records": [record("tab", 0, b"sealed")] })).await;
+    assert_eq!(asked.await.unwrap(), (200, json!({ "changed": true }), 0));
+    assert!(start.elapsed() < std::time::Duration::from_millis(300), "{:?}", start.elapsed());
+    waiting(&s, 0).await;
+
+    // What is there already is told without waiting; what the device has seen is not news.
+    let modified = stored["stored"]["tab"].as_i64().unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(wait(&s, &second, from, modified - 1).await.unwrap().1, json!({ "changed": true }));
+    assert!(start.elapsed() < std::time::Duration::from_millis(300), "{:?}", start.elapsed());
+    assert_eq!(wait(&s, &second, from, modified).await.unwrap().1, json!({ "changed": false }));
+    // A record whose time ran out is no news either.
+    s.ok("POST", "/v1/sync/tabs", Some(&first), json!({ "records": [{ "id": "brief", "payload": b64(b"x"), "ttl": 60 }] })).await;
+    s.pass(2 * MINUTE);
+    assert_eq!(wait(&s, &second, from, modified).await.unwrap().1, json!({ "changed": false }));
+
+    // A device that was signed out is not let in to wait.
+    s.ok("POST", "/v1/logout", Some(&second), Value::Null).await;
+    assert_eq!(wait(&s, &second, from, 0).await.unwrap().0, 401);
+    assert_eq!(s.state.waiting(), 0);
+}
+
+#[tokio::test]
+async fn waiting_has_limits_of_its_own_and_holds_nothing_else_up() {
+    let s = server_with(Config { wait: std::time::Duration::from_secs(20), ..Config::default() });
+    let token = s.account("me@example.com", &Secrets::new()).await;
+    let user = user_of(&s, &token).await;
+    let home = elsewhere();
+    s.from.set(Some(home));
+
+    // A device waits twice at most: once, and once more when its connection broke.
+    let mut asked = vec![wait(&s, &token, home, 0), wait(&s, &token, home, 0)];
+    waiting(&s, 2).await;
+    assert_eq!(wait(&s, &token, home, 0).await.unwrap(), (429, json!({ "error": "too_many" }), 60));
+    // An account's devices wait eight at once between them.
+    let devices: Vec<String> = (0..4).map(|_| session(&s, &user)).collect();
+    for device in &devices[..3] {
+        asked.extend([wait(&s, device, home, 0), wait(&s, device, home, 0)]);
+    }
+    waiting(&s, 8).await;
+    assert_eq!(wait(&s, &devices[3], home, 0).await.unwrap(), (429, json!({ "error": "too_many" }), 60));
+
+    // Eight wait from this address, where four requests at once is all a caller gets: those
+    // who wait take none of them, nor a place among the requests being answered.
+    for _ in 0..30 {
+        s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
+    }
+    // Storing is not held up either, and wakes all eight.
+    s.ok("POST", "/v1/sync/tabs", Some(&token), json!({ "records": [record("tab", 0, b"sealed")] })).await;
+    for wait in asked.drain(..) {
+        assert_eq!(wait.await.unwrap().1, json!({ "changed": true }));
+    }
+    waiting(&s, 0).await;
+
+    // One address has sixteen waiting, whatever the accounts.
+    let since = i64::MAX;
+    let mut users = vec![];
+    for n in 0..13 {
+        // Straight into the database: signing up that many would use up the hour's emails.
+        let user = r3dsync::db::User {
+            id: format!("user{n}"), email: format!("user{n}@example.com"), created: 0, salt: vec![], auth_hash: vec![], wrapped_key: vec![],
+            recovery_wrapped_key: vec![], recovery_verifier: vec![], recovery_escrow: vec![],
+        };
+        assert!(r3dsync::db::add_user(&s.state.db(), &user).unwrap());
+        users.push(user.id);
+    }
+    for user in &users[..2] {
+        for _ in 0..4 {
+            let device = session(&s, user);
+            asked.extend([wait(&s, &device, home, since), wait(&s, &device, home, since)]);
+        }
+    }
+    waiting(&s, 16).await;
+    assert_eq!(wait(&s, &session(&s, &users[2]), home, since).await.unwrap(), (429, json!({ "error": "too_many" }), 60));
+
+    // And the whole server 96, from wherever: then it says it is busy, and the device goes
+    // back to asking now and then. Everything else is answered as before.
+    for user in &users[2..12] {
+        let from = elsewhere();
+        for _ in 0..4 {
+            let device = session(&s, user);
+            asked.extend([wait(&s, &device, from, since), wait(&s, &device, from, since)]);
+        }
+    }
+    waiting(&s, 96).await;
+    assert_eq!(wait(&s, &session(&s, &users[12]), elsewhere(), since).await.unwrap(), (503, json!({ "error": "busy" }), 60));
+    s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
+    s.ok("POST", "/v1/prelogin", None, json!({ "email": "someone@example.com" })).await;
+
+    // Those who hang up leave nothing behind.
+    asked.iter().for_each(|wait| wait.abort());
+    for wait in asked {
+        let _ = wait.await;
+    }
+    waiting(&s, 0).await;
+    assert_eq!(wait(&s, &token, home, 0).await.unwrap().1, json!({ "changed": true }));
+}
+
+/// Over a real connection: a browser that goes away while it waits frees its place at once,
+/// and one that stays is answered within the time a proxy in front allows.
+#[tokio::test]
+async fn a_wait_ends_when_the_connection_does() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = server_with(Config { wait: std::time::Duration::from_secs(2), ..Config::default() });
+    let token = s.account("me@example.com", &Secrets::new()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(r3dsync::serve(listener, s.state.clone(), async { drop(stopped.await) }));
+    let request = format!("GET /v1/sync/tabs/wait?since=0 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n");
+
+    let mut gone = tokio::net::TcpStream::connect(address).await.unwrap();
+    gone.write_all(request.as_bytes()).await.unwrap();
+    waiting(&s, 1).await;
+    drop(gone);
+    let start = std::time::Instant::now();
+    waiting(&s, 0).await;
+    assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+
+    // The same connection is good for the next wait, as a browser keeps asking.
+    let mut kept = tokio::net::TcpStream::connect(address).await.unwrap();
+    for _ in 0..2 {
+        kept.write_all(request.as_bytes()).await.unwrap();
+        let mut buffer = vec![0; 4096];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(5), kept.read(&mut buffer)).await.unwrap().unwrap();
+        let answer = String::from_utf8_lossy(&buffer[..n]).to_string();
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with(r#"{"changed":false}"#), "{answer}");
+    }
+    stop.send(()).unwrap();
+    serving.await.unwrap();
 }

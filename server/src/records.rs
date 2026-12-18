@@ -1,7 +1,7 @@
 //! The encrypted records. The server orders them and guards against overwriting; it cannot read them.
 use crate::db::{self, Stored, Upload};
-use crate::{Answer, Auth, Bytes, Error, State, bad, refused};
-use axum::Json;
+use crate::{Answer, Auth, Bytes, Caller, Error, Places, State, bad, refused};
+use axum::{Extension, Json};
 use axum::extract::{Path, Query, State as S};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -37,6 +37,29 @@ pub async fn changes(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<Strin
         .map(|r| json!({ "id": r.id, "modified": r.modified, "deleted": r.deleted, "payload": Bytes(r.payload) }))
         .collect();
     Ok(Json(json!({ "records": records, "more": more, "epoch": epoch })))
+}
+
+/// Answers once the collection holds something newer than `since`, or after a while that
+/// nothing came: `changed` says which. It tells a device at once that there is something to
+/// fetch, a tab sent to it say, without the device asking over and over.
+pub async fn wait(
+    S(state): S<Arc<State>>, auth: Auth, caller: Caller, Extension(places): Extension<Places>, Path(name): Path<String>, Query(query): Query<Since>,
+) -> Answer {
+    collection(&name)?;
+    let waiting = state.wait_for(&auth, &caller)?;
+    let until = tokio::time::Instant::now() + state.config.wait;
+    loop {
+        // Listening before looking, so that what is stored in between is not missed.
+        let news = std::pin::pin!(waiting.news.notified());
+        let mut news = news;
+        news.as_mut().enable();
+        let changed = db::newer(&state.db(), &auth.user, &name, query.since, state.now())?;
+        // From here on it only waits: that takes none of the places for requests being answered.
+        places.give_back();
+        if changed || tokio::time::timeout_at(until, news).await.is_err() {
+            return Ok(Json(json!({ "changed": changed })));
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -80,12 +103,16 @@ pub async fn store(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<String>
     }
     let now = state.now();
     let room = state.clone();
+    let user = auth.user.clone();
     let stored = state.with_db(move |db| {
         room.room(db)?;
         Ok(db::store(db, &auth.user, &name, &uploads, now)?)
     });
     match stored.await? {
         Stored::Done { stored, conflicts } => {
+            if !stored.is_empty() {
+                state.wake(&user);
+            }
             let stored: serde_json::Map<String, serde_json::Value> = stored.into_iter().map(|(id, modified)| (id, modified.into())).collect();
             Ok(Json(json!({ "stored": stored, "conflicts": conflicts })))
         }

@@ -296,6 +296,13 @@ pub(crate) fn settings(prefs: &Rc<Prefs>, page: &adw::PreferencesPage) {
         |s, on| s.offer_translation = on,
     ));
 
+    let group = prefs.group(page, "Summaries", "Summarize with Kagi shows Kagi's summary of a page beside it. It needs a Kagi subscription.");
+    let at = usize::from(app.settings.borrow().summary_key_moments);
+    group.add(&preferences::choice("Summarize pages as", "", &["A summary", "Key moments"], at, {
+        let app = app.clone();
+        move |at| app.change(|s| s.summary_key_moments = at == 1)
+    }));
+
     let group = prefs.group(page, "Languages Always Translated", "Their pages are translated as they open.");
     let mut names = vec!["Choose a language"];
     names.extend(languages().map(|l| l.1));

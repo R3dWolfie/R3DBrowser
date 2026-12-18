@@ -65,6 +65,7 @@ fn address_value(address: &Address) -> Value {
     value
 }
 
+/// What a passkey of the account is named after on the server.
 pub fn device_name() -> String {
     glib::host_name().to_string()
 }
@@ -140,7 +141,8 @@ pub async fn read(kind: Kind, app: &Rc<App>, device: &str, now: i64) -> Result<R
                     .take(MOST_TABS)
                     .map(|(url, title)| json!({ "url": url, "title": title.chars().take(200).collect::<String>() }))
                     .collect();
-                items.push(item(device, json!({ "name": device_name(), "tabs": tabs })));
+                let name = super::devices::own_name(&app.settings.borrow());
+                items.push(item(device, json!({ "name": name, "tabs": tabs })));
             }
             items
         }

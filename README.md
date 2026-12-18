@@ -76,12 +76,16 @@ never replaces itself; at most it says that a newer version exists.
 - **Translation** (`src/translate.rs`, `src/browser/translate.rs`): a page in another language than yours is
   offered for translation with Kagi Translate, which needs a Kagi account (the free kind is enough). The
   browser adds Kagi's own extension when it is first wanted, and never talks to Kagi itself.
+- **Summaries** (`src/summarize.rs`, `src/browser/summarize.rs`): Summarize with Kagi (Ctrl+Alt+K) opens Kagi's
+  summary of a public page or video beside it, in a split view. It needs a Kagi subscription.
 - **Passkeys** (`src/passkeys.rs`): WebKitGTK has none, so R3DBrowser makes and keeps them itself, in the system
   keyring, and they work on every site that offers them. Nothing is saved or signed without a dialog that names
   the site and the account. What a page can and cannot do is in [SECURITY.md](SECURITY.md).
 - **Sync** (`src/sync/`, `server/`): bookmarks, history, passwords, cards, addresses and open tabs, the same on all
   your computers, encrypted with your password before they leave this one. The server is in this repository and
   cannot read what it keeps; [docs/SYNC.md](docs/SYNC.md) says how it works.
+- **Send a tab** (`src/sync/devices.rs`, `src/browser/send.rs`): a tab or a link goes to another of your computers
+  in a second or two, encrypted like everything else. For a phone, any page has a QR code, made on this computer.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.

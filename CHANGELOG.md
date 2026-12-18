@@ -79,6 +79,26 @@ release whose number is higher than its own.
   and names what will happen. A right click without moving opens the menu as ever, now when the
   button comes up. A page that uses the right button itself, such as a game or a map, keeps all
   of it. Settings > General lists the gestures and switches them off.
+- Send a tab to another computer: Send Tab to Device, in a tab's right-click menu (for several
+  selected tabs too), in the menu and in a link's right-click menu, lists the other computers
+  signed in to your R3D account. The tab arrives there in a second or two, as a tab in the
+  background with a desktop notification that leads to it. A computer that is off gets it when it
+  next starts, within 30 days. What is sent is encrypted like everything else you sync, and
+  private windows neither send nor receive.
+- Settings > Sync gives this computer a name, "R3DBrowser on" and its own name unless you choose
+  one, and lists the others by theirs. The names are encrypted now: the sync server no longer
+  keeps or sees what your computers are called.
+- QR Code for This Page, in the same menus: the page's address as a QR code, to open the page on
+  a phone. It is made on this computer and needs no account.
+- Summarize with Kagi: Ctrl+Alt+K, the menu, the command palette, or Summarize Link with Kagi in
+  a link's right-click menu, opens Kagi's summary of a page or a YouTube video beside it in a
+  split view, or in the next tab when the window is narrow. It needs a Kagi subscription, and
+  works for public pages only: nothing on this computer or your own network is handed to Kagi.
+  Settings > General chooses between a summary and key moments.
+- For those who host the sync server: it has a new request that a signed-in browser keeps open to
+  hear of sent tabs at once, with limits of its own, and it drops the device names it used to
+  keep. `docs/SYNC.md` has both. A server from before still works with this browser: device
+  names are encrypted all the same, and sent tabs arrive within a quarter of an hour.
 - R3DBrowser is open source under the Mozilla Public License 2.0, the licence Firefox uses.
 - Cookie pop-ups are answered with "reject": DuckDuckGo's autoconsent knows the consent platforms
   of most sites and presses "Reject all", or unticks every purpose and saves. On a pop-up it does

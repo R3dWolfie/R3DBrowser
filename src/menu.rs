@@ -135,9 +135,14 @@ impl Menu {
         if !self.browser.private {
             self.action(&main, "Install as App…", "install-app");
         }
+        self.sending(&main);
         self.action(&main, "Find in Page…", "find");
         self.action(&main, "Reader View", "reader-view");
         self.action(&main, "Translate Page", "translate-page");
+        // Only where Kagi could read the page: not for one on this computer or the local network.
+        if self.browser.can_summarize() {
+            self.action(&main, "Summarize with Kagi", "summarize-kagi");
+        }
         self.zoom(&main);
         separator(&main);
         self.action(&main, "Command Palette", "command-palette");
@@ -267,6 +272,37 @@ impl Menu {
         self.action(&help, "Keyboard Shortcuts", "shortcuts");
         self.action(&help, "About R3DBrowser", "about");
         self.stack.set_visible_child_name("main");
+    }
+
+    /// Sending the page in front on: to another of the account's devices, or to a phone as a
+    /// QR code. Only for a web page.
+    fn sending(&self, main: &gtk::Box) {
+        let Some(tab) = self.browser.current().filter(|tab| crate::sync::devices::sendable(&tab.uri())) else { return };
+        let devices = self.browser.send_targets();
+        if !devices.is_empty() {
+            self.submenu(main, "Send Tab to Device", "send");
+            let page = self.page("send", Some("Send Tab to Device"));
+            for device in devices {
+                let button = row(device.label(), None, false);
+                let popover = self.popover.clone();
+                button.connect_clicked(clone!(
+                    #[weak(rename_to = browser)]
+                    self.browser,
+                    #[weak]
+                    tab,
+                    move |_| {
+                        popover.popdown();
+                        browser.send_to(&device.id, vec![(tab.uri(), tab.page().title().into())]);
+                    }
+                ));
+                page.append(&button);
+            }
+            separator(&page);
+            self.action(&page, "QR Code for This Page", "qr-code");
+        } else {
+            // By itself where there is nobody to send to: the menu is long enough as it is.
+            self.action(main, "QR Code for This Page", "qr-code");
+        }
     }
 
     /// Zoom works without closing the menu, so several steps take one visit.

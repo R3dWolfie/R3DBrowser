@@ -17,7 +17,6 @@ pub struct User {
 pub struct Session {
     pub id: String,
     pub user: String,
-    pub name: String,
     pub created: i64,
     pub seen: i64,
 }
@@ -115,6 +114,9 @@ pub fn open(path: &Path) -> Result<Connection> {
          CREATE INDEX IF NOT EXISTS records_modified ON records(user, collection, modified);
          CREATE INDEX IF NOT EXISTS records_expires ON records(expires) WHERE expires IS NOT NULL;",
     )?;
+    // Devices used to be kept by name, as they sent it. Names are the account's own data and
+    // are among its encrypted records now; the column stays so that an older database opens.
+    db.execute("UPDATE sessions SET name='' WHERE name<>''", [])?;
     // How much each account holds is kept on its row, so that nothing has to add it up per request.
     let counted = db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='bytes'")?.exists([])?;
     if !counted {
@@ -270,13 +272,13 @@ pub fn caller_is_known(db: &Connection, user: &str, net: &[u8]) -> Result<bool> 
 
 // ---- Sessions ----
 
-pub fn add_session(db: &Connection, id: &str, user: &str, token_hash: &[u8], name: &str, now: i64) -> Result<()> {
-    db.execute("INSERT INTO sessions VALUES(?1, ?2, ?3, ?4, ?5, ?5)", params![id, user, token_hash, name, now]).map(drop)
+pub fn add_session(db: &Connection, id: &str, user: &str, token_hash: &[u8], now: i64) -> Result<()> {
+    db.execute("INSERT INTO sessions VALUES(?1, ?2, ?3, '', ?4, ?4)", params![id, user, token_hash, now]).map(drop)
 }
 
 pub fn session(db: &Connection, token_hash: &[u8]) -> Result<Option<(Session, Vec<u8>)>> {
-    db.query_row("SELECT id, user, name, created, seen, token_hash FROM sessions WHERE token_hash=?1", [token_hash], |r| {
-        Ok((Session { id: r.get(0)?, user: r.get(1)?, name: r.get(2)?, created: r.get(3)?, seen: r.get(4)? }, r.get(5)?))
+    db.query_row("SELECT id, user, created, seen, token_hash FROM sessions WHERE token_hash=?1", [token_hash], |r| {
+        Ok((Session { id: r.get(0)?, user: r.get(1)?, created: r.get(2)?, seen: r.get(3)? }, r.get(4)?))
     })
     .optional()
 }
@@ -286,9 +288,9 @@ pub fn seen(db: &Connection, id: &str, now: i64) -> Result<()> {
 }
 
 pub fn sessions(db: &Connection, user: &str) -> Result<Vec<Session>> {
-    let mut q = db.prepare_cached("SELECT id, user, name, created, seen FROM sessions WHERE user=?1 ORDER BY seen DESC")?;
+    let mut q = db.prepare_cached("SELECT id, user, created, seen FROM sessions WHERE user=?1 ORDER BY seen DESC")?;
     let rows = q.query_map([user], |r| {
-        Ok(Session { id: r.get(0)?, user: r.get(1)?, name: r.get(2)?, created: r.get(3)?, seen: r.get(4)? })
+        Ok(Session { id: r.get(0)?, user: r.get(1)?, created: r.get(2)?, seen: r.get(3)? })
     })?;
     rows.collect()
 }
@@ -356,6 +358,12 @@ pub fn changes(db: &Connection, user: &str, collection: &str, since: i64, limit:
     }
     let epoch = db.query_row("SELECT epoch FROM users WHERE id=?1", [user], |r| r.get(0))?;
     Ok((records, more, epoch))
+}
+
+/// Whether the collection holds a record changed after `since`.
+pub fn newer(db: &Connection, user: &str, collection: &str, since: i64, now: i64) -> Result<bool> {
+    db.prepare_cached("SELECT 1 FROM records WHERE user=?1 AND collection=?2 AND modified > ?3 AND (expires IS NULL OR expires > ?4) LIMIT 1")?
+        .exists(params![user, collection, since, now])
 }
 
 /// Writes the records whose `base` is the `modified` the server has (0 for none), and names the

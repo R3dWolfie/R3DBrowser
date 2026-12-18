@@ -4,7 +4,7 @@
 //! its own profile and keyring: two browsers in one process would share a keyring.
 use super::account::{self, Unlock};
 use super::crypto::Recovery;
-use super::{api::Api, keyring, other_devices, run, signed_in};
+use super::{api::Api, devices, keyring, other_devices, run, signed_in};
 use crate::app::App;
 use crate::passwords::{self, Entry, Login};
 use crate::testing;
@@ -118,17 +118,19 @@ async fn save_login(password: &str) {
     passwords::save(&Login { origin: SITE.into(), username: "wolf".into(), password: password.into() }).await.unwrap();
 }
 
-/// How many records the server holds for the account, and whether any of them can be read.
+/// How many records of what is synced the server holds for the account, and whether any of
+/// them can be read. The devices' names are not counted: each new session brings one.
 async fn on_server() -> (i64, bool) {
     let (api, token) = (Api::new(), keyring::load().await.unwrap().unwrap().token);
     let account = api.get("/v1/account", Some(&token)).await.unwrap();
+    let names = api.get("/v1/sync/devices", Some(&token)).await.unwrap()["records"].as_array().unwrap().len() as i64;
     let mut readable = false;
     for name in ["bookmarks", "logins", "history", "cards", "addresses", "tabs"] {
         let records = api.get(&format!("/v1/sync/{name}"), Some(&token)).await.unwrap();
         let text = records.to_string() + &String::from_utf8_lossy(&super::crypto::un64(records["records"][0]["payload"].as_str().unwrap_or_default()).unwrap());
         readable |= ["shop.test", "first.test", "wolf", "hunter", "4111", "Wolf Street", "passkey-private-key"].iter().any(|secret| text.contains(secret));
     }
-    (account["records"].as_i64().unwrap(), readable)
+    (account["records"].as_i64().unwrap() - names, readable)
 }
 
 /// Its key is no key, which is all syncing needs: it travels as the keyring holds it.
@@ -245,7 +247,8 @@ fn two_devices() {
         let locked = futures_util::join!(account::sign_in_with_passkey(&app, &window), answer(&app, heading, "yes")).0;
         assert!(locked.unwrap(), "a passkey must not unlock the synced data");
         assert_eq!(app.settings.borrow().sync_email, EMAIL);
-        let devices = account::devices().await.unwrap();
+        devices::refresh_now(&app).await.unwrap();
+        let devices = app.sync.devices.borrow().clone();
         assert_eq!((devices.len(), devices.iter().filter(|d| d.current).count()), (2, 1), "this computer's new session, and the second device");
         let secrets = keyring::load().await.unwrap().unwrap();
         assert!(secrets.sync_key.is_none());
@@ -318,6 +321,184 @@ fn two_devices() {
     drop(server);
 }
 
+/// What the second device sends: a page of the first one's own web server, which the test
+/// then opens. Nothing here asks the internet for anything.
+fn from_second() -> String {
+    std::env::var("SYNC_TEST_PAGE").unwrap()
+}
+
+/// Sent the other way, and never opened.
+const FROM_FIRST: &str = "https://example.org/from-first";
+
+/// How many sent tabs wait on the server, and whether it could read anything of them or of
+/// the devices' names.
+async fn sent_tabs_waiting() -> (usize, bool) {
+    let (api, token) = (Api::new(), keyring::load().await.unwrap().unwrap().token);
+    let (mut waiting, mut readable) = (0, false);
+    for name in [devices::SENT, "devices"] {
+        let answer = api.get(&format!("/v1/sync/{name}"), Some(&token)).await.unwrap();
+        let records = answer["records"].as_array().unwrap();
+        if name == devices::SENT {
+            waiting = records.iter().filter(|r| r["deleted"] == false).count();
+        }
+        let payloads: Vec<u8> = records.iter().flat_map(|r| super::crypto::un64(r["payload"].as_str().unwrap()).unwrap()).collect();
+        let text = answer.to_string() + &String::from_utf8_lossy(&payloads);
+        readable |= ["example.org", "127.0.0.1", "Sent From", "Laptop", "Den", "R3DBrowser on"].iter().any(|secret| text.contains(secret));
+    }
+    let listed = api.get("/v1/devices", Some(&token)).await.unwrap().to_string();
+    (waiting, readable || ["Laptop", "Den", "R3DBrowser"].iter().any(|name| listed.contains(name)))
+}
+
+/// What the desktop was asked to show: the number given to each notification, its title and its text.
+type Shown = Rc<std::cell::RefCell<Vec<(u32, String, String)>>>;
+
+/// Stands in for the desktop's notification service on the test's own bus, and notes what it
+/// is asked to show. The second device's notifications come here too.
+fn notifications() -> (gtk::gio::DBusConnection, Shown) {
+    use gtk::gio;
+    const XML: &str = "<node><interface name='org.freedesktop.Notifications'>
+        <method name='Notify'>
+            <arg type='s' direction='in'/><arg type='u' direction='in'/><arg type='s' direction='in'/><arg type='s' direction='in'/>
+            <arg type='s' direction='in'/><arg type='as' direction='in'/><arg type='a{sv}' direction='in'/><arg type='i' direction='in'/>
+            <arg type='u' direction='out'/>
+        </method>
+        <method name='CloseNotification'><arg type='u' direction='in'/></method>
+        <signal name='ActionInvoked'><arg type='u'/><arg type='s'/></signal>
+        <signal name='NotificationClosed'><arg type='u'/><arg type='u'/></signal>
+    </interface></node>";
+    let shown = Shown::default();
+    let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+    let interface = gio::DBusNodeInfo::for_xml(XML).unwrap().lookup_interface("org.freedesktop.Notifications").unwrap();
+    let noted = shown.clone();
+    let registered = connection.register_object("/org/freedesktop/Notifications", &interface).method_call(move |_, _, _, _, method, parameters, invocation| {
+        if method != "Notify" {
+            return invocation.return_value(None);
+        }
+        let text = |at: usize| parameters.child_value(at).get::<String>().unwrap_or_default();
+        let id = noted.borrow().len() as u32 + 1;
+        noted.borrow_mut().push((id, text(3), text(4)));
+        invocation.return_value(Some(&(id,).to_variant()));
+    });
+    registered.build().unwrap();
+    gio::bus_own_name_on_connection(&connection, "org.freedesktop.Notifications", gio::BusNameOwnerFlags::NONE, |_, _| {}, |_, _| {});
+    (connection, shown)
+}
+
+/// `scripts/headless.sh 300 cargo test -- --ignored --exact sync::tests::sent_tabs --nocapture`.
+/// With `SHOTS` set to a folder, pictures of the arriving tab and the devices go there.
+#[gtk::test]
+#[ignore]
+fn sent_tabs() {
+    assert_eq!(std::env::var("SECRET_BACKEND").as_deref(), Ok("file"), "refusing to touch a real keyring");
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    glib::MainContext::default().block_on(async {
+        let (bus, shown) = notifications();
+        let (_pages, base, _) = testing::serve(|_, message| testing::page(message, "<title>Sent From Second</title><h1>A page worth sending</h1>"));
+        // SAFETY: nothing else in this test reads or writes the environment at this point.
+        unsafe { std::env::set_var("SYNC_TEST_PAGE", format!("{base}/from-second?x=1")) };
+        let sent = from_second();
+        let app = testing::app(&dir.path().join("first")).await;
+        let browser = app.front();
+        let shots = std::env::var("SHOTS").is_ok();
+        account::sign_up_start(EMAIL).await.unwrap();
+        account::sign_up_finish(&app, EMAIL, "moon howl seven pines", &server.code("R3D code")).await.unwrap();
+        sync(&app).await;
+
+        // The one device there is: this one, under the name it has when none was chosen.
+        testing::until("this device to be listed", || app.sync.devices.borrow().len() == 1).await;
+        let me = app.sync.devices.borrow()[0].clone();
+        assert!(me.current && me.name == devices::default_name() && me.name.starts_with("R3DBrowser on "), "{me:?}");
+        assert!(browser.send_targets().is_empty(), "nobody to send to yet");
+        // Renamed, as the settings do it.
+        app.change(|s| s.device_name = "Den".into());
+        devices::refresh_now(&app).await.unwrap();
+        assert_eq!(app.sync.devices.borrow()[0].name, "Den");
+        // By now this device waits to be told of news, which is how the tab arrives below.
+        testing::pause(4500).await;
+
+        // The second device joins and sends a tab here. It arrives without a sync.
+        second_device(dir.path(), "send", "moon howl seven pines");
+        let start = std::time::Instant::now();
+        testing::until("the sent tab to arrive", || browser.open_pages().iter().any(|(url, title)| *url == sent && title == "Sent From Second")).await;
+        println!("the sent tab arrived {:?} after this browser went on", start.elapsed());
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+        testing::shot("arrived-dark").await;
+        // In the background, asleep, and once.
+        let tab = browser.pages().into_iter().find(|tab| tab.uri() == sent).unwrap();
+        assert!(tab.view.borrow().is_none() && !Rc::ptr_eq(&browser.current().unwrap(), &tab));
+        assert!(!browser.open_pages().iter().any(|(url, _)| url.starts_with("file:")), "only web pages are sent");
+        // The desktop was told, and a click there goes to the tab.
+        testing::until("the notification", || shown.borrow().iter().any(|n| n.1 == "Tab from Second Laptop" && n.2 == "Sent From Second")).await;
+        let id = shown.borrow().iter().find(|n| n.2 == "Sent From Second").unwrap().0;
+        bus.emit_signal(None, "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", Some(&(id, "default").to_variant())).unwrap();
+        testing::until("the notification's tab to come to the front", || Rc::ptr_eq(&browser.current().unwrap(), &tab)).await;
+        // It is taken off the server, which never could read it or the devices' names.
+        let mut waiting = 0;
+        while sent_tabs_waiting().await.0 > 0 {
+            waiting += 1;
+            assert!(waiting < 100, "the tab stayed on the server");
+            testing::pause(50).await;
+        }
+        assert!(!sent_tabs_waiting().await.1, "the server can read a sent tab or a device's name");
+        assert_eq!(browser.open_pages().iter().filter(|(url, _)| *url == sent).count(), 1);
+
+        // Both devices are listed by name. A private window sends nothing.
+        devices::refresh_now(&app).await.unwrap();
+        let others = browser.send_targets();
+        assert_eq!(others.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Second Laptop"]);
+        let private = app.open_window(true);
+        assert!(private.send_targets().is_empty());
+        private.window.close();
+        if shots {
+            use crate::settings::Scheme;
+            for (scheme, look) in [(Scheme::Dark, "dark"), (Scheme::Light, "light")] {
+                app.change(|s| s.scheme = scheme);
+                if look == "light" {
+                    // The same words, again: the first ones have faded by now.
+                    browser.toast("Tab from Second Laptop: Sent From Second");
+                    testing::shot("arrived-light").await;
+                }
+                let prefs = crate::preferences::open(&browser, "sync");
+                testing::pause(600).await;
+                // Down to the devices, which are below what fits.
+                let mut widgets = vec![prefs.window.clone().upcast::<gtk::Widget>()];
+                while let Some(widget) = widgets.pop() {
+                    widgets.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling()));
+                    if let Some(scroll) = widget.downcast_ref::<gtk::ScrolledWindow>().filter(|s| s.is_mapped()) {
+                        scroll.vadjustment().set_value(420.0);
+                    }
+                }
+                testing::shot(&format!("devices-{look}")).await;
+                prefs.window.close();
+                testing::pause(200).await;
+            }
+            app.change(|s| s.scheme = Scheme::Dark);
+        }
+
+        // A tab sent to a device that is away waits for it.
+        assert_eq!(devices::send(&app, &others[0].id, &[(FROM_FIRST.into(), "Sent From First".into())]).await.unwrap(), 1);
+        testing::pause(500).await;
+        assert_eq!(sent_tabs_waiting().await.0, 1);
+        assert!(!browser.open_pages().iter().any(|(url, _)| url == FROM_FIRST), "a device opened what it sent to another");
+        second_device(dir.path(), "receive", "");
+        testing::until("the second device's notification", || shown.borrow().iter().any(|n| n.1 == "Tab from Den" && n.2 == "Sent From First")).await;
+        assert_eq!(sent_tabs_waiting().await.0, 0);
+
+        // Signing the other device out from here takes its name off the server too.
+        account::sign_out_device(&others[0].id).await.unwrap();
+        devices::refresh_now(&app).await.unwrap();
+        assert_eq!(app.sync.devices.borrow().iter().map(|d| d.name.clone()).collect::<Vec<_>>(), ["Den"]);
+        let (api, token) = (Api::new(), keyring::load().await.unwrap().unwrap().token);
+        let names = api.get("/v1/sync/devices", Some(&token)).await.unwrap();
+        assert_eq!(names["records"].as_array().unwrap().iter().filter(|r| r["deleted"] == false).count(), 1);
+        // Signed out, nothing of it is left here.
+        account::sign_out(&app).await;
+        assert!(app.sync.devices.borrow().is_empty() && browser.send_targets().is_empty());
+    });
+    drop(server);
+}
+
 /// The other browser of `two_devices`. Does nothing when run by itself.
 #[gtk::test]
 #[ignore]
@@ -376,6 +557,39 @@ fn second_device_steps() {
                 everything().await;
                 sync(&app).await;
                 everything().await;
+            }
+            // For `sent_tabs`: joins the account under a name of its own and sends a tab to the first device.
+            "send" => {
+                app.change(|s| s.device_name = "Second Laptop".into());
+                account::sign_in(&app, EMAIL, &new_password).await.unwrap();
+                sync(&app).await;
+                devices::refresh_now(&app).await.unwrap();
+                let browser = app.front();
+                let others = browser.send_targets();
+                assert_eq!(others.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Den"]);
+                assert!(app.sync.devices.borrow().iter().any(|d| d.current && d.name == "Second Laptop"));
+                browser.send_to(&others[0].id, vec![(from_second(), "Sent From Second".into()), ("file:///etc/hosts".into(), "Not This".into())]);
+                let mut waiting = 0;
+                while sent_tabs_waiting().await.0 == 0 {
+                    waiting += 1;
+                    assert!(waiting < 100, "the tab was not sent");
+                    testing::pause(50).await;
+                }
+                // Not for this device: it stays where it is.
+                testing::pause(500).await;
+                assert_eq!(sent_tabs_waiting().await, (1, false));
+                assert!(!browser.open_pages().iter().any(|(url, _)| *url == from_second()));
+            }
+            // Starts signed in, and finds the tab that was sent while it was away.
+            "receive" => {
+                let browser = app.front();
+                testing::until("the tab sent while away to arrive", || browser.open_pages().iter().any(|(url, title)| url == FROM_FIRST && title == "Sent From First")).await;
+                let mut waiting = 0;
+                while sent_tabs_waiting().await.0 > 0 {
+                    waiting += 1;
+                    assert!(waiting < 100, "the tab stayed on the server");
+                    testing::pause(50).await;
+                }
             }
             other => panic!("no such step: {other}"),
         }

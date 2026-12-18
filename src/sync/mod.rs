@@ -6,6 +6,7 @@ pub mod account;
 pub mod api;
 mod collections;
 pub mod crypto;
+pub mod devices;
 mod dialogs;
 mod engine;
 mod keyring;
@@ -26,7 +27,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 const AFTER_START: Duration = Duration::from_secs(30);
-const EVERY: Duration = Duration::from_secs(15 * 60);
+pub(crate) const EVERY: Duration = Duration::from_secs(15 * 60);
 const AFTER_A_CHANGE: Duration = Duration::from_secs(60);
 
 /// What the browser keeps of sync while it runs. Empty while signed out.
@@ -40,6 +41,13 @@ pub struct Sync {
     /// Set while signing out, when this device takes its list of tabs back.
     pub(crate) leaving: Cell<bool>,
     pub status: RefCell<Status>,
+    /// The account's devices, this one first, as of the last look.
+    pub(crate) devices: RefCell<Vec<devices::Device>>,
+    /// What asks the server whether a tab was sent here.
+    watching: RefCell<Option<glib::JoinHandle<()>>>,
+    /// How far the sent tabs were read, by the server's clock, and those shown since the start.
+    sent_read: Cell<i64>,
+    arrived: RefCell<std::collections::HashSet<String>>,
     /// Called after every sync and change of account, until they return false.
     watchers: RefCell<Vec<Box<dyn Fn() -> bool>>>,
 }
@@ -103,6 +111,7 @@ pub fn start(app: &Rc<App>) {
         }
     });
     app.sync.timer.replace(Some(first));
+    devices::watch(app);
     // The other devices' tabs as of the last sync, for the menu.
     let weak = Rc::downgrade(app);
     let path = app.data_dir.join("sync.db");
@@ -129,7 +138,13 @@ fn stop(app: &Rc<App>) {
     for timer in [app.sync.timer.take(), app.sync.soon.take()].into_iter().flatten() {
         timer.remove();
     }
+    if let Some(watching) = app.sync.watching.take() {
+        watching.abort();
+    }
     app.sync.others.borrow_mut().clear();
+    app.sync.devices.borrow_mut().clear();
+    app.sync.arrived.borrow_mut().clear();
+    app.sync.sent_read.set(0);
     app.sync.status.take();
     mirror::delete(&app.data_dir.join("sync.db"));
     app.change(|s| s.sync_email.clear());
@@ -211,6 +226,8 @@ async fn run_all(app: &Rc<App>) -> anyhow::Result<()> {
         })?;
         unreadable += done.unreadable;
     }
+    // Who else is signed in, for the menus that send a tab. Not worth failing a sync over.
+    let _ = devices::refresh(app, &api, &secrets).await;
     let path = app.data_dir.join("sync.db");
     let _ = gtk::gio::spawn_blocking(move || mirror::Mirror::open(&path)?.set_meta("last", &(engine::now() / 1000).to_string())).await;
     anyhow::ensure!(unreadable == 0, "{unreadable} synced items could not be read. They may be damaged on the server.");

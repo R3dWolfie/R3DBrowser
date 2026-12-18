@@ -194,6 +194,18 @@ impl App {
             }
         ));
         gtk.add_action(&clicked);
+        // A tab another device sent, clicked on the desktop.
+        let sent = gio::SimpleAction::new("sent-tab", Some(glib::VariantTy::STRING));
+        sent.connect_activate(clone!(
+            #[weak]
+            this,
+            move |_, target| {
+                if let Some(url) = target.and_then(|t| t.get::<String>()) {
+                    crate::sync::devices::show_sent(&this, &url);
+                }
+            }
+        ));
+        gtk.add_action(&sent);
         for (host, pem) in this.store.certificates().unwrap_or_default() {
             if let Ok(certificate) = gio::TlsCertificate::from_pem(&pem) {
                 this.session.allow_tls_certificate_for_host(&certificate, &host);

@@ -64,6 +64,14 @@ const RESET_SHARE: u32 = 35;
 const NOTICES_PER_ACCOUNT: u32 = 3;
 /// Large uploads being read at once for one account.
 const LARGE_BODIES_PER_ACCOUNT: u32 = 2;
+/// Devices waiting to be told of new records (`/v1/sync/{collection}/wait`). Each holds a
+/// connection open and nothing else, so they have limits of their own: for one device (two, so
+/// that one whose connection broke can ask again at once), one account, one caller, and all
+/// together well under the connections there are, so that waiting never crowds out the rest.
+const WAITS_PER_DEVICE: u32 = 2;
+const WAITS_PER_ACCOUNT: u32 = 8;
+const WAITS_PER_CALLER: u32 = 16;
+const WAITS_AT_ONCE: usize = 96;
 
 /// What an email is for. Each kind has its own share of what the server sends.
 #[derive(Clone, Copy)]
@@ -93,6 +101,10 @@ pub struct Config {
     pub idle: Duration,
     /// How long a request's body may take to arrive, all of it.
     pub body: Duration,
+    /// How long a device that waits for news is kept waiting before it is told there is none.
+    /// Shorter than the time a request may take here (45 seconds), and than the proxy in front
+    /// waits for an answer (100), so a wait always ends with an answer and needs no keepalive.
+    pub wait: Duration,
 }
 
 impl Default for Config {
@@ -108,6 +120,7 @@ impl Default for Config {
             first_head: Duration::from_secs(15),
             idle: Duration::from_secs(120),
             body: Duration::from_secs(5),
+            wait: Duration::from_secs(40),
         }
     }
 }
@@ -138,7 +151,10 @@ pub struct State {
     hashes_running: Arc<AtomicUsize>,
     /// The most password hashes that ever ran at once, for tests.
     pub hashes_peak: Arc<AtomicUsize>,
-    requests: tokio::sync::Semaphore,
+    requests: Arc<tokio::sync::Semaphore>,
+    /// What wakes the devices of an account that wait for news, while any does.
+    waiting: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    waits: Arc<tokio::sync::Semaphore>,
     /// Whether email can be sent, and when that was last looked up.
     mail_ready: Mutex<(i64, bool)>,
     /// Added to the clock, so tests can let time pass.
@@ -167,7 +183,9 @@ impl State {
             said: Mutex::default(),
             hashes_running: Arc::default(),
             hashes_peak: Arc::default(),
-            requests: tokio::sync::Semaphore::new(REQUESTS_AT_ONCE),
+            requests: Arc::new(tokio::sync::Semaphore::new(REQUESTS_AT_ONCE)),
+            waiting: Mutex::default(),
+            waits: Arc::new(tokio::sync::Semaphore::new(WAITS_AT_ONCE)),
             mail_ready: Mutex::new((i64::MIN, false)),
             skew: AtomicI64::new(0),
         }))
@@ -380,6 +398,47 @@ impl State {
         }
     }
 
+    /// One more of `what` under way, of at most `most`. Counted down when what is returned is
+    /// dropped, however the request ends.
+    fn hold(self: &Arc<Self>, what: String, most: u32) -> Result<UnderWay, Error> {
+        let mut under_way = self.under_way.lock().unwrap_or_else(|e| e.into_inner());
+        let count = under_way.entry(what.clone()).or_insert(0);
+        if *count >= most {
+            return Err(Error { status: StatusCode::TOO_MANY_REQUESTS, code: "too_many", retry: Some(1) });
+        }
+        *count += 1;
+        Ok(UnderWay(self.clone(), what))
+    }
+
+    /// A place among the devices that wait for news of an account, and what wakes them.
+    fn wait_for(self: &Arc<Self>, auth: &Auth, caller: &Caller) -> Result<Waiting, Error> {
+        // A minute: a device that is refused goes back to looking now and then by itself.
+        let later = |mut e: Error| {
+            e.retry = Some(60);
+            e
+        };
+        let held = (
+            self.hold(format!("wait device {}", auth.session), WAITS_PER_DEVICE).map_err(later)?,
+            self.hold(format!("wait account {}", auth.user), WAITS_PER_ACCOUNT).map_err(later)?,
+            self.hold(format!("wait caller {}", caller.net()), WAITS_PER_CALLER).map_err(later)?,
+            self.waits.clone().try_acquire_owned().map_err(|_| later(busy("busy")))?,
+        );
+        let news = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).entry(auth.user.clone()).or_default().clone();
+        Ok(Waiting { state: self.clone(), user: auth.user.clone(), news, _held: held })
+    }
+
+    /// Tells the devices of an account that wait that something was stored.
+    fn wake(&self, user: &str) {
+        if let Some(news) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).get(user) {
+            news.notify_waiters();
+        }
+    }
+
+    /// How many devices wait for news, for tests.
+    pub fn waiting(&self) -> usize {
+        WAITS_AT_ONCE - self.waits.available_permits()
+    }
+
     /// Refuses once the database file is as large as it may get.
     fn room(&self, db: &Connection) -> Result<(), Error> {
         if db::size(db)? >= self.config.max_database {
@@ -578,6 +637,39 @@ impl Drop for UnderWay {
     }
 }
 
+/// A device that waits for news. Its places are given back when this is dropped: when it was
+/// answered, and when it hung up.
+struct Waiting {
+    state: Arc<State>,
+    user: String,
+    news: Arc<tokio::sync::Notify>,
+    _held: (UnderWay, UnderWay, UnderWay, tokio::sync::OwnedSemaphorePermit),
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        // The last one to go takes the account's entry along: the list and this one hold it.
+        let mut waiting = self.state.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&self.news) <= 2 {
+            waiting.remove(&self.user);
+        }
+    }
+}
+
+/// What a request holds while it is answered: one of its caller's few requests at once, and
+/// one of the places for requests being answered. A request that waits for news gives both
+/// back while it waits, and holds a place among those who wait instead.
+#[derive(Clone)]
+struct Places(Arc<Mutex<Option<Held>>>);
+
+type Held = (UnderWay, Option<tokio::sync::OwnedSemaphorePermit>);
+
+impl Places {
+    fn give_back(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
 /// Requests that hash a password. They wait in the hashing queue, not among the others.
 fn hashes(path: &str) -> bool {
     let paths = ["/v1/login", "/v1/signup/finish", "/v1/reset/finish", "/v1/account/verify", "/v1/account/password", "/v1/account/delete", "/v1/passkeys/register/start", "/v1/sync"];
@@ -588,17 +680,9 @@ fn hashes(path: &str) -> bool {
 /// body read whole within a few seconds, before it takes one of the places for requests being
 /// answered, so that bodies that trickle in hold nothing up; and then such a place.
 async fn admit(state: &Arc<State>, request: Request, next: axum::middleware::Next) -> Result<Response, Error> {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let caller = Caller::from(&parts, state);
-    let _mine = {
-        let mut under_way = state.under_way.lock().unwrap_or_else(|e| e.into_inner());
-        let count = under_way.entry(caller.net().to_string()).or_insert(0);
-        if *count >= REQUESTS_PER_CALLER {
-            return Err(Error { status: StatusCode::TOO_MANY_REQUESTS, code: "too_many", retry: Some(1) });
-        }
-        *count += 1;
-        UnderWay(state.clone(), caller.net().to_string())
-    };
+    let mine = state.hold(caller.net().to_string(), REQUESTS_PER_CALLER)?;
     let hashes = hashes(parts.uri.path());
     let most = if hashes { SMALL_BODY } else { MAX_REQUEST };
     let length = parts.headers.get(header::CONTENT_LENGTH).and_then(|l| l.to_str().ok()?.parse::<usize>().ok());
@@ -613,16 +697,7 @@ async fn admit(state: &Arc<State>, request: Request, next: axum::middleware::Nex
         let token = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
         let session = token.map(|token| db::session(&state.db(), &sha256(token.as_bytes()))).transpose()?.flatten();
         let Some((session, _)) = session else { return Err(refused(StatusCode::UNAUTHORIZED, "signed_out")) };
-        let key = format!("account {}", session.user);
-        let mine = {
-            let mut under_way = state.under_way.lock().unwrap_or_else(|e| e.into_inner());
-            let count = under_way.entry(key.clone()).or_insert(0);
-            if *count >= LARGE_BODIES_PER_ACCOUNT {
-                return Err(Error { status: StatusCode::TOO_MANY_REQUESTS, code: "too_many", retry: Some(1) });
-            }
-            *count += 1;
-            UnderWay(state.clone(), key)
-        };
+        let mine = state.hold(format!("account {}", session.user), LARGE_BODIES_PER_ACCOUNT)?;
         Some((mine, state.large_bodies.try_acquire().map_err(|_| busy("busy"))?))
     } else {
         None
@@ -630,7 +705,10 @@ async fn admit(state: &Arc<State>, request: Request, next: axum::middleware::Nex
     let read = tokio::time::timeout(state.config.body, axum::body::to_bytes(body, most)).await;
     let bytes = read.map_err(|_| refused(StatusCode::REQUEST_TIMEOUT, "too_slow"))?.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "too_large"))?;
     drop(reading);
-    let _place = if hashes { None } else { Some(state.requests.try_acquire().map_err(|_| busy("busy"))?) };
+    let place = if hashes { None } else { Some(state.requests.clone().try_acquire_owned().map_err(|_| busy("busy"))?) };
+    // Held until the request is answered: the handler has a copy only to give them back early.
+    let places = Places(Arc::new(Mutex::new(Some((mine, place)))));
+    parts.extensions.insert(places.clone());
     Ok(next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await)
 }
 
@@ -638,7 +716,9 @@ async fn admit(state: &Arc<State>, request: Request, next: axum::middleware::Nex
 async fn log(axum::extract::State(state): axum::extract::State<Arc<State>>, request: Request, next: axum::middleware::Next) -> Response {
     let (method, path, start) = (request.method().clone(), request.uri().path().to_string(), std::time::Instant::now());
     let response = admit(&state, request, next).await.unwrap_or_else(|e| e.into_response());
-    if path != "/health" {
+    // Nor a wait that ended as waits do: a signed-in browser asks for one all day long.
+    let waited = path.ends_with("/wait") && response.status() == StatusCode::OK;
+    if path != "/health" && !waited {
         println!("{method} {path} {} {}ms", response.status().as_u16(), start.elapsed().as_millis());
     }
     response
@@ -671,6 +751,7 @@ pub fn app(state: Arc<State>) -> Router {
         .route("/v1/passkeys/login/finish", post(passkeys::login_finish))
         .route("/v1/sync", delete(records::wipe))
         .route("/v1/sync/{collection}", get(records::changes).post(records::store))
+        .route("/v1/sync/{collection}/wait", get(records::wait))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "not_found") })
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST))
         // A request that is not answered in time is given up. Its body was read before that.

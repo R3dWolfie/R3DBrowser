@@ -13,19 +13,22 @@ It can see:
 - a hash of a key derived from the password (not the password, and not the key that encrypts data);
 - the sync key, wrapped (encrypted) once with a key from the password and once with one from the
   recovery key: useless without either;
-- each device's name, when it signed in and when it was last seen, and the address it came from
-  while a request is being served (addresses are used for rate limits, kept in memory and never
-  stored);
+- for each device a number, when it signed in and when it was last seen, and the address it came
+  from while a request is being served (addresses are used for rate limits, kept in memory and
+  never stored). Not what the device is called: names are records like any other;
+- that a device is waiting to hear of news, and when something was stored for its account;
 - for the 20 networks an account last signed in from, a keyed hash of each, so that the
   account's owner is not locked out when others guess at the password. The key is the server's
   own secret, which is in the same database: whoever holds the database can try all IPv4
   addresses against a hash and find the one it stands for. It keeps addresses out of the file
   and its backups as plain text, not from someone who has both;
 - the public keys of the account's passkeys;
-- for each record: its collection (`bookmarks`, `history`, `logins`, `passkeys`, `cards`, `addresses`, `tabs`),
-  an id that is a keyed hash, its size, when it last changed, and for history when it expires.
+- for each record: its collection (`bookmarks`, `history`, `logins`, `passkeys`, `cards`, `addresses`, `tabs`,
+  `devices`, `senttabs`), an id that is a keyed hash, its size, when it last changed, and when it expires
+  if it does.
 
 It cannot see addresses, titles, usernames, passwords, card numbers, postal addresses or tabs, nor
+what a device is called, what tab one device sends another or which device it is for, nor
 which site a record belongs to: ids are an HMAC of the natural id (the bookmark's address, the
 login's site and username) under a key only the devices have.
 
@@ -111,17 +114,17 @@ request carries `Authorization: Bearer <token>`. Errors are `{"error": "<code>"}
 |---|---|---|
 | `GET /health` | | `{"ok":true,"email":bool}` |
 | `POST /v1/signup/start` | `email` | always `{}`; a code is emailed |
-| `POST /v1/signup/finish` | `email, code, salt, auth_key, wrapped_key, recovery_wrapped_key, recovery_verifier, recovery_escrow, device` | session |
+| `POST /v1/signup/finish` | `email, code, salt, auth_key, wrapped_key, recovery_wrapped_key, recovery_verifier, recovery_escrow` | session |
 | `POST /v1/prelogin` | `email` | `salt, m, t, p` |
-| `POST /v1/login` | `email, auth_key, device` | session and keys |
+| `POST /v1/login` | `email, auth_key` | session and keys |
 | `POST /v1/logout` | | `{}` |
 | `GET /v1/account` | | `email, created, usage, records` |
 | `GET /v1/account/keys` | | `salt, m, t, p, wrapped_key, recovery_wrapped_key, recovery_escrow` |
 | `POST /v1/account/verify` | `auth_key` | `{}` if the password is right |
 | `POST /v1/account/password` | `auth_key, salt, new_auth_key, wrapped_key` | `{}`; other devices are signed out |
 | `POST /v1/account/delete` | `auth_key` | `{}`; everything is removed |
-| `GET /v1/devices` | | `devices: [{id, name, created, seen, current}]` |
-| `DELETE /v1/devices/{id}` | | `{}` |
+| `GET /v1/devices` | | `devices: [{id, created, seen, current}]` |
+| `DELETE /v1/devices/{id}` | | `{}`; that device is signed out |
 | `POST /v1/devices/signout-others` | | `{}` |
 | `POST /v1/reset/start` | `email` | always `{}`; a code is emailed |
 | `POST /v1/reset/check` | `email, code` | `reset_token, recovery_wrapped_key` |
@@ -131,9 +134,13 @@ request carries `Authorization: Bearer <token>`. Errors are `{"error": "<code>"}
 | `GET /v1/passkeys` | | `passkeys: [{id, name, created}]` |
 | `DELETE /v1/passkeys/{id}` | | `{}` |
 | `POST /v1/passkeys/login/start` | | `id, options` (WebAuthn request options) |
-| `POST /v1/passkeys/login/finish` | `id, credential, device` | session and keys |
+| `POST /v1/passkeys/login/finish` | `id, credential` | session and keys |
 
-A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/keys`.
+A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/keys`. A device is
+its session: `device_id` is the `id` that `/v1/devices` lists it under, and removing it there
+signs it out. The server keeps no name for it. The four requests that make a session used to carry
+`device`, the device's name, and a server from then refuses them without it: the browser still
+sends `device`, always as `R3DBrowser`, and this server drops whatever is there.
 
 - **Codes** are 8 digits, good for 15 minutes, and kept as a hash. Asking for another leaves the
   earlier ones good (up to five at once), so nobody can spoil someone's sign-up or reset by asking
@@ -178,6 +185,13 @@ A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/ke
   for requests being answered; requests that hash a password wait in the hashing queue instead
   and take none of those. Bodies over 64 KiB are only read for a signed-in session: 2 at once for
   an account and 16 in all. 256 connections are open at once.
+- **Waiting.** A device that waits for news (`/wait`, below) is checked like any signed-in request
+  and then gives back its caller's place and its place among the requests being answered: it
+  holds a connection and nothing else. Those who wait have limits of their own instead: 2 at
+  once for a device, 8 for an account, 16 for a caller and 96 for the whole server, well under
+  the connections there are. Past one of them the server answers `429 too_many` or `503 busy`
+  with `Retry-After: 60`, and the device goes back to its timer. A wait that ends as waits do is
+  not written to the log.
 - **Limits of the whole server**, set in its environment: 30 emails an hour and 100 a day, 50 new
   accounts a day (the days' counts are kept in the database), and a database of 5 GB in use,
   after which nothing new is stored (`507 server_full`) until something is deleted. The emails
@@ -223,6 +237,7 @@ The server requires user verification and accepts ES256 with no attestation.
 |---|---|
 | `GET /v1/sync/{collection}?since=<ms>&limit=<n>` | `records: [{id, modified, deleted, payload}], more, epoch` — those changed after `since`, oldest first |
 | `POST /v1/sync/{collection}` with `records: [{id, base, deleted, payload, ttl}]` | `stored: {id: modified}, conflicts: [id]` |
+| `GET /v1/sync/{collection}/wait?since=<ms>` | `changed`: true as soon as the collection holds a record newer than `since`, false after 40 seconds without one |
 | `DELETE /v1/sync` with `auth_key` | `{}`: every record of the account is removed |
 
 - `modified` is the server's clock in milliseconds, and never repeats or goes back within an account.
@@ -234,7 +249,13 @@ The server requires user verification and accepts ES256 with no attestation.
   browser fetches, merges and sends again.
 - A deletion is a record with `deleted` set (a tombstone), so other devices learn of it.
 - `ttl` is in seconds: the server drops the record that long after. History uses it (90 days after
-  the last visit), and so does a device's list of tabs (30 days).
+  the last visit), and so do a device's list of tabs and a sent tab (30 days).
+- `wait` is how a device hears at once that something is there to fetch, without asking over and
+  over. It is answered when anything is stored for the account and the collection then holds
+  something newer than `since`, or after 40 seconds, and the device asks again. 40 seconds is
+  under the 45 a request may take here and the 100 Cloudflare waits for an answer, so every wait
+  ends with an answer and nothing has to be sent to keep the connection open. It says only that
+  there is news, never what: the device fetches as usual.
 
 A payload is the sealed JSON `{"id": <natural id>, "t": <changed, ms, the device's clock>, "v": <value>}`;
 a tombstone has no `v`.
@@ -249,6 +270,35 @@ a tombstone has no `v`.
 | `cards` and `addresses` | | A card is known by its number and an address by its content, not by the id a device gave it: the same one saved on two computers is one record |
 | `tabs` | a random id the profile makes once | `name, tabs: [{url, title}]` — one record per device, at most 200 tabs, none from private windows |
 | `passkeys` | the credential id | the passkey as the keyring holds it, private key included |
+| `devices` | the device's `device_id` | `name` — what the device is called, "R3DBrowser on" and the computer's name unless the user chose one |
+| `senttabs` | a random id for each tab sent | `to, from, url, title` — the `device_id` it is for, and the sender's name |
+
+### Devices and sent tabs
+
+These two collections are not merged like the others and have no mirror: they are a handful of
+records, which a device reads whole.
+
+- **Names.** A device lists the sessions (`/v1/devices`) and reads the `devices` records, and
+  shows each session under the name its record gives. It writes its own record when that is
+  missing or says another name, and deletes the records of sessions that are gone: a device that
+  signed out, or was signed out from another one. The names are read before the sessions, so a
+  device that signs in meanwhile is listed without a name for a moment and never has its name
+  taken for a leftover.
+- **Sending.** The sender stores a `senttabs` record with a `ttl` of 30 days. Only web addresses
+  (`http`, `https`, up to 2000 bytes) are sent, with titles cut to 200 characters.
+- **Receiving.** A signed-in browser keeps one `wait` open on `senttabs`. When it is told of news
+  it fetches the collection from where it last read, opens the records, and for each one whose
+  `to` is its own `device_id`: adds the page as a sleeping background tab of a window that is not
+  private, says so in that window and in a desktop notification, and deletes the record. What
+  arrives is checked again: anything but a web address is ignored. Records for other devices
+  are left alone. A record nobody fetched is dropped by the server after its 30 days.
+- A deletion in these collections is a tombstone like any other, with a `ttl` of a day: nobody
+  needs to be told of it later.
+- The server cannot tell a sent tab from any other record of the account, nor who it is for, so
+  it wakes every waiting device of the account when anything is stored; each looks for itself.
+- Private windows send nothing, and nothing that arrives opens in one.
+- Without the wait (a server that is busy, or one that does not know it yet) the browser asks
+  again after a minute, then less often, up to every 15 minutes. Sent tabs still arrive, later.
 
 ### How a device syncs
 
@@ -272,7 +322,9 @@ secrets are in it.
 
 It runs 30 seconds after the browser starts, every 15 minutes, and a minute after a bookmark, login,
 card or address was changed. History and tabs change with every page, so they wait for the next
-quarter of an hour. Signed out, none of this exists: no timer, no file, no keyring lookup. Private
+quarter of an hour. Beside that, a signed-in browser has one request waiting for sent tabs (see
+"Devices and sent tabs"), and looks up the devices after each sync. Signed out, none of this
+exists: no timer, no request, no file, no keyring lookup. Private
 windows are never read. Key derivation, encryption and the database run on background threads.
 
 ## Operations

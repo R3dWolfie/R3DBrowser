@@ -33,11 +33,6 @@ fn sized(bytes: &Bytes, len: usize, code: &'static str) -> Result<(), Error> {
 /// A sealed 32-byte key: nonce, key and tag.
 const WRAPPED: usize = 24 + 32 + 16;
 
-fn device_name(name: &str) -> String {
-    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(64).collect();
-    if name.is_empty() { "A computer".into() } else { name }
-}
-
 // ---- The hash of authKey ----
 
 /// The memory the hashes work in: 19 MiB each, as many as run at once, made once and used
@@ -166,9 +161,11 @@ fn mail_ready(state: &State) -> Result<(), Error> {
 
 // ---- Sessions ----
 
-fn new_session(state: &State, user: &User, device: &str) -> Result<Value, Error> {
+/// A device is known here by a number only. What it is called is the account's own data: the
+/// devices keep it among the encrypted records, under `device_id`.
+fn new_session(state: &State, user: &User) -> Result<Value, Error> {
     let (token, id) = (b64(&random::<32>()), uuid::Uuid::new_v4().to_string());
-    db::add_session(&state.db(), &id, &user.id, &sha256(token.as_bytes()), &device_name(device), state.now())?;
+    db::add_session(&state.db(), &id, &user.id, &sha256(token.as_bytes()), state.now())?;
     Ok(json!({ "token": token, "device_id": id, "email": user.email }))
 }
 
@@ -182,8 +179,8 @@ fn keys_of(user: &User) -> Value {
 }
 
 /// A session and the keys, in one answer.
-pub fn signed_in(state: &State, user: &User, device: &str) -> Answer {
-    let (mut answer, keys) = (new_session(state, user, device)?, keys_of(user));
+pub fn signed_in(state: &State, user: &User) -> Answer {
+    let (mut answer, keys) = (new_session(state, user)?, keys_of(user));
     answer.as_object_mut().expect("an object").extend(keys.as_object().expect("an object").clone());
     Ok(Json(answer))
 }
@@ -225,8 +222,6 @@ pub struct SignupFinish {
     recovery_wrapped_key: Bytes,
     recovery_verifier: Bytes,
     recovery_escrow: Bytes,
-    #[serde(default)]
-    device: String,
 }
 
 pub async fn signup_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<SignupFinish>) -> Answer {
@@ -265,7 +260,7 @@ pub async fn signup_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): 
         return Err(bad("wrong_code")); // Made in the meantime, with another code.
     }
     println!("account made for {}", state.tag(&email));
-    signed_in(&state, &user, &body.device)
+    signed_in(&state, &user)
 }
 
 // ---- Signing in ----
@@ -285,8 +280,6 @@ pub async fn prelogin(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<
 pub struct Login {
     email: String,
     auth_key: Bytes,
-    #[serde(default)]
-    device: String,
 }
 
 pub async fn login(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Login>) -> Answer {
@@ -308,7 +301,7 @@ pub async fn login(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Log
     }
     let user = user.expect("checked with the key");
     db::know_caller(&state.db(), &user.id, &state.net_tag(&caller), state.now())?;
-    signed_in(&state, &user, &body.device)
+    signed_in(&state, &user)
 }
 
 pub async fn logout(S(state): S<Arc<State>>, auth: Auth) -> Answer {
@@ -388,7 +381,7 @@ pub async fn delete_account(S(state): S<Arc<State>>, auth: Auth, Json(body): Jso
 pub async fn devices(S(state): S<Arc<State>>, auth: Auth) -> Answer {
     let devices: Vec<Value> = db::sessions(&state.db(), &auth.user)?
         .iter()
-        .map(|s| json!({ "id": s.id, "name": s.name, "created": s.created, "seen": s.seen, "current": s.id == auth.session }))
+        .map(|s| json!({ "id": s.id, "created": s.created, "seen": s.seen, "current": s.id == auth.session }))
         .collect();
     Ok(Json(json!({ "devices": devices })))
 }
@@ -455,8 +448,6 @@ pub struct ResetFinish {
     recovery_wrapped_key: Option<Bytes>,
     recovery_verifier: Option<Bytes>,
     recovery_escrow: Option<Bytes>,
-    #[serde(default)]
-    device: String,
 }
 
 pub async fn reset_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<ResetFinish>) -> Answer {
@@ -511,5 +502,5 @@ pub async fn reset_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): J
     let user = user.await?;
     state.notify(&user.email, mail::password_reset(!erased));
     println!("password reset for {}, data {}", state.tag(&user.email), if erased { "erased" } else { "kept" });
-    signed_in(&state, &user, &body.device)
+    signed_in(&state, &user)
 }

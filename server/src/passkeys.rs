@@ -149,8 +149,6 @@ pub async fn login_start(S(state): S<Arc<State>>, caller: Caller) -> Answer {
 pub struct LoginFinish {
     id: String,
     credential: PublicKeyCredential,
-    #[serde(default)]
-    device: String,
 }
 
 pub async fn login_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<LoginFinish>) -> Answer {
@@ -182,5 +180,5 @@ pub async fn login_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): J
         db::know_caller(&db, &user, &state.net_tag(&caller), state.now())?;
         db::user_by_id(&db, &user)?.ok_or_else(wrong)?
     };
-    accounts::signed_in(&state, &db_user, &body.device)
+    accounts::signed_in(&state, &db_user)
 }

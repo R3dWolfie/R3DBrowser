@@ -33,6 +33,7 @@ p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa
 pangocairo = "0.22"
 pbkdf2 = "0.13"
 psl = "2"
+qrcode = { version = "0.14", default-features = false }
 regex = "1"
 rusqlite = "0.44"
 rustix = { version = "1", features = ["event", "fs", "net", "process"] }

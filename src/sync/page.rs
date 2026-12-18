@@ -1,6 +1,6 @@
 //! The Sync page of the settings window. It is drawn again whenever the account or a sync changes.
 use super::merge::KINDS;
-use super::{account, dialogs};
+use super::{account, devices, dialogs};
 use crate::app::App;
 use crate::preferences::Prefs;
 use adw::prelude::*;
@@ -17,8 +17,7 @@ struct Page {
     window: adw::Window,
     page: adw::PreferencesPage,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
-    /// The account's devices and passkeys, as last fetched for this window.
-    devices: RefCell<Vec<account::Device>>,
+    /// The account's passkeys, as last fetched for this window.
     passkeys: RefCell<Vec<(String, String, i64)>>,
 }
 
@@ -28,7 +27,6 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         window: prefs.window.clone(),
         page: adw::PreferencesPage::new(),
         groups: RefCell::default(),
-        devices: RefCell::default(),
         passkeys: RefCell::default(),
     });
     this.draw();
@@ -108,8 +106,9 @@ impl Page {
         }
         let this = self.clone();
         glib::spawn_future_local(async move {
-            let (Ok(devices), Ok(passkeys)) = (account::devices().await, account::account_passkeys().await) else { return };
-            this.devices.replace(devices);
+            // The devices are kept by the browser, which draws this page again when they change.
+            let _ = devices::refresh_now(&this.app).await;
+            let Ok(passkeys) = account::account_passkeys().await else { return };
             this.passkeys.replace(passkeys);
             this.draw();
         });
@@ -177,28 +176,36 @@ impl Page {
             group.add(&switch);
         }
 
-        let group = self.group("Devices", "The computers signed in to this account.");
-        let devices = self.devices.borrow();
-        for device in devices.iter() {
-            let seen = if device.current { "This computer".into() } else { format!("Last seen {}", ago(device.seen, now)) };
-            let line = row(&device.name, &seen);
-            if !device.current {
-                let out = button("Sign Out");
-                let id = device.id.clone();
-                out.connect_clicked(clone!(
-                    #[weak(rename_to = this)]
-                    self,
-                    move |_| {
-                        let id = id.clone();
-                        this.act(async move { account::sign_out_device(&id).await });
-                    }
-                ));
-                line.add_suffix(&out);
+        let group = self.group("Devices", "The computers signed in to this account. You can send a tab to any of them. Their names are encrypted like everything else.");
+        let name = adw::EntryRow::builder().title("This computer's name").text(devices::own_name(&self.app.settings.borrow())).show_apply_button(true).build();
+        name.connect_apply(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |name| {
+                // The name it has without one being chosen follows the computer's own name.
+                let chosen = Some(name.text().trim().to_string()).filter(|chosen| *chosen != devices::default_name());
+                this.app.change(|s| s.device_name = chosen.unwrap_or_default());
+                name.set_text(&devices::own_name(&this.app.settings.borrow()));
+                this.fetch();
             }
+        ));
+        group.add(&name);
+        let devices = self.app.sync.devices.borrow().clone();
+        // This computer is the row above.
+        for device in devices.iter().filter(|device| !device.current) {
+            let line = row(device.label(), &format!("Last seen {}", ago(device.seen, now)));
+            let out = button("Sign Out");
+            let id = device.id.clone();
+            out.connect_clicked(clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_| {
+                    let id = id.clone();
+                    this.act(async move { account::sign_out_device(&id).await });
+                }
+            ));
+            line.add_suffix(&out);
             group.add(&line);
-        }
-        if devices.is_empty() {
-            group.add(&row("This computer", ""));
         }
         if devices.len() > 1 {
             let line = row("Sign out all other devices", "They keep what was synced to them");

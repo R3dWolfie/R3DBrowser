@@ -132,6 +132,11 @@ pub struct Settings {
     pub sync_email: String,
     /// A random name for this computer's list of open tabs, made at the first sign-in.
     pub sync_device: String,
+    /// What this computer is called on the account's other devices; empty for "R3DBrowser on"
+    /// and the computer's name.
+    pub device_name: String,
+    /// Kagi summarizes a page as its key moments, not as a paragraph.
+    pub summary_key_moments: bool,
     /// What is not synced, by collection: "bookmarks", "history", "logins", "cards", "addresses", "tabs".
     pub sync_off: BTreeSet<String>,
     /// Shapes drawn over a page with the right mouse button held run commands.
@@ -212,6 +217,8 @@ impl Default for Settings {
             welcomed: false,
             sync_email: String::new(),
             sync_device: String::new(),
+            device_name: String::new(),
+            summary_key_moments: false,
             sync_off: BTreeSet::new(),
             mouse_gestures: true,
             window_size: (1200, 800),
