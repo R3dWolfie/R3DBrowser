@@ -5,6 +5,16 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Pages in another language can be translated with Kagi Translate. The tab in front offers it in
+  its corner: Translate, Always Translate that language, or Never for This Site. The first time,
+  Kagi's own extension is added from addons.mozilla.org after one question, and Kagi's sign-in
+  opens if it is needed: Kagi translates for people with an account, of which the free kind is
+  enough. After that, the next pages of the site in that tab are translated as they open. "Translate
+  Page" in the menu does it for any page. Settings > General has the language to translate into,
+  which is the system's unless chosen, and both lists. Nothing is looked at in background tabs or
+  private windows, and nothing leaves the computer until a translation is asked for.
+- Extensions are told when cookies change (`cookies.onChanged`) while their background page is
+  awake, and can close `storage.session` to their content scripts (`setAccessLevel`).
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.

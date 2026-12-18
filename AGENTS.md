@@ -15,6 +15,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/errors.rs` | What a tab shows when a page fails to load or its certificate is not trusted |
 | `src/browser/panels.rs` | Panels in a page's corner that wait for an answer: saving a password, a blocked pop-up |
 | `src/browser/autofill.rs` | Filling in logins, cards and addresses, and the list under a field. `src/page.js` finds the fields, `src/fill.js` fills them |
+| `src/browser/translate.rs` | Offering to translate the page in front, and starting Kagi Translate's extension for it |
 | `src/browser/context.rs` | The right-click menu of a page |
 | `src/browser/bench.rs` | A test that times everyday actions |
 | `src/sidebar.rs` | Vertical tabs. Shows what the tab view holds; owns no tabs |
@@ -31,6 +32,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
 | `src/history_view.rs` | The history window |
 | `src/favicons.rs` | Site icons for lists, with a letter where WebKit has none |
+| `src/translate.rs` | Which language a page is in, from its `lang` and a sample of its text. No GTK widgets here |
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |

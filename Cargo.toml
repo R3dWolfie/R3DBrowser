@@ -36,6 +36,7 @@ soup3 = "0.9"
 tempfile = "3.27.0"
 url = "2.5"
 webkit6 = { version = "0.6", features = ["v2_52"] }
+whatlang = "0.18"
 zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [profile.release]

@@ -26,6 +26,7 @@ mod shortcuts;
 mod sidebar;
 mod store;
 mod tasks;
+mod translate;
 #[cfg(test)]
 mod testing;
 mod update;

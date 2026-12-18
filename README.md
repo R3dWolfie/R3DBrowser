@@ -52,6 +52,9 @@ never replaces itself; at most it says that a newer version exists.
   and Firefox, including Flatpak and Snap installs. Source profiles are copied, never modified.
 - **Passwords** (`src/passwords.rs`): kept in the system keyring. Pages cannot reach the code that fills
   them in, and a login is only filled on the exact site it was saved for.
+- **Translation** (`src/translate.rs`, `src/browser/translate.rs`): a page in another language than yours is
+  offered for translation with Kagi Translate, which needs a Kagi account (the free kind is enough). The
+  browser adds Kagi's own extension when it is first wanted, and never talks to Kagi itself.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.

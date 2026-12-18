@@ -124,6 +124,7 @@ impl Menu {
         self.action(&main, "Print…", "print");
         self.action(&main, "Save Page As…", "save-page");
         self.action(&main, "Find in Page…", "find");
+        self.action(&main, "Translate Page", "translate-page");
         self.zoom(&main);
         separator(&main);
         self.action(&main, "Settings", "settings");

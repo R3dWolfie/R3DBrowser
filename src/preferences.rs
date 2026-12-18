@@ -184,7 +184,7 @@ fn walk(root: &gtk::Widget, visit: &mut dyn FnMut(&gtk::Widget) -> bool) {
 
 impl Prefs {
     /// Shows only the groups, and the pages, that have the words.
-    fn search(&self, text: &str) {
+    pub fn search(&self, text: &str) {
         let words: Vec<String> = text.to_lowercase().split_whitespace().map(Into::into).collect();
         let mut first = None;
         let mut row = self.sidebar.first_child();
@@ -243,7 +243,7 @@ pub fn switch(app: &Rc<App>, title: &str, subtitle: &str, get: fn(&Settings) -> 
 }
 
 /// A row that offers a few choices. `chosen` gets the position of the one picked.
-fn choice(title: &str, subtitle: &str, options: &[&str], selected: usize, chosen: impl Fn(usize) + 'static) -> adw::ComboRow {
+pub fn choice(title: &str, subtitle: &str, options: &[&str], selected: usize, chosen: impl Fn(usize) + 'static) -> adw::ComboRow {
     let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(options)).selected(selected as u32).build();
     row.connect_selected_notify(move |row| chosen(row.selected() as usize));
     row
@@ -501,6 +501,8 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     ));
     group.add(&folder);
     group.add(&switch(app, "Always ask where to save", "", |s| s.ask_where_to_save, |s, on| s.ask_where_to_save = on));
+
+    crate::browser::translation_settings(prefs, &page);
 
     let group = prefs.group(&page, "Zoom", "");
     let mut zooms = vec![50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];

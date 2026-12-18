@@ -51,6 +51,7 @@ pub struct Registry {
     /// Pages being opened without the headers an extension wants there, by tab: the address
     /// asked for, and the one a redirect led to.
     opening: RefCell<HashMap<u32, (String, String)>>,
+    cookies: api::CookieWatch,
 }
 
 struct Binding {
@@ -172,6 +173,8 @@ pub struct Runtime {
     bus: events::Bus,
     local: futures_util::lock::Mutex<()>,
     session: RefCell<Value>,
+    /// Whether content scripts may use `storage.session`, which the extension decides.
+    session_open: Cell<bool>,
     action: RefCell<Value>,
     tab_actions: RefCell<HashMap<u32, Value>>,
     menus: RefCell<Vec<Value>>,
@@ -406,6 +409,7 @@ async fn start(app: &Rc<App>, package: Rc<Package>) {
         bus: Default::default(),
         local: Default::default(),
         session: RefCell::new(json!({})),
+        session_open: Cell::new(true),
         action: RefCell::new(json!({})),
         notifications: Default::default(),
         alarms: Default::default(),
@@ -732,6 +736,39 @@ impl Runtime {
         self.bindings.borrow_mut().retain(|b| b.view.upgrade().is_some());
         let menu = tab.and_then(|id| self.attach_menu(app, view, id));
         self.bindings.borrow_mut().push(Binding { view: view.downgrade(), handler, signals, menu, tab });
+    }
+}
+
+// ---- What the browser itself asks of an extension ----
+
+/// An extension the browser knows by the ID Mozilla's store has for it.
+pub(crate) enum Known {
+    Missing,
+    /// Installed and switched off.
+    Off,
+    Running(Rc<Runtime>),
+}
+
+pub(crate) fn known(app: &App, guid: &str) -> Known {
+    let is = |p: &&Rc<Package>| ["browser_specific_settings", "applications"].iter().any(|key| p.manifest[key]["gecko"]["id"] == guid);
+    let Some(id) = app.extensions.installed.borrow().values().find(is).map(|p| p.id.clone()) else { return Known::Missing };
+    app.extensions.active.borrow().get(&id).cloned().map_or(Known::Off, Known::Running)
+}
+
+impl Runtime {
+    /// Runs one of the extension's commands, as its keyboard shortcut would. False if it has
+    /// no such command.
+    pub(crate) fn command(self: &Rc<Self>, app: &Rc<App>, name: &str) -> bool {
+        let known = self.manifest["commands"].get(name).is_some();
+        if known {
+            self.event(app, "commands.onCommand", json!([name]));
+        }
+        known
+    }
+
+    /// Changes values among the extension's own settings, as its options page would.
+    pub(crate) async fn set_local(self: &Rc<Self>, app: &Rc<App>, values: Value) -> Result<()> {
+        self.call(app, "storage.local.set", &json!([values])).await.map(|_| ())
     }
 }
 
