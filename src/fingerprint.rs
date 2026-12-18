@@ -346,10 +346,15 @@ mod tests {
             assert_eq!(real["frame"], real["canvas"]);
             let view = browser.current_view().unwrap();
             assert_eq!(js(&view, "window.framed").await, real["canvas"].as_str().unwrap());
-            // The display of scripts/headless.sh, which stands for the real monitor.
-            let monitor = std::env::var("SCREEN").unwrap_or("1280x900x24".into());
-            let monitor = monitor.rsplit_once('x').unwrap().0.replace('x', ",");
-            assert_eq!(real["screen"], format!("{monitor},{monitor},0,0"));
+            // The monitor as GTK tells WebKit of it, which stands for the real one. Not the size
+            // scripts/headless.sh asks of Xvfb: in CI, with Xvfb 26, a page read 1280x1024 for a
+            // display of 1280x900, of which 1280x900 to use.
+            let surface = browser.window.surface().unwrap();
+            let monitor = surface.display().monitor_at_surface(&surface).unwrap().geometry();
+            let screen: Vec<i32> = real["screen"].as_str().unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+            assert_eq!(screen[..2], [monitor.width(), monitor.height()], "{}", real["screen"]);
+            assert!((1..=screen[0]).contains(&screen[2]) && (1..=screen[1]).contains(&screen[3]), "{}", real["screen"]);
+            assert_eq!(screen[4..], [0, 0]);
 
             // With it, a site reads the same thing every time and another site something else.
             app.change(|s| s.fingerprinting = Fingerprinting::Standard);
