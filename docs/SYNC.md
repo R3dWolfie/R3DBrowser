@@ -311,9 +311,18 @@ systemctl --user enable --now cloudflared-r3dsync.service
 curl https://sync.r3dwolfie.com/health
 ```
 
-`route dns` makes the record in the zone that `~/.cloudflared/cert.pem` was made for. If that is
-not r3dwolfie.com, add it by hand in Cloudflare instead: a proxied CNAME `sync` pointing at
-`<id>.cfargotunnel.com`. To take it offline again: `systemctl --user disable --now
+`route dns` makes the record in the zone that `~/.cloudflared/cert.pem` was made for, and the
+tunnel lives in that zone's account. If the machine already has a login for another account, log
+in once more into a folder of its own and run `tunnel create` and `route dns` with it, so the
+other login stays as it is:
+
+```
+HOME=~/r3dsync-cf cloudflared tunnel login      # choose r3dwolfie.com in the page it opens
+HOME=~/r3dsync-cf cloudflared tunnel create r3dsync
+HOME=~/r3dsync-cf cloudflared tunnel route dns r3dsync sync.r3dwolfie.com
+```
+
+and point `credentials-file` in `~/.cloudflared/r3dsync.yml` at `~/r3dsync-cf/.cloudflared/<id>.json`. To take it offline again: `systemctl --user disable --now
 cloudflared-r3dsync.service`.
 
 ### In front of it
