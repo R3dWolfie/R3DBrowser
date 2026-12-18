@@ -11,11 +11,19 @@ const main = window.top === window;
 const WORDS = /cookie|consent|gdpr|dsgvo|rgpd|einwillig|zustimm|toestemming|samtyk|suostum|zgod|souhlas|súhlas|kakor|evästeet|クッキー|쿠키|同意|куки/i;
 // A page that keeps changing is watched for ten seconds, as autoconsent would.
 const PASSES = 20, APART = 500;
+// Being told of each change costs a page that makes many: one that builds a long list over and
+// over took a third longer for it. So a page is followed change by change only while it makes
+// fewer than this many between two looks. A page that makes more, as most do while they arrive,
+// is read whole at each look instead, and what it does in between costs it nothing.
+const MANY = 100;
 const ask = message => webkit.messageHandlers.consent.postMessage(JSON.stringify({ ...message, main }));
 const showing = element => element.checkVisibility({ visibilityProperty: true });
 
 // What stays put and has the words, showing or not yet; and what was added since the last look.
 let candidates = new Set(), added = [];
+// Whether the page is read whole, as a new page is, how many changes it has told of since the
+// last look, and how many elements it had then.
+let whole = true, changed = 0, elements = -1;
 let passes = 0, last = 0, timer = 0, known = KNOWN.join(",");
 
 // Notes the texts under `root` that have the words and are inside something that stays put.
@@ -40,16 +48,36 @@ function look() {
   timer = 0;
   last = Date.now();
   // Only a top frame's pop-up is known by what it says.
-  const roots = added.splice(0);
+  const roots = whole ? [document.documentElement] : added.splice(0);
   if (main) roots.forEach(root => root?.isConnected && read(root));
+  changed = 0;
   const found = [...candidates].some(showing) || [...document.querySelectorAll(known)].some(showing);
-  if (found) load();
-  else if (++passes >= PASSES) stop();
+  if (found) return load();
+  if (++passes >= PASSES) return stop();
+  if (!whole) return;
+  // A page with about as many elements as at the last look has come to rest, as far as can be
+  // told for free: from here on it says when it changes. Until then the next look is in a moment.
+  const count = document.getElementsByTagName("*").length;
+  if (elements >= 0 && Math.abs(count - elements) < MANY) {
+    whole = false;
+    changes.observe(document, { subtree: true, childList: true, attributeFilter: ["class", "style", "hidden", "open"] });
+  } else {
+    elements = count;
+    timer = setTimeout(look, APART);
+  }
 }
 
 const changes = new MutationObserver(records => {
-  for (const record of records) {
-    for (const node of record.addedNodes) added.push(node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement ?? document.body);
+  changed += records.length;
+  if (changed > MANY) {
+    changes.disconnect();
+    whole = true;
+    elements = -1;
+    added = [];
+  } else if (main) {
+    for (const record of records) {
+      for (const node of record.addedNodes) added.push(node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement ?? document.body);
+    }
   }
   timer ||= setTimeout(look, Math.max(0, APART - (Date.now() - last)));
 });
@@ -102,8 +130,6 @@ function start() {
     const valid = selector => { try { return !!document.querySelector(selector + ",html"); } catch { return false; } };
     known = KNOWN.filter(valid).join(",");
   }
-  added.push(document.documentElement);
-  changes.observe(document, { subtree: true, childList: true, attributeFilter: ["class", "style", "hidden", "open"] });
   // After the page's next picture: before its first, a look takes ten times as long, as nothing
   // has a style yet. A tab that draws none has the timer.
   timer = setTimeout(look, APART);

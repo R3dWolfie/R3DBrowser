@@ -574,6 +574,65 @@ mod tests {
         });
     }
 
+    /// A page that draws its list anew for every item added to it, as jQuery's TodoMVC does in
+    /// Speedometer, and can show a notice of its own making.
+    const BUSY: &str = r#"<!doctype html><title>Busy</title><ul id="list"></ul>
+        <script>var pressed = [];
+          function work() {
+            const list = document.getElementById('list'), start = performance.now();
+            for (let n = 1; n <= 700; n++) {
+              list.textContent = '';
+              for (let i = 0; i < n; i++) list.appendChild(document.createElement('li')).textContent = 'Item ' + i;
+            }
+            return performance.now() - start;
+          }
+          function notice() {
+            const box = document.body.appendChild(document.createElement('div'));
+            box.style = 'position:fixed; bottom:0; left:0; right:0; padding:20px; background:#eee';
+            box.innerHTML = '<p>This website uses cookies. Do you accept cookies?</p><button>Accept all</button> <button>Reject all</button>';
+            box.lastChild.onclick = () => pressed.push('reject');
+          }</script>"#;
+
+    /// Watching for a pop-up must not slow down a page that changes a great deal, and must still
+    /// see a pop-up that comes while it does.
+    #[gtk::test]
+    #[ignore]
+    fn a_busy_page_is_not_held_up_by_the_watch() {
+        let data = tempfile::tempdir().unwrap();
+        let (_server, base, _) = serve(|_, message| page(message, BUSY));
+        glib::MainContext::default().block_on(async {
+            let app = app(data.path()).await;
+            let browser = app.front();
+            // The quickest of a few goes at the same work, in ms, on a page that has come to rest.
+            let quickest = async |path: &str| {
+                browser.navigate(&format!("{base}{path}"));
+                let view = browser.current_view().unwrap();
+                until("the page", || !view.is_loading() && view.uri().is_some_and(|uri| uri.ends_with(path))).await;
+                pause(1500).await;
+                let mut best = f64::MAX;
+                for _ in 0..6 {
+                    best = best.min(js(&view, "work()").await.parse().unwrap());
+                }
+                (view, best)
+            };
+            let (view, watched) = quickest("/watched").await;
+            // A notice that comes in the middle of it all is still refused.
+            js(&view, "work(); notice(); work()").await;
+            for _ in 0..60 {
+                if js(&view, "pressed.join()").await == "reject" {
+                    break;
+                }
+                pause(50).await;
+            }
+            assert_eq!(js(&view, "pressed.join()").await, "reject");
+            app.change(|s| s.reject_cookies = false);
+            app.reapply_filters();
+            let (_, alone) = quickest("/alone").await;
+            println!("BENCH a busy page: {watched:.0} ms watched, {alone:.0} ms alone");
+            assert!(watched < alone * 1.15, "the watch held the page up: {watched:.0} ms, {alone:.0} ms without");
+        });
+    }
+
     /// DuckDuckGo's own page for trying autoconsent on a pop-up that no rule knows.
     #[gtk::test]
     #[ignore]
