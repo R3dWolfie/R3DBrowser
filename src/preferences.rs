@@ -20,15 +20,27 @@ pub struct Prefs {
     toasts: adw::ToastOverlay,
     stack: gtk::Stack,
     sidebar: gtk::ListBox,
+    search: gtk::SearchEntry,
 }
+
+/// The pages, in the order of the sidebar: name, title and icon.
+pub const PAGES: &[(&str, &str, &str)] = &[
+    ("general", "General", "preferences-system-symbolic"),
+    ("appearance", "Appearance", "applications-graphics-symbolic"),
+    ("shortcuts", "Shortcuts", "input-keyboard-symbolic"),
+    ("privacy", "Privacy & Ads", "security-high-symbolic"),
+    ("passwords", "Passwords & Autofill", "dialog-password-symbolic"),
+    ("extensions", "Extensions", "application-x-addon-symbolic"),
+    ("agents", "AI Agents", "system-run-symbolic"),
+    ("about", "About & Updates", "help-about-symbolic"),
+];
 
 thread_local! {
     /// The one settings window, while it is open.
     static OPEN: RefCell<Option<Rc<Prefs>>> = RefCell::default();
 }
 
-/// Shows the settings window at a page: "general", "appearance", "shortcuts", "privacy",
-/// "passwords", "extensions" or "about".
+/// Shows the settings window at a page, by its name in `PAGES`.
 pub fn open(browser: &Rc<Browser>, page: &str) -> Rc<Prefs> {
     let open = OPEN.with(|open| open.borrow().clone());
     let prefs = open.unwrap_or_else(|| {
@@ -40,6 +52,11 @@ pub fn open(browser: &Rc<Browser>, page: &str) -> Rc<Prefs> {
     prefs.window.set_transient_for(Some(&browser.window));
     prefs.window.present();
     prefs
+}
+
+#[cfg(test)]
+pub fn current() -> Option<Rc<Prefs>> {
+    OPEN.with(|open| open.borrow().clone())
 }
 
 /// Where messages show in the settings window, while that is the window in use.
@@ -69,6 +86,18 @@ impl Prefs {
         self.toasts.add_toast(toast);
     }
 
+    /// Searches the settings for these words, as typing them into the search field does.
+    pub fn find(&self, text: &str) {
+        self.search.set_text(text);
+        self.search(text);
+    }
+
+    /// The name of the page shown.
+    #[cfg(test)]
+    pub fn page(&self) -> Option<String> {
+        self.stack.visible_child_name().map(Into::into)
+    }
+
     pub fn show_page(&self, name: &str) {
         let mut row = self.sidebar.first_child();
         while let Some(widget) = row {
@@ -87,20 +116,21 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
     let sidebar = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
     let window = adw::Window::builder().title("Settings").default_width(1040).default_height(760).build();
     window.add_css_class("settings");
-    let prefs = Rc::new(Prefs { app: app.clone(), window, toasts, stack, sidebar });
-    let (window, stack, sidebar) = (&prefs.window, &prefs.stack, &prefs.sidebar);
+    let search = gtk::SearchEntry::builder().placeholder_text("Search settings").margin_start(10).margin_end(10).margin_bottom(6).build();
+    let prefs = Rc::new(Prefs { app: app.clone(), window, toasts, stack, sidebar, search });
+    let (window, stack, sidebar, search) = (&prefs.window, &prefs.stack, &prefs.sidebar, &prefs.search);
 
     let pages = [
-        ("general", "General", "preferences-system-symbolic", general(&prefs)),
-        ("appearance", "Appearance", "applications-graphics-symbolic", appearance(&prefs)),
-        ("shortcuts", "Shortcuts", "input-keyboard-symbolic", shortcuts::page(&prefs)),
-        ("privacy", "Privacy & Ads", "security-high-symbolic", privacy::page(&prefs)),
-        ("passwords", "Passwords & Autofill", "dialog-password-symbolic", password_manager::page(&prefs)),
-        ("extensions", "Extensions", "application-x-addon-symbolic", crate::extensions_page::page(&prefs.app)),
-        ("agents", "AI Agents", "system-run-symbolic", agents(&prefs)),
-        ("about", "About & Updates", "help-about-symbolic", about(&prefs)),
+        general(&prefs),
+        appearance(&prefs),
+        shortcuts::page(&prefs),
+        privacy::page(&prefs),
+        password_manager::page(&prefs),
+        crate::extensions_page::page(&prefs.app),
+        agents(&prefs),
+        about(&prefs),
     ];
-    for (name, title, icon, page) in &pages {
+    for ((name, title, icon), page) in PAGES.iter().zip(&pages) {
         stack.add_titled(page, Some(name), title);
         let line = gtk::Box::builder().spacing(12).margin_top(4).margin_bottom(4).build();
         line.append(&gtk::Image::from_icon_name(icon));
@@ -110,10 +140,9 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
     let nothing = adw::StatusPage::builder().icon_name("edit-find-symbolic").title("No Settings Found").description("Try other words.").build();
     stack.add_named(&nothing, Some("nothing"));
 
-    let search = gtk::SearchEntry::builder().placeholder_text("Search settings").margin_start(10).margin_end(10).margin_bottom(6).build();
     let side = adw::ToolbarView::builder().content(&gtk::ScrolledWindow::builder().child(sidebar).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
     side.add_top_bar(&adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Settings", "")).build());
-    side.add_top_bar(&search);
+    side.add_top_bar(search);
     let main = adw::ToolbarView::builder().content(&prefs.toasts).build();
     main.add_top_bar(&adw::HeaderBar::new());
     let content = adw::NavigationPage::builder().title("General").child(&main).tag("content").build();
@@ -243,7 +272,7 @@ pub fn switch(app: &Rc<App>, title: &str, subtitle: &str, get: fn(&Settings) -> 
 }
 
 /// A row that offers a few choices. `chosen` gets the position of the one picked.
-fn choice(title: &str, subtitle: &str, options: &[&str], selected: usize, chosen: impl Fn(usize) + 'static) -> adw::ComboRow {
+pub fn choice(title: &str, subtitle: &str, options: &[&str], selected: usize, chosen: impl Fn(usize) + 'static) -> adw::ComboRow {
     let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(options)).selected(selected as u32).build();
     row.connect_selected_notify(move |row| chosen(row.selected() as usize));
     row

@@ -279,6 +279,11 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
 .group-swatch:hover { background: color-mix(in srgb, var(--group) 85%, white); }
 .group-swatch:checked { box-shadow: 0 0 0 2px var(--dialog-bg-color), 0 0 0 4px var(--group); }
 
+/* ---- Command palette ---- */
+popover.palette > contents { padding: 8px; border-radius: 14px; }
+popover.palette entry { min-height: 38px; }
+popover.palette list.suggestions > row { padding-right: 10px; }
+
 /* ---- Main menu ---- */
 popover.main-menu > contents { padding: 6px; }
 .menu-page { min-width: 310px; }

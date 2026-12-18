@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::blocker::LISTS;
 use crate::browser::Browser;
 use crate::passwords;
-use crate::preferences::{Prefs, Removable, host_of, switch};
+use crate::preferences::{Prefs, Removable, choice, host_of, switch};
 use crate::settings::Settings;
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -15,7 +15,7 @@ use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
 
 /// What a site can be allowed for good: the name in the settings file, and the one people see.
 const KINDS: &[(&str, &str)] =
-    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups")];
+    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::autoplay::KIND, "Autoplay")];
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {
@@ -336,6 +336,19 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     ));
 
     let group = prefs.group(&page, "Site Permissions", "Sites ask before they use your camera, microphone or location, or show notifications. Answers you asked to be remembered are listed here.");
+    let choices: Vec<&str> = crate::autoplay::CHOICES.iter().map(|c| c.0).collect();
+    let chosen = crate::autoplay::CHOICES.iter().position(|c| c.1 == app.settings.borrow().autoplay).unwrap_or_default();
+    group.add(&choice(
+        "Autoplay",
+        "Video and sound that start by themselves. The lock in the address bar allows them on one site",
+        &choices,
+        chosen,
+        clone!(
+            #[weak]
+            app,
+            move |at| app.change(|s| s.autoplay = crate::autoplay::CHOICES[at].1)
+        ),
+    ));
     Removable::new(
         &group,
         "No remembered answers",

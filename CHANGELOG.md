@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
-## 0.1.2 (18 December 2026)
+## Unreleased
 
 - Windows: each release now has an installer of the preview, `R3DBrowser-windows-x86_64-setup.exe`,
   built on GitHub and signed with the release key. Still without a sandbox, and it does not update
@@ -11,7 +11,6 @@ release whose number is higher than its own.
 - Arch: two packages ready for the AUR in `packaging/aur`, `r3dbrowser-bin` and `r3dbrowser`.
 - A copy installed by a package manager (under `/usr`, or in a Nix or Guix store) no longer checks
   for updates by itself, and its settings say who updates it. Check for Updates still answers.
-
 - Reader view: an article alone, in R3D colours, with its title, author, site and reading time. A
   book button in the toolbar offers it when the page in front looks like an article; Ctrl+Alt+R and
   the menu open it on any page. A− and A+ change the text size, which is kept. Back, or the button
@@ -19,6 +18,17 @@ release whose number is higher than its own.
 - Screenshot of Whole Page, in the menu, the right-click menu and on Ctrl+Shift+S: the page from
   top to bottom as a PNG in Pictures/Screenshots, and on the clipboard. A page taller than 16,000
   pixels is cut there, and the message says so.
+- Command palette: Ctrl+K, or Command Palette in the menu, opens one field that finds every
+  command with its shortcut, every open tab in any window, and the pages of the settings. A few
+  letters are enough, such as "npw" for New Private Window; Enter runs what is selected. Words
+  that match nothing else can be handed to the search of the settings.
+- Autoplay: Settings > Privacy & Ads says whether pages may start video and sound by themselves:
+  all of it, only what is silent (as before, and the default), or nothing. The lock in the
+  address bar allows it on one site. A click on a video always plays it, and a feed of short
+  videos goes on playing as you scroll once you have clicked one.
+
+## 0.1.2 (18 December 2026)
+
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.

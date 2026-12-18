@@ -768,7 +768,7 @@ impl Browser {
                 decision.ignore();
                 return true;
             }
-            this.decide(decision, kind) || extensions::decide(&this, &tab, decision, kind)
+            this.decide(decision, kind) || extensions::decide(&this, &tab, decision, kind) || crate::autoplay::decide(&this, decision, kind)
         }));
         view.connect_permission_request(on!(false, |this, tab, _, request| {
             crate::privacy::request(&this, &tab.uri(), request);

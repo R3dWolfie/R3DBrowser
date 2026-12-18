@@ -1,6 +1,7 @@
 mod actions;
 mod address;
 mod app;
+mod autoplay;
 mod blocker;
 mod browser;
 mod default_browser;
@@ -16,6 +17,7 @@ mod history_view;
 mod import;
 mod menu;
 mod newtab;
+mod palette;
 mod password_manager;
 mod passwords;
 mod preferences;
