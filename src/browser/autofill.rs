@@ -1177,6 +1177,8 @@ mod tests {
                 for (field, text) in [("c", number), ("e", "05/31"), ("n", "some one"), ("v", "123")] {
                     hands.click(&view, field).await;
                     hands.text(text).await;
+                    // As whoever types it all: the list of what is saved would cover the next field.
+                    hands.key(gdk::Key::Escape).await;
                 }
                 hands.key(gdk::Key::Return).await;
                 js(&view, "document.forms[0]?.requestSubmit()").await;
@@ -1202,6 +1204,8 @@ mod tests {
                 for (field, text) in [("g", "some"), ("f", "one"), ("a", street), ("t", "lyon")] {
                     hands.click(&view, field).await;
                     hands.text(text).await;
+                    // As whoever types it all: the list of what is saved would cover the next field.
+                    hands.key(gdk::Key::Escape).await;
                 }
                 js(&view, "o.value = 1; document.forms[0].requestSubmit()").await;
                 arrive("done").await;
