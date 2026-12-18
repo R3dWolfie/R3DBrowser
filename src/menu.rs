@@ -216,6 +216,8 @@ impl Menu {
         let tools = self.page("tools", Some("More Tools"));
         let vertical = self.browser.app.settings.borrow().vertical_tabs;
         self.action(&tools, if vertical { "Use Horizontal Tabs" } else { "Use Vertical Tabs" }, "vertical-tabs");
+        let split = self.browser.current().is_some_and(|t| self.browser.split_partner(&t).is_some());
+        self.action(&tools, if split { "Close Split View" } else { "Split View" }, "split-view");
         self.action(&tools, "Task Manager", "task-manager");
         self.action(&tools, "Developer Tools", "inspect");
         separator(&tools);

@@ -532,6 +532,12 @@ impl Sidebar {
                 if let Some(group) = info.group {
                     classes.extend(["grouped".into(), group.class()]);
                 }
+                if let Some((side, shown)) = info.split {
+                    classes.push(if side == 0 { "split-first" } else { "split-second" }.into());
+                    if shown {
+                        classes.push("split-shown".into());
+                    }
+                }
             }
             Some(Item::Header(id)) => {
                 let Some((group, count)) = browser.group(id) else { return };
@@ -657,6 +663,12 @@ impl Sidebar {
             }
             if info.audio || info.muted {
                 button.add_css_class("sound");
+            }
+            if let Some((side, shown)) = info.split {
+                button.add_css_class(if side == 0 { "split-first" } else { "split-second" });
+                if shown {
+                    button.add_css_class("split-shown");
+                }
             }
             button.connect_clicked(clone!(
                 #[weak(rename_to = this)]

@@ -5,6 +5,11 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Split view: two tabs side by side in one window, with a divider to drag. Ctrl+Alt+S shows the
+  tab in front next to the one used before it, or next to a new tab, and closes the view again;
+  a tab's menu has "Split With", and two selected tabs "Open in Split View". The side clicked last
+  is the one the address bar and every command act on. The two stay joined among the tabs, in
+  the tab bar and the sidebar, come back with the session, and neither sleeps while on screen.
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.
