@@ -26,6 +26,11 @@ release whose number is higher than its own.
   all of it, only what is silent (as before, and the default), or nothing. The lock in the
   address bar allows it on one site. A click on a video always plays it, and a feed of short
   videos goes on playing as you scroll once you have clicked one.
+- Split view: two tabs side by side in one window, with a divider to drag. Ctrl+Alt+S shows the
+  tab in front next to the one used before it, or next to a new tab, and closes the view again;
+  a tab's menu has "Split With", and two selected tabs "Open in Split View". The side clicked last
+  is the one the address bar and every command act on. The two stay joined among the tabs, in
+  the tab bar and the sidebar, come back with the session, and neither sleeps while on screen.
 
 ## 0.1.2 (18 December 2026)
 

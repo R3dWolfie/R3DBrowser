@@ -39,6 +39,7 @@ mod reader;
 pub use reader::SIZES as READER_SIZES;
 mod screenshot;
 pub(crate) mod selection;
+mod split;
 mod tabs;
 
 /// Isolated script world, so pages cannot reach the password code.
@@ -70,6 +71,8 @@ pub struct Browser {
     arriving: Cell<bool>,
     /// How many tabs `closed` held after several were closed at once, and how many those were.
     closed_together: Cell<(usize, usize)>,
+    /// The tabs shown side by side.
+    split: split::State,
     ui: Ui,
     /// The tab sidebar, the menus and the downloads button, added by `tabs`.
     chrome: OnceCell<tabs::Chrome>,
@@ -104,6 +107,8 @@ pub struct Tab {
     pub(crate) id: u32,
     pub(crate) extension: RefCell<Option<String>>,
     pub(crate) page: adw::TabPage,
+    /// What the tab view holds for this tab. `cover` is in it, except while a split view shows it.
+    slot: adw::Bin,
     bin: adw::Bin,
     /// Holds `bin`, and in front of it whatever stands in for the page: an error, for one. The
     /// view stays where it is underneath; WebKit crashes if a view is taken out while it loads.
@@ -236,12 +241,14 @@ impl Browser {
             keep_selection: Cell::default(),
             arriving: Cell::default(),
             closed_together: Cell::default(),
+            split: Default::default(),
             ui,
             groups: RefCell::default(),
             chrome: OnceCell::new(),
         });
         this.connect_ui();
         this.build_chrome();
+        this.connect_split();
         agent::connect_bar(&this);
         extensions::toolbar(&this);
         extensions::window_event(&this, "windows.onCreated");
@@ -330,7 +337,8 @@ impl Browser {
         let cover = gtk::Overlay::builder().child(&bin).build();
         let panels = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::End).valign(gtk::Align::Start).build();
         cover.add_overlay(&panels);
-        let page = self.ui.tab_view.add_page(&cover, parent);
+        let slot = adw::Bin::builder().child(&cover).build();
+        let page = self.ui.tab_view.add_page(&slot, parent);
         if uri.is_empty() {
             page.set_icon(Some(&self.app.logo));
         } else {
@@ -354,6 +362,7 @@ impl Browser {
             extension: RefCell::default(),
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             page,
+            slot,
             bin,
             cover,
             covering: RefCell::default(),
@@ -425,7 +434,7 @@ impl Browser {
             tab.page.set_title("New Tab");
             tab.bin.set_child(Some(&newtab::page(&self.app, self.private)));
         }
-        if self.current().is_some_and(|t| t.id == tab.id) {
+        if self.on_screen(tab) {
             self.wake(tab);
             self.refresh();
         }
@@ -486,7 +495,6 @@ impl Browser {
 
     /// The awake background tabs that lose nothing by sleeping, the one used last first.
     pub(crate) fn sleepy_tabs(&self) -> Vec<Rc<Tab>> {
-        let selected = self.ui.tab_view.selected_page();
         let mut tabs = self.tabs.borrow().clone();
         tabs.retain(|tab| {
             let busy = tab.view.borrow().as_ref().is_none_or(|v| {
@@ -498,7 +506,7 @@ impl Browser {
                     || v.display_capture_state() != off
             });
             let kept_awake = self.app.settings.borrow().never_sleeps(&tab.host.borrow());
-            !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() && Some(&tab.page) != selected.as_ref()
+            !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() && !self.on_screen(tab)
         });
         tabs.sort_by_key(|t| std::cmp::Reverse(t.last_used.get()));
         tabs
@@ -777,11 +785,12 @@ impl Browser {
         view.connect_enter_fullscreen(on!(false, |this, tab, _| {
             if tab.control.borrow().is_some() { return true }
             this.ui.toolbar.set_reveal_top_bars(false);
+            this.split_full_screen(&tab, true);
             false
         }));
         view.connect_leave_fullscreen(on!(false, |this, tab, _| {
-            let _ = tab;
             this.ui.toolbar.set_reveal_top_bars(true);
+            this.split_full_screen(&tab, false);
             false
         }));
         view.connect_mouse_target_changed(on!(|this, tab, _, target, _| {
@@ -991,6 +1000,7 @@ impl Browser {
         self.ui.agent_bar.set_revealed(controlled);
         self.wake(&tab);
         extensions::activated(self, &tab);
+        self.split_selected(&tab);
         // Idle time counts from leaving a tab, not from opening it.
         if let Some(left) = self.front.replace(Rc::downgrade(&tab)).upgrade() {
             left.last_used.set(Instant::now());
@@ -1059,6 +1069,7 @@ impl Browser {
                 if let Some(tab) = this.tab_of(page) {
                     extensions::closed(&this, &tab);
                     agent::detach(&tab);
+                    this.split_closing(&tab);
                     if tab.extension.borrow().is_none() && !tab.uri().is_empty() {
                         this.closed.borrow_mut().push((tab.uri(), tab.page.title().into()));
                     }

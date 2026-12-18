@@ -56,7 +56,7 @@ fn everyday_actions_are_fast() {
             .collect();
         crate::store::Store::open(&data.path().join("browser.db")).unwrap().import_history(&visits).unwrap();
         app.places.reload();
-        for name in ["a", "b"] {
+        for name in ["a", "b", "c"] {
             browser.open(&format!("{base}/{name}"), true);
             let view = browser.current_view().unwrap();
             until("a page", || !view.is_loading() && view.title().is_some()).await;
@@ -108,6 +108,27 @@ fn everyday_actions_are_fast() {
             close();
             results.push((tabs, switch, new_tab, typing, menu, palette));
         }
+        // Two of the loaded tabs side by side: going there from another tab and back, and from one
+        // side to the other.
+        let pages = browser.pages();
+        let (a, b, c) = (pages[1].clone(), pages[2].clone(), pages[3].clone());
+        let view = browser.tab_view().clone();
+        view.set_selected_page(&a.page);
+        browser.split(&a, &b);
+        pause(500).await;
+        let mut flip = false;
+        let to_split = timed(&browser, || {
+            flip = !flip;
+            view.set_selected_page(if flip { &c.page } else { &a.page });
+        })
+        .await;
+        let sides = timed(&browser, || {
+            flip = !flip;
+            view.set_selected_page(if flip { &b.page } else { &a.page });
+        })
+        .await;
+        browser.toggle_split();
+
         let start = Instant::now();
         let prefs = crate::preferences::open(&browser, "general");
         until("the settings window", || prefs.window.is_mapped()).await;
@@ -118,12 +139,16 @@ fn everyday_actions_are_fast() {
         for (tabs, switch, new_tab, typing, menu, palette) in &results {
             println!("BENCH {tabs:>3} tabs: switch {switch:.0} ms, new tab {new_tab:.0} ms, keystroke {typing:.0} ms, menu {menu:.0} ms, palette {palette:.0} ms");
         }
+        println!("BENCH split view: to it or from it {to_split:.0} ms, other side {sides:.0} ms");
         println!("BENCH settings window {settings:.0} ms");
         // Far looser than the goal of 100 ms: this runs unoptimised, drawing without a graphics card.
         for (tabs, switch, new_tab, typing, menu, palette) in results {
             for (what, took) in [("switching tabs", switch), ("a new tab", new_tab), ("a keystroke", typing), ("the menu", menu), ("the command palette", palette)] {
                 assert!(took < 400.0, "{what} took {took:.0} ms with {tabs} tabs");
             }
+        }
+        for (what, took) in [("going to or from a split view", to_split), ("changing sides", sides)] {
+            assert!(took < 400.0, "{what} took {took:.0} ms");
         }
         assert!(settings < 1500.0, "the settings window took {settings:.0} ms");
     });

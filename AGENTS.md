@@ -12,6 +12,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser.rs` | `Browser`: one window, its tabs, and the hooks into a page |
 | `src/browser/tabs.rs` | The rest of `Browser`: tab commands, groups, the tab menu, tabs in the session file |
 | `src/browser/selection.rs` | Several tabs selected at once, with Ctrl+click and Shift+click |
+| `src/browser/split.rs` | Split view: two tabs side by side, lifted out of the tab view while either is in front |
 | `src/browser/errors.rs` | What a tab shows when a page fails to load or its certificate is not trusted |
 | `src/browser/panels.rs` | Panels in a page's corner that wait for an answer: saving a password, a blocked pop-up |
 | `src/browser/autofill.rs` | Filling in logins, cards and addresses, and the list under a field. `src/page.js` finds the fields, `src/fill.js` fills them |

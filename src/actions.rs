@@ -62,6 +62,7 @@ pub const ACTIONS: &[Action] = &[
     action("tab-7", "Go to Tab 7", &["<Ctrl>7"], |b| b.select_tab(6)),
     action("tab-8", "Go to Tab 8", &["<Ctrl>8"], |b| b.select_tab(7)),
     action("last-tab", "Go to Last Tab", &["<Ctrl>9"], |b| b.select_last_tab()),
+    action("split-view", "Split View", &["<Ctrl><Alt>s"], |b| b.toggle_split()),
     action("vertical-tabs", "Vertical Tabs", &[], |b| b.app.change(|s| s.vertical_tabs = !s.vertical_tabs)),
     action("toggle-sidebar", "Show or Hide Tab Titles in the Sidebar", &["<Ctrl><Alt>z"], |b| {
         b.app.change(|s| s.sidebar_collapsed = !s.sidebar_collapsed)
