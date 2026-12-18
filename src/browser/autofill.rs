@@ -38,6 +38,8 @@ pub(super) struct State {
 #[derive(Clone)]
 enum Pick {
     Login(Entry),
+    /// By its ID.
+    Passkey(String),
     NewPassword(String),
     Card(String),
     Address(Address),
@@ -248,11 +250,12 @@ impl Tab {
     /// Another document arrives.
     pub(super) fn forget_forms(&self) {
         self.close_list();
+        self.forget_passkeys();
         self.autofill.refused.set(false);
     }
 
     /// The origin of the document in the tab, if its forms may be filled in.
-    fn fillable_origin(&self) -> Option<String> {
+    pub(super) fn fillable_origin(&self) -> Option<String> {
         let origin = self.committed.borrow().clone();
         let page = origin.starts_with("https://") || origin.starts_with("http://");
         let own = self.controlled() || agent::headless() || self.extension.borrow().is_some();
@@ -380,7 +383,7 @@ impl Browser {
     async fn open_list(self: Rc<Self>, tab: Rc<Tab>, field: Value) {
         let Some(origin) = tab.fillable_origin() else { return };
         let request = tab.autofill.request.get();
-        let items = self.items(&field, &origin).await;
+        let items = self.items(&tab, &field, &origin).await;
         let Some(view) = tab.view() else { return };
         let current = tab.autofill.request.get() == request && tab.fillable_origin().as_ref() == Some(&origin);
         let window = tab.bin.root().and_downcast::<gtk::Window>();
@@ -465,7 +468,7 @@ impl Browser {
     }
 
     /// What can be filled into a field, with a way to the settings at the end; or nothing.
-    async fn items(&self, field: &Value, origin: &str) -> Vec<Item> {
+    async fn items(&self, tab: &Tab, field: &Value, origin: &str) -> Vec<Item> {
         let (offer, cards, addresses) = {
             let settings = self.app.settings.borrow();
             let offer = settings.offer_passwords && !settings.never_save.contains(origin) && !self.private;
@@ -476,6 +479,15 @@ impl Browser {
         let mut manage = "Manage Passwords";
         match field["group"].as_str() {
             Some("login") if field["secret"] == false || field["empty"] == true => {
+                // Only where the page said that its form takes them.
+                for passkey in tab.passkeys_offered(origin).await {
+                    items.push(Item {
+                        title: if passkey.user_name.is_empty() { "No name".into() } else { passkey.user_name },
+                        subtitle: format!("Passkey for {}", passkey.rp_id),
+                        icon: "auth-fingerprint-symbolic",
+                        pick: Pick::Passkey(passkey.id),
+                    });
+                }
                 for entry in passwords::at(origin).await.unwrap_or_default() {
                     items.push(Item {
                         title: if entry.username.is_empty() { "No username".into() } else { entry.username.clone() },
@@ -537,6 +549,7 @@ impl Browser {
                 Ok(None) => return,
                 Err(e) => return problem(e),
             },
+            Pick::Passkey(id) => return self.passkey_picked(&tab, &origin, id).await,
             Pick::NewPassword(password) => ("new-password", json!({ "password": password })),
             Pick::Card(id) => match wallet::card(id).await {
                 Ok(Some(card)) => ("card", json!({ "name": card.name, "number": card.number, "month": card.month, "year": card.year })),
@@ -996,7 +1009,11 @@ mod tests {
                 hidden(&tab).await;
                 js(&view, "document.querySelector('#u') && (u.style.display = '', u.blur())").await;
             }
-            assert!(tab.autofill.list.borrow().is_none() && tab.bin.first_child() == tab.bin.child() && tab.bin.last_child() == tab.bin.child(), "a closed list was left behind");
+            // A closed list leaves the tab when the main loop is next idle, which a busy machine delays.
+            until("a closed list to leave nothing behind", || {
+                tab.autofill.list.borrow().is_none() && tab.bin.first_child() == tab.bin.child() && tab.bin.last_child() == tab.bin.child()
+            })
+            .await;
 
             // A tab an agent drives is never told anything.
             passwords::delete(&Entry { origin: base.clone(), username: "amy".into() }).await.unwrap();
@@ -1211,6 +1228,90 @@ mod tests {
             private.clone().offer_wallet(private.current().unwrap(), Some(new), Some(Address { name: "x".into(), ..home.clone() })).await;
             let tab = private.current().unwrap();
             assert!(tab.panel("card").is_none() && tab.panel("address").is_none());
+        });
+    }
+
+    /// A page that offers passkeys in its login form (`mediation: "conditional"`) gets one when
+    /// the user picks it from the list under the field, and only then.
+    #[gtk::test]
+    #[ignore]
+    fn passkeys_are_offered_under_a_login_field() {
+        use crate::passkeys::{self, Creation, server};
+        assert_eq!(std::env::var("SECRET_BACKEND").as_deref(), Ok("file"), "refusing to touch a real keyring");
+        let data = tempfile::tempdir().unwrap();
+        const ASKS: &str = "<script>const stop = new AbortController();
+            navigator.credentials.get({ mediation: 'conditional', signal: stop.signal, publicKey: { challenge: new TextEncoder().encode('in the form') } })
+                .then((c) => document.title = JSON.stringify(c.toJSON()), (e) => document.title = e.name)</script>";
+        let secure = soup::Server::builder().build();
+        secure.set_tls_certificate(&gtk::gio::TlsCertificate::from_pem(include_str!("test-certificate.pem")).unwrap());
+        secure.add_handler(None, move |_, message, path, _| {
+            message.set_status(200, None);
+            let form = "<form><input id=u autocomplete='username webauthn'><input type=password id=p></form>";
+            page(message, &format!("{LOOK}<title>{}</title>{form}{}", &path[1..], if path == "/asks" { ASKS } else { "" }));
+        });
+        secure.listen_local(0, soup::ServerListenOptions::IPV4_ONLY | soup::ServerListenOptions::HTTPS).unwrap();
+        let origin = format!("https://localhost:{}", secure.uris()[0].port());
+        glib::MainContext::default().block_on(async {
+            let request = Creation {
+                rp_id: "localhost".into(),
+                rp_name: "Test".into(),
+                origin: origin.clone(),
+                user_id: b"user-1".to_vec(),
+                user_name: "wolfie".into(),
+                display_name: "R3d Wolfie".into(),
+                challenge: b"made here".to_vec(),
+                exclude: vec![],
+                cred_props: false,
+                prf: None,
+            };
+            let (passkey, made) = passkeys::make(&request, 1_800_000_000);
+            let (_, key) = server::registered(&made, b"made here", &origin, "localhost").unwrap();
+            passkeys::save(&passkey).await.unwrap();
+            // Two logins, so that neither is filled in unasked.
+            for name in ["amy", "me"] {
+                passwords::save(&Login { origin: origin.clone(), username: name.into(), password: "pw".into() }).await.unwrap();
+            }
+            let app = testing::app(data.path()).await;
+            let browser = app.front();
+            browser.navigate(&format!("{origin}/plain"));
+            let tab = browser.current().unwrap();
+            until("the certificate error", || tab.failed.borrow().is_some()).await;
+            button(&tab.cover, "Continue to localhost").unwrap().emit_clicked();
+            let view = tab.view().unwrap();
+            let arrive = async |title: &str| until(title, || view.title().is_some_and(|t| t == title) && !view.is_loading() && tab.failed.borrow().is_none()).await;
+            arrive("plain").await;
+            let hands = Hands::new(&browser.window);
+
+            // A form that did not ask lists the logins and no passkey.
+            hands.click(&view, "u").await;
+            list(&tab, &["amy", "me", "Manage Passwords"]).await;
+            // One that did lists the passkey first, and nothing happens until it is picked.
+            browser.navigate(&format!("{origin}/asks"));
+            arrive("asks").await;
+            hands.click(&view, "u").await;
+            let shown = list(&tab, &["wolfie", "amy", "me", "Manage Passwords"]).await;
+            assert_eq!(shown.items[0].subtitle, "Passkey for localhost");
+            shoot("passkey-in-list");
+            pause(600).await;
+            assert_eq!(view.title().unwrap(), "asks");
+            assert!(browser.window.visible_dialog().is_none(), "picking it is the answer; nothing else asks");
+            hands.reach(&shown, 0).await;
+            hands.press().await;
+            until("the page to be signed in", || view.title().is_some_and(|t| t.starts_with('{'))).await;
+            let signed: Value = serde_json::from_str(&view.title().unwrap()).unwrap();
+            server::signed_in(&signed, &key, b"in the form", &origin, "localhost").unwrap();
+            assert_eq!(js(&view, BOTH).await, "|", "a passkey fills in no field");
+            // It was the answer to that one request: the list is back to the logins.
+            hands.click(&view, "p").await;
+            list(&tab, &["amy", "me", "Manage Passwords"]).await;
+
+            // A page that calls its request off offers none.
+            browser.navigate(&format!("{origin}/asks?again"));
+            until("the page again", || view.uri().is_some_and(|u| u.ends_with("again")) && !view.is_loading()).await;
+            js(&view, "stop.abort(); 0").await;
+            until("the page to hear of it", || view.title().is_some_and(|t| t == "AbortError")).await;
+            hands.click(&view, "u").await;
+            list(&tab, &["amy", "me", "Manage Passwords"]).await;
         });
     }
 }

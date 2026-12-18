@@ -45,9 +45,13 @@ pub struct App {
     pub blocker: Blocker,
     pub extensions: crate::extensions::Registry,
     pub downloads: Rc<Downloads>,
+    /// Empty while no account is signed in.
+    pub sync: crate::sync::Sync,
     pub context: WebContext,
     /// For normal windows. Each private window has its own, kept in memory only.
     pub session: NetworkSession,
+    /// Tabs with cookies of their own. Each container's session is made when it is first used.
+    pub containers: crate::containers::Containers,
     pub web_settings: webkit6::Settings,
     /// Added to views where ads are blocked.
     pub youtube_script: UserScript,
@@ -111,7 +115,9 @@ impl App {
             blocker: Blocker::new(data_dir.join("filters")),
             extensions: Default::default(),
             downloads: Downloads::load(&data_dir.join("downloads.json")),
+            sync: Default::default(),
             context: web_context(),
+            containers: crate::containers::Containers::load(data_dir, &cache),
             session,
             web_settings: webkit6::Settings::builder()
                 .enable_developer_extras(true)
@@ -170,6 +176,7 @@ impl App {
             move |_| this.apply_theme()
         ));
         crate::extensions::register(&this);
+        this.tidy_containers();
         this.open_window(false);
         glib::spawn_future_local(clone!(
             #[weak]
@@ -182,6 +189,7 @@ impl App {
                 agent::sync(&this);
                 if !agent::headless() {
                     crate::update::start(&this);
+                    crate::sync::start(&this);
                     this.update_filters(false).await;
                 }
             }
@@ -325,6 +333,7 @@ impl App {
         self.apply_keys();
         self.web_settings.set_default_font_size(self.settings.borrow().font_size);
         self.web_settings.set_minimum_font_size(self.settings.borrow().min_font_size);
+        self.apply_to_containers();
         let windows = self.windows.borrow().clone();
         for window in windows {
             window.apply_settings();
@@ -333,7 +342,7 @@ impl App {
 
     fn apply_theme(&self) {
         let css = self.settings.borrow().css(adw::StyleManager::default().is_dark());
-        self.css.load_from_string(&(css + &crate::groups::css()));
+        self.css.load_from_string(&(css + &crate::groups::css() + &crate::containers::css()));
     }
 
     pub fn apply_keys(&self) {
@@ -405,6 +414,9 @@ impl App {
     /// forgets it when it closes; otherwise it holds until the user takes it back.
     pub fn trust_certificate(&self, window: &Browser, host: &str, certificate: &gio::TlsCertificate) {
         window.session.allow_tls_certificate_for_host(certificate, host);
+        for session in self.containers.sessions().iter().filter(|_| !window.private) {
+            session.allow_tls_certificate_for_host(certificate, host);
+        }
         if !window.private
             && let Some(pem) = certificate.certificate_pem()
             && let Err(e) = self.store.set_certificate(host, Some(&pem))
@@ -451,6 +463,7 @@ impl App {
         }
         let mut sessions = vec![self.session.clone()];
         sessions.extend(self.windows.borrow().iter().filter(|w| w.private).map(|w| w.session.clone()));
+        sessions.extend(self.containers.sessions());
         for manager in sessions.iter().filter_map(|s| s.website_data_manager()) {
             let everything = glib::TimeSpan::from_seconds(0);
             manager.clear(webkit6::WebsiteDataTypes::MEMORY_CACHE, everything, gio::Cancellable::NONE, |_| {});

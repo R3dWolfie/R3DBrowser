@@ -9,6 +9,74 @@ release whose number is higher than its own.
   consent platforms of most sites and presses "Reject all", or unticks every purpose and saves. On
   a pop-up it does not know, only a button that says no is pressed; nothing is ever accepted. The
   shield button turns it off on one site, and Settings > Privacy & Ads everywhere.
+- Windows: each release now has an installer of the preview, `R3DBrowser-windows-x86_64-setup.exe`,
+  built on GitHub and signed with the release key. Still without a sandbox, and it does not update
+  itself.
+- Arch: two packages ready for the AUR in `packaging/aur`, `r3dbrowser-bin` and `r3dbrowser`.
+- A copy installed by a package manager (under `/usr`, or in a Nix or Guix store) no longer checks
+  for updates by itself, and its settings say who updates it. Check for Updates still answers.
+- Reader view: an article alone, in R3D colours, with its title, author, site and reading time. A
+  book button in the toolbar offers it when the page in front looks like an article; Ctrl+Alt+R and
+  the menu open it on any page. A− and A+ change the text size, which is kept. Back, or the button
+  again, returns to the page as it was. The article runs no scripts.
+- Screenshot of Whole Page, in the menu, the right-click menu and on Ctrl+Shift+S: the page from
+  top to bottom as a PNG in Pictures/Screenshots, and on the clipboard. A page taller than 16,000
+  pixels is cut there, and the message says so.
+- Command palette: Ctrl+K, or Command Palette in the menu, opens one field that finds every
+  command with its shortcut, every open tab in any window, and the pages of the settings. A few
+  letters are enough, such as "npw" for New Private Window; Enter runs what is selected. Words
+  that match nothing else can be handed to the search of the settings.
+- Autoplay: Settings > Privacy & Ads says whether pages may start video and sound by themselves:
+  all of it, only what is silent (as before, and the default), or nothing. The lock in the
+  address bar allows it on one site. A click on a video always plays it, and a feed of short
+  videos goes on playing as you scroll once you have clicked one.
+- Split view: two tabs side by side in one window, with a divider to drag. Ctrl+Alt+S shows the
+  tab in front next to the one used before it, or next to a new tab, and closes the view again;
+  a tab's menu has "Split With", and two selected tabs "Open in Split View". The side clicked last
+  is the one the address bar and every command act on. The two stay joined among the tabs, in
+  the tab bar and the sidebar, come back with the session, and neither sleeps while on screen.
+- Containers: tabs with their own cookies and site data, so one site can be signed in to with several
+  accounts. Personal, Work, Banking and Shopping come ready; Settings > Privacy & Ads adds, renames,
+  recolours and deletes them. Open one from "New Container Tab" in the menu, or with a right click or
+  a long press on the new-tab button; "Reopen in Container" in a tab's menu moves a page. A tab shows
+  its container as a coloured line, and the address bar names it. Links and pop-ups stay in their
+  container, as do sleeping, duplicated, moved, reopened and restored tabs. History, bookmarks,
+  passwords, the ad blocker and per-site settings are shared; clearing browsing data clears the
+  containers too. A container costs nothing until its first tab, which takes what a tab of a new
+  site takes. Private windows have none.
+- Pages in another language can be translated with Kagi Translate. The tab in front offers it in
+  its corner: Translate, Always Translate that language, or Never for This Site. The first time,
+  Kagi's own extension is added from addons.mozilla.org after one question, and Kagi's sign-in
+  opens if it is needed: Kagi translates for people with an account, of which the free kind is
+  enough. After that, the next pages of the site in that tab are translated as they open. "Translate
+  Page" in the menu does it for any page. Settings > General has the language to translate into,
+  which is the system's unless chosen, and both lists. Nothing is looked at in background tabs or
+  private windows, and nothing leaves the computer until a translation is asked for.
+- Extensions are told when cookies change (`cookies.onChanged`) while their background page is
+  awake, and can close `storage.session` to their content scripts (`setAccessLevel`).
+- Passkeys. WebKitGTK has none, so R3DBrowser makes and keeps them itself, in the system keyring
+  next to your logins, and they work on every site that offers them. A dialog names the site and
+  the account before one is saved or used; with several accounts you choose. Sites that offer
+  passkeys in their login form list them under the field, with the saved passwords. They are
+  listed and deleted under Settings > Passwords & Autofill. A private window uses the passkeys
+  you have and makes none. `SECURITY.md` says what a page can and cannot do.
+- Sync: an R3D account keeps bookmarks, history (the last 90 days), passwords, cards, addresses and
+  open tabs the same on all your computers. Everything is encrypted with your password before it
+  leaves the computer, so the server cannot read it. Create an account or sign in under
+  Settings > Sync, with a code sent to your email. There you choose what syncs, see and sign out
+  your devices, change your password, and delete the account. The tabs open on your other
+  computers are under History > Tabs From Other Devices in the menu.
+- A recovery key, shown once when the account is made, keeps your synced data if you forget your
+  password. Resetting the password without it erases the data on the server, and the computer that
+  signs in next uploads it again. When two computers change a login to different passwords, both
+  are kept.
+- Nothing of sync runs, and nothing of it is on disk, until you sign in. Private windows are never
+  synced.
+- For developers: the sync server is in `server/`, to host yourself; `docs/SYNC.md` has the
+  protocol, the encryption and what the server can see.
+
+## 0.1.2 (18 December 2026)
+
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.

@@ -62,19 +62,23 @@ pub const ACTIONS: &[Action] = &[
     action("tab-7", "Go to Tab 7", &["<Ctrl>7"], |b| b.select_tab(6)),
     action("tab-8", "Go to Tab 8", &["<Ctrl>8"], |b| b.select_tab(7)),
     action("last-tab", "Go to Last Tab", &["<Ctrl>9"], |b| b.select_last_tab()),
+    action("split-view", "Split View", &["<Ctrl><Alt>s"], |b| b.toggle_split()),
     action("vertical-tabs", "Vertical Tabs", &[], |b| b.app.change(|s| s.vertical_tabs = !s.vertical_tabs)),
     action("toggle-sidebar", "Show or Hide Tab Titles in the Sidebar", &["<Ctrl><Alt>z"], |b| {
         b.app.change(|s| s.sidebar_collapsed = !s.sidebar_collapsed)
     }),
     action("home", "Homepage", &["<Alt>Home"], |b| b.go_home()),
     action("address", "Go to Address Bar", &["<Ctrl>l", "F6"], |b| b.focus_address()),
-    action("back", "Back", &["<Alt>Left"], |b| b.with_view(|v| v.go_back())),
+    action("back", "Back", &["<Alt>Left"], |b| b.go_back()),
     action("forward", "Forward", &["<Alt>Right"], |b| b.with_view(|v| v.go_forward())),
     action("reload", "Reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
     action("reload-all", "Reload Without Cache", &["<Ctrl><Shift>r", "<Ctrl>F5"], |b| b.reload(true)),
     action("find", "Find in Page", &["<Ctrl>f"], |b| b.show_find()),
+    action("translate-page", "Translate Page", &[], |b| b.translate_page()),
     action("print", "Print", &["<Ctrl>p"], |b| b.print()),
     action("save-page", "Save Page As", &["<Ctrl>s"], |b| b.save_page()),
+    action("screenshot", "Screenshot of Whole Page", &["<Ctrl><Shift>s"], |b| b.screenshot()),
+    action("reader-view", "Reader View", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("agent-control", "Agent Control", &[], crate::browser::agent::preferences),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),
@@ -100,11 +104,24 @@ pub const ACTIONS: &[Action] = &[
             }
         })
     }),
+    action("command-palette", "Command Palette", &["<Ctrl>k"], crate::palette::open),
     action("settings", "Settings", &["<Ctrl>comma"], |b| {
         crate::preferences::open(b, "general");
     }),
     action("passwords", "Passwords", &[], |b| {
         crate::preferences::open(b, "passwords");
+    }),
+    action("sync", "Sync", &[], |b| {
+        crate::preferences::open(b, "sync");
+    }),
+    action("sync-now", "Sync Now", &[], |b| {
+        let app = b.app.clone();
+        glib::spawn_future_local(async move {
+            match crate::sync::run(&app).await {
+                Ok(()) => app.toast("Synced"),
+                Err(problem) => app.toast(&problem),
+            }
+        });
     }),
     action("extensions", "Extensions", &[], |b| {
         crate::preferences::open(b, "extensions");

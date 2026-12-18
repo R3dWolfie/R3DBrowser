@@ -1,0 +1,100 @@
+name: Windows
+# Builds the installer of the Windows preview. The Release workflow runs this for every release;
+# run it by hand to try a change. It never sees the signing key: Release signs what this makes.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  installer:
+    name: Installer
+    # Named, not "latest": the build counts on this image's Rust, Visual Studio and Inno Setup.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tag is this version
+        # First, so a forgotten windows/Cargo.toml stops a release in a minute, not after the build.
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (Select-String '^version = "(.+)"' windows\Cargo.toml).Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "windows/Cargo.toml says $version, the tag is $env:GITHUB_REF_NAME" }
+
+      # GTK and WebKit as downloaded. fetch.ps1 checks them against webkit-build.txt on every run,
+      # so nothing a cache was made to hold instead gets into an installer.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: downloads
+        with:
+          path: ${{ runner.temp }}\downloads
+          key: windows-downloads-${{ hashFiles('windows/webkit-build.txt') }}
+      - name: Fetch GTK and WebKit
+        run: windows\fetch.ps1 -Deps "$env:RUNNER_TEMP\deps" -Downloads "$env:RUNNER_TEMP\downloads"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # Straight away, so a build that fails later does not download them again.
+        if: steps.downloads.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}\downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      # Crates as downloaded, which cargo checks against Cargo.lock when it unpacks them.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+          key: windows-crates-${{ hashFiles('windows/Cargo.lock') }}
+          restore-keys: windows-crates-
+      # Compiled code cannot be checked, so a release is always compiled afresh.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref_type != 'tag'
+        with:
+          path: windows\target
+          key: windows-target-${{ hashFiles('windows/Cargo.lock') }}
+          restore-keys: windows-target-
+
+      - name: Test
+        working-directory: windows
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked
+      - name: Build the installer
+        run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
+      - name: Install it, start it, remove it
+        # In a folder of its own and without a Start menu entry. Shows that the installer holds
+        # every library the program needs to start.
+        run: |
+          $setup = (Get-Item windows\target\R3DBrowser-*-windows-setup.exe).FullName
+          $folder = "$env:RUNNER_TEMP\installed"
+          Start-Process -Wait $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS', "/DIR=$folder"
+          $version = (Select-String '^version = "(.+)"' windows\Cargo.toml).Matches[0].Groups[1].Value
+          # A program for windows prints nothing to a console, so its answer goes to a file.
+          Start-Process -Wait "$folder\R3DBrowser.exe" -ArgumentList '--version' -RedirectStandardOutput "$env:RUNNER_TEMP\answer.txt"
+          $answer = (Get-Content -Raw "$env:RUNNER_TEMP\answer.txt").Trim()
+          if ($answer -ne "R3DBrowser $version") { throw "the installed program answered: $answer" }
+          Start-Process -Wait "$folder\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if (Test-Path "$folder\R3DBrowser.exe") { throw 'the uninstaller left the program behind' }
+      - name: Name it as the release does
+        # Without the version, so that releases/latest/download/... always finds the newest.
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Move-Item windows\target\R3DBrowser-*-windows-setup.exe dist\R3DBrowser-windows-x86_64-setup.exe
+          Get-FileHash dist\* -Algorithm SHA256 | Format-List Path, Hash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3

@@ -113,6 +113,12 @@ impl Menu {
         {
             self.action(&main, label, action);
         }
+        if !self.browser.private {
+            self.submenu(&main, "New Container Tab", "containers");
+            let containers = self.page("containers", Some("New Container Tab"));
+            let popover = self.popover.clone();
+            self.browser.container_entries(&containers, move || popover.popdown());
+        }
         separator(&main);
         self.submenu(&main, "History", "history");
         self.submenu(&main, "Bookmarks", "bookmarks");
@@ -120,12 +126,17 @@ impl Menu {
         self.action(&main, "Downloads", "downloads");
         self.action(&main, "Passwords", "passwords");
         self.action(&main, "Extensions and Themes", "extensions");
+        self.action(&main, "Sync", "sync");
         separator(&main);
         self.action(&main, "Print…", "print");
         self.action(&main, "Save Page As…", "save-page");
+        self.action(&main, "Screenshot of Whole Page", "screenshot");
         self.action(&main, "Find in Page…", "find");
+        self.action(&main, "Reader View", "reader-view");
+        self.action(&main, "Translate Page", "translate-page");
         self.zoom(&main);
         separator(&main);
+        self.action(&main, "Command Palette", "command-palette");
         self.action(&main, "Settings", "settings");
         self.submenu(&main, "More Tools", "tools");
         self.submenu(&main, "Help", "help");
@@ -162,6 +173,20 @@ impl Menu {
         }
         for visit in &recent {
             self.link(&history, &visit.title, &visit.url);
+        }
+
+        // What is open on the account's other computers, as of the last sync. Not in a private window.
+        let devices = if self.browser.private { vec![] } else { crate::sync::other_devices(&self.browser.app) };
+        if !devices.is_empty() {
+            separator(&history);
+            self.submenu(&history, "Tabs From Other Devices", "other-tabs");
+            let page = self.page("other-tabs", Some("Tabs From Other Devices"));
+            for (name, tabs) in &devices {
+                caption(&page, name);
+                for (url, title) in tabs.iter().take(LISTED) {
+                    self.link(&page, title, url);
+                }
+            }
         }
 
         let bookmarks = self.page("bookmarks", Some("Bookmarks"));
@@ -216,6 +241,8 @@ impl Menu {
         let tools = self.page("tools", Some("More Tools"));
         let vertical = self.browser.app.settings.borrow().vertical_tabs;
         self.action(&tools, if vertical { "Use Horizontal Tabs" } else { "Use Vertical Tabs" }, "vertical-tabs");
+        let split = self.browser.current().is_some_and(|t| self.browser.split_partner(&t).is_some());
+        self.action(&tools, if split { "Close Split View" } else { "Split View" }, "split-view");
         self.action(&tools, "Task Manager", "task-manager");
         self.action(&tools, "Developer Tools", "inspect");
         separator(&tools);

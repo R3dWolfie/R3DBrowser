@@ -859,6 +859,9 @@ impl UrlBar {
                 }
             ));
         }
+        if let Some(line) = crate::autoplay::site_row(browser, &uri, &popover) {
+            content.append(&line);
+        }
         if self.security.get() == Security::Untrusted && !browser.private {
             let forget = gtk::Button::builder().label("Stop Trusting This Certificate").build();
             forget.connect_clicked(clone!(

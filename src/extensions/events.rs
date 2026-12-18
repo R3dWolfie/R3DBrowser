@@ -259,6 +259,9 @@ impl Runtime {
                     if rt.background.borrow().as_ref() == Some(&view) {
                         rt.listeners.replace(package::strings(&args).map(str::to_owned).collect());
                     }
+                    if tab.is_none() && rt.has("cookies") && package::strings(&args).any(|name| name == "cookies.onChanged") {
+                        api::watch_cookies(&app);
+                    }
                     reply.finish(rt.bus.subscribe(&key, &view, tab, &args).map(|_| Value::Null));
                 }
                 "wait" => rt.bus.wait(&key, &view, reply),
@@ -294,6 +297,11 @@ impl Runtime {
                                                 | "publicScript"
                                         ),
                                     "Not available to content scripts"
+                                );
+                                ensure!(
+                                    !method.starts_with("storage.session.")
+                                        || (rt.session_open.get() && method != "storage.session.setAccessLevel"),
+                                    "Session storage is closed to content scripts"
                                 );
                             }
                             match method.as_str() {
@@ -346,6 +354,18 @@ impl Runtime {
         (!self.background_loaded.get() && self.background_path().is_some())
             || self.listeners.borrow().contains(name)
             || !self.bus.targets(name, None, "").is_empty()
+    }
+
+    /// Whether one of the extension's own pages that is open now listens for this event.
+    pub(super) fn hears(&self, name: &str) -> bool {
+        !self.bus.targets(name, None, "").is_empty()
+    }
+
+    /// Sends an event to the extension's pages that are open now, and starts none for it.
+    pub(super) fn tell(&self, name: &str, args: Value) {
+        for key in self.bus.targets(name, None, "") {
+            let _ = self.bus.send(&key, json!({"name":name,"args":args}));
+        }
     }
 
     pub(super) fn tab_event(self: &Rc<Self>, app: &Rc<App>, name: &'static str, args: Value) {

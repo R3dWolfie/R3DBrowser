@@ -70,6 +70,11 @@ async fn inspect(view: &WebView, world: Option<&str>) -> Value {
     result
 }
 
+const FRENCH: &str = "<!doctype html><html lang=fr><meta charset=utf-8><title>Une page en fran\u{e7}ais</title>
+<h1>Le renard et le corbeau</h1><p>Ma\u{ee}tre Corbeau, sur un arbre perch\u{e9}, tenait en son bec un fromage.
+Ma\u{ee}tre Renard, par l'odeur all\u{e9}ch\u{e9}, lui tint \u{e0} peu pr\u{e8}s ce langage.</p>
+<p>Apprenez que tout flatteur vit aux d\u{e9}pens de celui qui l'\u{e9}coute.</p>";
+
 #[gtk::test]
 #[ignore]
 fn amo() {
@@ -199,6 +204,15 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
             login = format!("http://127.0.0.1:{}/", server.uris()[0].port());
             &login
         }
+        "kagi-translate" => {
+            server.add_handler(None, |_, msg, _, _| {
+                msg.set_status(200, None);
+                msg.set_response(Some("text/html; charset=utf-8"), soup::MemoryUse::Copy, FRENCH.as_bytes());
+            });
+            server.listen_local(0, soup::ServerListenOptions::IPV4_ONLY)?;
+            login = format!("http://127.0.0.1:{}/", server.uris()[0].port());
+            &login
+        }
         "sponsorblock" => "https://www.youtube.com/watch?v=b-MVZQAdhwE",
         "return-youtube-dislikes" | "enhancer-for-youtube" => "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
         "refined-github-" => "https://github.com/refined-github/refined-github",
@@ -223,6 +237,12 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
         eval(&view,None,"const t=document.createElement('textarea');t.rows=6;t.cols=60;document.body.prepend(t);t.focus();document.execCommand('insertText',false,'This are a simple test sentence.');return true").await;
     }
     pause(if url.contains("youtube") { 5500 } else { 1600 }).await;
+    if slug == "kagi-translate" {
+        // What its own shortcut does. Signed out, the extension answers with its sign-in notice.
+        rt.event(&app, "commands.onCommand", json!(["translate_page"]));
+        pause(4000).await;
+        super::tests::screenshot("kagi-translate").await;
+    }
     if slug == "enhancer-for-youtube" {
         out["main"]=eval(&view,None,"return [!!window.efyt,!!window.efyt_loaded,!!window.efyt_prefs,document.querySelectorAll('script[src^=r3dext],.efyt-control-bar').length]").await;
     }
@@ -231,6 +251,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
         "darkreader" => {
             "return !!document.querySelector('style.darkreader') && getComputedStyle(document.documentElement).backgroundColor.match(/\\d+/g).slice(0,3).every(n=>Number(n)<100)"
         }
+        "kagi-translate" => "return !!document.querySelector('#kagi-translate-toast')",
         "styl-us" => "return getComputedStyle(document.body).borderTop==='17px solid rgb(4, 5, 6)'",
         "violentmonkey" => "return window.vmProbe==='yes' && document.documentElement.dataset.vmProbe==='yes'",
         "clearurls" => "return !location.search.includes('utm_source')",
@@ -365,7 +386,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
     let control = match slug {
         "refined-github-" => "repo",
         "sponsorblock" | "return-youtube-dislikes" | "enhancer-for-youtube" => "video",
-        "new-tab-override" | "bitwarden-password-manager" => "",
+        "new-tab-override" | "bitwarden-password-manager" | "kagi-translate" => "",
         _ => "example",
     };
     if !control.is_empty() && out["page"][control] != true && !(slug == "sponsorblock" && out["effect"] == true) {

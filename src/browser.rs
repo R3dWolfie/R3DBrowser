@@ -32,11 +32,19 @@ use webkit6::{
 mod autofill;
 #[cfg(test)]
 mod bench;
+mod containers;
 mod context;
 mod errors;
 mod panels;
+mod reader;
+pub use reader::SIZES as READER_SIZES;
+mod screenshot;
+mod passkeys;
 pub(crate) mod selection;
+mod split;
 mod tabs;
+mod translate;
+pub(crate) use translate::settings as translation_settings;
 
 /// Isolated script world, so pages cannot reach the password code.
 const WORLD: &str = "r3dbrowser";
@@ -52,8 +60,8 @@ pub struct Browser {
     pub session: NetworkSession,
     pub(crate) tabs: RefCell<Vec<Rc<Tab>>>,
     pub(crate) extension_bar: gtk::Box,
-    /// Address and title of the tabs closed in this window, oldest first.
-    closed: RefCell<Vec<(String, String)>>,
+    /// Address, title and container of the tabs closed in this window, oldest first.
+    closed: RefCell<Vec<(String, String, Option<u32>)>>,
     groups: RefCell<Vec<Group>>,
     /// The tab in front, to note when the user leaves it.
     front: RefCell<Weak<Tab>>,
@@ -67,9 +75,13 @@ pub struct Browser {
     arriving: Cell<bool>,
     /// How many tabs `closed` held after several were closed at once, and how many those were.
     closed_together: Cell<(usize, usize)>,
+    /// The tabs shown side by side.
+    split: split::State,
     ui: Ui,
     /// The tab sidebar, the menus and the downloads button, added by `tabs`.
     chrome: OnceCell<tabs::Chrome>,
+    /// What shows a tab's container. Empty until a container is used in this window.
+    containers: containers::Marks,
 }
 
 struct Ui {
@@ -87,6 +99,7 @@ struct Ui {
     body: gtk::Box,
     menu: gtk::MenuButton,
     key: gtk::Button,
+    reader: gtk::Button,
     shield: gtk::Button,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
@@ -100,6 +113,8 @@ pub struct Tab {
     pub(crate) id: u32,
     pub(crate) extension: RefCell<Option<String>>,
     pub(crate) page: adw::TabPage,
+    /// What the tab view holds for this tab. `cover` is in it, except while a split view shows it.
+    slot: adw::Bin,
     bin: adw::Bin,
     /// Holds `bin`, and in front of it whatever stands in for the page: an error, for one. The
     /// view stays where it is underneath; WebKit crashes if a view is taken out while it loads.
@@ -124,6 +139,10 @@ pub struct Tab {
     /// document it was typed into.
     typed_login: RefCell<Option<Login>>,
     autofill: autofill::State,
+    /// Whether the page looks like an article; `None` until it has been looked at.
+    readerable: Cell<Option<bool>>,
+    translate: translate::State,
+    passkeys: passkeys::State,
     /// Small windows in the page's corner that wait for an answer, such as the offer to save a
     /// password. Each is named after its kind.
     panels: gtk::Box,
@@ -134,6 +153,8 @@ pub struct Tab {
     /// The site whose hiding rules `view` has, and those rules.
     hiding: RefCell<Option<(String, UserStyleSheet)>>,
     group: Cell<Option<u32>>,
+    /// The container whose cookies and site data the tab uses, if any. Never in a private window.
+    container: Cell<Option<u32>>,
     /// Selected along with the tab in front, which never has this set itself.
     picked: Cell<bool>,
     muted: Cell<bool>,
@@ -230,12 +251,15 @@ impl Browser {
             keep_selection: Cell::default(),
             arriving: Cell::default(),
             closed_together: Cell::default(),
+            split: Default::default(),
             ui,
             groups: RefCell::default(),
             chrome: OnceCell::new(),
+            containers: Default::default(),
         });
         this.connect_ui();
         this.build_chrome();
+        this.connect_split();
         agent::connect_bar(&this);
         extensions::toolbar(&this);
         extensions::window_event(&this, "windows.onCreated");
@@ -281,6 +305,7 @@ impl Browser {
     pub fn apply_settings(&self) {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
         self.apply_tab_layout();
+        self.restyle_readers();
         crate::privacy::apply(self);
     }
 
@@ -323,7 +348,8 @@ impl Browser {
         let cover = gtk::Overlay::builder().child(&bin).build();
         let panels = gtk::Box::builder().orientation(gtk::Orientation::Vertical).halign(gtk::Align::End).valign(gtk::Align::Start).build();
         cover.add_overlay(&panels);
-        let page = self.ui.tab_view.add_page(&cover, parent);
+        let slot = adw::Bin::builder().child(&cover).build();
+        let page = self.ui.tab_view.add_page(&slot, parent);
         if uri.is_empty() {
             page.set_icon(Some(&self.app.logo));
         } else {
@@ -347,6 +373,7 @@ impl Browser {
             extension: RefCell::default(),
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             page,
+            slot,
             bin,
             cover,
             covering: RefCell::default(),
@@ -361,6 +388,9 @@ impl Browser {
             login_form: Cell::default(),
             typed_login: RefCell::default(),
             autofill: Default::default(),
+            readerable: Cell::default(),
+            translate: Default::default(),
+            passkeys: Default::default(),
             panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
@@ -368,6 +398,8 @@ impl Browser {
             hiding: RefCell::default(),
             // A tab opened from a grouped tab belongs with it.
             group: Cell::new(parent.and_then(|p| self.tab_of(p)).and_then(|t| t.group.get())),
+            // And a tab opened from a tab in a container stays in it.
+            container: Cell::new(parent.and_then(|p| self.tab_of(p)).and_then(|t| t.container.get())),
             picked: Cell::default(),
             muted: Cell::default(),
             indicator: Cell::default(),
@@ -380,9 +412,15 @@ impl Browser {
 
     /// An empty address uses the approved extension or a native blank tab.
     pub fn open(self: &Rc<Self>, uri: &str, select: bool) {
-        if uri.is_empty() && extensions::open_new_tab(self, select) { return; }
+        self.open_in(None, uri, select);
+    }
+
+    /// The same, in a container if one is given.
+    pub(crate) fn open_in(self: &Rc<Self>, container: Option<u32>, uri: &str, select: bool) {
+        if uri.is_empty() && container.is_none() && extensions::open_new_tab(self, select) { return; }
         let parent = self.ui.tab_view.selected_page().filter(|_| !uri.is_empty());
         let tab = self.add_tab(uri, uri, parent.as_ref());
+        self.set_container(&tab, container);
         if select {
             self.ui.tab_view.set_selected_page(&tab.page);
             self.selected();
@@ -417,7 +455,7 @@ impl Browser {
             tab.page.set_title("New Tab");
             tab.bin.set_child(Some(&newtab::page(&self.app, self.private)));
         }
-        if self.current().is_some_and(|t| t.id == tab.id) {
+        if self.on_screen(tab) {
             self.wake(tab);
             self.refresh();
         }
@@ -458,6 +496,7 @@ impl Browser {
     pub(crate) fn sleep(&self, tab: &Tab) {
         let uri = tab.uri();
         let Some(view) = tab.view.take() else { return };
+        tab.forget_passkeys();
         tab.failed.take();
         tab.cover_with(None);
         let state = view.session_state().and_then(|s| s.serialize());
@@ -478,7 +517,6 @@ impl Browser {
 
     /// The awake background tabs that lose nothing by sleeping, the one used last first.
     pub(crate) fn sleepy_tabs(&self) -> Vec<Rc<Tab>> {
-        let selected = self.ui.tab_view.selected_page();
         let mut tabs = self.tabs.borrow().clone();
         tabs.retain(|tab| {
             let busy = tab.view.borrow().as_ref().is_none_or(|v| {
@@ -490,7 +528,7 @@ impl Browser {
                     || v.display_capture_state() != off
             });
             let kept_awake = self.app.settings.borrow().never_sleeps(&tab.host.borrow());
-            !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() && Some(&tab.page) != selected.as_ref()
+            !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() && !self.on_screen(tab)
         });
         tabs.sort_by_key(|t| std::cmp::Reverse(t.last_used.get()));
         tabs
@@ -508,7 +546,8 @@ impl Browser {
         let mut tabs: Vec<(u32, WebView)> = Vec::new();
         // All of a session: a private window shares with nobody.
         for window in windows.iter().filter(|w| w.session == self.session) {
-            for other in window.tabs.borrow().iter().filter(|t| t.control.borrow().is_none() && t.extension.borrow().is_none()) {
+            let same_session = |t: &&Rc<Tab>| t.container.get() == tab.container.get();
+            for other in window.tabs.borrow().iter().filter(same_session).filter(|t| t.control.borrow().is_none() && t.extension.borrow().is_none()) {
                 // Its address, not `host`, which still names the last page while another arrives.
                 let view = other.view.borrow().clone().filter(|v| crate::browser::host(&v.uri().unwrap_or_default()) == host);
                 tabs.extend(view.filter(|_| !other.provisional.get() && other.failed.borrow().is_none()).map(|v| (other.id, v)));
@@ -527,6 +566,23 @@ impl Browser {
             &[],
             &[],
         ));
+        // Passkeys: a small part in the page's own world, which is all a page can reach, and its
+        // way to the browser in ours. Both run before the page's first script.
+        content.add_script(&UserScript::new(
+            include_str!("passkeys.js"),
+            UserContentInjectedFrames::TopFrame,
+            UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        ));
+        content.add_script(&UserScript::for_world(
+            include_str!("passkeys-bridge.js"),
+            UserContentInjectedFrames::TopFrame,
+            UserScriptInjectionTime::Start,
+            WORLD,
+            &[],
+            &[],
+        ));
         content.add_script(&UserScript::for_world(
             include_str!("feed.js"),
             UserContentInjectedFrames::TopFrame,
@@ -535,6 +591,24 @@ impl Browser {
             &[],
             &[],
         ));
+        content.register_script_message_handler_with_reply(passkeys::HANDLER, Some(WORLD));
+        content.connect_script_message_with_reply_received(
+            Some(passkeys::HANDLER),
+            clone!(
+                #[weak]
+                tab,
+                #[upgrade_or]
+                false,
+                move |_, message, reply| {
+                    let Some(context) = message.context() else { return false };
+                    let reply = passkeys::Reply(reply.clone(), context);
+                    if let (Some(this), Ok(message)) = (tab.owner(), serde_json::from_str(&message.to_str())) {
+                        this.passkey_message(&tab, &message, reply);
+                    }
+                    true
+                }
+            ),
+        );
         content.connect_script_message_received(
             Some(WORLD),
             clone!(
@@ -559,7 +633,7 @@ impl Browser {
         let context = tab.control.borrow().as_ref().map(|c| c.context.clone());
         let view = match opener {
             Some(opener) => view.related_view(opener),
-            None => view.web_context(context.as_ref().unwrap_or(&self.app.context)).network_session(&self.session),
+            None => view.web_context(context.as_ref().unwrap_or(&self.app.context)).network_session(&self.session_of(tab)),
         }
         .vexpand(true)
         .build();
@@ -676,6 +750,7 @@ impl Browser {
                     view.set_background_color(&gdk::RGBA::WHITE);
                     tab.provisional.set(false);
                     this.clear_failure(&tab);
+                    this.reader_left(&tab);
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
@@ -699,11 +774,13 @@ impl Browser {
                     tab.provisional.set(false);
                     tab.page.set_loading(false);
                     this.record(&tab, view);
+                    this.look_for_article(&tab);
                 }
                 _ => {}
             }
             this.apply_filters(&tab);
             this.refresh();
+            this.translation_load_changed(&tab, event);
         }));
         view.connect_web_process_terminated(on!(|this, tab, _, reason| {
             this.sleep(&tab);
@@ -759,7 +836,7 @@ impl Browser {
                 decision.ignore();
                 return true;
             }
-            this.decide(decision, kind) || extensions::decide(&this, &tab, decision, kind)
+            this.decide(&tab, decision, kind) || extensions::decide(&this, &tab, decision, kind) || crate::autoplay::decide(&this, decision, kind)
         }));
         view.connect_permission_request(on!(false, |this, tab, _, request| {
             crate::privacy::request(&this, &tab.uri(), request);
@@ -768,11 +845,12 @@ impl Browser {
         view.connect_enter_fullscreen(on!(false, |this, tab, _| {
             if tab.control.borrow().is_some() { return true }
             this.ui.toolbar.set_reveal_top_bars(false);
+            this.split_full_screen(&tab, true);
             false
         }));
         view.connect_leave_fullscreen(on!(false, |this, tab, _| {
-            let _ = tab;
             this.ui.toolbar.set_reveal_top_bars(true);
+            this.split_full_screen(&tab, false);
             false
         }));
         view.connect_mouse_target_changed(on!(|this, tab, _, target, _| {
@@ -784,7 +862,7 @@ impl Browser {
     }
 
     /// Returns whether the decision was made here; otherwise WebKit's default applies.
-    fn decide(self: &Rc<Self>, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
+    fn decide(self: &Rc<Self>, tab: &Tab, decision: &PolicyDecision, kind: PolicyDecisionType) -> bool {
         if kind == PolicyDecisionType::NavigationAction {
             let action = decision.downcast_ref::<NavigationPolicyDecision>().and_then(|d| d.navigation_action());
             let Some(action) = action else { return false };
@@ -801,10 +879,10 @@ impl Browser {
             // As everywhere: middle or Ctrl for a tab behind this one, with Shift to go there;
             // Shift alone for a window.
             if link && (action.mouse_button() == gdk::BUTTON_MIDDLE || ctrl) {
-                self.open(&uri, shift);
+                self.open_in(tab.container.get(), &uri, shift);
             } else if link && shift {
                 let window = self.app.open_window(self.private);
-                window.open(&uri, true);
+                window.open_in(tab.container.get(), &uri, true);
                 window.window.present();
             } else {
                 return false;
@@ -983,6 +1061,8 @@ impl Browser {
         self.ui.agent_bar.set_revealed(controlled);
         self.wake(&tab);
         extensions::activated(self, &tab);
+        self.split_selected(&tab);
+        self.consider_translation(&tab);
         // Idle time counts from leaving a tab, not from opening it.
         if let Some(left) = self.front.replace(Rc::downgrade(&tab)).upgrade() {
             left.last_used.set(Instant::now());
@@ -990,6 +1070,7 @@ impl Browser {
         tab.last_used.set(Instant::now());
         self.ui.find.set_search_mode(false);
         self.ui.urlbar.reset();
+        self.look_for_article(&tab);
         self.refresh();
         match &*tab.view.borrow() {
             Some(view) => view.grab_focus(),
@@ -1011,14 +1092,16 @@ impl Browser {
         let verified = view.filter(|_| settled).and_then(|v| v.tls_info()).map(|(_, errors)| errors.is_empty());
         let security = security(&uri, verified);
         ui.urlbar.show(&uri, security, !uri.is_empty() && self.app.store.is_bookmarked(&uri));
+        self.show_container(&tab);
         let loading = view.is_some_and(|v| v.is_loading());
         ui.urlbar.entry.set_progress_fraction(if loading { view.map_or(0.0, |v| v.estimated_load_progress()) } else { 0.0 });
-        ui.back.set_sensitive(view.is_some_and(|v| v.can_go_back()));
+        ui.back.set_sensitive(view.is_some_and(|v| v.can_go_back()) || tab.reader().is_some());
         ui.forward.set_sensitive(view.is_some_and(|v| v.can_go_forward()));
         ui.reload.set_sensitive(view.is_some());
         ui.reload.set_icon_name(if loading { "process-stop-symbolic" } else { "view-refresh-symbolic" });
         let allow_fill = tab.login_form.get() && tab.control.borrow().is_none();
         ui.key.set_visible(allow_fill);
+        self.show_reader_button(&tab, &ui.reader);
         let host = host(&uri);
         let blocking = !self.ads_allowed(&host);
         ui.shield.set_sensitive(!host.is_empty());
@@ -1049,8 +1132,9 @@ impl Browser {
                 if let Some(tab) = this.tab_of(page) {
                     extensions::closed(&this, &tab);
                     agent::detach(&tab);
+                    this.split_closing(&tab);
                     if tab.extension.borrow().is_none() && !tab.uri().is_empty() {
-                        this.closed.borrow_mut().push((tab.uri(), tab.page.title().into()));
+                        this.closed.borrow_mut().push((tab.uri(), tab.page.title().into(), tab.container.get()));
                     }
                     this.tabs.borrow_mut().retain(|t| t.page != *page);
                     this.app.spared(SPARE_TAB);
@@ -1059,13 +1143,13 @@ impl Browser {
                 glib::Propagation::Stop
             }
         ));
-        ui.back.connect_clicked(on!(|this, _| this.with_view(|v| v.go_back())));
+        ui.back.connect_clicked(on!(|this, _| this.go_back()));
         ui.forward.connect_clicked(on!(|this, _| this.with_view(|v| v.go_forward())));
         // The side buttons of a mouse, anywhere in the window. Taken before the page sees them.
         let side = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         side.connect_pressed(on!(|this, gesture, _, _, _| {
             match gesture.current_button() {
-                8 => this.with_view(|v| v.go_back()),
+                8 => this.go_back(),
                 9 => this.with_view(|v| v.go_forward()),
                 _ => return,
             }
@@ -1142,6 +1226,7 @@ impl Browser {
             Ok(false) => self.toast("Bookmark removed"),
             Err(e) => self.toast(&format!("Could not save the bookmark: {e:#}")),
         }
+        crate::sync::changed();
         self.refresh();
     }
 
@@ -1260,6 +1345,7 @@ impl Ui {
         home.set_action_name(Some("win.home"));
         let key = button("dialog-password-symbolic", "Fill in a saved password");
         let shield = button("security-high-symbolic", "");
+        let reader = reader::button();
         let urlbar = UrlBar::new();
 
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
@@ -1272,6 +1358,7 @@ impl Ui {
         header.pack_end(&menu);
         header.pack_end(&shield);
         header.pack_end(&key);
+        header.pack_end(&reader);
 
         let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
         let find_count = gtk::Label::builder().width_chars(11).xalign(0.0).css_classes(["dim-label", "numeric"]).build();
@@ -1316,7 +1403,7 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&layer));
         Self {
-            tab_view, toolbar, toasts, back, forward, reload, home, urlbar, header, tab_bar, body, menu, key, shield, find,
+            tab_view, toolbar, toasts, back, forward, reload, home, urlbar, header, tab_bar, body, menu, key, reader, shield, find,
             find_entry, find_count, link, agent_bar,
         }
     }

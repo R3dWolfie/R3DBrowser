@@ -161,3 +161,14 @@ impl Input {
         unsafe { self.x11.get::<Flush>(b"XFlush").unwrap()(self.display) };
     }
 }
+
+/// With SHOTS=directory, saves a picture of the screen there, to look at.
+pub async fn shot(name: &str) {
+    let Ok(dir) = std::env::var("SHOTS") else { return };
+    pause(600).await;
+    let size = std::env::var("SCREEN").unwrap_or("1280x900x24".into());
+    let size = size.rsplit_once('x').unwrap().0.to_string();
+    let display = std::env::var("DISPLAY").unwrap();
+    let args = ["-loglevel", "error", "-y", "-f", "x11grab", "-video_size", &size, "-i", &display, "-frames:v", "1"];
+    let _ = std::process::Command::new("ffmpeg").args(args).arg(format!("{dir}/{name}.png")).status();
+}
