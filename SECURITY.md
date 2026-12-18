@@ -18,8 +18,11 @@ your distribution updates. R3DBrowser does not ship its own copy.
 - The browser installs an update only if that signature is valid, the signed version is higher
   than its own, and the signed file name is the one for this kind of computer. It then checks
   that the new program starts before replacing the old one in a single rename.
-- A build without a key never updates itself. A copy outside `~/.local`, or inside a Flatpak, is
-  never replaced; it only says that a newer version exists.
+- A build without a key never updates itself. A copy outside `~/.local` is never replaced; it
+  only says that a newer version exists. A copy from a package (under `/usr` but not `/usr/local`,
+  in a Nix or Guix store, or in a Flatpak) does not even check unless asked.
+- The Windows preview does not update itself. Its installer is signed with the same key:
+  `minisign -Vm R3DBrowser-windows-x86_64-setup.exe -p data/update.pub`.
 - The update check is a plain download from GitHub with no cookie, identifier or version in it.
 
 Check a download yourself with:

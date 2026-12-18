@@ -1,14 +1,16 @@
-# Builds R3DBrowser from a release tag. Not yet in the AUR.
-# A copy installed this way is updated by pacman; it only says when a newer version exists.
+# Maintainer: R3dWolfie (https://github.com/R3dWolfie)
+# Builds R3DBrowser from a release tag.
+# pacman keeps a copy installed this way up to date; it never replaces itself.
 pkgname=r3dbrowser
 pkgver=0.1.1
 pkgrel=1
 pkgdesc="A fast, light web browser built on WebKitGTK"
 arch=('x86_64' 'aarch64')
 url="https://github.com/R3dWolfie/R3DBrowser"
-# Set this once the project has chosen its licence.
-license=('unknown')
-depends=('webkitgtk-6.0>=2.52' 'libadwaita>=1:1.6' 'gtk4>=1:4.18' 'libsecret' 'libsoup3' 'sqlite')
+# The project has not chosen a licence yet. Set this, and install the licence, once it has.
+license=('LicenseRef-unknown')
+depends=('webkitgtk-6.0>=2.52' 'libadwaita>=1:1.6' 'gtk4>=1:4.18' 'libsecret' 'libsoup3' 'sqlite'
+         'glib2' 'pango' 'cairo' 'graphene' 'gcc-libs' 'glibc')
 optdepends=('nss: import passwords from Firefox')
 makedepends=('cargo' 'git')
 source=("$pkgname::git+$url.git#tag=v$pkgver")

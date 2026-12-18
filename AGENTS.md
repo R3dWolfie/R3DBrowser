@@ -57,7 +57,9 @@ WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
 | `windows/src/tab.rs` | One tab, and where WebKit's own window goes |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
-| `windows/env.ps1`, `package.ps1` | Setting up a build; building the installer with Inno Setup |
+| `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK and WebKit; setting up a build; building the installer with Inno Setup |
+| `.github/workflows/windows.yml` | Builds the installer on GitHub. Release calls it and signs the result |
+| `packaging/aur/` | The AUR packages `r3dbrowser-bin` and `r3dbrowser`, and `update.sh`, which points them at a release |
 
 ## Rules
 

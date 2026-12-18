@@ -5,6 +5,13 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: each release now has an installer of the preview, `R3DBrowser-windows-x86_64-setup.exe`,
+  built on GitHub and signed with the release key. Still without a sandbox, and it does not update
+  itself.
+- Arch: two packages ready for the AUR in `packaging/aur`, `r3dbrowser-bin` and `r3dbrowser`.
+- A copy installed by a package manager (under `/usr`, or in a Nix or Guix store) no longer checks
+  for updates by itself, and its settings say who updates it. Check for Updates still answers.
+
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.

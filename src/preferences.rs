@@ -899,8 +899,12 @@ fn about(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     top.append(&gtk::Label::builder().label("A fast, light web browser. WebKit inside, never Chromium.").wrap(true).ellipsize(pango::EllipsizeMode::None).build());
     group.add(&top);
 
-    let group = prefs.group(&page, "Updates", "");
-    group.add(&switch(app, "Update automatically", "New versions are fetched in the background and used at the next start", |s| s.auto_update, |s, on| s.auto_update = on));
+    // A copy from a package has nothing to switch: it never checks by itself.
+    let packaged = crate::update::packaged();
+    let group = prefs.group(&page, "Updates", if packaged { "Your package manager updates this copy of R3DBrowser" } else { "" });
+    if !packaged {
+        group.add(&switch(app, "Update automatically", "New versions are fetched in the background and used at the next start", |s| s.auto_update, |s, on| s.auto_update = on));
+    }
     let check = adw::ActionRow::builder().title("Check for updates now").activatable(true).build();
     check.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
     check.connect_activated(clone!(
