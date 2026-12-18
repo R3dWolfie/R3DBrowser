@@ -48,6 +48,11 @@ pub enum Stored {
 
 pub const MAX_BYTES: i64 = 50 << 20;
 pub const MAX_RECORDS: i64 = 200_000;
+/// A page of changes is cut off after this many bytes of records, so that no answer is large.
+pub const PAGE_BYTES: usize = 4 << 20;
+/// How many codes can wait for one address at once. Asking for another keeps the earlier ones
+/// good, so that nobody can make someone else's code useless by asking for a new one.
+const CODES_KEPT: i64 = 5;
 
 const USER: &str = "id, email, created, salt, auth_hash, wrapped_key, recovery_wrapped_key, recovery_verifier, recovery_escrow";
 
@@ -69,6 +74,8 @@ pub type Result<T> = rusqlite::Result<T>;
 
 pub fn open(path: &Path) -> Result<Connection> {
     let db = Connection::open(path)?;
+    // Hashes, wrapped keys and email addresses: for its owner only.
+    private(path);
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch(
         "PRAGMA journal_mode=WAL;
@@ -87,9 +94,10 @@ pub fn open(path: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS sessions(
              id TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
              token_hash BLOB NOT NULL UNIQUE, name TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS codes(
+         DROP TABLE IF EXISTS codes;
+         CREATE TABLE IF NOT EXISTS pending_codes(
              email TEXT NOT NULL, kind TEXT NOT NULL, hash BLOB NOT NULL, expires INTEGER NOT NULL,
-             tries INTEGER NOT NULL, PRIMARY KEY(email, kind));
+             tries INTEGER NOT NULL, PRIMARY KEY(email, kind, hash));
          CREATE TABLE IF NOT EXISTS resets(
              token_hash BLOB PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
              expires INTEGER NOT NULL);
@@ -100,9 +108,44 @@ pub fn open(path: &Path) -> Result<Connection> {
              user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, collection TEXT NOT NULL,
              id TEXT NOT NULL, modified INTEGER NOT NULL, deleted INTEGER NOT NULL, payload BLOB NOT NULL,
              expires INTEGER, PRIMARY KEY(user, collection, id)) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS records_modified ON records(user, collection, modified);",
+         CREATE INDEX IF NOT EXISTS records_modified ON records(user, collection, modified);
+         CREATE INDEX IF NOT EXISTS records_expires ON records(expires) WHERE expires IS NOT NULL;",
     )?;
+    // How much each account holds is kept on its row, so that nothing has to add it up per request.
+    let counted = db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='bytes'")?.exists([])?;
+    if !counted {
+        db.execute_batch(
+            "ALTER TABLE users ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE users ADD COLUMN records INTEGER NOT NULL DEFAULT 0;
+             UPDATE users SET
+                 bytes=(SELECT coalesce(sum(length(payload) + length(id)), 0) FROM records WHERE user=users.id),
+                 records=(SELECT count(*) FROM records WHERE user=users.id);",
+        )?;
+    }
     Ok(db)
+}
+
+/// Makes a file readable by its owner only, along with what SQLite keeps next to it.
+pub fn private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::set_permissions(format!("{}{suffix}", path.display()), std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+/// The size of the database file, in bytes.
+pub fn size(db: &Connection) -> Result<i64> {
+    db.query_row("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()", [], |r| r.get(0))
+}
+
+/// Adds one to a counter that outlives a restart, and returns what it is now.
+pub fn count_up(db: &Connection, key: &str) -> Result<i64> {
+    db.execute("INSERT INTO meta VALUES(?1, 1) ON CONFLICT(key) DO UPDATE SET value=value+1", [key])?;
+    db.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
+}
+
+pub fn counted(db: &Connection, key: &str) -> Result<i64> {
+    Ok(db.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).optional()?.unwrap_or(0))
 }
 
 /// The server's own secret, made at the first start: for code hashes, made-up salts and the
@@ -127,7 +170,7 @@ pub fn user_by_id(db: &Connection, id: &str) -> Result<Option<User>> {
 /// False when the address already has an account.
 pub fn add_user(db: &Connection, user: &User) -> Result<bool> {
     let added = db.execute(
-        "INSERT OR IGNORE INTO users VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
+        "INSERT OR IGNORE INTO users VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, 0, 0)",
         params![
             user.id, user.email, user.created, user.salt, user.auth_hash, user.wrapped_key, user.recovery_wrapped_key,
             user.recovery_verifier, user.recovery_escrow, new_epoch()
@@ -140,7 +183,9 @@ pub fn delete_user(db: &Connection, id: &str) -> Result<()> {
     db.execute("DELETE FROM users WHERE id=?1", [id]).map(drop)
 }
 
+/// Also ends any reset that was under way: a reset token from before must not undo the change.
 pub fn set_password(db: &Connection, id: &str, salt: &[u8], auth_hash: &[u8], wrapped_key: &[u8]) -> Result<()> {
+    db.execute("DELETE FROM resets WHERE user=?1", [id])?;
     db.execute("UPDATE users SET salt=?2, auth_hash=?3, wrapped_key=?4 WHERE id=?1", params![id, salt, auth_hash, wrapped_key])
         .map(drop)
 }
@@ -155,24 +200,33 @@ pub fn set_recovery(db: &Connection, id: &str, wrapped: &[u8], verifier: &[u8], 
 
 // ---- Codes ----
 
-pub fn set_code(db: &Connection, email: &str, kind: &str, hash: &[u8], expires: i64) -> Result<()> {
-    db.execute("INSERT OR REPLACE INTO codes VALUES(?1, ?2, ?3, ?4, 0)", params![email, kind, hash, expires]).map(drop)
+/// Notes a new code for the address. Earlier ones stay good until they run out, up to a few.
+pub fn add_code(db: &Connection, email: &str, kind: &str, hash: &[u8], expires: i64, now: i64) -> Result<()> {
+    db.execute("DELETE FROM pending_codes WHERE email=?1 AND kind=?2 AND expires <= ?3", params![email, kind, now])?;
+    db.execute(
+        "DELETE FROM pending_codes WHERE email=?1 AND kind=?2 AND hash NOT IN
+             (SELECT hash FROM pending_codes WHERE email=?1 AND kind=?2 ORDER BY expires DESC LIMIT ?3)",
+        params![email, kind, CODES_KEPT - 1],
+    )?;
+    db.execute("INSERT OR REPLACE INTO pending_codes VALUES(?1, ?2, ?3, ?4, 0)", params![email, kind, hash, expires]).map(drop)
 }
 
-/// The hash of the code that is waiting, if it has neither expired nor been tried too often.
-/// Counts as a try.
-pub fn try_code(db: &Connection, email: &str, kind: &str, now: i64, max_tries: i64) -> Result<Option<Vec<u8>>> {
-    db.execute("UPDATE codes SET tries=tries+1 WHERE email=?1 AND kind=?2", [email, kind])?;
-    db.query_row(
-        "SELECT hash FROM codes WHERE email=?1 AND kind=?2 AND expires > ?3 AND tries <= ?4",
-        params![email, kind, now, max_tries],
-        |r| r.get(0),
-    )
-    .optional()
+/// The hashes of the codes that are waiting and have neither expired nor been tried too often.
+/// Counts as a try of each.
+pub fn try_codes(db: &Connection, email: &str, kind: &str, now: i64, max_tries: i64) -> Result<Vec<Vec<u8>>> {
+    db.execute("UPDATE pending_codes SET tries=tries+1 WHERE email=?1 AND kind=?2", [email, kind])?;
+    let mut q = db.prepare_cached("SELECT hash FROM pending_codes WHERE email=?1 AND kind=?2 AND expires > ?3 AND tries <= ?4")?;
+    let rows = q.query_map(params![email, kind, now, max_tries], |r| r.get(0))?;
+    rows.collect()
 }
 
-pub fn drop_code(db: &Connection, email: &str, kind: &str) -> Result<()> {
-    db.execute("DELETE FROM codes WHERE email=?1 AND kind=?2", [email, kind]).map(drop)
+pub fn drop_codes(db: &Connection, email: &str, kind: &str) -> Result<()> {
+    db.execute("DELETE FROM pending_codes WHERE email=?1 AND kind=?2", [email, kind]).map(drop)
+}
+
+/// Whether a reset token is good, without using it up.
+pub fn reset_waits(db: &Connection, token_hash: &[u8], now: i64) -> Result<bool> {
+    db.prepare_cached("SELECT 1 FROM resets WHERE token_hash=?1 AND expires > ?2")?.exists(params![token_hash, now])
 }
 
 pub fn add_reset(db: &Connection, token_hash: &[u8], user: &str, expires: i64) -> Result<()> {
@@ -246,11 +300,9 @@ pub fn delete_passkey(db: &Connection, user: &str, id: &str) -> Result<bool> {
 
 // ---- Records ----
 
-/// Bytes and number of records the account holds.
+/// Bytes and number of records the account holds, as counted while they were written.
 pub fn usage(db: &Connection, user: &str) -> Result<(i64, i64)> {
-    db.query_row("SELECT coalesce(sum(length(payload) + length(id)), 0), count(*) FROM records WHERE user=?1", [user], |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })
+    db.query_row("SELECT bytes, records FROM users WHERE id=?1", [user], |r| Ok((r.get(0)?, r.get(1)?)))
 }
 
 fn new_epoch() -> String {
@@ -265,12 +317,18 @@ pub fn changes(db: &Connection, user: &str, collection: &str, since: i64, limit:
          WHERE user=?1 AND collection=?2 AND modified > ?3 AND (expires IS NULL OR expires > ?5)
          ORDER BY modified LIMIT ?4",
     )?;
-    let rows = q.query_map(params![user, collection, since, limit + 1, now], |r| {
-        Ok(Record { id: r.get(0)?, modified: r.get(1)?, deleted: r.get(2)?, payload: r.get(3)? })
-    })?;
-    let mut records: Vec<Record> = rows.collect::<Result<_>>()?;
-    let more = records.len() as i64 > limit;
-    records.truncate(limit as usize);
+    let mut rows = q.query(params![user, collection, since, limit + 1, now])?;
+    let (mut records, mut bytes, mut more) = (Vec::new(), 0, false);
+    while let Some(r) = rows.next()? {
+        let record = Record { id: r.get(0)?, modified: r.get(1)?, deleted: r.get(2)?, payload: r.get(3)? };
+        bytes += record.payload.len();
+        // Always at least one, or a device would never get past a large record.
+        if records.len() as i64 == limit || (bytes > PAGE_BYTES && !records.is_empty()) {
+            more = true;
+            break;
+        }
+        records.push(record);
+    }
     let epoch = db.query_row("SELECT epoch FROM users WHERE id=?1", [user], |r| r.get(0))?;
     Ok((records, more, epoch))
 }
@@ -283,7 +341,8 @@ pub fn store(db: &mut Connection, user: &str, collection: &str, uploads: &[Uploa
     let mut clock: i64 = tx.query_row("SELECT clock FROM users WHERE id=?1", [user], |r| r.get(0))?;
     let (mut stored, mut conflicts) = (Vec::new(), Vec::new());
     for upload in uploads {
-        let current: Option<(i64, i64, Option<i64>)> = tx
+        // The row that is there, counted in the account's usage until it is swept away.
+        let row: Option<(i64, i64, Option<i64>)> = tx
             .query_row(
                 "SELECT modified, length(payload) + length(id), expires FROM records WHERE user=?1 AND collection=?2 AND id=?3",
                 params![user, collection, upload.id],
@@ -291,31 +350,31 @@ pub fn store(db: &mut Connection, user: &str, collection: &str, uploads: &[Uploa
             )
             .optional()?;
         // A record whose time ran out is as good as gone, also before it is swept away.
-        let current = current.filter(|(_, _, expires)| expires.is_none_or(|at| at > now));
+        let current = row.filter(|(_, _, expires)| expires.is_none_or(|at| at > now));
         if current.map_or(0, |c| c.0) != upload.base {
             conflicts.push(upload.id.clone());
             continue;
         }
-        bytes += (upload.payload.len() + upload.id.len()) as i64 - current.map_or(0, |c| c.1);
-        count += current.is_none() as i64;
+        bytes += (upload.payload.len() + upload.id.len()) as i64 - row.map_or(0, |c| c.1);
+        count += row.is_none() as i64;
         clock = now.max(clock + 1);
         stored.push((upload.id.clone(), clock));
         tx.execute(
             "INSERT OR REPLACE INTO records VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![user, collection, upload.id, clock, upload.deleted, upload.payload, upload.ttl.map(|ttl| now + ttl)],
+            params![user, collection, upload.id, clock, upload.deleted, upload.payload, upload.ttl.map(|ttl| now.saturating_add(ttl))],
         )?;
     }
     if bytes > MAX_BYTES || count > MAX_RECORDS {
         return Ok(Stored::Full);
     }
-    tx.execute("UPDATE users SET clock=?2 WHERE id=?1", params![user, clock])?;
+    tx.execute("UPDATE users SET clock=?2, bytes=?3, records=?4 WHERE id=?1", params![user, clock, bytes, count])?;
     tx.commit()?;
     Ok(Stored::Done { stored, conflicts })
 }
 
 pub fn delete_records(db: &Connection, user: &str) -> Result<()> {
     db.execute("DELETE FROM records WHERE user=?1", [user])?;
-    db.execute("UPDATE users SET epoch=?2 WHERE id=?1", [user, &new_epoch()]).map(drop)
+    db.execute("UPDATE users SET epoch=?2, bytes=0, records=0 WHERE id=?1", [user, &new_epoch()]).map(drop)
 }
 
 /// After a backup was put back: every device sends everything again.
@@ -327,15 +386,31 @@ pub fn new_epochs(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Removes what has run out of time: records, codes and reset tokens.
-pub fn sweep(db: &Connection, now: i64) -> Result<()> {
-    db.execute("DELETE FROM records WHERE expires <= ?1", [now])?;
-    db.execute("DELETE FROM codes WHERE expires <= ?1", [now])?;
-    db.execute("DELETE FROM resets WHERE expires <= ?1", [now]).map(drop)
+/// Removes some of what has run out of time: records (a thousand at most, so the database is
+/// not held for long), codes, reset tokens, sessions and old counters. Returns whether records
+/// are left for another call.
+pub fn sweep(db: &mut Connection, now: i64, session_idle: i64, session_life: i64, today: &str) -> Result<bool> {
+    let tx = db.transaction()?;
+    let expired: Vec<(String, String, String, i64)> = tx
+        .prepare("SELECT user, collection, id, length(payload) + length(id) FROM records WHERE expires <= ?1 LIMIT 1000")?
+        .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_>>()?;
+    for (user, collection, id, size) in &expired {
+        tx.execute("DELETE FROM records WHERE user=?1 AND collection=?2 AND id=?3", [user, collection, id])?;
+        tx.execute("UPDATE users SET bytes=max(bytes-?2, 0), records=max(records-1, 0) WHERE id=?1", params![user, size])?;
+    }
+    tx.execute("DELETE FROM pending_codes WHERE expires <= ?1", [now])?;
+    tx.execute("DELETE FROM resets WHERE expires <= ?1", [now])?;
+    tx.execute("DELETE FROM sessions WHERE seen <= ?1 OR created <= ?2", [now - session_idle, now - session_life])?;
+    tx.execute("DELETE FROM meta WHERE key LIKE 'mail %' AND key < ?1", [format!("mail {today}")])?;
+    tx.commit()?;
+    Ok(expired.len() == 1000)
 }
 
 /// Writes a consistent copy of the database to `to`.
 pub fn backup(db: &Connection, to: &Path) -> Result<()> {
     let _ = std::fs::remove_file(to);
-    db.execute("VACUUM INTO ?1", [to.to_string_lossy()]).map(drop)
+    db.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    private(to);
+    Ok(())
 }

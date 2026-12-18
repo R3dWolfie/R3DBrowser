@@ -178,6 +178,15 @@ pub fn password_changed() -> (String, String) {
     )
 }
 
+pub fn passkey_added() -> (String, String) {
+    (
+        "A passkey was added to your R3D account".into(),
+        format!(
+            "A passkey was just added to your R3D account from a signed-in device. It can sign in without your password.\n\n             If this wasn't you, remove it in R3DBrowser under Settings > Sync, then change your password there.\n\n{SIGNATURE}\n"
+        ),
+    )
+}
+
 pub fn account_deleted() -> (String, String) {
     (
         "Your R3D account was deleted".into(),

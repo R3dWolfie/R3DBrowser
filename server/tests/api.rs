@@ -16,14 +16,21 @@ struct Server {
     state: Arc<State>,
     mail: Arc<Capture>,
     dir: tempfile::TempDir,
+    /// Where the next requests seem to come from, as the proxy in front would say it.
+    from: std::cell::Cell<Option<&'static str>>,
 }
 
 fn server() -> Server {
+    server_with(Config::default())
+}
+
+fn server_with(config: Config) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let mail = Arc::new(Capture::default());
     let db = r3dsync::db::open(&dir.path().join("r3dsync.db")).unwrap();
-    let state = State::new(db, mail.clone(), Config::default()).unwrap();
-    Server { state, mail, dir }
+    let config = Config { client_ip_header: Some("cf-connecting-ip".into()), ..config };
+    let state = State::new(db, mail.clone(), config).unwrap();
+    Server { state, mail, dir, from: Default::default() }
 }
 
 impl Server {
@@ -35,6 +42,9 @@ impl Server {
         let mut request = Request::builder().method(method).uri(path).header("content-type", "application/json");
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
+        }
+        if let Some(from) = self.from.get() {
+            request = request.header("cf-connecting-ip", from);
         }
         let body = if body.is_null() { Body::empty() } else { Body::from(body.to_string()) };
         let response = app(self.state.clone()).oneshot(request.body(body).unwrap()).await.unwrap();
@@ -127,6 +137,11 @@ impl Secrets {
     }
 }
 
+fn sweep(s: &Server) {
+    let now = s.state.now();
+    while r3dsync::db::sweep(&mut s.state.db(), now, r3dsync::SESSION_IDLE, r3dsync::SESSION_LIFE, "2000-01-01").unwrap() {}
+}
+
 fn record(id: &str, base: i64, payload: &[u8]) -> Value {
     json!({ "id": id, "base": base, "payload": b64(payload) })
 }
@@ -182,18 +197,24 @@ async fn codes_expire_and_allow_five_tries() {
     for _ in 0..5 {
         s.fails("POST", "/v1/signup/finish", None, finish("guess@example.com", wrong), 400, "wrong_code").await;
     }
-    // After five wrong ones the right one no longer works either.
-    s.fails("POST", "/v1/signup/finish", None, finish("guess@example.com", &code), 400, "wrong_code").await;
+    // After five wrong ones this caller gets no more tries, right or wrong.
+    s.fails("POST", "/v1/signup/finish", None, finish("guess@example.com", &code), 429, "too_many").await;
+    // The address's owner, coming from elsewhere, is not held back by that.
+    s.from.set(Some("198.51.100.7"));
+    s.ok("POST", "/v1/signup/finish", None, finish("guess@example.com", &code)).await;
+    s.from.set(None);
 
-    // A new code replaces the old one.
+    // Asking again does not take the first code away: nobody can spoil someone else's sign-up
+    // by asking for a code in their name.
     s.ok("POST", "/v1/signup/start", None, json!({ "email": "twice@example.com" })).await;
     let first = s.code("twice@example.com", "R3D code").await;
+    s.from.set(Some("198.51.100.9"));
     s.ok("POST", "/v1/signup/start", None, json!({ "email": "twice@example.com" })).await;
     let second = s.code("twice@example.com", "R3D code").await;
-    if first != second {
-        s.fails("POST", "/v1/signup/finish", None, finish("twice@example.com", &first), 400, "wrong_code").await;
-    }
-    s.ok("POST", "/v1/signup/finish", None, finish("twice@example.com", &second)).await;
+    s.from.set(None);
+    s.ok("POST", "/v1/signup/finish", None, finish("twice@example.com", &first)).await;
+    // Once used, none of them works again.
+    s.fails("POST", "/v1/signup/finish", None, finish("twice@example.com", &second), 400, "wrong_code").await;
 }
 
 #[tokio::test]
@@ -420,9 +441,9 @@ async fn attempts_are_limited() {
         s.ok("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" })).await;
     }
     s.fails("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" }), 429, "too_many").await;
-    // And guesses at a code: ten in ten minutes, whoever the address belongs to.
+    // And guesses at a code: five while a code would last, whoever the address belongs to.
     s.pass(60 * MINUTE);
-    for _ in 0..10 {
+    for _ in 0..5 {
         s.fails("POST", "/v1/reset/check", None, json!({ "email": "x@example.com", "code": "12345678" }), 400, "wrong_code").await;
     }
     s.fails("POST", "/v1/reset/check", None, json!({ "email": "x@example.com", "code": "12345678" }), 429, "too_many").await;
@@ -430,29 +451,239 @@ async fn attempts_are_limited() {
 
 #[tokio::test]
 async fn limits_are_per_caller_behind_a_proxy() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = r3dsync::db::open(&dir.path().join("r3dsync.db")).unwrap();
-    let config = Config { client_ip_header: Some("cf-connecting-ip".into()), ..Default::default() };
-    let state = State::new(db, Arc::new(Capture::default()), config).unwrap();
+    let s = server();
     let ask = |ip: &'static str, n: usize| {
-        let state = state.clone();
-        async move {
-            let request = Request::builder().method("POST").uri("/v1/prelogin").header("content-type", "application/json");
-            let body = Body::from(json!({ "email": format!("someone{n}@example.com") }).to_string());
-            app(state).oneshot(request.header("cf-connecting-ip", ip).body(body).unwrap()).await.unwrap().status().as_u16()
-        }
+        s.from.set(Some(ip));
+        let s = &s;
+        async move { s.call("POST", "/v1/prelogin", None, json!({ "email": format!("someone{n}@example.com") })).await.0.as_u16() }
     };
     for n in 0..60 {
         assert_eq!(ask("203.0.113.1", n).await, 200);
     }
     assert_eq!(ask("203.0.113.1", 60).await, 429);
     assert_eq!(ask("203.0.113.2", 61).await, 200);
+    // Whoever has one IPv6 address has its whole network: all of it is one caller.
+    for n in 0..60 {
+        assert_eq!(ask(if n % 2 == 0 { "2001:db8:1:2::1" } else { "2001:db8:1:2:ffff:ffff:ffff:ffff" }, n).await, 200);
+    }
+    assert_eq!(ask("2001:db8:1:2:abcd::7", 60).await, 429);
+    assert_eq!(ask("2001:db8:1:3::1", 61).await, 200);
+    // The same address written another way, or as IPv4 inside IPv6, is the same caller.
+    assert_eq!(ask("2001:0DB8:0001:0002:0:0:0:9", 62).await, 429);
+    assert_eq!(ask("::ffff:203.0.113.1", 63).await, 429);
+    // Something that is no address gets no limits of its own: all of it counts as one.
+    for n in 0..60 {
+        assert_eq!(ask(["made-up-1", "made-up-2", "", "1.2.3.4, 5.6.7.8"][n % 4], n).await, 200);
+    }
+    assert_eq!(ask("made-up-3", 60).await, 429);
+}
+
+/// The first finding of the security review: a hundred wrong sign-ins at once all got through
+/// the limit, each hashing at the same time, which took the server's memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn sign_ins_at_once_are_counted_first_and_hashed_a_few_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = r3dsync::db::open(&dir.path().join("r3dsync.db")).unwrap();
+    let state = State::new(db, Arc::new(Capture::default()), Config::default()).unwrap();
+    let ask = |state: Arc<State>, email: String| async move {
+        let body = Body::from(json!({ "email": email, "auth_key": b64(&random::<32>()) }).to_string());
+        let request = Request::builder().method("POST").uri("/v1/login").header("content-type", "application/json").body(body).unwrap();
+        app(state).oneshot(request).await.unwrap().status().as_u16()
+    };
+    let count = |answers: &[u16], status: u16| answers.iter().filter(|a| **a == status).count();
+    // One address, a hundred tries together: ten are looked at, the rest are refused unhashed.
+    let tries: Vec<_> = (0..100).map(|_| tokio::spawn(ask(state.clone(), "me@example.com".into()))).collect();
+    let mut answers = Vec::new();
+    for answer in tries {
+        answers.push(answer.await.unwrap());
+    }
+    // The server answers a few requests at once and tells the others it is busy.
+    assert_eq!(count(&answers, 401) + count(&answers, 429) + count(&answers, 503), 100, "{answers:?}");
+    assert!(count(&answers, 401) <= 10, "{} tries were looked at", count(&answers, 401));
+    assert!(state.hashes_peak.load(Ordering::SeqCst) <= r3dsync::HASHES_AT_ONCE);
+    assert!(state.hashes_peak.load(Ordering::SeqCst) >= 1);
+    // And again, slowly: the caller is out of tries for any address.
+    let mut later = Vec::new();
+    for n in 0..40 {
+        later.push(ask(state.clone(), format!("other{n}@example.com")).await);
+    }
+    assert!(count(&answers, 401) + count(&later, 401) <= 20, "{later:?}");
+    assert_eq!(later.last(), Some(&429));
+    assert!(state.hashes_peak.load(Ordering::SeqCst) <= r3dsync::HASHES_AT_ONCE);
+}
+
+#[tokio::test]
+async fn nobody_can_lock_someone_else_out() {
+    let s = server();
+    let me = Secrets::new();
+    s.account("me@example.com", &me).await;
+    // Someone else guesses at the password until they are stopped.
+    s.from.set(Some("198.51.100.1"));
+    for _ in 0..10 {
+        s.fails("POST", "/v1/login", None, json!({ "email": "me@example.com", "auth_key": b64(&random::<32>()) }), 401, "wrong_login").await;
+    }
+    let right = json!({ "email": "me@example.com", "auth_key": me.auth_key });
+    s.fails("POST", "/v1/login", None, right.clone(), 429, "too_many").await;
+    // The owner still gets in from where they are, and a right password does not use up tries.
+    s.from.set(Some("203.0.113.50"));
+    for _ in 0..30 {
+        s.ok("POST", "/v1/login", None, right.clone()).await;
+    }
+
+    // The same with codes: someone else's wrong guesses and requests leave the owner's code good.
+    s.ok("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" })).await;
+    let code = s.code("me@example.com", "reset code").await;
+    let wrong = if code == "00000000" { "00000001" } else { "00000000" };
+    s.from.set(Some("198.51.100.1"));
+    for _ in 0..5 {
+        s.fails("POST", "/v1/reset/check", None, json!({ "email": "me@example.com", "code": wrong }), 400, "wrong_code").await;
+    }
+    s.fails("POST", "/v1/reset/check", None, json!({ "email": "me@example.com", "code": wrong }), 429, "too_many").await;
+    for _ in 0..3 {
+        s.ok("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" })).await;
+    }
+    s.from.set(Some("203.0.113.50"));
+    s.ok("POST", "/v1/reset/check", None, json!({ "email": "me@example.com", "code": code })).await;
+}
+
+#[tokio::test]
+async fn the_server_as_a_whole_has_limits() {
+    // Emails: so many a day in all, whoever asks and whatever for.
+    let s = server_with(Config { mail_per_day: 3, ..Config::default() });
+    for (n, ip) in ["203.0.113.1", "203.0.113.2", "203.0.113.3"].into_iter().enumerate() {
+        s.from.set(Some(ip));
+        s.ok("POST", "/v1/signup/start", None, json!({ "email": format!("new{n}@example.com") })).await;
+    }
+    s.from.set(Some("203.0.113.4"));
+    s.fails("POST", "/v1/signup/start", None, json!({ "email": "new4@example.com" }), 503, "email_busy").await;
+    s.fails("POST", "/v1/reset/start", None, json!({ "email": "new0@example.com" }), 503, "email_busy").await;
+    // The count is in the database: a restart does not hand out another day's worth.
+    let counted: i64 = s.state.db().query_row("SELECT value FROM meta WHERE key LIKE 'mail %'", [], |r| r.get(0)).unwrap();
+    assert!(counted >= 4);
+    let s = server_with(Config { mail_per_hour: 2, ..Config::default() });
+    for n in 0..2 {
+        s.ok("POST", "/v1/signup/start", None, json!({ "email": format!("new{n}@example.com") })).await;
+    }
+    s.fails("POST", "/v1/signup/start", None, json!({ "email": "new2@example.com" }), 429, "too_many").await;
+
+    // New accounts: so many a day.
+    let s = server_with(Config { accounts_per_day: 1, ..Config::default() });
+    let token = s.account("first@example.com", &Secrets::new()).await;
+    s.ok("POST", "/v1/signup/start", None, json!({ "email": "second@example.com" })).await;
+    let mut body = Secrets::new().signup();
+    body["email"] = "second@example.com".into();
+    body["code"] = s.code("second@example.com", "R3D code").await.into();
+    s.fails("POST", "/v1/signup/finish", None, body.clone(), 429, "too_many").await;
+    s.pass(24 * 60 * MINUTE);
+    s.ok("POST", "/v1/signup/start", None, json!({ "email": "second@example.com" })).await;
+    body["code"] = s.code("second@example.com", "R3D code").await.into();
+    s.ok("POST", "/v1/signup/finish", None, body).await;
+    s.ok("POST", "/v1/sync/bookmarks", Some(&token), json!({ "records": [record("a", 0, b"sealed")] })).await;
+
+    // The database: once it is as large as it may get, nothing more is stored or signed up.
+    let s = server_with(Config { max_database: 1, ..Config::default() });
+    s.ok("POST", "/v1/signup/start", None, json!({ "email": "full@example.com" })).await;
+    let mut body = Secrets::new().signup();
+    body["email"] = "full@example.com".into();
+    body["code"] = s.code("full@example.com", "R3D code").await.into();
+    s.fails("POST", "/v1/signup/finish", None, body, 507, "server_full").await;
+}
+
+#[tokio::test]
+async fn a_stolen_session_does_not_last() {
+    let s = server();
+    let (me, new) = (Secrets::new(), Secrets::new());
+    let token = s.account("me@example.com", &me).await;
+    let login = json!({ "email": "me@example.com", "auth_key": me.auth_key });
+
+    // A session not used for 90 days is over, and so is any session after a year.
+    let idle = s.ok("POST", "/v1/login", None, login.clone()).await["token"].as_str().unwrap().to_string();
+    s.pass(89 * 24 * 60 * MINUTE);
+    s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
+    s.pass(2 * 24 * 60 * MINUTE);
+    s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
+    s.fails("GET", "/v1/account", Some(&idle), Value::Null, 401, "signed_out").await;
+    for _ in 0..4 {
+        s.pass(80 * 24 * 60 * MINUTE);
+        let _ = s.call("GET", "/v1/account", Some(&token), Value::Null).await;
+    }
+    s.fails("GET", "/v1/account", Some(&token), Value::Null, 401, "signed_out").await;
+    // Those that nobody came back for are swept away.
+    let left = s.ok("POST", "/v1/login", None, login.clone()).await["token"].as_str().unwrap().to_string();
+    let fresh = |s: &Server| s.state.db().query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap();
+    s.pass(91 * 24 * 60 * MINUTE);
+    assert_eq!(fresh(&s), 1);
+    sweep(&s);
+    assert_eq!(fresh(&s), 0);
+    s.fails("GET", "/v1/account", Some(&left), Value::Null, 401, "signed_out").await;
+
+    // A reset that was under way ends when the password is changed from a signed-in device.
+    let token = s.ok("POST", "/v1/login", None, login).await["token"].as_str().unwrap().to_string();
+    s.ok("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" })).await;
+    let code = s.code("me@example.com", "reset code").await;
+    let reset = s.ok("POST", "/v1/reset/check", None, json!({ "email": "me@example.com", "code": code })).await;
+    let change = json!({ "auth_key": me.auth_key, "salt": new.salt, "new_auth_key": new.auth_key, "wrapped_key": new.wrapped_key });
+    s.ok("POST", "/v1/account/password", Some(&token), change).await;
+    let finish = json!({
+        "reset_token": reset["reset_token"], "salt": me.salt, "auth_key": me.auth_key, "wrapped_key": me.wrapped_key,
+        "recovery_auth": b64(&me.recovery_auth),
+    });
+    s.fails("POST", "/v1/reset/finish", None, finish, 400, "reset_expired").await;
+    s.ok("POST", "/v1/login", None, json!({ "email": "me@example.com", "auth_key": new.auth_key })).await;
+}
+
+#[tokio::test]
+async fn answers_and_uploads_stay_small() {
+    let s = server();
+    let token = s.account("me@example.com", &Secrets::new()).await;
+    // 30 records of 200 KiB are 6 MiB: more than one answer holds.
+    let chunk = vec![7u8; 200 << 10];
+    for batch in 0..5 {
+        let records: Vec<Value> = (0..6).map(|n| record(&format!("r{}", batch * 6 + n), 0, &chunk)).collect();
+        s.ok("POST", "/v1/sync/tabs", Some(&token), json!({ "records": records })).await;
+    }
+    let (mut since, mut got, mut pages) = (0, 0, 0);
+    loop {
+        let page = s.ok("GET", &format!("/v1/sync/tabs?since={since}"), Some(&token), Value::Null).await;
+        let records = page["records"].as_array().unwrap();
+        assert!(!records.is_empty() && records.len() * chunk.len() <= (4 << 20) + chunk.len(), "{} records in one answer", records.len());
+        got += records.len();
+        pages += 1;
+        since = records.last().unwrap()["modified"].as_i64().unwrap();
+        if page["more"] == false {
+            break;
+        }
+    }
+    assert_eq!((got, pages), (30, 2));
+    assert_eq!(s.ok("GET", "/v1/account", Some(&token), Value::Null).await["records"], 30);
+
+    // An upload holds 500 records at most.
+    let many: Vec<Value> = (0..501).map(|n| record(&format!("m{n}"), 0, b"x")).collect();
+    s.fails("POST", "/v1/sync/bookmarks", Some(&token), json!({ "records": many[..501] }), 400, "too_many_records").await;
+    s.ok("POST", "/v1/sync/bookmarks", Some(&token), json!({ "records": many[..500] })).await;
+    let usage = s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
+    assert_eq!(usage["records"], 530);
+    // What the account holds is counted as it is written, and the count is right.
+    let (bytes, records): (i64, i64) =
+        s.state.db().query_row("SELECT sum(length(payload) + length(id)), count(*) FROM records", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((usage["usage"].as_i64(), usage["records"].as_i64()), (Some(bytes), Some(records)));
+
+    // A lifetime so long that adding it to the clock would overflow is cut down, not refused.
+    let forever = json!([{ "id": "forever", "payload": b64(b"x"), "ttl": i64::MAX }, { "id": "soon", "payload": b64(b"x"), "ttl": 60 }]);
+    s.ok("POST", "/v1/sync/history", Some(&token), json!({ "records": forever })).await;
+    s.pass(5 * 365 * 24 * 60 * MINUTE);
+    sweep(&s);
+    let left: Vec<String> = s.state.db().prepare("SELECT id FROM records WHERE collection='history'").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(left, ["forever"]);
+    let counted: i64 = s.state.db().query_row("SELECT records FROM users", [], |r| r.get(0)).unwrap();
+    assert_eq!(counted, 531, "what was swept away is no longer counted");
 }
 
 #[tokio::test]
 async fn records_are_ordered_and_guarded() {
     let s = server();
-    let token = s.account("me@example.com", &Secrets::new()).await;
+    let me = Secrets::new();
+    let token = s.account("me@example.com", &me).await;
     let other = s.account("other@example.com", &Secrets::new()).await;
     let post = |token: &str, records: Value| {
         let token = token.to_string();
@@ -503,7 +734,11 @@ async fn records_are_ordered_and_guarded() {
 
     // Wiping tells the devices by a new epoch.
     let epoch = all["epoch"].clone();
-    s.ok("DELETE", "/v1/sync", Some(&token), Value::Null).await;
+    // Only with the password: a session that leaked is not enough to erase everything.
+    s.fails("DELETE", "/v1/sync", Some(&token), json!({ "auth_key": b64(&random::<32>()) }), 403, "wrong_password").await;
+    assert_eq!(get(0, 1000).await["epoch"], epoch);
+    s.ok("DELETE", "/v1/sync", Some(&token), json!({ "auth_key": me.auth_key })).await;
+    assert_eq!(s.ok("GET", "/v1/account", Some(&token), Value::Null).await["records"], 0);
     let wiped = get(0, 1000).await;
     assert_eq!(wiped["records"], json!([]));
     assert_ne!(wiped["epoch"], epoch);
@@ -527,7 +762,8 @@ async fn records_expire() {
     assert_eq!(left["records"][0]["id"], "kept");
     // It can be written again as new, before it is swept away and after.
     s.ok("POST", "/v1/sync/history", Some(&token), json!({ "records": [record("old", 0, b"again")] })).await;
-    r3dsync::db::sweep(&s.state.db(), s.state.now()).unwrap();
+    assert_eq!(s.ok("GET", "/v1/account", Some(&token), Value::Null).await["records"], 2, "written over, not added");
+    sweep(&s);
     assert_eq!(s.ok("GET", "/v1/account", Some(&token), Value::Null).await["records"], 2);
 }
 
@@ -572,7 +808,7 @@ async fn secrets_are_not_stored_as_they_are() {
     let me = Secrets::new();
     s.ok("POST", "/v1/signup/start", None, json!({ "email": "me@example.com" })).await;
     let code = s.code("me@example.com", "R3D code").await;
-    let stored: Vec<u8> = s.state.db().query_row("SELECT hash FROM codes", [], |r| r.get(0)).unwrap();
+    let stored: Vec<u8> = s.state.db().query_row("SELECT hash FROM pending_codes", [], |r| r.get(0)).unwrap();
     assert_ne!(stored, code.as_bytes());
     let mut body = me.signup();
     body["email"] = "me@example.com".into();
@@ -603,12 +839,16 @@ async fn secrets_are_not_stored_as_they_are() {
 async fn without_email_set_up_it_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let db = r3dsync::db::open(&dir.path().join("r3dsync.db")).unwrap();
-    let s = Server { state: State::new(db, Arc::new(NoMail), Config::default()).unwrap(), mail: Arc::default(), dir };
+    let s = Server { state: State::new(db, Arc::new(NoMail), Config::default()).unwrap(), mail: Arc::default(), dir, from: Default::default() };
     assert_eq!(s.ok("GET", "/health", None, Value::Null).await, json!({ "ok": true, "email": false }));
     s.fails("POST", "/v1/signup/start", None, json!({ "email": "me@example.com" }), 503, "email_not_set_up").await;
     s.fails("POST", "/v1/reset/start", None, json!({ "email": "me@example.com" }), 503, "email_not_set_up").await;
     s.fails("GET", "/nowhere", None, Value::Null, 404, "not_found").await;
-    assert_eq!(server().ok("GET", "/health", None, Value::Null).await["email"], true);
+    let with_mail = server();
+    assert_eq!(with_mail.ok("GET", "/health", None, Value::Null).await["email"], true);
+    // Asked through the proxy, it says only that it runs.
+    with_mail.from.set(Some("203.0.113.5"));
+    assert_eq!(with_mail.ok("GET", "/health", None, Value::Null).await, json!({ "ok": true }));
 
     // The SMTP password is looked for each time, so it can be put there later.
     let file = s.dir.path().join("smtp-password");
@@ -657,6 +897,10 @@ async fn backups_can_be_opened_and_a_new_epoch_resends() {
     let copy = s.dir.path().join("copy.db");
     r3dsync::db::backup(&s.state.db(), &copy).unwrap();
     r3dsync::db::backup(&s.state.db(), &copy).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for file in [&copy, &s.dir.path().join("r3dsync.db")] {
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{}", file.display());
+    }
     let restored = r3dsync::db::open(&copy).unwrap();
     let rows: i64 = restored.query_row("SELECT count(*) FROM records", [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 1);
@@ -780,17 +1024,26 @@ mod passkey {
         s.fails("POST", "/v1/passkeys/register/start", None, Value::Null, 401, "signed_out").await;
 
         let mut key = Authenticator::new();
-        let start = s.ok("POST", "/v1/passkeys/register/start", Some(&token), Value::Null).await;
+        // Adding one takes the password again, not just a session.
+        let password = json!({ "auth_key": me.auth_key });
+        s.fails("POST", "/v1/passkeys/register/start", Some(&token), json!({ "auth_key": b64(&random::<32>()) }), 403, "wrong_password").await;
+        // A session has one registration under way: a second start gives the first up.
+        let given_up = s.ok("POST", "/v1/passkeys/register/start", Some(&token), password.clone()).await;
+        let start = s.ok("POST", "/v1/passkeys/register/start", Some(&token), password.clone()).await;
+        let stale = json!({ "id": given_up["id"], "credential": Authenticator::new().register(&given_up["options"]) });
+        s.fails("POST", "/v1/passkeys/register/finish", Some(&token), stale, 400, "passkey_expired").await;
         assert_eq!(start["options"]["publicKey"]["user"]["name"], "me@example.com");
         let finish = json!({ "id": start["id"], "credential": key.register(&start["options"]), "name": "Desktop" });
         s.ok("POST", "/v1/passkeys/register/finish", Some(&token), finish.clone()).await;
         // A challenge is answered once.
         s.fails("POST", "/v1/passkeys/register/finish", Some(&token), finish, 400, "passkey_expired").await;
+        // The account hears of it.
+        assert!(s.mail("me@example.com", "passkey was added").await.contains("remove it"));
         let listed = s.ok("GET", "/v1/passkeys", Some(&token), Value::Null).await;
         assert_eq!(listed["passkeys"].as_array().unwrap().len(), 1);
         assert_eq!((&listed["passkeys"][0]["name"], &listed["passkeys"][0]["id"]), (&json!("Desktop"), &json!(b64(&key.id))));
         // The next registration tells the browser not to make a second one of the same.
-        let again = s.ok("POST", "/v1/passkeys/register/start", Some(&token), Value::Null).await;
+        let again = s.ok("POST", "/v1/passkeys/register/start", Some(&token), password).await;
         assert_eq!(again["options"]["publicKey"]["excludeCredentials"][0]["id"], b64(&key.id));
 
         // Signing in needs no address: the passkey says whose it is.
@@ -835,7 +1088,7 @@ mod passkey {
         let (old, new) = (Secrets::new(), Secrets::new());
         let token = s.account("me@example.com", &old).await;
         let mut key = Authenticator::new();
-        let start = s.ok("POST", "/v1/passkeys/register/start", Some(&token), Value::Null).await;
+        let start = s.ok("POST", "/v1/passkeys/register/start", Some(&token), json!({ "auth_key": old.auth_key })).await;
         let finish = json!({ "id": start["id"], "credential": key.register(&start["options"]) });
         s.ok("POST", "/v1/passkeys/register/finish", Some(&token), finish).await;
 
@@ -852,4 +1105,37 @@ mod passkey {
         let gone = json!({ "id": start["id"], "credential": key.sign_in(&start["options"], ORIGIN) });
         s.fails("POST", "/v1/passkeys/login/finish", None, gone, 401, "passkey_refused").await;
     }
+}
+
+/// Over a real connection, as the program serves: the caller's address comes from the
+/// connection, and a connection that sends half a request does not hold the server up.
+#[tokio::test]
+async fn it_serves_connections() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let s = server();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(r3dsync::serve(listener, s.state.clone(), async { drop(stopped.await) }));
+    // One that never finishes its request, left open the whole time.
+    let mut stalled = tokio::net::TcpStream::connect(address).await.unwrap();
+    stalled.write_all(b"POST /v1/login HTTP/1.1\r\nHost: x\r\n").await.unwrap();
+    let ask = |request: String| async move {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    let health = ask("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into()).await;
+    assert!(health.starts_with("HTTP/1.1 200") && health.ends_with(r#"{"email":true,"ok":true}"#), "{health}");
+    // 60 from this address, and then no more.
+    let body = r#"{"email":"someone@example.com"}"#;
+    let prelogin = format!("POST /v1/prelogin HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    for _ in 0..60 {
+        assert!(ask(prelogin.clone()).await.starts_with("HTTP/1.1 200"));
+    }
+    assert!(ask(prelogin).await.starts_with("HTTP/1.1 429"));
+    stop.send(()).unwrap();
+    serving.await.unwrap();
 }

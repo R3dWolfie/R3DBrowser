@@ -10,6 +10,10 @@ use std::sync::Arc;
 
 const MAX_RECORD: usize = 256 << 10;
 const MAX_PAGE: i64 = 1000;
+/// Records in one upload. The browser sends 200.
+const MAX_UPLOAD: usize = 500;
+/// No record needs to be kept longer than this by its own wish: ten years, in seconds.
+const MAX_TTL: i64 = 10 * 365 * 24 * 3600;
 
 fn collection(name: &str) -> Result<(), Error> {
     let fine = (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase());
@@ -26,7 +30,8 @@ pub struct Since {
 pub async fn changes(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<String>, Query(query): Query<Since>) -> Answer {
     collection(&name)?;
     let limit = query.limit.unwrap_or(MAX_PAGE).clamp(1, MAX_PAGE);
-    let (records, more, epoch) = db::changes(&state.db(), &auth.user, &name, query.since, limit, state.now())?;
+    let now = state.now();
+    let (records, more, epoch) = state.with_db(move |db| Ok(db::changes(db, &auth.user, &name, query.since, limit, now)?)).await?;
     let records: Vec<_> = records
         .into_iter()
         .map(|r| json!({ "id": r.id, "modified": r.modified, "deleted": r.deleted, "payload": Bytes(r.payload) }))
@@ -53,6 +58,9 @@ pub struct Records {
 
 pub async fn store(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<String>, Json(body): Json<Records>) -> Answer {
     collection(&name)?;
+    if body.records.len() > MAX_UPLOAD {
+        return Err(bad("too_many_records"));
+    }
     let mut uploads = Vec::new();
     for record in body.records {
         let id_fine = (1..=64).contains(&record.id.len()) && record.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
@@ -67,11 +75,16 @@ pub async fn store(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<String>
             base: record.base,
             deleted: record.deleted,
             payload: record.payload.0,
-            ttl: record.ttl.map(|seconds| seconds.saturating_mul(1000)),
+            ttl: record.ttl.map(|seconds| seconds.min(MAX_TTL) * 1000),
         });
     }
     let now = state.now();
-    match db::store(&mut state.db(), &auth.user, &name, &uploads, now)? {
+    let room = state.clone();
+    let stored = state.with_db(move |db| {
+        room.room(db)?;
+        Ok(db::store(db, &auth.user, &name, &uploads, now)?)
+    });
+    match stored.await? {
         Stored::Done { stored, conflicts } => {
             let stored: serde_json::Map<String, serde_json::Value> = stored.into_iter().map(|(id, modified)| (id, modified.into())).collect();
             Ok(Json(json!({ "stored": stored, "conflicts": conflicts })))
@@ -80,7 +93,9 @@ pub async fn store(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<String>
     }
 }
 
-pub async fn wipe(S(state): S<Arc<State>>, auth: Auth) -> Answer {
-    db::delete_records(&state.db(), &auth.user)?;
+/// Erases everything synced. Asks for the password again: a stolen session alone must not do it.
+pub async fn wipe(S(state): S<Arc<State>>, auth: Auth, Json(body): Json<crate::accounts::AuthKey>) -> Answer {
+    let user = crate::accounts::with_password(&state, &auth, &body.auth_key).await?;
+    state.with_db(move |db| Ok(db::delete_records(db, &user.id)?)).await?;
     Ok(Json(json!({})))
 }

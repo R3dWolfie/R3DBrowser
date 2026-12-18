@@ -1,6 +1,5 @@
 //! Reads the settings from the environment and serves. See docs/SYNC.md, "Operations".
-use r3dsync::{Config, State, app, db, housekeeping, mail};
-use std::net::SocketAddr;
+use r3dsync::{Config, State, db, housekeeping, mail, serve};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -49,6 +48,11 @@ async fn main() -> Result<(), String> {
         return Ok(());
     }
     let mut config = Config { client_ip_header: setting("R3DSYNC_CLIENT_IP_HEADER"), ..Default::default() };
+    let number = |name: &str| setting(name).and_then(|n| n.parse::<u32>().ok());
+    config.mail_per_hour = number("R3DSYNC_MAIL_PER_HOUR").unwrap_or(config.mail_per_hour);
+    config.mail_per_day = number("R3DSYNC_MAIL_PER_DAY").unwrap_or(config.mail_per_day);
+    config.accounts_per_day = number("R3DSYNC_ACCOUNTS_PER_DAY").unwrap_or(config.accounts_per_day);
+    config.max_database = number("R3DSYNC_MAX_DATABASE_MB").map_or(config.max_database, |mb| (mb as i64) << 20);
     if let Some(origin) = setting("R3DSYNC_ORIGIN") {
         config.origin = origin;
     }
@@ -68,8 +72,6 @@ async fn main() -> Result<(), String> {
             _ = term.recv() => {}
         }
     };
-    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(stop)
-        .await
-        .map_err(|e| e.to_string())
+    serve(listener, state, stop).await;
+    Ok(())
 }

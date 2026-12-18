@@ -1,6 +1,6 @@
 //! Signing up, in and out, devices, and changing, resetting and deleting.
 use crate::db::{self, User};
-use crate::{Answer, Auth, Bytes, Caller, Error, MINUTE, State, b64, bad, mail, random, refused, same, sha256};
+use crate::{Answer, Auth, Bytes, Caller, DAY, Error, HOUR, MINUTE, State, b64, bad, mail, random, refused, same, sha256};
 use axum::Json;
 use axum::extract::{Path, State as S};
 use axum::http::StatusCode;
@@ -11,10 +11,12 @@ use std::sync::Arc;
 /// What the browser stretches the password with. Sent with the salt, so it can be raised later.
 const KDF: (u32, u32, u32) = (64 * 1024, 3, 1);
 const CODE_MINUTES: i64 = 15;
-const CODE_TRIES: i64 = 5;
+/// Wrong codes one caller may try for one address while a code lasts, and what a code takes
+/// from everyone together before it is dead: 50 guesses at 8 digits get nowhere.
+const CODE_TRIES: u32 = 5;
+const CODE_TRIES_IN_ALL: i64 = 50;
 const RESET_MINUTES: i64 = 15;
 const TEN_MINUTES: i64 = 10 * MINUTE;
-const HOUR: i64 = 60 * MINUTE;
 
 /// Lower case and trimmed, or nothing if it cannot be an address.
 fn email(text: &str) -> Result<String, Error> {
@@ -47,24 +49,33 @@ fn argon(auth_key: &[u8], salt: &[u8]) -> [u8; 32] {
     out
 }
 
-/// Salt, then hash. Slow on purpose, so never on the threads that serve requests.
-async fn hash_auth(auth_key: Vec<u8>) -> Vec<u8> {
-    let hash = tokio::task::spawn_blocking(move || {
-        let salt = random::<16>();
-        [&salt[..], &argon(&auth_key, &salt)].concat()
-    });
-    hash.await.expect("hashing does not panic")
+/// Salt, then hash. Slow on purpose, so never on the threads that serve requests, and only a
+/// few at once.
+async fn hash_auth(state: &State, auth_key: Vec<u8>) -> Result<Vec<u8>, Error> {
+    state
+        .hash(move || {
+            let salt = random::<16>();
+            [&salt[..], &argon(&auth_key, &salt)].concat()
+        })
+        .await
 }
 
 /// Whether `auth_key` is the account's. Takes as long for an account that does not exist.
-async fn right_auth(user: Option<&User>, auth_key: Vec<u8>) -> bool {
+async fn right_auth(state: &State, user: Option<&User>, auth_key: Vec<u8>) -> Result<bool, Error> {
     let stored = user.map(|u| u.auth_hash.clone()).filter(|hash| hash.len() == 48);
-    let checked = tokio::task::spawn_blocking(move || {
-        let known = stored.is_some();
-        let stored = stored.unwrap_or_else(|| vec![0; 48]);
-        same(&argon(&auth_key, &stored[..16]), &stored[16..]) && known
-    });
-    checked.await.expect("hashing does not panic")
+    state
+        .hash(move || {
+            let known = stored.is_some();
+            let stored = stored.unwrap_or_else(|| vec![0; 48]);
+            same(&argon(&auth_key, &stored[..16]), &stored[16..]) && known
+        })
+        .await
+}
+
+/// An address together with who asks. Limits on the pair hold back one caller; nobody else
+/// can use them to lock the address's owner out.
+fn pair(email: &str, caller: &str) -> String {
+    format!("{email} {caller}")
 }
 
 // ---- Codes ----
@@ -84,16 +95,36 @@ fn code_hash(state: &State, email: &str, kind: &str, code: &str) -> Vec<u8> {
     state.mac("code", &format!("{kind} {email} {digits}")).to_vec()
 }
 
-/// Whether `code` is the one waiting for this address. Wrong ones are counted.
-fn right_code(state: &State, email: &str, kind: &str, code: &str) -> Result<bool, Error> {
-    let stored = db::try_code(&state.db(), email, kind, state.now(), CODE_TRIES)?;
-    // Compared also when none is waiting, so that both take equally long.
-    let right = same(&stored.clone().unwrap_or_else(|| vec![0; 32]), &code_hash(state, email, kind, code));
-    Ok(right && stored.is_some())
+/// Whether `code` is one of those waiting for this address. A caller gets a few wrong tries
+/// per address; a right one does not count.
+fn right_code(state: &State, email: &str, kind: &str, code: &str, caller: &str) -> Result<bool, Error> {
+    let who = format!("{kind} {}", pair(email, caller));
+    state.limit("tries", &who, CODE_TRIES, CODE_MINUTES * MINUTE)?;
+    let waiting = db::try_codes(&state.db(), email, kind, state.now(), CODE_TRIES_IN_ALL)?;
+    let given = code_hash(state, email, kind, code);
+    // Compared also when none is waiting, and against each, so that all take equally long.
+    let mut right = false;
+    for stored in waiting.iter().chain([&vec![0; 32]]) {
+        right |= same(stored, &given) && !waiting.is_empty();
+    }
+    if right {
+        state.refund("tries", &who);
+    }
+    Ok(right)
+}
+
+/// What asking for a code is held to: per caller, per caller and address, per address from
+/// anyone, and what the server sends in all.
+fn may_send(state: &State, email: &str, caller: &str) -> Result<(), Error> {
+    mail_ready(state)?;
+    state.limit("send-ip", caller, 10, HOUR)?;
+    state.limit("send", &pair(email, caller), 5, HOUR)?;
+    state.limit("send-email", email, 15, HOUR)?;
+    state.mail_budget()
 }
 
 fn mail_ready(state: &State) -> Result<(), Error> {
-    if state.mailer.ready() { Ok(()) } else { Err(refused(StatusCode::SERVICE_UNAVAILABLE, "email_not_set_up")) }
+    if state.mail_ready() { Ok(()) } else { Err(refused(StatusCode::SERVICE_UNAVAILABLE, "email_not_set_up")) }
 }
 
 // ---- Sessions ----
@@ -133,15 +164,14 @@ pub struct Email {
 
 pub async fn signup_start(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<Email>) -> Answer {
     let email = email(&body.email)?;
-    mail_ready(&state)?;
-    state.limit("send-ip", &caller, 10, HOUR)?;
-    state.limit("send", &email, 5, HOUR)?;
+    may_send(&state, &email, &caller)?;
     let known = db::user_by_email(&state.db(), &email)?.is_some();
     // The same work either way: a code is made and hashed even if it is thrown away.
     let code = new_code();
     let hash = code_hash(&state, &email, "signup", &code);
     // Stored either way, so both take equally long; under "unused" no code is ever looked for.
-    db::set_code(&state.db(), &email, if known { "unused" } else { "signup" }, &hash, state.now() + CODE_MINUTES * MINUTE)?;
+    // A code sent earlier stays good: asking again, by anyone, does not take it away.
+    db::add_code(&state.db(), &email, if known { "unused" } else { "signup" }, &hash, state.now() + CODE_MINUTES * MINUTE, state.now())?;
     state.send_later(&email, if known { mail::already_registered() } else { mail::signup_code(&code) });
     println!("sign-up code asked for {}", state.tag(&email));
     Ok(Json(json!({})))
@@ -169,24 +199,26 @@ pub async fn signup_finish(S(state): S<Arc<State>>, Caller(caller): Caller, Json
     sized(&body.recovery_wrapped_key, WRAPPED, "bad_key")?;
     sized(&body.recovery_verifier, 32, "bad_key")?;
     sized(&body.recovery_escrow, WRAPPED, "bad_key")?;
-    state.limit("code-ip", &caller, 10, TEN_MINUTES)?;
-    state.limit("code", &email, 10, TEN_MINUTES)?;
-    if !right_code(&state, &email, "signup", &body.code)? {
+    state.limit("code-ip", &caller, 20, TEN_MINUTES)?;
+    state.limit("code-email", &email, 50, TEN_MINUTES)?;
+    if !right_code(&state, &email, "signup", &body.code, &caller)? {
         return Err(bad("wrong_code"));
     }
+    state.room(&state.db())?;
+    state.limit("accounts", "day", state.config.accounts_per_day, DAY)?;
     let user = User {
         id: uuid::Uuid::new_v4().to_string(),
         email: email.clone(),
         created: state.now(),
         salt: body.salt.0,
-        auth_hash: hash_auth(body.auth_key.0).await,
+        auth_hash: hash_auth(&state, body.auth_key.0).await?,
         wrapped_key: body.wrapped_key.0,
         recovery_wrapped_key: body.recovery_wrapped_key.0,
         recovery_verifier: body.recovery_verifier.0,
         recovery_escrow: body.recovery_escrow.0,
     };
     let added = db::add_user(&state.db(), &user)?;
-    db::drop_code(&state.db(), &email, "signup")?;
+    db::drop_codes(&state.db(), &email, "signup")?;
     if !added {
         return Err(bad("wrong_code")); // Made in the meantime, with another code.
     }
@@ -217,15 +249,20 @@ pub struct Login {
 
 pub async fn login(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<Login>) -> Answer {
     let email = email(&body.email)?;
-    state.check("login-ip", &caller, 10, TEN_MINUTES)?;
-    state.check("login", &email, 10, TEN_MINUTES)?;
+    // Counted before the password is looked at, and given back if it was right: tries that
+    // arrive together cannot all get through before any of them is counted.
+    let who = pair(&email, &caller);
+    state.limit("login-ip", &caller, 20, TEN_MINUTES)?;
+    state.limit("login", &who, 10, TEN_MINUTES)?;
+    state.limit("login-email", &email, 100, TEN_MINUTES)?;
     let user = db::user_by_email(&state.db(), &email)?;
-    if !right_auth(user.as_ref(), body.auth_key.0).await {
-        state.count("login-ip", &caller, TEN_MINUTES);
-        state.count("login", &email, TEN_MINUTES);
+    if !right_auth(&state, user.as_ref(), body.auth_key.0).await? {
         println!("sign-in refused for {}", state.tag(&email));
         return Err(refused(StatusCode::UNAUTHORIZED, "wrong_login"));
     }
+    state.refund("login-ip", &caller);
+    state.refund("login", &who);
+    state.refund("login-email", &email);
     signed_in(&state, &user.expect("checked with the key"), &body.device)
 }
 
@@ -247,19 +284,19 @@ pub async fn keys(S(state): S<Arc<State>>, auth: Auth) -> Answer {
 }
 
 /// The account, if `auth_key` is its password's. Wrong ones are counted.
-async fn with_password(state: &State, auth: &Auth, auth_key: &Bytes) -> Result<User, Error> {
-    state.check("password", &auth.user, 10, TEN_MINUTES)?;
+pub(crate) async fn with_password(state: &State, auth: &Auth, auth_key: &Bytes) -> Result<User, Error> {
+    state.limit("password", &auth.user, 10, TEN_MINUTES)?;
     let user = user_of(state, auth)?;
-    if !right_auth(Some(&user), auth_key.0.clone()).await {
-        state.count("password", &auth.user, TEN_MINUTES);
+    if !right_auth(state, Some(&user), auth_key.0.clone()).await? {
         return Err(refused(StatusCode::FORBIDDEN, "wrong_password"));
     }
+    state.refund("password", &auth.user);
     Ok(user)
 }
 
 #[derive(Deserialize)]
 pub struct AuthKey {
-    auth_key: Bytes,
+    pub(crate) auth_key: Bytes,
 }
 
 pub async fn verify(S(state): S<Arc<State>>, auth: Auth, Json(body): Json<AuthKey>) -> Answer {
@@ -280,13 +317,13 @@ pub async fn change_password(S(state): S<Arc<State>>, auth: Auth, Json(body): Js
     sized(&body.new_auth_key, 32, "bad_key")?;
     sized(&body.wrapped_key, WRAPPED, "bad_key")?;
     let user = with_password(&state, &auth, &body.auth_key).await?;
-    let hash = hash_auth(body.new_auth_key.0).await;
+    let hash = hash_auth(&state, body.new_auth_key.0).await?;
     {
         let db = state.db();
         db::set_password(&db, &user.id, &body.salt.0, &hash, &body.wrapped_key.0)?;
         db::delete_sessions(&db, &user.id, Some(&auth.session))?;
     }
-    state.send_later(&user.email, mail::password_changed());
+    state.notify(&user.email, mail::password_changed());
     println!("password changed for {}", state.tag(&user.email));
     Ok(Json(json!({})))
 }
@@ -294,8 +331,9 @@ pub async fn change_password(S(state): S<Arc<State>>, auth: Auth, Json(body): Js
 pub async fn delete_account(S(state): S<Arc<State>>, auth: Auth, Json(body): Json<AuthKey>) -> Answer {
     let user = with_password(&state, &auth, &body.auth_key).await?;
     // Sessions, passkeys and records go with it.
-    db::delete_user(&state.db(), &user.id)?;
-    state.send_later(&user.email, mail::account_deleted());
+    let id = user.id.clone();
+    state.with_db(move |db| Ok(db::delete_user(db, &id)?)).await?;
+    state.notify(&user.email, mail::account_deleted());
     println!("account deleted for {}", state.tag(&user.email));
     Ok(Json(json!({})))
 }
@@ -326,14 +364,12 @@ pub async fn sign_out_others(S(state): S<Arc<State>>, auth: Auth) -> Answer {
 
 pub async fn reset_start(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<Email>) -> Answer {
     let email = email(&body.email)?;
-    mail_ready(&state)?;
-    state.limit("send-ip", &caller, 10, HOUR)?;
-    state.limit("send", &email, 5, HOUR)?;
+    may_send(&state, &email, &caller)?;
     let known = db::user_by_email(&state.db(), &email)?.is_some();
     let code = new_code();
     let hash = code_hash(&state, &email, "reset", &code);
     // An address without an account gets no email: whoever asked learns nothing either way.
-    db::set_code(&state.db(), &email, if known { "reset" } else { "unused" }, &hash, state.now() + CODE_MINUTES * MINUTE)?;
+    db::add_code(&state.db(), &email, if known { "reset" } else { "unused" }, &hash, state.now() + CODE_MINUTES * MINUTE, state.now())?;
     if known {
         state.send_later(&email, mail::reset_code(&code));
     }
@@ -349,14 +385,14 @@ pub struct ResetCheck {
 
 pub async fn reset_check(S(state): S<Arc<State>>, Caller(caller): Caller, Json(body): Json<ResetCheck>) -> Answer {
     let email = email(&body.email)?;
-    state.limit("code-ip", &caller, 10, TEN_MINUTES)?;
-    state.limit("code", &email, 10, TEN_MINUTES)?;
+    state.limit("code-ip", &caller, 20, TEN_MINUTES)?;
+    state.limit("code-email", &email, 50, TEN_MINUTES)?;
     let user = db::user_by_email(&state.db(), &email)?;
-    let right = right_code(&state, &email, "reset", &body.code)?;
+    let right = right_code(&state, &email, "reset", &body.code, &caller)?;
     let Some(user) = user.filter(|_| right) else { return Err(bad("wrong_code")) };
     let token = b64(&random::<32>());
     let db = state.db();
-    db::drop_code(&db, &email, "reset")?;
+    db::drop_codes(&db, &email, "reset")?;
     db::add_reset(&db, &sha256(token.as_bytes()), &user.id, state.now() + RESET_MINUTES * MINUTE)?;
     Ok(Json(json!({ "reset_token": token, "recovery_wrapped_key": b64(&user.recovery_wrapped_key) })))
 }
@@ -391,34 +427,43 @@ pub async fn reset_finish(S(state): S<Arc<State>>, Caller(caller): Caller, Json(
         }
         _ => return Err(bad("bad_key")),
     };
-    state.limit("code-ip", &caller, 10, TEN_MINUTES)?;
-    let hash = hash_auth(body.auth_key.0).await;
-    let user = {
-        let mut db = state.db();
-        let expired = || bad("reset_expired");
+    state.limit("code-ip", &caller, 20, TEN_MINUTES)?;
+    let expired = || bad("reset_expired");
+    // Looked up before the costly hash: a made-up token gets no work out of the server.
+    let token = sha256(body.reset_token.as_bytes());
+    if !db::reset_waits(&state.db(), &token, state.now())? {
+        return Err(expired());
+    }
+    let hash = hash_auth(&state, body.auth_key.0).await?;
+    let now = state.now();
+    let (salt, wrapped_key, proof) = (body.salt.0, body.wrapped_key.0, body.recovery_auth.map(|p| p.0));
+    let fresh = fresh.map(|(wrapped, verifier, escrow)| (wrapped.0.clone(), verifier.0.clone(), escrow.0.clone()));
+    let erased = fresh.is_some();
+    let user = state.with_db(move |db| {
         // The token is used up here, right or wrong.
-        let id = db::take_reset(&db, &sha256(body.reset_token.as_bytes()), state.now())?.ok_or_else(expired)?;
-        let user = db::user_by_id(&db, &id)?.ok_or_else(expired)?;
-        if let Some(proof) = &body.recovery_auth
-            && !same(&sha256(&proof.0), &user.recovery_verifier)
+        let id = db::take_reset(db, &token, now)?.ok_or_else(expired)?;
+        let user = db::user_by_id(db, &id)?.ok_or_else(expired)?;
+        if let Some(proof) = &proof
+            && !same(&sha256(proof), &user.recovery_verifier)
         {
             return Err(refused(StatusCode::FORBIDDEN, "wrong_recovery_key"));
         }
         let tx = db.transaction()?;
-        if let Some((wrapped, verifier, escrow)) = fresh {
+        if let Some((wrapped, verifier, escrow)) = &fresh {
             // Nothing that the old key could open is left behind.
             db::delete_records(&tx, &id)?;
-            db::set_recovery(&tx, &id, &wrapped.0, &verifier.0, &escrow.0)?;
+            db::set_recovery(&tx, &id, wrapped, verifier, escrow)?;
         }
-        db::set_password(&tx, &id, &body.salt.0, &hash, &body.wrapped_key.0)?;
+        db::set_password(&tx, &id, &salt, &hash, &wrapped_key)?;
         db::delete_sessions(&tx, &id, None)?;
         for (passkey, ..) in db::passkeys(&tx, &id)? {
             db::delete_passkey(&tx, &id, &passkey)?;
         }
         tx.commit()?;
-        db::user_by_id(&db, &id)?.ok_or_else(expired)?
-    };
-    state.send_later(&user.email, mail::password_reset(fresh.is_none()));
-    println!("password reset for {}, data {}", state.tag(&user.email), if fresh.is_none() { "kept" } else { "erased" });
+        db::user_by_id(db, &id)?.ok_or_else(expired)
+    });
+    let user = user.await?;
+    state.notify(&user.email, mail::password_reset(!erased));
+    println!("password reset for {}, data {}", state.tag(&user.email), if erased { "erased" } else { "kept" });
     signed_in(&state, &user, &body.device)
 }
