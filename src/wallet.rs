@@ -77,11 +77,15 @@ async fn store(kind: &str, id: &str, label: &str, value: &impl Serialize) -> Res
     let json = serde_json::to_string(value)?;
     libsecret::password_store_future(Some(&schema()), attributes, Some(&libsecret::COLLECTION_DEFAULT), label, &json)
         .await
-        .context("the system keyring refused to store it")
+        .context("the system keyring refused to store it")?;
+    crate::sync::changed();
+    Ok(())
 }
 
 async fn remove(kind: &str, id: &str) -> Result<()> {
-    Ok(libsecret::password_clear_future(Some(&schema()), HashMap::from([("kind", kind), ("id", id)])).await?)
+    libsecret::password_clear_future(Some(&schema()), HashMap::from([("kind", kind), ("id", id)])).await?;
+    crate::sync::changed();
+    Ok(())
 }
 
 fn new_id() -> String {
@@ -97,6 +101,11 @@ pub async fn cards() -> Result<Vec<CardEntry>> {
         .collect();
     cards.sort_by(|a, b| (&a.name, &a.last4).cmp(&(&b.name, &b.last4)));
     Ok(cards)
+}
+
+/// Every card with its number, for sync.
+pub async fn full_cards() -> Result<Vec<Card>> {
+    all::<Card>(CARD).await
 }
 
 pub async fn card(id: &str) -> Result<Option<Card>> {

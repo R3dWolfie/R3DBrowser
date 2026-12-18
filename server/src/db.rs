@@ -40,7 +40,8 @@ pub struct Upload {
 }
 
 pub enum Stored {
-    Done { modified: i64, conflicts: Vec<String> },
+    /// The `modified` each written record got, and the ids of those that were not written.
+    Done { stored: Vec<(String, i64)>, conflicts: Vec<String> },
     /// The account would grow past its limits.
     Full,
 }
@@ -280,7 +281,7 @@ pub fn store(db: &mut Connection, user: &str, collection: &str, uploads: &[Uploa
     let tx = db.transaction()?;
     let (mut bytes, mut count) = usage(&tx, user)?;
     let mut clock: i64 = tx.query_row("SELECT clock FROM users WHERE id=?1", [user], |r| r.get(0))?;
-    let mut conflicts = Vec::new();
+    let (mut stored, mut conflicts) = (Vec::new(), Vec::new());
     for upload in uploads {
         let current: Option<(i64, i64, Option<i64>)> = tx
             .query_row(
@@ -298,6 +299,7 @@ pub fn store(db: &mut Connection, user: &str, collection: &str, uploads: &[Uploa
         bytes += (upload.payload.len() + upload.id.len()) as i64 - current.map_or(0, |c| c.1);
         count += current.is_none() as i64;
         clock = now.max(clock + 1);
+        stored.push((upload.id.clone(), clock));
         tx.execute(
             "INSERT OR REPLACE INTO records VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![user, collection, upload.id, clock, upload.deleted, upload.payload, upload.ttl.map(|ttl| now + ttl)],
@@ -308,7 +310,7 @@ pub fn store(db: &mut Connection, user: &str, collection: &str, uploads: &[Uploa
     }
     tx.execute("UPDATE users SET clock=?2 WHERE id=?1", params![user, clock])?;
     tx.commit()?;
-    Ok(Stored::Done { modified: clock, conflicts })
+    Ok(Stored::Done { stored, conflicts })
 }
 
 pub fn delete_records(db: &Connection, user: &str) -> Result<()> {

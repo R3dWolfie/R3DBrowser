@@ -72,7 +72,10 @@ pub async fn store(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<String>
     }
     let now = state.now();
     match db::store(&mut state.db(), &auth.user, &name, &uploads, now)? {
-        Stored::Done { modified, conflicts } => Ok(Json(json!({ "modified": modified, "conflicts": conflicts }))),
+        Stored::Done { stored, conflicts } => {
+            let stored: serde_json::Map<String, serde_json::Value> = stored.into_iter().map(|(id, modified)| (id, modified.into())).collect();
+            Ok(Json(json!({ "stored": stored, "conflicts": conflicts })))
+        }
         Stored::Full => Err(refused(StatusCode::INSUFFICIENT_STORAGE, "account_full")),
     }
 }

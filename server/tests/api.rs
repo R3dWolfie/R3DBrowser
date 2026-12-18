@@ -60,11 +60,14 @@ impl Server {
     /// Waits for the next email to `to` whose subject contains `subject`, and takes it.
     async fn mail(&self, to: &str, subject: &str) -> String {
         for _ in 0..500 {
-            let mut sent = self.mail.sent.lock().unwrap();
-            if let Some(at) = sent.iter().position(|m| m.to == to && m.subject.contains(subject)) {
-                return sent.remove(at).text;
+            let found = {
+                let mut sent = self.mail.sent.lock().unwrap();
+                let at = sent.iter().position(|m| m.to == to && m.subject.contains(subject));
+                at.map(|at| sent.remove(at).text)
+            };
+            if let Some(text) = found {
+                return text;
             }
-            drop(sent);
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         panic!("no email about {subject:?}");
@@ -468,7 +471,7 @@ async fn records_are_ordered_and_guarded() {
     let records = all["records"].as_array().unwrap();
     let modified: Vec<i64> = records.iter().map(|r| r["modified"].as_i64().unwrap()).collect();
     assert!(modified.windows(2).all(|w| w[0] < w[1]), "each record has a time of its own: {modified:?}");
-    assert_eq!(modified[2], first["modified"].as_i64().unwrap());
+    assert_eq!(json!({ "a": modified[0], "b": modified[1], "c": modified[2] }), first["stored"]);
     assert_eq!(records[1]["payload"], b64(b"two"));
 
     // Pages do not skip or repeat.
@@ -481,6 +484,7 @@ async fn records_are_ordered_and_guarded() {
     // Writing over a version one has not seen is refused, record by record.
     let second = post(&token, json!([record("a", 0, b"stale"), record("b", modified[1], b"two again"), record("d", 5, b"new?")])).await;
     assert_eq!(second["conflicts"], json!(["a", "d"]));
+    assert_eq!(second["stored"].as_object().unwrap().keys().collect::<Vec<_>>(), ["b"]);
     let changed = get(modified[2], 1000).await;
     assert_eq!(changed["records"].as_array().unwrap().len(), 1);
     assert_eq!((changed["records"][0]["id"].as_str(), &changed["records"][0]["payload"]), (Some("b"), &json!(b64(b"two again"))));

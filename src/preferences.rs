@@ -28,7 +28,7 @@ thread_local! {
 }
 
 /// Shows the settings window at a page: "general", "appearance", "shortcuts", "privacy",
-/// "passwords", "extensions" or "about".
+/// "passwords", "sync", "extensions" or "about".
 pub fn open(browser: &Rc<Browser>, page: &str) -> Rc<Prefs> {
     let open = OPEN.with(|open| open.borrow().clone());
     let prefs = open.unwrap_or_else(|| {
@@ -96,6 +96,7 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
         ("shortcuts", "Shortcuts", "input-keyboard-symbolic", shortcuts::page(&prefs)),
         ("privacy", "Privacy & Ads", "security-high-symbolic", privacy::page(&prefs)),
         ("passwords", "Passwords & Autofill", "dialog-password-symbolic", password_manager::page(&prefs)),
+        ("sync", "Sync", "emblem-synchronizing-symbolic", crate::sync::page::page(&prefs)),
         ("extensions", "Extensions", "application-x-addon-symbolic", crate::extensions_page::page(&prefs.app)),
         ("agents", "AI Agents", "system-run-symbolic", agents(&prefs)),
         ("about", "About & Updates", "help-about-symbolic", about(&prefs)),
@@ -1035,7 +1036,7 @@ mod tests {
             let prefs = open(&browser, "passwords");
             assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("passwords"));
             assert!(Rc::ptr_eq(&open(&browser, "general"), &prefs), "a second settings window opened");
-            let all = ["general", "appearance", "shortcuts", "privacy", "passwords", "extensions", "agents", "about"];
+            let all = ["general", "appearance", "shortcuts", "privacy", "passwords", "sync", "extensions", "agents", "about"];
 
             // Turning agents off also takes back their access to history.
             app.change(|s| s.agent_search = true);

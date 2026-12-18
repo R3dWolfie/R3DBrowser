@@ -45,6 +45,8 @@ pub struct App {
     pub blocker: Blocker,
     pub extensions: crate::extensions::Registry,
     pub downloads: Rc<Downloads>,
+    /// Empty while no account is signed in.
+    pub sync: crate::sync::Sync,
     pub context: WebContext,
     /// For normal windows. Each private window has its own, kept in memory only.
     pub session: NetworkSession,
@@ -111,6 +113,7 @@ impl App {
             blocker: Blocker::new(data_dir.join("filters")),
             extensions: Default::default(),
             downloads: Downloads::load(&data_dir.join("downloads.json")),
+            sync: Default::default(),
             context: web_context(),
             session,
             web_settings: webkit6::Settings::builder()
@@ -182,6 +185,7 @@ impl App {
                 agent::sync(&this);
                 if !agent::headless() {
                     crate::update::start(&this);
+                    crate::sync::start(&this);
                     this.update_filters(false).await;
                 }
             }

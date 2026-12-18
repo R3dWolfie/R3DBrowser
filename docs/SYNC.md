@@ -149,8 +149,8 @@ The server requires user verification and accepts ES256 with no attestation.
 
 | Request | Answer |
 |---|---|
-| `GET /v1/sync/{collection}?since=<ms>&limit=<n>` | `records: [{id, modified, deleted, payload}], more` — those changed after `since`, oldest first |
-| `POST /v1/sync/{collection}` with `records: [{id, base, deleted, payload, ttl}]` | `modified, conflicts: [id]` |
+| `GET /v1/sync/{collection}?since=<ms>&limit=<n>` | `records: [{id, modified, deleted, payload}], more, epoch` — those changed after `since`, oldest first |
+| `POST /v1/sync/{collection}` with `records: [{id, base, deleted, payload, ttl}]` | `stored: {id: modified}, conflicts: [id]` |
 | `DELETE /v1/sync` | `{}`: every record of the account is removed |
 
 - `modified` is the server's clock in milliseconds, and never repeats or goes back within an account.
