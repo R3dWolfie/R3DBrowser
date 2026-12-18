@@ -40,7 +40,7 @@ impl Browser {
         if in_front && self.split_side(tab).is_none() && self.window.width() >= WIDE_ENOUGH {
             self.split(tab, &summary);
         } else {
-            self.ui.tab_view.set_selected_page(&summary.page);
+            self.select(&summary);
         }
     }
 }

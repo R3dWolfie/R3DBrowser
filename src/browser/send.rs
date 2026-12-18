@@ -231,7 +231,7 @@ mod tests {
 
     fn tab_menu(browser: &Browser, tab: &Tab) -> Vec<String> {
         browser.fill_tab_menu(tab);
-        labels(browser.ui.tab_view.menu_model().unwrap().upcast_ref())
+        labels(browser.tab_view().menu_model().unwrap().upcast_ref())
     }
 
     /// The main menu's entries, on every page of it. The menu is left open.
