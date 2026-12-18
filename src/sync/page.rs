@@ -213,7 +213,10 @@ impl Page {
             out.connect_clicked(clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |_| this.act(account::sign_out_others())
+                move |_| {
+                    let app = this.app.clone();
+                    this.act(async move { account::sign_out_others(&app).await });
+                }
             ));
             line.add_suffix(&out);
             group.add(&line);
@@ -222,7 +225,9 @@ impl Page {
         let group = self.group("Signing In", "");
         self.opens(&group, "Passkey", "Sign in on this computer without typing your password", "Add a Passkey", |app, over| drop(dialogs::add_passkey(app, over)));
         for (id, name, created) in self.passkeys.borrow().iter() {
-            let line = row(&format!("Passkey of {name}"), &format!("Added {}", ago(*created, now)));
+            // One added by an earlier version is named after its computer.
+            let title = if name == "R3DBrowser" { "Passkey".to_string() } else { format!("Passkey of {name}") };
+            let line = row(&title, &format!("Added {}", ago(*created, now)));
             let remove = crate::password_manager::icon_button("user-trash-symbolic", "Remove");
             let id = id.clone();
             remove.connect_clicked(clone!(

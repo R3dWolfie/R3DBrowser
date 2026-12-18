@@ -1,7 +1,6 @@
 //! What can be done with an account: making one, signing in and out, passkeys, and changing,
 //! resetting and deleting. No windows here; `dialogs.rs` asks and shows.
 use super::api::{Api, Failure};
-use super::collections::device_name;
 use super::crypto::{self, Kdf, Key, PasswordKeys, Recovery, b64, un64};
 use super::keyring::{self, Secrets};
 use super::merge::Kind;
@@ -21,6 +20,7 @@ const ORIGIN: &str = "https://sync.r3dwolfie.com";
 
 /// Sent when signing in, for a server from before device names were encrypted, which wants a
 /// name there. The real one is a sealed record (`devices.rs`); this says nothing of the computer.
+/// A passkey of the account is named the same: the server reads that name.
 const DEVICE: &str = "R3DBrowser";
 
 pub const SHORTEST_PASSWORD: usize = 10;
@@ -81,6 +81,8 @@ async fn signed_in(app: &Rc<App>, answer: &Value, sync_key: Option<Key>) -> Resu
     app.sync.status.borrow_mut().locked = sync_key.is_none();
     app.change(|s| {
         s.sync_email = secrets.email.clone();
+        // Which of the account's devices this is. Kept from here, never asked of the server again.
+        s.sync_session = answer["device_id"].as_str().unwrap_or_default().into();
         // What this computer's list of tabs goes by. It outlives sessions, so that signing in
         // again continues the same list instead of leaving the old one behind.
         if s.sync_device.is_empty() {
@@ -185,6 +187,9 @@ pub async fn sign_out(app: &Rc<App>) {
             app.sync.leaving.set(false);
             app.sync.running.set(false);
         }
+        // Its name goes with it.
+        let me = app.settings.borrow().sync_session.clone();
+        let _ = super::devices::forget(&api, &secrets, |id| !me.is_empty() && id == me).await;
         let _ = api.post("/v1/logout", Some(&secrets.token), json!({})).await;
     }
     let _ = keyring::clear().await;
@@ -293,12 +298,16 @@ pub async fn reset_finish(app: &Rc<App>, ticket: Ticket, password: &str, recover
 pub async fn sign_out_device(id: &str) -> Result<()> {
     let (api, secrets) = session().await?;
     api.call("DELETE", &format!("/v1/devices/{id}"), Some(&secrets.token), None).await?;
+    // Its name is taken off the server too: the user said so, not the server.
+    let _ = super::devices::forget(&api, &secrets, |named| named == id).await;
     Ok(())
 }
 
-pub async fn sign_out_others() -> Result<()> {
+pub async fn sign_out_others(app: &Rc<App>) -> Result<()> {
     let (api, secrets) = session().await?;
     api.post("/v1/devices/signout-others", Some(&secrets.token), json!({})).await?;
+    let me = app.settings.borrow().sync_session.clone();
+    let _ = super::devices::forget(&api, &secrets, |named| !me.is_empty() && named != me).await;
     Ok(())
 }
 
@@ -323,7 +332,7 @@ pub async fn add_passkey(window: &gtk::Window, password: &str) -> Result<()> {
     let (user, name, display) = (bytes(&options["user"], "id")?, text(&options["user"]["name"]), text(&options["user"]["displayName"]));
     let made = passkeys::register(window, RP_ID, RP_NAME, ORIGIN, &user, &name, &display, &bytes(options, "challenge")?, &exclude).await;
     let credential = made.map_err(|_| anyhow!("No passkey was made."))?;
-    api.post("/v1/passkeys/register/finish", Some(&secrets.token), json!({ "id": start["id"], "credential": credential, "name": device_name() })).await?;
+    api.post("/v1/passkeys/register/finish", Some(&secrets.token), json!({ "id": start["id"], "credential": credential, "name": DEVICE })).await?;
     Ok(())
 }
 

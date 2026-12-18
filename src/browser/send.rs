@@ -280,15 +280,17 @@ mod tests {
             app.sync.devices.replace(vec![device("a", "Den", true), device("b", "Second Laptop", false), device("c", "", false)]);
             let menu = tab_menu(&browser, two);
             let at = menu.iter().position(|l| l == "Send Tab to Device").expect("no way to send the tab");
-            assert_eq!(menu[at + 1..at + 4], ["Second Laptop", "Unnamed device", "QR Code for This Page"], "{menu:?}");
+            assert_eq!(menu[at + 1..at + 3], ["Second Laptop", "QR Code for This Page"], "{menu:?}");
             assert!(!menu.contains(&"Den".to_string()), "a device does not send to itself");
+            // Nor to one that has given itself no name: only a device with the sync key can.
+            assert!(!menu.contains(&"Unnamed device".to_string()), "{menu:?}");
             // Several selected tabs go together; a code is of one page.
             browser.pick(&one.page, false, true);
             let menu = tab_menu(&browser, one);
             assert!(menu.contains(&"Send 2 Tabs to Device".to_string()) && !menu.iter().any(|l| l.starts_with("QR")), "{menu:?}");
             browser.clear_selection();
             let menu = main_menu(&browser);
-            for label in ["Send Tab to Device", "Second Laptop", "Unnamed device", "QR Code for This Page"] {
+            for label in ["Send Tab to Device", "Second Laptop", "QR Code for This Page"] {
                 assert!(menu.contains(&label.to_string()), "no {label}: {menu:?}");
             }
             assert_eq!(menu.iter().filter(|l| *l == "QR Code for This Page").count(), 1, "the code is with the devices: {menu:?}");
@@ -332,8 +334,8 @@ mod tests {
                 until("the link's menu", || !seen.borrow().is_empty()).await;
                 shot(&format!("send-link-menu-{look}")).await;
                 // Three ways to open the link and the summary, beside the submenu, which holds
-                // two devices, a line and the code.
-                assert_eq!(seen.take(), [(4, 4)]);
+                // the device, a line and the code.
+                assert_eq!(seen.take(), [(4, 3)]);
                 input.key("Escape", &[]);
                 pause(300).await;
             }

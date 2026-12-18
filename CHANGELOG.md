@@ -87,7 +87,8 @@ release whose number is higher than its own.
   private windows neither send nor receive.
 - Settings > Sync gives this computer a name, "R3DBrowser on" and its own name unless you choose
   one, and lists the others by theirs. The names are encrypted now: the sync server no longer
-  keeps or sees what your computers are called.
+  keeps or sees what your computers are called, nor after which computer an account's passkey
+  was named.
 - QR Code for This Page, in the same menus: the page's address as a QR code, to open the page on
   a phone. It is made on this computer and needs no account.
 - Summarize with Kagi: Ctrl+Alt+K, the menu, the command palette, or Summarize Link with Kagi in

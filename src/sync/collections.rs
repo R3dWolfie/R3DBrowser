@@ -14,7 +14,7 @@ use crate::passkeys;
 use crate::passwords::{self, Entry, Login};
 use crate::wallet::{self, Address, Card};
 use anyhow::{Context, Result, anyhow};
-use gtk::{gio, glib};
+use gtk::gio;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -63,11 +63,6 @@ fn address_value(address: &Address) -> Value {
         fields.remove("id");
     }
     value
-}
-
-/// What a passkey of the account is named after on the server.
-pub fn device_name() -> String {
-    glib::host_name().to_string()
 }
 
 pub async fn read(kind: Kind, app: &Rc<App>, device: &str, now: i64) -> Result<Read> {

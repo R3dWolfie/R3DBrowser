@@ -132,6 +132,9 @@ pub struct Settings {
     pub sync_email: String,
     /// A random name for this computer's list of open tabs, made at the first sign-in.
     pub sync_device: String,
+    /// The server's number for this computer's session, as told at sign-in: which of the
+    /// account's devices this one is. No secret.
+    pub sync_session: String,
     /// What this computer is called on the account's other devices; empty for "R3DBrowser on"
     /// and the computer's name.
     pub device_name: String,
@@ -217,6 +220,7 @@ impl Default for Settings {
             welcomed: false,
             sync_email: String::new(),
             sync_device: String::new(),
+            sync_session: String::new(),
             device_name: String::new(),
             summary_key_moments: false,
             sync_off: BTreeSet::new(),

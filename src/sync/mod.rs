@@ -45,9 +45,8 @@ pub struct Sync {
     pub(crate) devices: RefCell<Vec<devices::Device>>,
     /// What asks the server whether a tab was sent here.
     watching: RefCell<Option<glib::JoinHandle<()>>>,
-    /// How far the sent tabs were read, by the server's clock, and those shown since the start.
+    /// How far the sent tabs were read, by the server's clock.
     sent_read: Cell<i64>,
-    arrived: RefCell<std::collections::HashSet<String>>,
     /// Called after every sync and change of account, until they return false.
     watchers: RefCell<Vec<Box<dyn Fn() -> bool>>>,
 }
@@ -143,11 +142,13 @@ fn stop(app: &Rc<App>) {
     }
     app.sync.others.borrow_mut().clear();
     app.sync.devices.borrow_mut().clear();
-    app.sync.arrived.borrow_mut().clear();
     app.sync.sent_read.set(0);
     app.sync.status.take();
     mirror::delete(&app.data_dir.join("sync.db"));
-    app.change(|s| s.sync_email.clear());
+    app.change(|s| {
+        s.sync_email.clear();
+        s.sync_session.clear();
+    });
     notify(app);
 }
 

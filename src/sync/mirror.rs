@@ -24,8 +24,14 @@ pub struct Known {
 /// A change made here that the server has not taken yet: what it changed to, and when it was noticed.
 pub type Pending = HashMap<String, (Vec<u8>, i64)>;
 
+/// Held while the file is opened or removed. Two threads that open a new file at once both
+/// try to switch it to a write-ahead log, which SQLite does not wait for: one of them failed
+/// with "database is locked", now and then, when a sync began as the browser read the mirror.
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Mirror {
     pub fn open(path: &Path) -> Result<Self> {
+        let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
         let db = Connection::open(path)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch(
@@ -39,7 +45,8 @@ impl Mirror {
                  PRIMARY KEY(collection, id)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS cursors(collection TEXT PRIMARY KEY, since INTEGER NOT NULL, epoch TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS tabs(device TEXT PRIMARY KEY, json TEXT NOT NULL, expires INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS shown(id TEXT PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID;",
         )?;
         Ok(Self { db })
     }
@@ -113,6 +120,28 @@ impl Mirror {
         Ok(())
     }
 
+    /// Which of these sent tabs, by the random ids of their records, were never shown here.
+    pub fn unseen(&self, ids: &[String], now: i64) -> Result<Vec<String>> {
+        self.db.execute("DELETE FROM shown WHERE expires < ?1", [now])?;
+        let mut q = self.db.prepare_cached("SELECT 1 FROM shown WHERE id=?1")?;
+        let mut unseen = Vec::new();
+        for id in ids {
+            if !q.exists([id])? {
+                unseen.push(id.clone());
+            }
+        }
+        Ok(unseen)
+    }
+
+    /// Notes sent tabs as shown, until no record of that age is taken any more.
+    pub fn saw(&mut self, ids: &[String], until: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for id in ids {
+            tx.execute("INSERT OR REPLACE INTO shown VALUES(?1, ?2)", params![id, until])?;
+        }
+        Ok(tx.commit()?)
+    }
+
     pub fn meta(&self, key: &str) -> Option<String> {
         self.db.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).ok()
     }
@@ -125,7 +154,36 @@ impl Mirror {
 
 /// Removes the file and what SQLite keeps next to it.
 pub fn delete(path: &Path) {
+    let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `sync::tests::two_devices` failed now and then with "database is locked": signing in
+    /// starts a sync and a read of the mirror at once, and both opened the new file.
+    #[test]
+    fn a_new_mirror_can_be_opened_from_several_threads_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..40 {
+            let path = dir.path().join(format!("sync{round}.db"));
+            let start = std::sync::Arc::new(std::sync::Barrier::new(6));
+            let opening: Vec<_> = (0..6)
+                .map(|_| {
+                    let (path, start) = (path.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        Mirror::open(&path).and_then(|mirror| mirror.cursor("bookmarks")).map_err(|e| format!("{e:#}"))
+                    })
+                })
+                .collect();
+            for thread in opening {
+                assert_eq!(thread.join().unwrap(), Ok((0, String::new())), "round {round}");
+            }
+        }
     }
 }

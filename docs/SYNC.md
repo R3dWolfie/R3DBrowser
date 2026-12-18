@@ -28,9 +28,14 @@ It can see:
   if it does.
 
 It cannot see addresses, titles, usernames, passwords, card numbers, postal addresses or tabs, nor
-what a device is called, what tab one device sends another or which device it is for, nor
+what a device is called or what tab one device sends another, nor
 which site a record belongs to: ids are an HMAC of the natural id (the bookmark's address, the
 login's site and username) under a key only the devices have.
+
+What it can work out about sent tabs, without reading one: that a record was stored in
+`senttabs`, by which device, and which device deleted it soon after, which is the one it was
+for. A sent tab's size tells little: what is sealed is filled up to a multiple of 512 bytes
+(a device's name to 128).
 
 Someone who takes over the server, or its database, can delete or hold back data and can count
 records and watch when they change. They cannot read or forge a record: a changed, swapped or
@@ -130,7 +135,7 @@ request carries `Authorization: Bearer <token>`. Errors are `{"error": "<code>"}
 | `POST /v1/reset/check` | `email, code` | `reset_token, recovery_wrapped_key` |
 | `POST /v1/reset/finish` | `reset_token, salt, auth_key, wrapped_key`, and either `recovery_auth` or `recovery_wrapped_key, recovery_verifier, recovery_escrow` | session |
 | `POST /v1/passkeys/register/start` | `auth_key` | `id, options` (WebAuthn creation options) |
-| `POST /v1/passkeys/register/finish` | `id, credential, name` | `{}` |
+| `POST /v1/passkeys/register/finish` | `id, credential, name` | `{}`; the browser names every passkey `R3DBrowser`, not after its computer |
 | `GET /v1/passkeys` | | `passkeys: [{id, name, created}]` |
 | `DELETE /v1/passkeys/{id}` | | `{}` |
 | `POST /v1/passkeys/login/start` | | `id, options` (WebAuthn request options) |
@@ -188,10 +193,16 @@ sends `device`, always as `R3DBrowser`, and this server drops whatever is there.
 - **Waiting.** A device that waits for news (`/wait`, below) is checked like any signed-in request
   and then gives back its caller's place and its place among the requests being answered: it
   holds a connection and nothing else. Those who wait have limits of their own instead: 2 at
-  once for a device, 8 for an account, 16 for a caller and 96 for the whole server, well under
-  the connections there are. Past one of them the server answers `429 too_many` or `503 busy`
-  with `Retry-After: 60`, and the device goes back to its timer. A wait that ends as waits do is
-  not written to the log.
+  once for a device, 4 for an account, 16 for a caller (4 and 16 times that for the /56 and
+  the /48 around an IPv6 caller, as for the rate limits) and 96 for the whole server, well
+  under the connections there are. Past one of them the server answers `429 too_many` or
+  `503 busy` with `Retry-After: 60`, and the device goes back to its timer; when the whole
+  server is full the log says `LIMIT REACHED`. A wait asks the database once, when it begins.
+  After that whoever stores a record says in which collection and with which `modified`, and
+  those who wait compare that with their `since`: however many wait and however often
+  something is stored, none of them asks again. When sessions of the account are ended (a
+  device signed out, the password changed or reset, the account deleted), the waits of those
+  sessions end with `401 signed_out`. A wait that ends as waits do is not written to the log.
 - **Limits of the whole server**, set in its environment: 30 emails an hour and 100 a day, 50 new
   accounts a day (the days' counts are kept in the database), and a database of 5 GB in use,
   after which nothing new is stored (`507 server_full`) until something is deleted. The emails
@@ -270,32 +281,51 @@ a tombstone has no `v`.
 | `cards` and `addresses` | | A card is known by its number and an address by its content, not by the id a device gave it: the same one saved on two computers is one record |
 | `tabs` | a random id the profile makes once | `name, tabs: [{url, title}]` — one record per device, at most 200 tabs, none from private windows |
 | `passkeys` | the credential id | the passkey as the keyring holds it, private key included |
-| `devices` | the device's `device_id` | `name` — what the device is called, "R3DBrowser on" and the computer's name unless the user chose one |
-| `senttabs` | a random id for each tab sent | `to, from, url, title` — the `device_id` it is for, and the sender's name |
+| `devices` | the device's `device_id` | `name, pad` — what the device is called, "R3DBrowser on" and the computer's name unless the user chose one |
+| `senttabs` | a random id for each tab sent | `to, from, url, title, pad` — the `device_id` it is for, and the sender's name |
 
 ### Devices and sent tabs
 
 These two collections are not merged like the others and have no mirror: they are a handful of
 records, which a device reads whole.
 
+The server is trusted with none of it. A device knows which one it is from the `device_id` it
+was given when it signed in, which it keeps, not from `current` in the list. (One that signed in
+with a version that did not keep it takes the list's word once.)
+
 - **Names.** A device lists the sessions (`/v1/devices`) and reads the `devices` records, and
-  shows each session under the name its record gives. It writes its own record when that is
-  missing or says another name, and deletes the records of sessions that are gone: a device that
-  signed out, or was signed out from another one. The names are read before the sessions, so a
-  device that signs in meanwhile is listed without a name for a moment and never has its name
-  taken for a leftover.
+  shows each session under the name its record gives. It writes its own record, with a `ttl` of
+  30 days, when that is missing, says another name, or was sealed more than 7 days ago. A name
+  is deleted only by its own device as it signs out, or by the device whose user signs another
+  one out. Never because the list no longer has a session: what the list says is shown, and
+  decides nothing. The name of a device that is never seen again runs out with its 30 days.
+- **Who can be sent to.** The sessions that have a name record. Only a device with the sync key
+  can make one, so the server cannot add a device to the menu; it can leave one out.
 - **Sending.** The sender stores a `senttabs` record with a `ttl` of 30 days. Only web addresses
-  (`http`, `https`, up to 2000 bytes) are sent, with titles cut to 200 characters.
+  (`http`, `https`, up to 2000 bytes, without spaces or control characters) are sent, with titles
+  cut to 200 characters. `pad` is spaces that bring the value, as JSON, to a multiple of 512
+  bytes (128 for a name).
 - **Receiving.** A signed-in browser keeps one `wait` open on `senttabs`. When it is told of news
   it fetches the collection from where it last read, opens the records, and for each one whose
   `to` is its own `device_id`: adds the page as a sleeping background tab of a window that is not
-  private, says so in that window and in a desktop notification, and deletes the record. What
-  arrives is checked again: anything but a web address is ignored. Records for other devices
-  are left alone. A record nobody fetched is dropped by the server after its 30 days.
+  private, says so in that window and in a desktop notification, and deletes the record. Records
+  for other devices are left alone. A record nobody fetched is dropped by the server after its
+  30 days.
+- **What arrives is checked** as if the server had made it up, though it cannot:
+  - anything but a web address is ignored, and names and titles lose control characters and
+    those that turn the direction of text; `<`, `>` and `&` are replaced in the notification,
+    whose service may read markup;
+  - a record sealed more than 31 days ago (its `t`) is ignored: the server dropped it long
+    since, so it is an old one played again;
+  - the ids of the tabs that were shown are kept in `sync.db` for as long as such a record
+    would still be taken, so a record that comes back, also after a restart, opens nothing twice;
+  - one look opens at most 50 tabs. More than 3 are announced together. Those past 50 stay on
+    the server and open at the next start;
+  - two looks are at least a second apart, whatever the server says about news.
 - A deletion in these collections is a tombstone like any other, with a `ttl` of a day: nobody
   needs to be told of it later.
-- The server cannot tell a sent tab from any other record of the account, nor who it is for, so
-  it wakes every waiting device of the account when anything is stored; each looks for itself.
+- The server wakes every waiting device of the account that waits on the collection something
+  was stored in; each looks for itself whether it is meant.
 - Private windows send nothing, and nothing that arrives opens in one.
 - Without the wait (a server that is busy, or one that does not know it yet) the browser asks
   again after a minute, then less often, up to every 15 minutes. Sent tabs still arrive, later.
@@ -410,7 +440,9 @@ while the server runs; the server notices within half a minute.
   A backup holds what the server holds: email addresses, the hashes of authKeys and session tokens,
   the wrapped sync keys, the encrypted records, and the server's own secret (which makes the
   codes' hashes and the made-up salts). An account that was deleted stays in the backups for 14
-  days. Treat them like the database itself.
+  days. Treat them like the database itself. The server used to keep each device's name: at its
+  first start without them it writes them over and makes the file anew, but the backups from
+  before still hold them until they are 14 days old.
 - **There is no copy off the machine.** The backups are on the same disk as the database: they
   help against a mistake or a damaged file, not against losing the disk. Every signed-in browser
   holds its own data and sends it again to a server that lost it, but accounts would have to be
