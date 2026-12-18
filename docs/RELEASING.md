@@ -62,7 +62,9 @@ key as the Linux files. To try a change without releasing, run the Windows workf
   `webkit-build.txt` names, any that the `webkit-build.txt` of a `v*` tag names (that release's
   installer can only be built again with it), and beyond those the newest three. Delete with
   `gh release delete webkit-<revision> --cleanup-tag`. To see which a tag uses:
-  `git grep -h '^address' v0.2.0 -- windows/webkit-build.txt`.
+  `git grep -h '^address' v0.2.0 -- windows/webkit-build.txt`. GitHub does not let the name of a
+  deleted release be used again here, so a deleted build cannot be kept a second time, and the
+  workflow fails if WebKit's newest build is still that one. A later build has another name.
 - The workflow opens pull requests only if Settings > Actions > General > "Allow GitHub Actions
   to create and approve pull requests" is on. Without it the run fails after pushing the branch
   and starting the check, and its message gives the link that opens the pull request by hand.
