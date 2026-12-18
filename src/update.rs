@@ -1,6 +1,7 @@
 //! Self-update from GitHub releases. A release is only installed when its signature, made with a
 //! key that is not kept on GitHub's release page, matches the public key compiled in below.
-//! Without that key, or when a package manager owns the program, nothing is ever replaced.
+//! Without that key, or when a package manager owns the program, nothing is ever replaced, and
+//! a copy from a package does not even check unless asked.
 use crate::app::App;
 use adw::prelude::*;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -158,6 +159,18 @@ fn replaceable(exe: &Path, own: &Path) -> bool {
     exe.starts_with(own) && !Path::new("/.flatpak-info").exists() && owner(exe) == owner(Path::new("/proc/self"))
 }
 
+/// Whether a package manager installed this copy, and so is the one to update it. Such a copy
+/// never checks by itself; "Check for Updates" still answers.
+pub fn packaged() -> bool {
+    Path::new("/.flatpak-info").exists() || EXE.get().is_some_and(|exe| in_package_directory(exe))
+}
+
+/// `/usr` belongs to the system's packages, except `/usr/local`, where people install by hand.
+/// Nix and Guix keep every package in a store.
+fn in_package_directory(exe: &Path) -> bool {
+    (exe.starts_with("/usr") && !exe.starts_with("/usr/local")) || exe.starts_with("/nix/store") || exe.starts_with("/gnu/store")
+}
+
 fn is_read_only(error: &anyhow::Error) -> bool {
     use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
     error.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(e.kind(), PermissionDenied | ReadOnlyFilesystem))
@@ -222,6 +235,9 @@ pub fn remember_exe() {
 
 /// Checks shortly after the start and then once a day, for as long as the setting is on.
 pub fn start(app: &Rc<App>) {
+    if packaged() {
+        return;
+    }
     let Some(mut updater) = Updater::new() else { return };
     updater.seen = std::fs::read_to_string(app.data_dir.join("update-seen")).ok().and_then(|v| version(v.trim()));
     let app = Rc::downgrade(app);
@@ -539,6 +555,16 @@ mod tests {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(outcome.unwrap(), Outcome::Available((1, 2, 0)));
         assert_eq!(release.installed(), "R3DBrowser 1.0.0");
+    }
+
+    #[test]
+    fn a_copy_from_a_package_is_told_apart() {
+        for theirs in ["/usr/bin/R3DBrowser", "/usr/lib/r3dbrowser/R3DBrowser", "/nix/store/abc-r3dbrowser-1.0.0/bin/R3DBrowser"] {
+            assert!(in_package_directory(Path::new(theirs)), "{theirs}");
+        }
+        for ours in ["/home/me/.local/bin/R3DBrowser", "/usr/local/bin/R3DBrowser", "/opt/R3DBrowser", "/usrlocal/R3DBrowser", "/home/me/usr/bin/R3DBrowser"] {
+            assert!(!in_package_directory(Path::new(ours)), "{ours}");
+        }
     }
 
     #[test]

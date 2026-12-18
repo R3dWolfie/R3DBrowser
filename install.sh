@@ -108,6 +108,11 @@ install_from() {
     refresh_menu
 
     say "$("$program" --version) is installed. It is in the applications menu."
+    # Two copies would both be in the menu's reach, and only this one keeps itself up to date.
+    if [ -x /usr/bin/R3DBrowser ]; then
+        say "Your package manager has installed R3DBrowser too, as /usr/bin/R3DBrowser."
+        say "The menu now starts this copy. Remove one of the two to avoid surprises."
+    fi
     if ! command -v ldconfig > /dev/null || ! ldconfig -p 2> /dev/null | grep -q 'libnss3\.so'; then
         say "To import passwords from Firefox, also install NSS (see: $(packages))."
     fi

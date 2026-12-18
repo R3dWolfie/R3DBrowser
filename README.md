@@ -27,7 +27,9 @@ NSS only to import Firefox passwords. That means:
 | Ubuntu 24.04 and older, Debian 12 | no: libadwaita and GTK are too old |
 | Systems with musl instead of glibc, and ARM computers | build from source |
 
-On Arch there is also a `PKGBUILD` in [`packaging/arch`](packaging/arch). There is no Flatpak yet.
+For Arch there are two packages in [`packaging/aur`](packaging/aur): `r3dbrowser-bin` installs the
+released program, `r3dbrowser` builds it from source. pacman updates such a copy, so it does not
+check for updates itself. There is no Flatpak yet.
 
 ## Build
 
@@ -64,7 +66,7 @@ never replaces itself; at most it says that a newer version exists.
 
 Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
 
-- Made for Linux. There is an early, unsandboxed Windows preview in `windows/`. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
+- Made for Linux. There is an early, unsandboxed Windows preview in `windows/`, with an installer in each release; it does not update itself. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
 - Extension support is partial ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)). Add them with one click on
   addons.mozilla.org or in the Chrome Web Store, or use the puzzle button for a folder, ZIP, XPI or
   CRX you trust. Signatures are not verified; downloads are checked against the store's digest.

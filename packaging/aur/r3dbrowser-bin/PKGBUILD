@@ -1,0 +1,28 @@
+# Maintainer: R3dWolfie (https://github.com/R3dWolfie)
+# Installs the program that the project builds and signs for each release.
+# pacman keeps a copy installed this way up to date; it never replaces itself.
+pkgname=r3dbrowser-bin
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="A fast, light web browser built on WebKitGTK (the project's own build)"
+arch=('x86_64')
+url="https://github.com/R3dWolfie/R3DBrowser"
+# The project has not chosen a licence yet. Set this, and install the licence, once it has.
+license=('LicenseRef-unknown')
+depends=('webkitgtk-6.0>=2.52' 'libadwaita>=1:1.6' 'gtk4>=1:4.18' 'libsecret' 'libsoup3' 'sqlite'
+         'glib2' 'pango' 'cairo' 'graphene' 'gcc-libs' 'glibc')
+optdepends=('nss: import passwords from Firefox')
+provides=("r3dbrowser=$pkgver")
+conflicts=('r3dbrowser')
+# The program is stripped already, and is the file its signature was made for.
+options=('!strip' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/R3DBrowser-linux-x86_64.tar.gz")
+# From the release's signed SHA256SUMS. packaging/aur/update.sh fills it in.
+sha256sums=('fcb80a19a68b7cc2465433ad6d13c70cb64b2fcff1d3a4b5f080a214a8910091')
+
+package() {
+    cd R3DBrowser-linux-x86_64
+    install -Dm755 R3DBrowser "$pkgdir/usr/bin/R3DBrowser"
+    install -Dm644 com.r3dwolfie.r3dbrowser.desktop -t "$pkgdir/usr/share/applications/"
+    install -Dm644 com.r3dwolfie.r3dbrowser.png -t "$pkgdir/usr/share/icons/hicolor/256x256/apps/"
+}
