@@ -57,6 +57,9 @@ never replaces itself; at most it says that a newer version exists.
   and Firefox, including Flatpak and Snap installs. Source profiles are copied, never modified.
 - **Passwords** (`src/passwords.rs`): kept in the system keyring. Pages cannot reach the code that fills
   them in, and a login is only filled on the exact site it was saved for.
+- **Containers** (`src/containers.rs`, `src/browser/containers.rs`): tabs with their own cookies and site data,
+  for a second account on the same site. Each has a colour, shown on its tabs and in the address bar. History,
+  bookmarks and passwords are shared.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.

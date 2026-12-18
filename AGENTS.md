@@ -20,8 +20,10 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/reader.rs` | Reader view: the article in a second view in front of the page. `reader.css` styles it |
 | `src/readability/` | Mozilla's Readability 0.6.0, unchanged (Apache-2.0). Runs in a script world of its own |
 | `src/browser/screenshot.rs` | Screenshot of a whole page, saved and copied |
+| `src/browser/containers.rs` | Containers in a window: opening a tab in one, moving a tab, the line on its tab and the name in the address bar |
 | `src/browser/bench.rs` | A test that times everyday actions |
 | `src/sidebar.rs` | Vertical tabs. Shows what the tab view holds; owns no tabs |
+| `src/containers.rs` | Containers: the list, a WebKit session for each one in use, deleting one, and their part of the settings |
 | `src/groups.rs` | The rules of tab groups. No GTK widgets here |
 | `src/menu.rs` | The main menu, built each time it opens |
 | `src/downloads.rs` | Downloads: the shared list, the toolbar button and its panel |
@@ -76,6 +78,8 @@ WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
 - Signal handlers hold weak references (`clone!(#[weak] ...)`), or closed tabs never free memory.
   Never hold a `RefCell` borrow across a GTK or WebKit call that can re-enter.
 - Nothing slow on the main thread: no blocking I/O, no large queries per keystroke.
+- A tab in a container (`Tab::container`) loads in that container's session, never in `Browser::session`;
+  ask `Browser::session_of`. What a tab opens stays in its container.
 - A background tab or a blank tab must not own a web process. Do not add work to every page load.
 - Passwords never go to logs, the clipboard history, or an automation client.
 - Plain code over clever code. No speculative options. Comments say why, not what. User-visible text

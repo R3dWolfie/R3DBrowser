@@ -92,6 +92,9 @@ tabbar tab:hover { background: var(--ink-100); }
 tabbar tab:selected { color: var(--ink-800); background: var(--ink-200); box-shadow: inset 0 -2px var(--red-500); }
 tabbar tab.picked { color: var(--ink-800); background: color-mix(in srgb, var(--red-500) 26%, transparent); }
 tabbar tab.picked:selected { background: color-mix(in srgb, var(--red-500) 40%, transparent); }
+/* A tab in a container has a line in the container's colour, opposite the one of the tab in front. */
+tabbar tab.contained { box-shadow: inset 0 2px var(--container); }
+tabbar tab.contained:selected { box-shadow: inset 0 2px var(--container), inset 0 -2px var(--red-500); }
 
 popover contents, toast { border: 1px solid var(--ink-300); border-radius: 10px; }
 row:selected { background: color-mix(in srgb, var(--red-500) 22%, transparent); }
@@ -307,6 +310,14 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
 .tab-sidebar.narrow .sidebar-new-tab { padding: 0; }
 
 /* ---- Groups ---- */
+.tab-row.contained { box-shadow: inset -3px 0 var(--container); }
+.tab-row.contained.selected:not(.grouped) { box-shadow: inset -3px 0 var(--container), inset 3px 0 var(--red-500); }
+.pinned-tab.contained { box-shadow: inset 0 2px var(--container); }
+/* The container's name at the end of the address bar. */
+.container-chip { padding: 1px 8px; border-radius: 7px; background: color-mix(in srgb, var(--container) 16%, transparent); }
+.container-chip > label { color: var(--container); font-size: 0.88em; font-weight: 600; }
+.container-picture { min-width: 34px; min-height: 34px; padding: 0; border-radius: 8px; }
+.container-picture:checked { background: var(--ink-200); box-shadow: inset 0 0 0 2px var(--red-500); }
 .group-dot { min-width: 10px; min-height: 10px; border-radius: 5px; background: var(--group); }
 .group-swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 14px; background: var(--group); }
 .group-swatch:hover { background: color-mix(in srgb, var(--group) 85%, white); }

@@ -39,6 +39,7 @@ pub struct TabInfo {
     pub group: Option<Group>,
     /// In a split view: on its left (0) or right (1), and whether that view is on screen.
     pub split: Option<(usize, bool)>,
+    pub container: Option<crate::containers::Container>,
 }
 
 /// What the small icon next to a tab's title shows.
@@ -132,6 +133,7 @@ impl Browser {
             unreachable!("the window is built once");
         }
         self.connect_tabs();
+        self.connect_containers();
         self.connect_selection();
         self.apply_tab_layout();
     }
@@ -359,7 +361,7 @@ impl Browser {
     }
 
     /// What a command acts on: `target`, and the others if it is one of several selected tabs.
-    fn targets(&self) -> Vec<Rc<Tab>> {
+    pub(super) fn targets(&self) -> Vec<Rc<Tab>> {
         self.target().map_or(vec![], |tab| self.with_selection(tab))
     }
 
@@ -367,7 +369,7 @@ impl Browser {
 
     pub(crate) fn tab_info(&self, page: &adw::TabPage) -> TabInfo {
         let Some(tab) = self.tab_of(page) else {
-            return TabInfo { asleep: false, audio: false, muted: false, picked: false, group: None, split: None };
+            return TabInfo { asleep: false, audio: false, muted: false, picked: false, group: None, split: None, container: None };
         };
         let view = tab.view.borrow();
         TabInfo {
@@ -377,6 +379,7 @@ impl Browser {
             picked: self.in_selection(&tab),
             group: tab.group.get().and_then(|id| self.group(id)).map(|g| g.0),
             split: self.split_side(&tab).map(|side| (side, self.on_screen(&tab))),
+            container: tab.container.get().and_then(|id| self.app.containers.get(id)),
         }
     }
 
@@ -453,7 +456,7 @@ impl Browser {
 
     /// The pages closed in this window, newest first: address and title.
     pub fn recently_closed(&self) -> Vec<(String, String)> {
-        self.closed.borrow().iter().rev().cloned().collect()
+        self.closed.borrow().iter().rev().map(|(uri, title, _)| (uri.clone(), title.clone())).collect()
     }
 
     /// Reopens a closed tab; `index` counts from the newest.
@@ -464,8 +467,8 @@ impl Browser {
             let position = closed.len().checked_sub(index + 1);
             position.map(|p| closed.remove(p))
         };
-        if let Some((uri, _)) = closed {
-            self.open(&uri, true);
+        if let Some((uri, _, container)) = closed {
+            self.open_in(container, &uri, true);
         }
     }
 
@@ -477,7 +480,8 @@ impl Browser {
         }
         let closed = self.closed.borrow_mut().split_off(after - count);
         // Only the last one loads now; the others do when they are opened.
-        let tabs: Vec<_> = closed.iter().map(|(uri, title)| self.add_tab(uri, title, None)).collect();
+        let tabs: Vec<_> = closed.iter().map(|(uri, title, _)| self.add_tab(uri, title, None)).collect();
+        tabs.iter().zip(&closed).for_each(|(tab, closed)| self.set_container(tab, closed.2));
         if let Some(last) = tabs.last() {
             self.ui.tab_view.set_selected_page(&last.page);
         }
@@ -938,7 +942,7 @@ impl Browser {
 
     // ---- The tab context menu ----
 
-    fn fill_tab_menu(&self, tab: &Tab) {
+    pub(super) fn fill_tab_menu(&self, tab: &Tab) {
         let Some(chrome) = self.chrome.get() else { return };
         let menu = &chrome.menu;
         menu.remove_all();
@@ -982,6 +986,7 @@ impl Browser {
         if self.ui.tab_view.n_pages() > 1 {
             grouping.append(Some("Move to New Window"), Some("win.move-tab-to-window"));
         }
+        self.add_container_menu(tab, &grouping);
         menu.append_section(None, &grouping);
         menu.append_section(None, &self.split_menu(tab));
         menu.append_section(
@@ -1078,6 +1083,9 @@ impl Browser {
                 tab["group"] = json!(group);
             }
             self.split_json(t, &mut tab);
+            if let Some(container) = t.container.get() {
+                tab["container"] = json!(container);
+            }
             tab
         };
         let mut window = json!({
@@ -1107,6 +1115,7 @@ impl Browser {
             self.ui.tab_view.set_page_pinned(&tab.page, pinned);
             let group = t["group"].as_u64().map(|id| id as u32).filter(|id| !pinned && seen.contains(id));
             tab.group.set(group.map(|id| id + taken));
+            self.set_container(&tab, t["container"].as_u64().map(|id| id as u32));
             tab
         });
         let tabs: Vec<_> = tabs.collect();

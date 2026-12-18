@@ -113,6 +113,12 @@ impl Menu {
         {
             self.action(&main, label, action);
         }
+        if !self.browser.private {
+            self.submenu(&main, "New Container Tab", "containers");
+            let containers = self.page("containers", Some("New Container Tab"));
+            let popover = self.popover.clone();
+            self.browser.container_entries(&containers, move || popover.popdown());
+        }
         separator(&main);
         self.submenu(&main, "History", "history");
         self.submenu(&main, "Bookmarks", "bookmarks");

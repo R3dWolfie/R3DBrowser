@@ -4,6 +4,7 @@ mod app;
 mod autoplay;
 mod blocker;
 mod browser;
+mod containers;
 mod default_browser;
 mod dialogs;
 mod downloads;
