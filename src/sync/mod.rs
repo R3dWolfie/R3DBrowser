@@ -200,6 +200,11 @@ pub async fn run(app: &Rc<App>) -> Result<(), String> {
         app.toast("Sync was signed out on this computer. Sign in again in Settings.");
         return Err(problem.unwrap_or_default());
     }
+    // The session is good. If what waits for sent tabs gave up, on the server's word that it
+    // was not, it starts again.
+    if app.sync.watching.borrow().is_none() && !result.as_ref().is_err_and(|e| e.downcast_ref::<Failure>().is_some()) {
+        devices::watch(app);
+    }
     {
         let mut status = app.sync.status.borrow_mut();
         if problem.is_none() {

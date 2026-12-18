@@ -21,7 +21,7 @@ use anyhow::{Context, Result, anyhow};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -192,10 +192,12 @@ type Arrival = (String, SentTab, Value);
 
 /// The tabs among `fetched` that were sent to `device`. One sealed longer ago than a sent tab
 /// lasts is left out: the server dropped it long since, and if it is handed over all the same,
-/// it is an old record played again.
+/// it is an old record played again. So is one sealed more than a day from now: no clock is
+/// that wrong, and a tab dated far ahead would still pass for new when the note that it was
+/// shown is long gone.
 fn arrivals(keys: &Collection, fetched: &[Value], device: &str, now: i64) -> Vec<Arrival> {
-    let oldest = now - (SENT_FOR + DAY) * 1000;
-    let live = readable(keys, fetched).into_iter().filter(|opened| opened.sealed >= oldest);
+    let (oldest, newest) = (now - (SENT_FOR + DAY) * 1000, now + DAY * 1000);
+    let live = readable(keys, fetched).into_iter().filter(|opened| opened.sealed >= oldest && opened.sealed <= newest);
     let mine = live.filter_map(|opened| Some((SentTab::read(&opened.value)?, opened))).filter(|(tab, _)| !device.is_empty() && tab.to == device);
     let arrival = |(tab, opened): (SentTab, Opened)| {
         let gone = upload(keys, &opened.natural, None, opened.modified, GONE_FOR, now);
@@ -319,10 +321,10 @@ pub async fn send(app: &Rc<App>, to: &str, tabs: &[(String, String)]) -> Result<
 
 /// Of the tabs that arrived, those to show now, and how many are left for another time. Tabs
 /// shown before are not among either. `unseen` are the ids that were never shown.
-fn to_show(arrived: &[Arrival], unseen: &[String]) -> (Vec<(String, SentTab)>, usize) {
-    let new: Vec<_> = arrived.iter().filter(|(id, ..)| unseen.contains(id)).map(|(id, tab, _)| (id.clone(), tab.clone())).collect();
-    let left = new.len().saturating_sub(MOST_OPENED);
-    (new.into_iter().take(MOST_OPENED).collect(), left)
+fn to_show(arrived: &[Arrival], unseen: &HashSet<String>) -> (Vec<(String, SentTab)>, usize) {
+    let new = || arrived.iter().filter(|(id, ..)| unseen.contains(id));
+    let left = new().count().saturating_sub(MOST_OPENED);
+    (new().take(MOST_OPENED).map(|(id, tab, _)| (id.clone(), tab.clone())).collect(), left)
 }
 
 async fn mirror<T: Send + 'static>(app: &App, work: impl FnOnce(Mirror) -> Result<T> + Send + 'static) -> Result<T> {
@@ -349,7 +351,7 @@ async fn receive(app: &Rc<App>, api: &Api, token: &str) -> Result<i64> {
         // Which of them were never shown is kept on disk: a record that comes back, at the
         // next start say, opens nothing a second time.
         let ids: Vec<String> = arrived.iter().map(|a| a.0.clone()).collect();
-        let unseen = mirror(app, move |mirror| mirror.unseen(&ids, now)).await?;
+        let unseen: HashSet<String> = mirror(app, move |mirror| mirror.unseen(&ids, now)).await?.into_iter().collect();
         let (show, left) = to_show(&arrived, &unseen);
         // Noted before they are shown: rather a tab lost to a crash than one opened over and over.
         let (ids, until) = (show.iter().map(|s| s.0.clone()).collect::<Vec<_>>(), now + (SENT_FOR + 2 * DAY) * 1000);
@@ -357,8 +359,8 @@ async fn receive(app: &Rc<App>, api: &Api, token: &str) -> Result<i64> {
         announce(app, &show, left);
         // Off the server: those shown now and those shown before. What is left for another
         // time stays there.
-        let shown = |id: &String| !unseen.contains(id) || show.iter().any(|s| s.0 == *id);
-        let gone: Vec<&Value> = arrived.iter().filter(|a| shown(&a.0)).map(|a| &a.2).collect();
+        let now_shown: HashSet<&String> = show.iter().map(|s| &s.0).collect();
+        let gone: Vec<&Value> = arrived.iter().filter(|a| !unseen.contains(&a.0) || now_shown.contains(&a.0)).map(|a| &a.2).collect();
         if !gone.is_empty() {
             api.post(&format!("/v1/sync/{SENT}"), Some(token), json!({ "records": gone })).await?;
         }
@@ -469,7 +471,16 @@ pub(super) fn watch(app: &Rc<App>) {
                 glib::timeout_future(SIGNED_OUT_FOR).await;
                 let still = keyring::load().await.ok().flatten().is_some_and(|secrets| secrets.token == token);
                 if let (true, Some(app)) = (still, weak.upgrade()) {
-                    glib::spawn_future_local(async move { drop(super::run(&app).await) });
+                    glib::spawn_future_local(async move {
+                        drop(super::run(&app).await);
+                        // If the sync found the session good after all, nothing waits for sent
+                        // tabs now. Noted here, after that sync, so that the next one starts
+                        // the waiting again and a server that keeps saying this is asked no
+                        // more often than syncs come round.
+                        if super::signed_in(&app) {
+                            app.sync.watching.take();
+                        }
+                    });
                 }
                 return;
             }
@@ -559,11 +570,15 @@ mod tests {
         let path = dir.path().join("sync.db");
         let arrived = arrivals(&keys, std::slice::from_ref(&record), "me", NOW);
         let ids = vec![arrived[0].0.clone()];
-        let unseen = Mirror::open(&path).unwrap().unseen(&ids, NOW).unwrap();
-        assert_eq!(to_show(&arrived, &unseen).0.len(), 1);
+        let unseen = |now: i64| Mirror::open(&path).unwrap().unseen(&ids, now).unwrap().into_iter().collect::<HashSet<_>>();
+        assert_eq!(to_show(&arrived, &unseen(NOW)).0.len(), 1);
         Mirror::open(&path).unwrap().saw(&ids, NOW + 32 * DAY_MS).unwrap();
-        let unseen = Mirror::open(&path).unwrap().unseen(&ids, NOW + DAY_MS).unwrap();
-        assert_eq!(to_show(&arrived, &unseen), (vec![], 0));
+        assert_eq!(to_show(&arrived, &unseen(NOW + DAY_MS)), (vec![], 0));
+        // Found by the second review: nor does a record dated far ahead, which would still
+        // look new when that note is gone.
+        let ahead = served(&sent_uploads(&keys, "me", "Laptop", &[("https://a.test/".into(), "A".into())], NOW + 400 * DAY_MS)[0], 2);
+        assert!(arrivals(&keys, std::slice::from_ref(&ahead), "me", NOW).is_empty());
+        assert_eq!(arrivals(&keys, std::slice::from_ref(&ahead), "me", NOW + 399 * DAY_MS + 1).len(), 1);
         // The note goes once no record that old is accepted any more.
         assert_eq!(Mirror::open(&path).unwrap().unseen(&ids, NOW + 33 * DAY_MS).unwrap(), ids);
     }
@@ -583,10 +598,10 @@ mod tests {
         let arrived = arrivals(&keys, &fetched, "me", NOW);
         assert_eq!(arrived.len(), 120);
         let ids: Vec<String> = arrived.iter().map(|a| a.0.clone()).collect();
-        let (show, left) = to_show(&arrived, &ids);
+        let (show, left) = to_show(&arrived, &ids.iter().cloned().collect());
         assert_eq!((show.len(), left), (50, 70));
         // Those left over come another time; those shown do not.
-        let (show, left) = to_show(&arrived, &ids[50..]);
+        let (show, left) = to_show(&arrived, &ids[50..].iter().cloned().collect());
         assert_eq!((show.len(), left, show[0].1.url.as_str()), (50, 20, "https://a.test/50"));
     }
 

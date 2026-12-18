@@ -316,7 +316,7 @@ with a version that did not keep it takes the list's word once.)
     those that turn the direction of text; `<`, `>` and `&` are replaced in the notification,
     whose service may read markup;
   - a record sealed more than 31 days ago (its `t`) is ignored: the server dropped it long
-    since, so it is an old one played again;
+    since, so it is an old one played again. So is one sealed more than a day ahead of now;
   - the ids of the tabs that were shown are kept in `sync.db` for as long as such a record
     would still be taken, so a record that comes back, also after a restart, opens nothing twice;
   - one look opens at most 50 tabs. More than 3 are announced together. Those past 50 stay on
