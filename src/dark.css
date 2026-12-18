@@ -1,6 +1,10 @@
-/* Dark pages: a light page turned around, and what must not be turned around turned back. */
-:root[r3d-dark] { filter: invert(1) hue-rotate(180deg) !important; }
+/* Dark pages: a light page turned around, and what must not be turned around turned back.
+   `will-change` has a whole page or frame turned while the picture is put together, not while it
+   is painted. Painted, every frame was turned in a picture of its own: a page with eight light
+   frames took 370 MB more, and Speedometer, which runs in a frame, a quarter less. */
+:root[r3d-dark] { filter: invert(1) hue-rotate(180deg) !important; will-change: filter !important; }
 :root[r3d-dark="bare"] { background-color: #fff !important; }
 :root[r3d-dark] :is(img, video, canvas, iframe, embed, object, [style*="background-image"], [style*="url("]) { filter: invert(1) hue-rotate(180deg) !important; }
+:root[r3d-dark] iframe { will-change: filter !important; }
 /* Once is enough for a picture inside something that has been turned back. */
 :root[r3d-dark] :is([style*="background-image"], [style*="url("]) :is(img, video, canvas, iframe, embed, object, [style*="background-image"], [style*="url("]) { filter: none !important; }

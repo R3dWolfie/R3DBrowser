@@ -250,6 +250,10 @@ mod tests {
             is(&view, "true,true").await;
             assert!(js(&view, "getComputedStyle(document.documentElement).filter").await.contains("invert"));
             assert!(js(&view, "getComputedStyle(picture).filter").await.contains("invert"), "pictures are turned back");
+            // Page and frame are turned while the picture is put together, not while it is painted,
+            // which took a page with frames far more memory and time.
+            let composed = "[document, frames[0].document].map(d => getComputedStyle(d.documentElement).willChange) + ',' + getComputedStyle(document.querySelector('iframe')).willChange";
+            assert_eq!(js(&view, composed).await, "filter,filter,filter");
             pause(500).await;
             assert!(drawn(&view).await < 0.2, "the page is still drawn light");
             testing::shot("dark-pages-page").await;
