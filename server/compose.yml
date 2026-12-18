@@ -29,7 +29,7 @@ services:
     # At the very worst, all at once: 24 answers of about 11 MiB each (4 MiB of records, as
     # base64, held once as values and once as text) are 264 MiB; 16 large bodies being read and
     # 24 being worked on, 2 MiB each and about three times that once parsed, are 180 MiB; three
-    # password hashes are 57 MiB; a full limiter is 18 MiB; SQLite and the program 30 MiB.
+    # password hashes are 57 MiB, in memory that is made once and used again; a full limiter is 18 MiB; SQLite and the program 30 MiB.
     # That is 550 MiB, and would take 24 devices fetching full pages in the same moment.
     mem_limit: 768m
     pids_limit: 256

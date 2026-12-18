@@ -40,13 +40,42 @@ fn device_name(name: &str) -> String {
 
 // ---- The hash of authKey ----
 
+/// The memory the hashes work in: 19 MiB each, as many as run at once, made once and used
+/// again. Asked for anew each time, the allocator kept what every thread had freed, and a few
+/// hundred sign-ins left the server holding half a gigabyte.
+static MEMORY: std::sync::Mutex<Vec<Vec<argon2::Block>>> = std::sync::Mutex::new(Vec::new());
+const HASH_KIB: u32 = 19 * 1024;
+
 fn argon(auth_key: &[u8], salt: &[u8]) -> [u8; 32] {
-    let params = argon2::Params::new(19 * 1024, 2, 1, Some(32)).expect("valid Argon2 parameters");
+    let params = argon2::Params::new(HASH_KIB, 2, 1, Some(32)).expect("valid Argon2 parameters");
+    let lent = MEMORY.lock().unwrap_or_else(|e| e.into_inner()).pop();
+    let mut memory = lent.unwrap_or_else(|| vec![argon2::Block::new(); HASH_KIB as usize]);
     let mut out = [0; 32];
     argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
-        .hash_password_into(auth_key, salt, &mut out)
+        .hash_password_into_with_memory(auth_key, salt, &mut out, &mut memory)
         .expect("Argon2 with valid sizes");
+    let mut kept = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.len() < crate::HASHES_AT_ONCE {
+        kept.push(memory);
+    }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hashing_in_memory_used_before_gives_the_same() {
+        // Worked out with the same parameters and fresh memory, before the memory was kept.
+        let first = super::argon(b"an auth key of thirty-two bytes!", b"0123456789abcdef");
+        let _ = super::argon(b"another one, to dirty the memory", b"fedcba9876543210");
+        assert_eq!(super::argon(b"an auth key of thirty-two bytes!", b"0123456789abcdef"), first);
+        let params = argon2::Params::new(super::HASH_KIB, 2, 1, Some(32)).unwrap();
+        let mut fresh = [0; 32];
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+            .hash_password_into(b"an auth key of thirty-two bytes!", b"0123456789abcdef", &mut fresh)
+            .unwrap();
+        assert_eq!(first, fresh);
+    }
 }
 
 /// Salt, then hash. Slow on purpose, so never on the threads that serve requests, and only a
