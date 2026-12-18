@@ -6,8 +6,8 @@ services:
     image: r3dsync
     container_name: r3dsync
     restart: unless-stopped
-    # Docker on foofpc is rootless: "root" in the container is the ordinary user outside, who
-    # owns the data folder. Under a Docker that runs as root, set R3DSYNC_USER to that
+    # Where Docker is rootless, as on the owner's machine, "root" in the container is the ordinary user
+    # outside, who owns the data folder. Under a Docker that runs as root, set R3DSYNC_USER to that
     # folder's owner, as "1000:1000".
     user: "${R3DSYNC_USER:-0:0}"
     ports:

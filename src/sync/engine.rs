@@ -21,6 +21,9 @@ const PAGE: usize = 1000;
 /// Records in one request, and their size together: well under the server's 2 MiB.
 const BATCH: usize = 200;
 const BATCH_BYTES: usize = 1 << 20;
+/// The server takes no record over 256 KiB. One that large (a bookmark of a page kept whole in
+/// its address, say) stays on this device, and the rest syncs without it.
+const LARGEST: usize = 340_000;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct Done {
@@ -110,6 +113,9 @@ fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched:
             payload["v"] = value.clone();
         }
         let sealed = b64(&keys.seal(&out.id, payload.to_string().as_bytes()));
+        if sealed.len() > LARGEST {
+            continue;
+        }
         let expires = kind.expires(out.value.as_ref(), out.changed);
         let mut record = json!({ "id": out.id, "base": out.base, "deleted": out.value.is_none(), "payload": sealed });
         if let Some(expires) = expires {
@@ -206,4 +212,60 @@ pub async fn sync(app: &Rc<App>, api: &Api, secrets: &Secrets, key: Key, kind: K
         }
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(items: &[(&str, &str)]) -> Read {
+        Read { items: items.iter().map(|(natural, title)| Item { natural: natural.to_string(), value: json!({ "title": title }) }).collect(), floor: 0 }
+    }
+
+    /// What the server would hand another device for a record this one sent.
+    fn served(upload: &Upload, modified: i64) -> Value {
+        json!({ "id": upload.id, "modified": modified, "deleted": upload.record["deleted"], "payload": upload.record["payload"] })
+    }
+
+    #[test]
+    fn a_change_keeps_the_time_it_was_noticed_and_reaches_the_other_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second, key) = (dir.path().join("first.db"), dir.path().join("second.db"), crypto::random::<32>());
+        let time = |upload: &Upload| {
+            let keys = crypto::Collection::new(&key, "bookmarks");
+            let plain = keys.open(&upload.id, &un64(upload.record["payload"].as_str().unwrap()).unwrap()).unwrap();
+            serde_json::from_slice::<Value>(&plain).unwrap()["t"].as_i64().unwrap()
+        };
+        let prepared = prepare(Kind::Bookmarks, &key, &first, read(&[("https://a.test/", "A")]), false, vec![], 1000).unwrap();
+        assert_eq!((prepared.uploads.len(), time(&prepared.uploads[0])), (1, 1000));
+        assert!(!prepared.uploads[0].record.to_string().contains("a.test"));
+        // Not sent yet (offline, say): at the next try it is still the change of then.
+        let again = prepare(Kind::Bookmarks, &key, &first, read(&[("https://a.test/", "A")]), false, vec![], 5000).unwrap();
+        assert_eq!(time(&again.uploads[0]), 1000);
+        // Changed once more: that is a new change.
+        let changed = prepare(Kind::Bookmarks, &key, &first, read(&[("https://a.test/", "A2")]), false, vec![], 9000).unwrap();
+        assert_eq!(time(&changed.uploads[0]), 9000);
+        // What a device had before its first sync counts as old.
+        let old = prepare(Kind::Bookmarks, &key, &second, read(&[("https://b.test/", "B")]), true, vec![], 9000).unwrap();
+        assert_eq!(time(&old.uploads[0]), 0);
+
+        // The other device opens it, and takes it.
+        let fetched = vec![served(&changed.uploads[0], 7)];
+        let taken = prepare(Kind::Bookmarks, &key, &second, read(&[]), false, fetched.clone(), 9500).unwrap();
+        assert_eq!(taken.apply, [("https://a.test/".to_string(), Some(json!({ "title": "A2" })))]);
+        assert_eq!((taken.agreed.len(), taken.unreadable), (1, 0));
+        // With another account's key, under another id, or in another collection it is not opened.
+        let other = prepare(Kind::Bookmarks, &crypto::random(), &second, read(&[]), false, fetched.clone(), 9500).unwrap();
+        assert_eq!((other.apply.len(), other.unreadable), (0, 1));
+        let mut moved = fetched[0].clone();
+        moved["id"] = crypto::Collection::new(&key, "bookmarks").id("https://bank.test/").into();
+        for (kind, record) in [(Kind::Bookmarks, moved), (Kind::Logins, fetched[0].clone())] {
+            let refused = prepare(kind, &key, &second, read(&[]), false, vec![record], 9500).unwrap();
+            assert_eq!((refused.apply.len(), refused.unreadable), (0, 1));
+        }
+        // A record too large for the server is left out, and the others still go.
+        let huge = "x".repeat(400_000);
+        let sent = prepare(Kind::Bookmarks, &key, &first, read(&[("https://a.test/", "A2"), ("https://huge.test/", &huge)]), false, vec![], 9900).unwrap();
+        assert_eq!(sent.uploads.len(), 1);
+    }
 }

@@ -1,7 +1,7 @@
 # The tunnel for https://sync.r3dwolfie.com. Not in use until the tunnel exists and TUNNEL_ID
-# below is its id: docs/SYNC.md, "Making it public", has the commands.
+# below is its id (server/deploy.sh fills in HOME): docs/SYNC.md, "Making it public", has the commands.
 tunnel: TUNNEL_ID
-credentials-file: /home/foof/.cloudflared/TUNNEL_ID.json
+credentials-file: HOME/.cloudflared/TUNNEL_ID.json
 protocol: http2
 metrics: 127.0.0.1:36510
 ingress:

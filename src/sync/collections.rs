@@ -127,7 +127,7 @@ pub async fn read(kind: Kind, app: &Rc<App>, device: &str, now: i64) -> Result<R
                 let windows = app.windows.borrow().clone();
                 let pages = windows.iter().filter(|w| !w.private).flat_map(|w| w.open_pages());
                 let tabs: Vec<Value> = pages
-                    .filter(|(url, _)| url.starts_with("http://") || url.starts_with("https://"))
+                    .filter(|(url, _)| (url.starts_with("http://") || url.starts_with("https://")) && url.len() <= 2000)
                     .take(MOST_TABS)
                     .map(|(url, title)| json!({ "url": url, "title": title.chars().take(200).collect::<String>() }))
                     .collect();

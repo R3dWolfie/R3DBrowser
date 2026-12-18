@@ -207,10 +207,10 @@ windows are never read. Key derivation, encryption and the database run on backg
 
 ## Operations
 
-The server is one program and one SQLite file. On the owner's machine (foofpc) it runs in Docker,
+The server is one program and one SQLite file. On the owner's machine it runs in Docker,
 bound to `127.0.0.1:8791`, with a Cloudflare tunnel in front.
 
-| Where on foofpc | What |
+| Where on that machine | What |
 |---|---|
 | `~/r3dsync-src/` | the source, as `server/deploy.sh` copied it. `compose.yml` runs it |
 | `~/r3dsync/` | `r3dsync.db` and `backups/` |
@@ -218,13 +218,13 @@ bound to `127.0.0.1:8791`, with a Cloudflare tunnel in front.
 | `~/.config/r3dsync/smtp-password` | the mailbox's password, `chmod 600`. Until it is there, sign-up and reset answer `email_not_set_up` |
 | `~/.cloudflared/r3dsync.yml`, `~/.config/systemd/user/cloudflared-r3dsync.service` | the tunnel, prepared and not started |
 
-`server/deploy.sh` copies the source, builds it there in Docker and starts it; run it again after
-any change. `docker logs r3dsync` shows the log, and `curl http://127.0.0.1:8791/health` on foofpc
-says whether it runs and whether email is set up.
+`server/deploy.sh <host>` copies the source, builds it there in Docker and starts it; run it again
+after any change. `docker logs r3dsync` shows the log, and `curl http://127.0.0.1:8791/health` on
+the machine says whether it runs and whether email is set up.
 
 ### Making it public
 
-On foofpc, once:
+On the machine, once:
 
 ```
 cloudflared tunnel create r3dsync

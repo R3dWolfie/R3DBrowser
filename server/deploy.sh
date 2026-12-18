@@ -1,11 +1,11 @@
 #!/bin/bash
-# usage: server/deploy.sh [host]
-# Copies the server's source to the host (foofpc), builds it there in Docker and starts it on
+# usage: server/deploy.sh host
+# Copies the server's source to the host, as ssh knows it, builds it there in Docker and starts it on
 # 127.0.0.1:8791. Safe to run again: the data in ~/r3dsync and the settings in ~/.config/r3dsync
 # are left alone. It never touches a Cloudflare tunnel: the two files for one are put in place
 # if they are missing, and nothing is started. docs/SYNC.md says how to make it public.
 set -euo pipefail
-host=${1:-foofpc}
+host=${1:?usage: server/deploy.sh host}
 cd "$(dirname "$0")"
 
 ssh "$host" 'set -e
@@ -24,8 +24,9 @@ else
   tar -c --exclude ./target . | ssh "$host" 'tar -x -C ~/r3dsync-src'
 fi
 ssh "$host" 'set -e
-  [ -e ~/.cloudflared/r3dsync.yml ] || cp ~/r3dsync-src/deploy/cloudflared-r3dsync.yml ~/.cloudflared/r3dsync.yml
-  [ -e ~/.config/systemd/user/cloudflared-r3dsync.service ] ||
+  [ -e ~/.cloudflared/r3dsync.yml ] || [ ! -d ~/.cloudflared ] ||
+    sed "s|HOME|$HOME|" ~/r3dsync-src/deploy/cloudflared-r3dsync.yml > ~/.cloudflared/r3dsync.yml
+  [ -e ~/.config/systemd/user/cloudflared-r3dsync.service ] || [ ! -d ~/.config/systemd/user ] ||
     cp ~/r3dsync-src/deploy/cloudflared-r3dsync.service ~/.config/systemd/user/cloudflared-r3dsync.service
   cd ~/r3dsync-src
   docker compose up -d --build
