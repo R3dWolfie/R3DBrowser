@@ -5,6 +5,15 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Containers: tabs with their own cookies and site data, so one site can be signed in to with several
+  accounts. Personal, Work, Banking and Shopping come ready; Settings > Privacy & Ads adds, renames,
+  recolours and deletes them. Open one from "New Container Tab" in the menu, or with a right click or
+  a long press on the new-tab button; "Reopen in Container" in a tab's menu moves a page. A tab shows
+  its container as a coloured line, and the address bar names it. Links and pop-ups stay in their
+  container, as do sleeping, duplicated, moved, reopened and restored tabs. History, bookmarks,
+  passwords, the ad blocker and per-site settings are shared; clearing browsing data clears the
+  containers too. A container costs nothing until its first tab, which takes what a tab of a new
+  site takes. Private windows have none.
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.

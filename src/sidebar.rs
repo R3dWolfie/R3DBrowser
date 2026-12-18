@@ -532,6 +532,9 @@ impl Sidebar {
                 if let Some(group) = info.group {
                     classes.extend(["grouped".into(), group.class()]);
                 }
+                if let Some(container) = info.container {
+                    classes.extend(["contained".into(), container.class()]);
+                }
             }
             Some(Item::Header(id)) => {
                 let Some((group, count)) = browser.group(id) else { return };
@@ -657,6 +660,10 @@ impl Sidebar {
             }
             if info.audio || info.muted {
                 button.add_css_class("sound");
+            }
+            if let Some(container) = info.container {
+                button.add_css_class("contained");
+                button.add_css_class(&container.class());
             }
             button.connect_clicked(clone!(
                 #[weak(rename_to = this)]

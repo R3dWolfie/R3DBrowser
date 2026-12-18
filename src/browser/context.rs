@@ -103,7 +103,7 @@ impl Browser {
             Command::NewWindow(uri) | Command::PrivateWindow(uri) => {
                 let private = self.private || matches!(command, Command::PrivateWindow(_));
                 let window = self.app.open_window(private);
-                window.open(uri, true);
+                window.open_in(tab.container.get(), uri, true);
                 window.window.present();
             }
             Command::SearchSelection => {
