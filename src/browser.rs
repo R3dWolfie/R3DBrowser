@@ -200,7 +200,7 @@ impl Tab {
         }
     }
 
-    fn owner(&self) -> Option<Rc<Browser>> {
+    pub(crate) fn owner(&self) -> Option<Rc<Browser>> {
         self.owner.borrow().upgrade()
     }
 
@@ -628,6 +628,7 @@ impl Browser {
         if tab.control.borrow().is_none() && !agent::headless() {
             self.connect_passwords(tab, &content);
         }
+        crate::consent::connect(tab, &content);
         let view = WebView::builder().user_content_manager(&content).settings(&self.app.web_settings);
         let context = tab.control.borrow().as_ref().map(|c| c.context.clone());
         let view = match opener {
@@ -947,6 +948,7 @@ impl Browser {
         }
         content.remove_all_filters();
         content.remove_script(&self.app.youtube_script);
+        crate::consent::inject(&content, self.app.settings.borrow().reject_cookies);
         if !tab.controlled() {
             extensions::filters(self, &content);
         }

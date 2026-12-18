@@ -84,6 +84,8 @@ pub struct Settings {
     pub custom_lists: Vec<String>,
     pub https_only: bool,
     pub block_third_party_cookies: bool,
+    /// Answer cookie pop-ups with "reject".
+    pub reject_cookies: bool,
     /// Sites can differ, with "autoplay" in `permissions`.
     pub autoplay: Autoplay,
     /// What each site may do without asking: origin, then "camera", "microphone", "location",
@@ -167,6 +169,7 @@ impl Default for Settings {
             custom_lists: Vec::new(),
             https_only: false,
             block_third_party_cookies: true,
+            reject_cookies: true,
             autoplay: Autoplay::BlockAudio,
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),

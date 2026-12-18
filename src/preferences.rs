@@ -1096,6 +1096,10 @@ mod tests {
             assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("privacy"));
             assert!(!row::<adw::SwitchRow>(&prefs, "privacy", "Block ads and trackers").is_mapped());
             assert!(row::<adw::SwitchRow>(&prefs, "privacy", "Block cookies that follow you").is_mapped());
+            prefs.search("reject cookie");
+            assert_eq!(shown_pages(&prefs), ["privacy"]);
+            assert!(row::<adw::SwitchRow>(&prefs, "privacy", "Reject cookie pop-ups").is_mapped());
+            assert!(!row::<adw::SwitchRow>(&prefs, "privacy", "Block ads and trackers").is_mapped());
             prefs.search("zoom");
             assert_eq!(shown_pages(&prefs), ["general", "shortcuts"]);
             prefs.search("no such setting");
