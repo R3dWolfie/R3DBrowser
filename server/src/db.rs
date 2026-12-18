@@ -111,25 +111,38 @@ pub fn open(path: &Path) -> Result<Connection> {
              user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, collection TEXT NOT NULL,
              id TEXT NOT NULL, modified INTEGER NOT NULL, deleted INTEGER NOT NULL, payload BLOB NOT NULL,
              expires INTEGER, PRIMARY KEY(user, collection, id)) WITHOUT ROWID;
-         -- With `expires` in it, what changed since a moment is answered from the index alone,
-         -- however many records have run out of time and wait to be swept.
-         DROP INDEX IF EXISTS records_modified;
-         CREATE INDEX IF NOT EXISTS records_changed ON records(user, collection, modified, expires);
          CREATE INDEX IF NOT EXISTS records_expires ON records(expires) WHERE expires IS NOT NULL;",
     )?;
+    // The index that finds what changed since a moment. With `expires` in it, records that have
+    // run out of time and wait to be swept are passed over in the index, without a look at
+    // each in the table. Making it over many records needs room for a temporary file
+    // (SQLITE_TMPDIR): if there is none the old index stays and serves, slower, and the server
+    // starts all the same and tries again next time.
+    match db.execute_batch("CREATE INDEX IF NOT EXISTS records_changed ON records(user, collection, modified, expires)") {
+        Ok(()) => db.execute_batch("DROP INDEX IF EXISTS records_modified")?,
+        Err(e) => {
+            println!("database: the index of changes was not made, the old one stays: {e}");
+            db.execute_batch("CREATE INDEX IF NOT EXISTS records_modified ON records(user, collection, modified)")?;
+        }
+    }
     // Devices used to be kept by name, as they sent it. Names are the account's own data and
     // are among its encrypted records now; the column stays so that an older database opens.
     // Once: the names are written over where they lay, and the pages and the log that still
-    // held them are made anew, so that nothing of them is left in the file.
+    // held them are made anew, so that nothing of them is left in the file. Making the file
+    // anew needs room next to it or in SQLITE_TMPDIR. Without it the names are blank but may
+    // still lie in unused pages: the server starts, says so, and tries again at its next start.
     if counted(&db, "names dropped")? == 0 {
-        db.execute_batch(
+        let scrubbed = db.execute_batch(
             "PRAGMA secure_delete=ON;
              UPDATE sessions SET name='' WHERE name<>'';
              VACUUM;
-             PRAGMA wal_checkpoint(TRUNCATE);
-             PRAGMA secure_delete=OFF;",
-        )?;
-        count_up(&db, "names dropped")?;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        );
+        let _ = db.execute_batch("PRAGMA secure_delete=OFF");
+        match scrubbed {
+            Ok(()) => drop(count_up(&db, "names dropped")?),
+            Err(e) => println!("database: old device names could not be removed for good, to be tried again at the next start: {e}"),
+        }
     }
     // How much each account holds is kept on its row, so that nothing has to add it up per request.
     let counted = db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='bytes'")?.exists([])?;
@@ -357,11 +370,7 @@ fn new_epoch() -> String {
 /// The records changed after `since`, oldest first, at most `limit`; whether there are more; and
 /// the account's epoch.
 pub fn changes(db: &Connection, user: &str, collection: &str, since: i64, limit: i64, now: i64) -> Result<(Vec<Record>, bool, String)> {
-    let mut q = db.prepare_cached(
-        "SELECT id, modified, deleted, payload FROM records
-         WHERE user=?1 AND collection=?2 AND modified > ?3 AND (expires IS NULL OR expires > ?5)
-         ORDER BY modified LIMIT ?4",
-    )?;
+    let mut q = db.prepare_cached(CHANGES)?;
     let mut rows = q.query(params![user, collection, since, limit + 1, now])?;
     let (mut records, mut bytes, mut more) = (Vec::new(), 0, false);
     while let Some(r) = rows.next()? {
@@ -382,6 +391,15 @@ pub fn changes(db: &Connection, user: &str, collection: &str, since: i64, limit:
 pub fn newer(db: &Connection, user: &str, collection: &str, since: i64, now: i64) -> Result<bool> {
     db.prepare_cached(NEWER)?.exists(params![user, collection, since, now])
 }
+
+/// Which records to hand out is read from the index alone, and only those are then looked up
+/// for what they hold: records that have run out of time cost no look into the table.
+const CHANGES: &str = "SELECT r.id, r.modified, r.deleted, r.payload FROM
+     (SELECT id, modified FROM records
+      WHERE user=?1 AND collection=?2 AND modified > ?3 AND (expires IS NULL OR expires > ?5)
+      ORDER BY modified LIMIT ?4) AS changed
+     JOIN records AS r ON r.user=?1 AND r.collection=?2 AND r.id=changed.id
+     ORDER BY changed.modified";
 
 const NEWER: &str = "SELECT 1 FROM records WHERE user=?1 AND collection=?2 AND modified > ?3 AND (expires IS NULL OR expires > ?4) LIMIT 1";
 
@@ -488,5 +506,59 @@ mod tests {
             .collect::<Result<_>>()
             .unwrap();
         assert!(plan.iter().any(|step| step.contains("COVERING INDEX records_changed")), "{plan:?}");
+        // Handing the records out picks them from the index too, and looks up only those.
+        let plan: Vec<String> = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {CHANGES}"))
+            .unwrap()
+            .query_map(params!["u", "tabs", 0, 10, 0], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|step| step.contains("COVERING INDEX records_changed")), "{plan:?}");
+    }
+
+    /// Found by the second review: the first start after the upgrade makes an index over every
+    /// record and the file anew, both of which need a temporary file once there is much data,
+    /// and the container had nowhere to put one. With SQLITE_TMPDIR it has.
+    #[test]
+    fn a_large_database_from_before_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let temporary = dir.path().join("tmp");
+        std::fs::create_dir(&temporary).unwrap();
+        // SAFETY: the other tests of this file read nothing from the environment.
+        unsafe { std::env::set_var("SQLITE_TMPDIR", &temporary) };
+        let path = dir.path().join("r3dsync.db");
+        {
+            // As the version before left it: the old index, sessions by name, no note of the scrub.
+            let mut db = open(&path).unwrap();
+            db.execute_batch(
+                "DROP INDEX records_changed;
+                 CREATE INDEX records_modified ON records(user, collection, modified);
+                 DELETE FROM meta WHERE key='names dropped';
+                 INSERT INTO users(id, email, created, salt, auth_hash, wrapped_key, recovery_wrapped_key, recovery_verifier, recovery_escrow, epoch)
+                     VALUES('u', 'me@example.com', 0, '', '', '', '', '', '', 'e');
+                 INSERT INTO sessions VALUES('s', 'u', 'hash', 'wolfs-den-computer', 0, 0);",
+            )
+            .unwrap();
+            let tx = db.transaction().unwrap();
+            let payload = vec![7u8; 200];
+            for n in 0..300_000i64 {
+                tx.execute("INSERT INTO records VALUES('u', 'history', ?1, ?2, 0, ?3, ?4)", params![format!("record-{n:08}"), n + 1, payload, (n % 2 == 0).then_some(1)]).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() > 60 << 20);
+        let db = open(&path).unwrap();
+        let indexes: Vec<String> = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='records'").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_>>().unwrap();
+        assert!(indexes.contains(&"records_changed".to_string()) && !indexes.contains(&"records_modified".to_string()), "{indexes:?}");
+        assert_eq!(counted(&db, "names dropped").unwrap(), 1);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend(std::fs::read(format!("{}-wal", path.display())).unwrap_or_default());
+        assert!(!bytes.windows(9).any(|w| w == b"wolfs-den"), "a device's name is still in the file");
+        // Half the records have run out of time. The rest are handed out, oldest first.
+        let (records, more, _) = changes(&db, "u", "history", 0, 3, 1000).unwrap();
+        assert_eq!((records.iter().map(|r| r.modified).collect::<Vec<_>>(), more), (vec![2, 4, 6], true));
+        assert!(newer(&db, "u", "history", 299_999, 1000).unwrap() && !newer(&db, "u", "history", 300_000, 1000).unwrap());
+        assert!(std::fs::read_dir(&temporary).unwrap().next().is_none(), "a temporary file was left behind");
     }
 }

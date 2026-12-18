@@ -41,6 +41,12 @@ fn mailer() -> Arc<dyn mail::Mailer> {
 async fn main() -> Result<(), String> {
     let data: PathBuf = setting("R3DSYNC_DATA").unwrap_or_else(|| "data".into()).into();
     std::fs::create_dir_all(&data).map_err(|e| format!("{}: {e}", data.display()))?;
+    // Where SQLite puts what does not fit in memory while it makes an index or the file anew.
+    // The container's own file system is read-only, so compose.yml names a folder in the data.
+    if let Some(temporary) = setting("SQLITE_TMPDIR") {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&temporary).map_err(|e| format!("{temporary}: {e}"))?;
+    }
     let database = db::open(&data.join("r3dsync.db")).map_err(|e| e.to_string())?;
     if std::env::args().nth(1).as_deref() == Some("new-epoch") {
         db::new_epochs(&database).map_err(|e| e.to_string())?;

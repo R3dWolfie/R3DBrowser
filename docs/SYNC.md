@@ -422,6 +422,7 @@ on those two paths if the browser learns to answer one. Nothing in the repositor
 |---|---|
 | `R3DSYNC_LISTEN` | address and port, default `127.0.0.1:8787` |
 | `R3DSYNC_DATA` | folder for `r3dsync.db` and `backups/` |
+| `SQLITE_TMPDIR` | folder for SQLite's temporary files, which it needs to make an index or the file anew once there is much data. `/data/tmp` in the container, whose own file system is read-only; the server makes the folder. On disk, not in memory: that would count against the container's limit |
 | `R3DSYNC_ORIGIN`, `R3DSYNC_RP_ID` | for passkeys; default `https://sync.r3dwolfie.com`, `sync.r3dwolfie.com` |
 | `R3DSYNC_MAIL_FROM` | the sender, as `Name <address>` or an address |
 | `R3DSYNC_SMTP_HOST`, `R3DSYNC_SMTP_PORT`, `R3DSYNC_SMTP_USER` | the mailbox's SMTP server (TLS from the first byte), and its user if not the sender |

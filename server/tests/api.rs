@@ -1613,6 +1613,32 @@ async fn waiting_has_limits_of_its_own_and_holds_nothing_else_up() {
     assert_eq!(wait(&s, &token, home, 0).await.unwrap().1, json!({ "changed": true }));
 }
 
+/// Found by the second review: what was stored while anyone waited stayed "news" for as long as
+/// anyone waited, also after it had run out of time, and a device that had not seen it was
+/// told of news at once, every time it asked.
+#[tokio::test]
+async fn what_has_run_out_of_time_is_no_news_to_a_later_wait() {
+    let s = server_with(Config { wait: std::time::Duration::from_millis(1500), ..Config::default() });
+    let first = s.account("me@example.com", &Secrets::new()).await;
+    let second = session(&s, &user_of(&s, &first).await);
+    let from = elsewhere();
+    // One device waits throughout, for something newer than there will be.
+    let stays = wait(&s, &first, from, i64::MAX);
+    waiting(&s, 1).await;
+    s.ok("POST", "/v1/sync/tabs", Some(&first), json!({ "records": [{ "id": "brief", "payload": b64(b"x"), "ttl": 60 }] })).await;
+    s.pass(2 * MINUTE);
+    // Another, which never saw that record, asks: it is gone, so there is nothing to tell.
+    let start = std::time::Instant::now();
+    assert_eq!(wait(&s, &second, from, 0).await.unwrap().1, json!({ "changed": false }));
+    assert!(start.elapsed() >= std::time::Duration::from_millis(900), "{:?}", start.elapsed());
+    // What is stored from now on is news to it as ever.
+    let asked = wait(&s, &second, from, 0);
+    waiting(&s, 1).await;
+    s.ok("POST", "/v1/sync/tabs", Some(&first), json!({ "records": [record("tab", 0, b"sealed")] })).await;
+    assert_eq!(asked.await.unwrap().1, json!({ "changed": true }));
+    let _ = stays.await;
+}
+
 /// Found by the review: a device that was signed out from elsewhere went on waiting, and was
 /// still told when something came.
 #[tokio::test]

@@ -13,6 +13,8 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 COPY --from=build /r3dsync /usr/local/bin/r3dsync
 # Not root, unless compose.yml says otherwise for a rootless Docker.
 USER 1000:1000
-ENV R3DSYNC_LISTEN=0.0.0.0:8787 R3DSYNC_DATA=/data
+# The file system is read-only but for /data: SQLite's temporary files go there, on disk, not
+# into memory that counts against the container's limit.
+ENV R3DSYNC_LISTEN=0.0.0.0:8787 R3DSYNC_DATA=/data SQLITE_TMPDIR=/data/tmp
 EXPOSE 8787
 ENTRYPOINT ["r3dsync"]

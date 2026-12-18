@@ -431,8 +431,13 @@ impl State {
             later(busy("busy"))
         })?;
         let news = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).entry(auth.user.clone()).or_default().clone();
-        news.watched.lock().unwrap_or_else(|e| e.into_inner()).entry(collection.to_string()).or_insert((0, 0)).1 += 1;
-        Ok(Waiting { state: self.clone(), user: auth.user.clone(), collection: collection.to_string(), news, _held: (held, place) })
+        let noted = {
+            let mut watched = news.watched.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = watched.entry(collection.to_string()).or_insert((0, 0));
+            entry.1 += 1;
+            entry.0
+        };
+        Ok(Waiting { state: self.clone(), user: auth.user.clone(), collection: collection.to_string(), noted, news, _held: (held, place) })
     }
 
     /// Tells the devices of an account that wait that something was stored in a collection,
@@ -666,6 +671,10 @@ struct Waiting {
     state: Arc<State>,
     user: String,
     collection: String,
+    /// The newest `modified` that was noted for the collection when this wait began. What
+    /// was stored up to then is the database's to tell, which knows whether it is still there:
+    /// a record that has since run out of time or was deleted is no news.
+    noted: i64,
     news: Arc<News>,
     _held: (Vec<UnderWay>, tokio::sync::OwnedSemaphorePermit),
 }
@@ -684,7 +693,7 @@ struct News {
 impl Waiting {
     /// Whether something newer than `since` was stored in the collection since the wait began.
     fn newer(&self, since: i64) -> bool {
-        self.news.watched.lock().unwrap_or_else(|e| e.into_inner()).get(&self.collection).is_some_and(|newest| newest.0 > since)
+        self.news.watched.lock().unwrap_or_else(|e| e.into_inner()).get(&self.collection).is_some_and(|newest| newest.0 > since.max(self.noted))
     }
 
     /// How often sessions of the account were ended so far.
