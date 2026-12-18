@@ -235,6 +235,28 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
         .await,
         "17"
     );
+    // Content scripts read session storage unless the extension closes it to them.
+    let content = async |code: &str| view.call_async_javascript_function_future(code, None, Some(&rt.world), None).await.unwrap().to_str().to_string();
+    let read = "try { return String((await browser.storage.session.get('only')).only) } catch (e) { return 'closed' }";
+    assert_eq!(content(read).await, "17");
+    assert_eq!(content("return typeof browser.storage.session.setAccessLevel").await, "undefined");
+    assert_eq!(run(&bg, "await browser.storage.session.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});return true").await, "true");
+    assert_eq!(content(read).await, "closed");
+    assert_eq!(run(&bg, read).await, "17");
+    assert!(run(&bg, "await browser.storage.session.setAccessLevel({accessLevel:'EVERYONE'})").await.starts_with("error:"));
+    assert_eq!(run(&bg, "await chrome.storage.session.setAccessLevel({accessLevel:'TRUSTED_AND_UNTRUSTED_CONTEXTS'});return true").await, "true");
+    assert_eq!(content(read).await, "17");
+    // Changes to cookies are reported, on the sites the extension has access to.
+    let listen = "globalThis.cookieChanges = []; browser.cookies.onChanged.addListener(c => \
+        cookieChanges.push((c.removed ? '-' : '+') + c.cookie.name + '=' + c.cookie.value + ' ' + c.cause)); return true";
+    assert_eq!(run(&bg, listen).await, "true");
+    glib::timeout_future(Duration::from_millis(500)).await;
+    let jar = app.session.cookie_manager().unwrap();
+    jar.add_cookie_future(&soup::Cookie::new("elsewhere", "hidden", "localhost", "/", -1)).await.unwrap();
+    assert_eq!(run(&bg, &format!("await browser.cookies.set({{name:'probe',value:'new',url:'{base}/'}});return true")).await, "true");
+    until(&bg, "cookieChanges.join()", "-probe=ok overwrite,+probe=new explicit").await;
+    assert_eq!(run(&bg, &format!("await browser.cookies.remove({{name:'probe',url:'{base}/'}});return true")).await, "true");
+    until(&bg, "cookieChanges.join()", "-probe=ok overwrite,+probe=new explicit,-probe=new explicit").await;
     assert_eq!(run(&bg,"return await new Promise(r=>chrome.contextMenus.create({id:'one',title:'Probe'},()=>r(!chrome.runtime.lastError)))").await,"true");
     assert_eq!(rt.menus.borrow().len(), 1);
     assert_eq!(run(&bg, "await browser.contextMenus.removeAll();return true").await, "true");

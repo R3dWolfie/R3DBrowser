@@ -64,7 +64,7 @@ struct Release {
 #[cfg(test)]
 thread_local! {
     /// Stands in for addons.mozilla.org in tests.
-    pub(super) static TEST_STORE: RefCell<Option<String>> = const { RefCell::new(None) };
+    pub(crate) static TEST_STORE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 fn mozilla() -> String {

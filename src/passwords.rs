@@ -62,7 +62,9 @@ pub async fn save(login: &Login) -> Result<()> {
         &login.password,
     )
     .await
-    .context("the system keyring refused to store the password")
+    .context("the system keyring refused to store the password")?;
+    crate::sync::changed();
+    Ok(())
 }
 
 /// The logins of one site, with their passwords.
@@ -74,6 +76,22 @@ pub async fn find(origin: &str) -> Result<Vec<Login>> {
         let username = item.attributes().get("username").cloned().unwrap_or_default();
         if let Some(password) = item.retrieve_secret_future().await?.and_then(|s| s.text()) {
             logins.push(Login { origin: origin.into(), username, password: password.into() });
+        }
+    }
+    Ok(logins)
+}
+
+/// Every login with its password, for sync. Nothing else reads them all at once.
+pub async fn all() -> Result<Vec<Login>> {
+    let flags = SearchFlags::ALL | SearchFlags::UNLOCK | SearchFlags::LOAD_SECRETS;
+    let items = libsecret::password_search_future(Some(&schema()), HashMap::from([KIND]), flags).await?;
+    let mut logins = Vec::new();
+    for item in items {
+        let mut attributes = item.attributes();
+        let mut take = |name: &str| attributes.remove(name).unwrap_or_default();
+        let (origin, username) = (take("origin"), take("username"));
+        if let Some(password) = item.retrieve_secret_future().await?.and_then(|s| s.text()) {
+            logins.push(Login { origin, username, password: password.into() });
         }
     }
     Ok(logins)
@@ -112,7 +130,9 @@ pub async fn secret(entry: &Entry) -> Result<Option<String>> {
 
 pub async fn delete(entry: &Entry) -> Result<()> {
     let attributes = HashMap::from([("origin", entry.origin.as_str()), ("username", entry.username.as_str()), KIND]);
-    Ok(libsecret::password_clear_future(Some(&schema()), attributes).await?)
+    libsecret::password_clear_future(Some(&schema()), attributes).await?;
+    crate::sync::changed();
+    Ok(())
 }
 
 /// `https://www.example.com:8443` -> `example.com:8443`, for showing and sorting.

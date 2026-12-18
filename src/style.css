@@ -92,6 +92,9 @@ tabbar tab:hover { background: var(--ink-100); }
 tabbar tab:selected { color: var(--ink-800); background: var(--ink-200); box-shadow: inset 0 -2px var(--red-500); }
 tabbar tab.picked { color: var(--ink-800); background: color-mix(in srgb, var(--red-500) 26%, transparent); }
 tabbar tab.picked:selected { background: color-mix(in srgb, var(--red-500) 40%, transparent); }
+/* A tab in a container has a line in the container's colour, opposite the one of the tab in front. */
+tabbar tab.contained { box-shadow: inset 0 2px var(--container); }
+tabbar tab.contained:selected { box-shadow: inset 0 2px var(--container), inset 0 -2px var(--red-500); }
 
 popover contents, toast { border: 1px solid var(--ink-300); border-radius: 10px; }
 row:selected { background: color-mix(in srgb, var(--red-500) 22%, transparent); }
@@ -211,6 +214,32 @@ window.compact tabbar tab { min-height: 28px; }
 /* ---- Tab bar ---- */
 tabbar tab .tab-indicator { min-width: 16px; }
 tabbar .new-tab-button { margin: 0 4px; }
+/* The two tabs of a split view are one piece, lit together while they are on screen. */
+tabbar tab.split-left, tabbar tab.split-right { background: var(--ink-100); }
+tabbar tab.split-shown { color: var(--ink-800); background: var(--ink-200); }
+tabbar tab.split-left, tabbar tabboxchild.split-left { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+tabbar tab.split-right, tabbar tabboxchild.split-right { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+/* Each reaches halfway across the gap the bar leaves between two tabs. */
+tabbar tabboxchild.split-left { box-shadow: 3px 0 var(--ink-100); }
+tabbar tabboxchild.split-right { box-shadow: -3px 0 var(--ink-100); }
+tabbar tabboxchild.split-left.split-shown { box-shadow: 3px 0 var(--ink-200); }
+tabbar tabboxchild.split-right.split-shown { box-shadow: -3px 0 var(--ink-200); }
+
+/* ---- Split view ---- */
+paned.split { background: var(--ink-0); }
+paned.split > separator {
+  min-width: 5px;
+  margin: 0;
+  padding: 0;
+  border-left: 1px solid var(--ink-200);
+  background: var(--ink-0);
+  transition: background 150ms;
+}
+paned.split > separator:hover { background: color-mix(in srgb, var(--red-500) 45%, transparent); }
+/* The side that the toolbar is about has the line of the tab in front. */
+.split-side { border-top: 2px solid var(--ink-200); }
+.split-side.active { border-top-color: var(--red-500); }
+paned.split.full > .split-side { border-top: none; }
 
 /* ---- Tab sidebar ---- */
 .tab-sidebar { background: var(--ink-0); padding: 6px 2px 6px 6px; }
@@ -238,6 +267,10 @@ listview.tabs > row > .tab-row.picked.selected { background: color-mix(in srgb, 
   border-radius: 0 8px 8px 0;
   box-shadow: none;
 }
+.tab-row.split-first, .tab-row.split-second { background: var(--ink-100); }
+.tab-row.split-first { margin-bottom: -1px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.tab-row.split-second { margin-top: -1px; border-top-left-radius: 0; border-top-right-radius: 0; }
+.tab-row.split-shown { background: var(--ink-200); color: var(--ink-800); }
 .tab-row .tab-button { min-width: 24px; min-height: 24px; padding: 0; color: var(--ink-500); }
 .tab-row .tab-button:hover { color: var(--ink-800); }
 .tab-row .tab-close { opacity: 0; }
@@ -265,6 +298,9 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
 .pinned-tab.selected { background: var(--ink-200); box-shadow: inset 0 -2px var(--red-500); }
 .pinned-tab.picked { background: color-mix(in srgb, var(--red-500) 26%, transparent); }
 .pinned-tab.picked.selected { background: color-mix(in srgb, var(--red-500) 40%, transparent); }
+.pinned-tab.split-first { margin-right: -1px; border-radius: 8px 0 0 8px; }
+.pinned-tab.split-second { margin-left: -1px; border-radius: 0 8px 8px 0; }
+.pinned-tab.split-shown { background: var(--ink-200); }
 .pinned-tab.asleep > image { opacity: 0.5; }
 .pinned-tab.sound { box-shadow: inset 0 2px var(--ink-500); }
 .sidebar-footer { margin: 6px 4px 0 0; padding-top: 6px; border-top: 1px solid var(--ink-200); }
@@ -274,10 +310,23 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
 .tab-sidebar.narrow .sidebar-new-tab { padding: 0; }
 
 /* ---- Groups ---- */
+.tab-row.contained { box-shadow: inset -3px 0 var(--container); }
+.tab-row.contained.selected:not(.grouped) { box-shadow: inset -3px 0 var(--container), inset 3px 0 var(--red-500); }
+.pinned-tab.contained { box-shadow: inset 0 2px var(--container); }
+/* The container's name at the end of the address bar. */
+.container-chip { padding: 1px 8px; border-radius: 7px; background: color-mix(in srgb, var(--container) 16%, transparent); }
+.container-chip > label { color: var(--container); font-size: 0.88em; font-weight: 600; }
+.container-picture { min-width: 34px; min-height: 34px; padding: 0; border-radius: 8px; }
+.container-picture:checked { background: var(--ink-200); box-shadow: inset 0 0 0 2px var(--red-500); }
 .group-dot { min-width: 10px; min-height: 10px; border-radius: 5px; background: var(--group); }
 .group-swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 14px; background: var(--group); }
 .group-swatch:hover { background: color-mix(in srgb, var(--group) 85%, white); }
 .group-swatch:checked { box-shadow: 0 0 0 2px var(--dialog-bg-color), 0 0 0 4px var(--group); }
+
+/* ---- Command palette ---- */
+popover.palette > contents { padding: 8px; border-radius: 14px; }
+popover.palette entry { min-height: 38px; }
+popover.palette list.suggestions > row { padding-right: 10px; }
 
 /* ---- Main menu ---- */
 popover.main-menu > contents { padding: 6px; }
@@ -325,3 +374,10 @@ window.task-manager { background: var(--ink-0); color: var(--ink-800); }
 popover.form-fill > contents { padding: 5px; }
 popover.form-fill list.suggestions > row { min-height: 40px; }
 popover.form-fill list.suggestions > row.section { min-height: 34px; margin-top: 4px; }
+
+/* Reader view: the bar over the article. */
+.reader { background: var(--ink-0); }
+.reader-bar { padding: 4px 8px 4px 16px; background: var(--ink-50); border-bottom: 1px solid var(--ink-200); }
+.reader-bar .heading { color: var(--ink-500); }
+/* The recovery key of sync: large enough to copy by hand. */
+.recovery-key { font-family: monospace; font-size: 1.25em; letter-spacing: 0.06em; padding: 14px 18px; border-radius: 10px; background: var(--ink-100); color: var(--ink-800); }

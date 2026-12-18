@@ -60,7 +60,7 @@
     <figure class="bars" aria-labelledby="one-tab">
       <figcaption id="one-tab"><strong>One new tab</strong></figcaption>
       <dl>
-        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="6.17%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>148</span></dd></div>
+        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="6.26%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>150</span></dd></div>
         <div class="bar"><dt>Chromium</dt><dd><svg width="20.86%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>500</span></dd></div>
         <div class="bar"><dt>Firefox</dt><dd><svg width="33.79%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>810</span></dd></div>
       </dl>
@@ -70,14 +70,15 @@
       <figcaption id="ten-tabs"><strong>Ten tabs</strong> of GitHub, YouTube, Wikipedia, the Arch wiki and Claude,
         25 seconds after the last one opened</figcaption>
       <dl>
-        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="31.53%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>756</span></dd></div>
+        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="29.12%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>698</span></dd></div>
         <div class="bar"><dt>Chromium</dt><dd><svg width="49.60%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>1189</span></dd></div>
         <div class="bar"><dt>Firefox</dt><dd><svg width="76.00%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>1822</span></dd></div>
       </dl>
     </figure>
 
-    <p>With a single heavy site open, such as YouTube or Claude, Chromium uses less.
-      Every site is different, so take these as a guide.</p>
+    <p>A minute later, once its background tabs had gone to sleep, R3DBrowser was down to 487 MB;
+      Chromium was at 1133 and Firefox at 1798. With a single heavy site open, such as YouTube or
+      Claude, Chromium uses less. Every site is different, so take these as a guide.</p>
 
     <details>
       <summary>All measurements and how they were made</summary>
@@ -85,20 +86,20 @@
         <table>
           <thead><tr><th scope="col">Open</th><th scope="col">R3DBrowser</th><th scope="col">Chromium</th><th scope="col">Firefox</th></tr></thead>
           <tbody>
-            <tr><th scope="row">One new tab</th><td>148</td><td>500</td><td>810</td></tr>
-            <tr><th scope="row">A Wikipedia article</th><td>418</td><td>498</td><td>826</td></tr>
-            <tr><th scope="row">A GitHub repository</th><td>573</td><td>578</td><td>895</td></tr>
-            <tr><th scope="row">YouTube</th><td>816</td><td>752</td><td>1065</td></tr>
-            <tr><th scope="row">Claude’s sign-in page</th><td>856</td><td>714</td><td>1250</td></tr>
-            <tr><th scope="row">Five GitHub repositories</th><td>955</td><td>875</td><td>1383</td></tr>
-            <tr><th scope="row">Ten tabs of five sites</th><td>756</td><td>1189</td><td>1822</td></tr>
+            <tr><th scope="row">One new tab</th><td>150</td><td>500</td><td>810</td></tr>
+            <tr><th scope="row">A Wikipedia article</th><td>433</td><td>498</td><td>826</td></tr>
+            <tr><th scope="row">A GitHub repository</th><td>545</td><td>578</td><td>895</td></tr>
+            <tr><th scope="row">YouTube</th><td>855</td><td>752</td><td>1065</td></tr>
+            <tr><th scope="row">Claude’s sign-in page</th><td>847</td><td>714</td><td>1250</td></tr>
+            <tr><th scope="row">Five GitHub repositories</th><td>1027</td><td>875</td><td>1383</td></tr>
+            <tr><th scope="row">Ten tabs of five sites</th><td>698</td><td>1189</td><td>1822</td></tr>
           </tbody>
         </table>
       </div>
       <p>Each browser started with a fresh profile on a virtual display, opened the pages, and was
         measured 25 seconds later. Memory is PSS: memory that processes share is split between them,
         so the parts add up to what the browser costs. All three drew in software on that virtual
-        display; with a real graphics card the numbers differ. R3DBrowser 0.1.1 was measured on its
+        display; with a real graphics card the numbers differ. R3DBrowser 0.1.2 was measured on its
         second start, once its ad-blocking lists were ready.</p>
     </details>
   </section>
@@ -172,12 +173,10 @@
 
       <section id="arch" class="system" aria-labelledby="arch-title">
         <h3 id="arch-title">Arch Linux, with pacman</h3>
-        <p>R3DBrowser is in the AUR, twice:
-          <a href="https://aur.archlinux.org/packages/r3dbrowser-bin">r3dbrowser-bin</a> installs the
-          program of the latest release, and
-          <a href="https://aur.archlinux.org/packages/r3dbrowser">r3dbrowser</a> builds it from source.</p>
-        <pre><code>git clone https://aur.archlinux.org/r3dbrowser-bin.git
-cd r3dbrowser-bin
+        <p>There is a <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/packaging/aur/r3dbrowser/PKGBUILD">PKGBUILD</a>
+          that builds the latest release. It is not in the AUR yet.</p>
+        <pre><code>git clone https://github.com/R3dWolfie/R3DBrowser
+cd R3DBrowser/packaging/aur/r3dbrowser
 makepkg -si</code></pre>
         <p>An AUR helper does the same: <code>yay -S r3dbrowser-bin</code>. pacman keeps a copy
           installed this way up to date, so it does not check for updates itself.</p>

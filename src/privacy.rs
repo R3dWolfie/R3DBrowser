@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::blocker::LISTS;
 use crate::browser::Browser;
 use crate::passwords;
-use crate::preferences::{Prefs, Removable, host_of, switch};
+use crate::preferences::{Prefs, Removable, choice, host_of, switch};
 use crate::settings::Settings;
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -15,19 +15,24 @@ use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
 
 /// What a site can be allowed for good: the name in the settings file, and the one people see.
 const KINDS: &[(&str, &str)] =
-    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups")];
+    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::autoplay::KIND, "Autoplay")];
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {
     let settings = browser.app.settings.borrow();
-    let strict = settings.block_third_party_cookies;
-    if let Some(cookies) = browser.session.cookie_manager() {
-        cookies.set_accept_policy(if strict { CookieAcceptPolicy::NoThirdParty } else { CookieAcceptPolicy::Always });
-    }
+    apply_cookies(&settings, &browser.session);
     if settings.compact {
         browser.window.add_css_class("compact");
     } else {
         browser.window.remove_css_class("compact");
+    }
+}
+
+/// Which cookies a session takes.
+pub fn apply_cookies(settings: &Settings, session: &webkit6::NetworkSession) {
+    let strict = settings.block_third_party_cookies;
+    if let Some(cookies) = session.cookie_manager() {
+        cookies.set_accept_policy(if strict { CookieAcceptPolicy::NoThirdParty } else { CookieAcceptPolicy::Always });
     }
 }
 
@@ -122,14 +127,13 @@ fn cookie_of(domain: &str, hosts: &std::collections::BTreeSet<String>) -> bool {
     hosts.iter().any(|host| host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.')))
 }
 
-/// Removes browsing data of normal windows. Private windows keep nothing to begin with.
-pub async fn clear(app: &App, what: Clear) -> anyhow::Result<()> {
+/// Removes browsing data of normal windows, containers included. Private windows keep nothing to
+/// begin with.
+pub async fn clear(app: &Rc<App>, what: Clear) -> anyhow::Result<()> {
     let since = match what.seconds {
         Some(seconds) => glib::DateTime::now_utc()?.to_unix() - seconds,
         None => 0,
     };
-    // WebKit cannot remove cookies by age, so for a time range the cookies of the sites visited
-    // in it go. The history says which, so this comes before clearing it.
     let mut kinds = WebsiteDataTypes::empty();
     if what.cookies {
         kinds |= WebsiteDataTypes::LOCAL_STORAGE
@@ -137,11 +141,24 @@ pub async fn clear(app: &App, what: Clear) -> anyhow::Result<()> {
             | WebsiteDataTypes::INDEXEDDB_DATABASES
             | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
             | WebsiteDataTypes::DOM_CACHE;
-        match (what.seconds, app.session.cookie_manager()) {
+    }
+    if what.cache {
+        kinds |= WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE;
+    }
+    // WebKit cannot remove cookies by age, so for a time range the cookies of the sites visited
+    // in it go. The history says which, so this comes before clearing it.
+    let hosts: std::collections::BTreeSet<String> = match what.seconds {
+        Some(_) if what.cookies => app.store.visited_since(since)?.iter().filter_map(|url| host_of(url)).collect(),
+        _ => Default::default(),
+    };
+    // WebKit takes "the last so long", and zero for everything.
+    let span = glib::TimeSpan::from_seconds(what.seconds.unwrap_or(0));
+    for session in app.stored_sessions() {
+        let mut kinds = kinds;
+        match (what.seconds, session.cookie_manager()) {
+            _ if !what.cookies => {}
             (None, _) | (_, None) => kinds |= WebsiteDataTypes::COOKIES,
             (Some(_), Some(cookies)) => {
-                let visited = app.store.visited_since(since)?;
-                let hosts = visited.iter().filter_map(|url| host_of(url)).collect();
                 for cookie in cookies.all_cookies_future().await? {
                     let mut cookie = cookie; // Reading a cookie's fields needs it mutable.
                     if cookie.domain().is_some_and(|domain| cookie_of(&domain, &hosts)) {
@@ -150,18 +167,16 @@ pub async fn clear(app: &App, what: Clear) -> anyhow::Result<()> {
                 }
             }
         }
+        if session != app.session {
+            // A container not used in this run has its session for this only: wait for it.
+            crate::containers::clear(&session, kinds, span).await;
+        } else if let Some(manager) = session.website_data_manager().filter(|_| !kinds.is_empty()) {
+            manager.clear(kinds, span, gio::Cancellable::NONE, |_| {});
+        }
     }
     if what.history {
         app.store.clear_history(since)?; // And the searches made since then.
         app.places.reload();
-    }
-    if what.cache {
-        kinds |= WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE;
-    }
-    if let Some(manager) = app.session.website_data_manager().filter(|_| !kinds.is_empty()) {
-        // WebKit takes "the last so long", and zero for everything.
-        let span = glib::TimeSpan::from_seconds(what.seconds.unwrap_or(0));
-        manager.clear(kinds, span, gio::Cancellable::NONE, |_| {});
     }
     Ok(())
 }
@@ -334,8 +349,34 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         |s| s.block_third_party_cookies,
         |s, on| s.block_third_party_cookies = on,
     ));
+    let reject = switch(
+        app,
+        "Reject cookie pop-ups",
+        "Answers no for you when a site asks about cookies. The shield in the toolbar turns this off on one site",
+        |s| s.reject_cookies,
+        |s, on| s.reject_cookies = on,
+    );
+    reject.connect_active_notify(clone!(
+        #[weak]
+        app,
+        move |_| app.reapply_filters()
+    ));
+    group.add(&reject);
 
     let group = prefs.group(&page, "Site Permissions", "Sites ask before they use your camera, microphone or location, or show notifications. Answers you asked to be remembered are listed here.");
+    let choices: Vec<&str> = crate::autoplay::CHOICES.iter().map(|c| c.0).collect();
+    let chosen = crate::autoplay::CHOICES.iter().position(|c| c.1 == app.settings.borrow().autoplay).unwrap_or_default();
+    group.add(&choice(
+        "Autoplay",
+        "Video and sound that start by themselves. The lock in the address bar allows them on one site",
+        &choices,
+        chosen,
+        clone!(
+            #[weak]
+            app,
+            move |at| app.change(|s| s.autoplay = crate::autoplay::CHOICES[at].1)
+        ),
+    ));
     Removable::new(
         &group,
         "No remembered answers",
@@ -353,6 +394,8 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
             })
         ),
     );
+
+    crate::containers::settings_group(prefs, &page);
 
     let group = prefs.group(&page, "Clear Browsing Data", "");
     const RANGES: &[(&str, Option<i64>)] = &[

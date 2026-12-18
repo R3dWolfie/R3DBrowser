@@ -17,6 +17,15 @@ pub enum Scheme {
     System,
 }
 
+/// What a page may start playing by itself.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Autoplay {
+    Allow,
+    /// Only what makes no sound.
+    BlockAudio,
+    BlockAll,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -68,19 +77,40 @@ pub struct Settings {
     /// For pages, in pixels. A page never shows text smaller than the minimum; 0 for no minimum.
     pub font_size: u32,
     pub min_font_size: u32,
+    /// Text in reader view, in percent of its usual size.
+    pub reader_text_size: u32,
     /// Built-in filter lists that are switched off, and lists the user added, by address.
     pub disabled_lists: BTreeSet<String>,
     pub custom_lists: Vec<String>,
     pub https_only: bool,
     pub block_third_party_cookies: bool,
-    /// What each site may do without asking: origin, then "camera", "microphone", "location" or
-    /// "notifications".
+    /// Answer cookie pop-ups with "reject".
+    pub reject_cookies: bool,
+    /// Sites can differ, with "autoplay" in `permissions`.
+    pub autoplay: Autoplay,
+    /// What each site may do without asking: origin, then "camera", "microphone", "location",
+    /// "notifications" or "autoplay".
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
     /// Origins where saving a password is never offered.
     pub never_save: BTreeSet<String>,
+    /// Offer to translate pages written in another language than `translate_into`.
+    pub offer_translation: bool,
+    /// The language pages are translated into, as a code such as "en"; empty for the system's.
+    pub translate_into: String,
+    /// Languages whose pages are translated as they open, by code.
+    pub always_translate: BTreeSet<String>,
+    /// Sites where translation is never offered, by host.
+    pub never_translate: BTreeSet<String>,
     /// The new tab page has made its first offers (import, vertical tabs, default browser) and
     /// the user has put them away.
     pub welcomed: bool,
+    /// The R3D account this computer syncs with; empty while signed out. Its secrets are in the
+    /// keyring, not here.
+    pub sync_email: String,
+    /// A random name for this computer's list of open tabs, made at the first sign-in.
+    pub sync_device: String,
+    /// What is not synced, by collection: "bookmarks", "history", "logins", "cards", "addresses", "tabs".
+    pub sync_off: BTreeSet<String>,
     /// The size of the window used last, and whether it filled the screen.
     pub window_size: (i32, i32),
     pub maximized: bool,
@@ -134,13 +164,23 @@ impl Default for Settings {
             compact: false,
             font_size: 16,
             min_font_size: 0,
+            reader_text_size: 100,
             disabled_lists: BTreeSet::new(),
             custom_lists: Vec::new(),
             https_only: false,
             block_third_party_cookies: true,
+            reject_cookies: true,
+            autoplay: Autoplay::BlockAudio,
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),
+            offer_translation: true,
+            translate_into: String::new(),
+            always_translate: BTreeSet::new(),
+            never_translate: BTreeSet::new(),
             welcomed: false,
+            sync_email: String::new(),
+            sync_device: String::new(),
+            sync_off: BTreeSet::new(),
             window_size: (1200, 800),
             maximized: false,
         }
@@ -183,6 +223,11 @@ impl Settings {
 
     /// The palette as CSS variables: R3D-Renderer-Website's dark inks, R3DPrints' light ones.
     pub fn css(&self, dark: bool) -> String {
+        format!("{}{}", self.palette(dark), include_str!("style.css"))
+    }
+
+    /// The colours alone, for what is styled apart from the windows: reader view.
+    pub fn palette(&self, dark: bool) -> String {
         let hue = self.accent_hue;
         let colors: &[(&str, &str, &str)] = &[
             ("red-400", "0.66 0.185", "0.50 0.200"),
@@ -199,7 +244,7 @@ impl Settings {
             .iter()
             .map(|(name, d, l)| format!("--{name}: oklch({} {hue});\n", if dark { d } else { l }))
             .collect();
-        format!(":root {{\n{vars}}}\n{}", include_str!("style.css"))
+        format!(":root {{\n{vars}}}\n")
     }
 }
 

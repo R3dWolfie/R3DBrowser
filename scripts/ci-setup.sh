@@ -5,7 +5,8 @@ set -eu
 case "$1" in
     arch)
         pacman -Syu --noconfirm --needed base-devel git rust webkitgtk-6.0 libadwaita libsecret nss sqlite \
-            xorg-server-xvfb libxtst bubblewrap dbus ffmpeg python desktop-file-utils xdg-utils curl
+            xorg-server-xvfb libxtst bubblewrap dbus ffmpeg python desktop-file-utils xdg-utils curl \
+            gst-plugins-base gst-plugins-good
         ;;
     debian)
         apt-get update

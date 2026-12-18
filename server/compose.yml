@@ -1,0 +1,40 @@
+# The sync server on the owner's machine: reachable from that machine only, on 127.0.0.1:8791.
+# A Cloudflare tunnel in front of it makes it https://sync.r3dwolfie.com. See docs/SYNC.md.
+services:
+  r3dsync:
+    build: .
+    image: r3dsync
+    container_name: r3dsync
+    restart: unless-stopped
+    # Never root on the machine. Under a Docker that runs as root this is the data folder's owner.
+    # Where Docker is rootless, "root" in the container is the ordinary user outside, who owns
+    # the data folder: server/deploy.sh notices and sets R3DSYNC_USER=0:0 in .env next to this file.
+    user: "${R3DSYNC_USER:-1000:1000}"
+    ports:
+      - "127.0.0.1:8791:8787"
+    # The sender address and the SMTP server. Not in the repository.
+    env_file:
+      - ${HOME}/.config/r3dsync/r3dsync.env
+    environment:
+      R3DSYNC_SMTP_PASSWORD_FILE: /config/smtp-password
+      # Only the tunnel reaches the port, and Cloudflare names the caller in this header.
+      R3DSYNC_CLIENT_IP_HEADER: CF-Connecting-IP
+    volumes:
+      - ${HOME}/r3dsync:/data
+      # The whole folder, so that the password file can be put there after the server started.
+      - ${HOME}/.config/r3dsync:/config:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # At the very worst, all at once: 24 answers of about 11 MiB each (4 MiB of records, as
+    # base64, held once as values and once as text) are 264 MiB; 16 large bodies being read and
+    # 24 being worked on, 2 MiB each and about three times that once parsed, are 180 MiB; three
+    # password hashes are 57 MiB, in memory that is made once and used again; a full limiter is 18 MiB; SQLite and the program 30 MiB.
+    # That is 550 MiB, and would take 24 devices fetching full pages in the same moment.
+    mem_limit: 768m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

@@ -16,7 +16,7 @@ pub(crate) fn picks(keys: gdk::ModifierType) -> Option<(bool, bool)> {
 }
 
 /// The tab widgets of the tab bar. libadwaita has no call for them, but each has a `page`.
-fn bar_tabs(bar: &adw::TabBar) -> Vec<(gtk::Widget, adw::TabPage)> {
+pub(super) fn bar_tabs(bar: &adw::TabBar) -> Vec<(gtk::Widget, adw::TabPage)> {
     let (mut found, mut stack) = (vec![], vec![bar.clone().upcast::<gtk::Widget>()]);
     while let Some(widget) = stack.pop() {
         match page_of(&widget) {

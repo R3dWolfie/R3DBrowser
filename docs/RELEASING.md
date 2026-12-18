@@ -17,12 +17,15 @@ installed copies accept only the one they were built with.
 1. Set the new `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and move the
    "Unreleased" notes in `CHANGELOG.md` under the new number.
 2. Set the same `version` in `windows/Cargo.toml`, and in `windows/Cargo.lock` under
-   `name = "r3dbrowser-windows"`. The release stops within a minute if they differ from the tag.
+   `name = "r3dbrowser-windows"`. If they differ from the tag, the Windows build stops within a
+   minute and the release goes out without the installer.
 3. Commit, then `git tag v0.2.0 && git push origin master v0.2.0`.
 4. When the release is out, update the AUR packages (below).
 
 The Release workflow builds on Debian 13, and the Windows installer on a Windows runner. It
-checks that the tag matches both versions, signs, and publishes. Installed copies on Linux pick
+checks that the tag matches both versions, signs, and publishes. A failed Windows build never holds
+back the Linux files: the release is then published without the installer, and the run shows the
+Windows job in red. Installed copies on Linux pick
 the release up within a day.
 
 A release is only seen by installed copies once it is GitHub's "latest": not a draft and not a

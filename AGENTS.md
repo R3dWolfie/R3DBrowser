@@ -12,12 +12,19 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser.rs` | `Browser`: one window, its tabs, and the hooks into a page |
 | `src/browser/tabs.rs` | The rest of `Browser`: tab commands, groups, the tab menu, tabs in the session file |
 | `src/browser/selection.rs` | Several tabs selected at once, with Ctrl+click and Shift+click |
+| `src/browser/split.rs` | Split view: two tabs side by side, lifted out of the tab view while either is in front |
 | `src/browser/errors.rs` | What a tab shows when a page fails to load or its certificate is not trusted |
 | `src/browser/panels.rs` | Panels in a page's corner that wait for an answer: saving a password, a blocked pop-up |
 | `src/browser/autofill.rs` | Filling in logins, cards and addresses, and the list under a field. `src/page.js` finds the fields, `src/fill.js` fills them |
+| `src/browser/translate.rs` | Offering to translate the page in front, and starting Kagi Translate's extension for it |
 | `src/browser/context.rs` | The right-click menu of a page |
+| `src/browser/reader.rs` | Reader view: the article in a second view in front of the page. `reader.css` styles it |
+| `src/readability/` | Mozilla's Readability 0.6.0, unchanged (Apache-2.0). Runs in a script world of its own |
+| `src/browser/screenshot.rs` | Screenshot of a whole page, saved and copied |
+| `src/browser/containers.rs` | Containers in a window: opening a tab in one, moving a tab, the line on its tab and the name in the address bar |
 | `src/browser/bench.rs` | A test that times everyday actions |
 | `src/sidebar.rs` | Vertical tabs. Shows what the tab view holds; owns no tabs |
+| `src/containers.rs` | Containers: the list, a WebKit session for each one in use, deleting one, and their part of the settings |
 | `src/groups.rs` | The rules of tab groups. No GTK widgets here |
 | `src/menu.rs` | The main menu, built each time it opens |
 | `src/downloads.rs` | Downloads: the shared list, the toolbar button and its panel |
@@ -31,9 +38,14 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
 | `src/history_view.rs` | The history window |
 | `src/favicons.rs` | Site icons for lists, with a letter where WebKit has none |
+| `src/translate.rs` | Which language a page is in, from its `lang` and a sample of its text. No GTK widgets here |
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
+| `src/consent.rs` | Rejecting cookie pop-ups: the rules autoconsent gets for a frame. `src/consent.js` watches a page for a pop-up and only then starts autoconsent |
+| `src/autoconsent/` | DuckDuckGo's autoconsent, its rules and how often each was seen at work, unchanged (MPL 2.0). `consent.rs` names the version |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |
+| `src/passkeys.rs` | Passkeys: the authenticator, its keys in the keyring, and the dialogs. Its top says how a passkey is stored |
+| `src/browser/passkeys.rs` | Passkeys for pages: what `src/passkeys.js` (the page's world) asks through `src/passkeys-bridge.js` (ours), checked |
 | `src/wallet.rs` | Payment cards and addresses, in the keyring like logins. `countries.txt` names the countries |
 | `src/dialogs.rs` | Smaller secondary windows |
 | `src/preferences.rs` | The settings window, its search, and the General, Appearance and About pages |
@@ -42,9 +54,18 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/password_manager.rs` | The Passwords & Autofill page. Holds no passwords; reads one when it is needed |
 | `src/wallet_page.rs` | The cards and addresses on that page |
 | `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
+| `src/autoplay.rs` | Whether a site may start video and sound by itself: the rule WebKit gets for each navigation |
+| `src/palette.rs` | The command palette: finds commands, open tabs and settings pages. Built when opened, dropped when closed |
 | `src/feed.js` | Feeds of full-height videos: one notch of the wheel is one video |
 | `src/footprint.rs` | Tells GTK, the graphics loader and the JavaScript engine to stay small |
 | `src/scope.rs` | Moves the browser out of its launcher's systemd service |
+| `src/sync/mod.rs` | R3D accounts and sync: when it runs, and what the rest of the browser sees of it. Nothing runs signed out |
+| `src/sync/crypto.rs` | The keys of sync and what they seal. Must do exactly what `docs/SYNC.md` says |
+| `src/sync/merge.rs` | Who wins when two devices changed a record. No keys, network or GTK here |
+| `src/sync/collections.rs` | Reading and writing each synced kind on this device. Passkeys plug in here |
+| `src/sync/engine.rs`, `mirror.rs` | One round of sync, and what device and server last agreed on (`sync.db`) |
+| `src/sync/account.rs`, `api.rs`, `keyring.rs` | Signing up, in and out, reset; the server's HTTP interface; the session and sync key in the keyring |
+| `src/sync/page.rs`, `dialogs.rs` | The Sync page of the settings, and the account's dialogs |
 | `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
 The Windows version is a crate of its own in `windows/`, around WebKit's Windows build instead of
@@ -61,6 +82,17 @@ WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
 | `.github/workflows/windows.yml` | Builds the installer on GitHub. Release calls it and signs the result |
 | `packaging/aur/` | The AUR packages `r3dbrowser-bin` and `r3dbrowser`, and `update.sh`, which points them at a release |
 
+The sync server is a crate of its own in `server/`: accounts and encrypted records over HTTP, in
+one SQLite file. `docs/SYNC.md` is its protocol; change both together.
+
+| File | Holds |
+|---|---|
+| `server/src/lib.rs` | The routes, rate limits, the log, backups |
+| `server/src/accounts.rs`, `passkeys.rs`, `records.rs` | Accounts and sessions; passkeys of the account; the encrypted records |
+| `server/src/db.rs`, `mail.rs` | Every query; the emails and how they are sent |
+| `server/tests/api.rs` | The whole server through its HTTP interface |
+| `server/deploy.sh`, `compose.yml`, `Dockerfile`, `deploy/` | Running it on the owner's machine |
+
 ## Rules
 
 - A page must never reach browser internals. Code injected into pages runs in its own script world;
@@ -70,6 +102,8 @@ WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
 - Signal handlers hold weak references (`clone!(#[weak] ...)`), or closed tabs never free memory.
   Never hold a `RefCell` borrow across a GTK or WebKit call that can re-enter.
 - Nothing slow on the main thread: no blocking I/O, no large queries per keystroke.
+- A tab in a container (`Tab::container`) loads in that container's session, never in `Browser::session`;
+  ask `Browser::session_of`. What a tab opens stays in its container.
 - A background tab or a blank tab must not own a web process. Do not add work to every page load.
 - Passwords never go to logs, the clipboard history, or an automation client.
 - Plain code over clever code. No speculative options. Comments say why, not what. User-visible text
@@ -85,6 +119,9 @@ in `~/.local/share/r3dbrowser`, and never read real browser profiles or the real
 Tests of real pages start with `testing::app` and run one per process, as `scripts/test.sh` does.
 The keyring in tests is libsecret's file backend, which locks up when something is stored while
 something else is being read: let a page finish its first read before saving in a test.
+`cargo test` in `server/` tests the sync server. `sync::tests::two_devices` runs two browsers against
+it, and builds it first if `scripts/test.sh` has not. The server never logs a password, key, token,
+code or email body, and an email address only as a keyed hash.
 Look at a screenshot of any interface you change.
 `scripts/bench-memory.sh` measures memory; compare a release build with the one before, twice. The
 virtual display draws in software, which adds 50 to 150 MB to each process that a real card does not.

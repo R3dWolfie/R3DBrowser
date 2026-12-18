@@ -254,6 +254,7 @@ function install({id, handler, manifest, messages, page, language, platform, ver
         ext.storage.sync.MAX_ITEMS = 512;
         ext.storage.sync.QUOTA_BYTES_PER_ITEM = 8192;
         ext.storage.sync.QUOTA_BYTES = 102400;
+        if (page) ext.storage.session.setAccessLevel = api("storage.session",["setAccessLevel"]).setAccessLevel;
     }
     if (page) {
         ext.tabs = api("tabs",["query","get","create","update","remove","sendMessage","executeScript","insertCSS","captureVisibleTab"],
@@ -298,7 +299,7 @@ function install({id, handler, manifest, messages, page, language, platform, ver
             ext.scripting.ExecutionWorld = {MAIN:"MAIN", ISOLATED:"ISOLATED"};
         }
         if (has("declarativeNetRequest") || has("declarativeNetRequestWithHostAccess")) ext.declarativeNetRequest = api("declarativeNetRequest",["getDynamicRules","updateDynamicRules"]);
-        if (declared("cookies")) ext.cookies = api("cookies",["get","getAll","set","remove"]);
+        if (declared("cookies")) ext.cookies = api("cookies",["get","getAll","set","remove"],["onChanged"]);
         if (has("alarms")) ext.alarms = api("alarms",["create","get","getAll","clear","clearAll"],["onAlarm"]);
         if (declared("notifications")) ext.notifications = api("notifications",["create","clear"],["onClicked","onClosed","onButtonClicked"]);
         if (has("contextMenus") || has("menus")) {

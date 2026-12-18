@@ -50,13 +50,35 @@ never replaces itself; at most it says that a newer version exists.
 - **History** (`src/history_view.rs`): Ctrl+H, by day, with search; Ctrl+Shift+Delete clears recent history.
 - **Ad blocking** (`src/blocker.rs`): EasyList, EasyPrivacy and uBlock's lists, compiled to WebKit's own
   filter format and refreshed every four days. The shield button allows ads on one site.
+- **Cookie pop-ups** (`src/consent.rs`): rejected for you by DuckDuckGo's
+  [autoconsent](https://github.com/duckduckgo/autoconsent), which starts only on a page that shows one. Nothing is
+  ever accepted. The shield button turns it off on one site.
+- **Command palette** (`src/palette.rs`): Ctrl+K finds every command, open tab and settings page as you type.
+- **Autoplay** (`src/autoplay.rs`): sound does not start by itself, unless you allow it for a site under the
+  lock in the address bar. Settings can allow everything or block silent video too.
 - **Importing** (`src/import.rs`): bookmarks, history, passwords, cards, addresses and cookies from Brave, Chrome, Chromium
   and Firefox, including Flatpak and Snap installs. Source profiles are copied, never modified.
 - **Passwords** (`src/passwords.rs`): kept in the system keyring. Pages cannot reach the code that fills
   them in, and a login is only filled on the exact site it was saved for.
+- **Containers** (`src/containers.rs`, `src/browser/containers.rs`): tabs with their own cookies and site data,
+  for a second account on the same site. Each has a colour, shown on its tabs and in the address bar. History,
+  bookmarks and passwords are shared.
+- **Translation** (`src/translate.rs`, `src/browser/translate.rs`): a page in another language than yours is
+  offered for translation with Kagi Translate, which needs a Kagi account (the free kind is enough). The
+  browser adds Kagi's own extension when it is first wanted, and never talks to Kagi itself.
+- **Passkeys** (`src/passkeys.rs`): WebKitGTK has none, so R3DBrowser makes and keeps them itself, in the system
+  keyring, and they work on every site that offers them. Nothing is saved or signed without a dialog that names
+  the site and the account. What a page can and cannot do is in [SECURITY.md](SECURITY.md).
+- **Sync** (`src/sync/`, `server/`): bookmarks, history, passwords, cards, addresses and open tabs, the same on all
+  your computers, encrypted with your password before they leave this one. The server is in this repository and
+  cannot read what it keeps; [docs/SYNC.md](docs/SYNC.md) says how it works.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.
+- **Reader view** (`src/browser/reader.rs`): Ctrl+Alt+R, or the book button that appears on articles, shows the
+  article alone in R3D colours. Nothing in it runs, and Back returns to the page as it was.
+- **Screenshots** (`src/browser/screenshot.rs`): Ctrl+Shift+S saves the whole page, top to bottom, in
+  Pictures/Screenshots and copies it.
 - **Low memory** (`src/app.rs`, `src/footprint.rs`): background tabs sleep after a minute (five for the one used
   last), or sooner while the browser takes more than 600 MB, and reload when opened. Tabs that are pinned, playing
   sound, or hold typed text stay loaded. `scripts/bench-memory.sh` measures it.
@@ -86,4 +108,5 @@ visit, the filter list downloads, and the update check, which carries no identif
 
 ## Licence
 
-Not chosen yet.
+Not chosen yet. Reader view uses Mozilla's [Readability](https://github.com/mozilla/readability) 0.6.0, unchanged,
+under the Apache License 2.0: see `src/readability/LICENSE.md`.
