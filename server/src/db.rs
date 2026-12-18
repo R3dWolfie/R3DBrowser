@@ -427,7 +427,7 @@ pub fn sweep(db: &mut Connection, now: i64, session_idle: i64, session_life: i64
     tx.execute("DELETE FROM pending_codes WHERE expires <= ?1", [now])?;
     tx.execute("DELETE FROM resets WHERE expires <= ?1", [now])?;
     tx.execute("DELETE FROM sessions WHERE seen <= ?1 OR created <= ?2", [now - session_idle, now - session_life])?;
-    for kind in ["mail", "notices", "accounts"] {
+    for kind in ["mail", "signup", "reset", "notices", "accounts"] {
         tx.execute("DELETE FROM meta WHERE key LIKE ?1 AND key < ?2", [format!("{kind} %"), format!("{kind} {today}")])?;
     }
     tx.commit()?;

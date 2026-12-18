@@ -58,8 +58,20 @@ const LIMITS_KEPT: usize = 50_000;
 /// password was changed"): asking for codes cannot use it up, so a notice still goes out
 /// after someone drained the rest.
 const NOTICE_SHARE: u32 = 30;
-/// Notices to one address in an hour. More would be someone using them to pester.
-const NOTICES_PER_ADDRESS: u32 = 10;
+/// And this share for reset codes. The rest is for sign-up codes.
+const RESET_SHARE: u32 = 35;
+/// Notices to one account in a day.
+const NOTICES_PER_ACCOUNT: u32 = 3;
+/// Large uploads being read at once for one account.
+const LARGE_BODIES_PER_ACCOUNT: u32 = 2;
+
+/// What an email is for. Each kind has its own share of what the server sends.
+#[derive(Clone, Copy)]
+pub(crate) enum Mail {
+    Signup,
+    Reset,
+    Notice,
+}
 
 pub struct Config {
     /// For passkeys: `https://sync.r3dwolfie.com` and `sync.r3dwolfie.com`.
@@ -245,18 +257,26 @@ impl State {
 
     /// Takes back one count, for a try that turned out right.
     fn refund(&self, what: &str, who: &str) {
-        if let Some(entry) = self.limits.lock().unwrap_or_else(|e| e.into_inner()).0.get_mut(&format!("{what} {who}")) {
+        let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
+        let key = format!("{what} {who}");
+        if let Some(entry) = limits.0.get_mut(&key) {
             entry.2 = entry.2.saturating_sub(1);
+            // Nothing counted is nothing to remember.
+            if entry.2 == 0 {
+                limits.0.remove(&key);
+            }
         }
     }
 
     /// A limit on a caller: on its own network, and with more room on the wider ones it is
     /// part of, since whoever has a /48 has 65 536 networks to call from. `who` is put before
-    /// each (an email address, for limits on the pair). All are counted, or none.
+    /// each (an email address, for limits on the pair). All are counted, or none. The widest
+    /// is asked first: once a /48 is refused, its 65 536 networks leave nothing behind to
+    /// remember, or one of them could fill the limiter for everybody.
     fn limit_caller(&self, what: &str, who: &str, caller: &Caller, max: u32, window: i64) -> Result<(), Error> {
-        for (n, (net, times)) in caller.nets.iter().enumerate() {
+        for (n, (net, times)) in caller.nets.iter().enumerate().rev() {
             if let Err(e) = self.limit(what, &format!("{who} {net}"), max * times, window) {
-                caller.nets[..n].iter().for_each(|(net, _)| self.refund(what, &format!("{who} {net}")));
+                caller.nets[n + 1..].iter().for_each(|(net, _)| self.refund(what, &format!("{who} {net}")));
                 return Err(e);
             }
         }
@@ -265,6 +285,11 @@ impl State {
 
     fn refund_caller(&self, what: &str, who: &str, caller: &Caller) {
         caller.nets.iter().for_each(|(net, _)| self.refund(what, &format!("{who} {net}")));
+    }
+
+    /// How many callers the limiter remembers, for tests.
+    pub fn limits_kept(&self) -> usize {
+        self.limits.lock().unwrap_or_else(|e| e.into_inner()).0.len()
     }
 
     fn forget_old_limits(&self) {
@@ -299,31 +324,37 @@ impl State {
     }
 
     /// What the day and the hour allow of one kind of email, out of all the server may send.
-    fn share(&self, notices: bool, of: u32) -> u32 {
-        let kept = (of * NOTICE_SHARE / 100).max(1);
-        if notices { kept } else { of.saturating_sub(kept).max(1) }
+    /// Each kind has its own: asking for sign-up codes cannot switch off resets for those who
+    /// have an account, and neither can use up the notices.
+    fn share(&self, kind: Mail, of: u32) -> u32 {
+        let (notices, reset) = (of * NOTICE_SHARE / 100, of * RESET_SHARE / 100);
+        let share = match kind {
+            Mail::Notice => notices,
+            Mail::Reset => reset,
+            Mail::Signup => of.saturating_sub(notices + reset),
+        };
+        share.max(1)
     }
 
     /// Counts one email of its kind. Refuses when the hour or the day is used up: the mailbox
     /// behind the server has limits of its own, and must stay well under them. The day's count
     /// is kept in the database, so a restart does not hand out another day's worth.
-    fn count_mail(&self, notices: bool) -> Result<(), Error> {
-        let kind = if notices { "notices" } else { "mail" };
-        let full = |e| {
-            self.say(if notices { "the emails kept for notices are used up" } else { "the emails for codes are used up: sign-up and reset are off for now" });
+    fn mail_budget(&self, kind: Mail) -> Result<(), Error> {
+        let (name, full) = match kind {
+            Mail::Signup => ("signup", "the emails for sign-up codes are used up: sign-up is off for now"),
+            Mail::Reset => ("reset", "the emails for reset codes are used up: password reset is off for now"),
+            Mail::Notice => ("notices", "the emails kept for notices are used up"),
+        };
+        let said = |e| {
+            self.say(full);
             e
         };
-        self.limit(kind, "hour", self.share(notices, self.config.mail_per_hour), HOUR).map_err(full)?;
-        let today = db::count_up(&self.db(), &format!("{kind} {}", date(self.now())))?;
-        if today > self.share(notices, self.config.mail_per_day) as i64 {
-            return Err(full(busy("email_busy")));
+        self.limit(name, "hour", self.share(kind, self.config.mail_per_hour), HOUR).map_err(said)?;
+        let today = db::count_up(&self.db(), &format!("{name} {}", date(self.now())))?;
+        if today > self.share(kind, self.config.mail_per_day) as i64 {
+            return Err(said(busy("email_busy")));
         }
         Ok(())
-    }
-
-    /// Counts an email with a code against what the server sends in all.
-    fn mail_budget(&self) -> Result<(), Error> {
-        self.count_mail(false)
     }
 
     /// Sends an email after the request was answered, so that the answer takes equally long
@@ -339,8 +370,10 @@ impl State {
 
     /// A notice nobody asked for, such as "your password was changed". These have emails kept
     /// for them that codes cannot use up, so nobody can drain the budget and then act unseen.
+    /// An account gets a few a day: its holder cannot use the notices up and then do something
+    /// the others would have been told of.
     fn notify(self: &Arc<Self>, to: &str, mail: (String, String)) {
-        let counted = self.limit("notices-to", to, NOTICES_PER_ADDRESS, HOUR).and_then(|_| self.count_mail(true));
+        let counted = self.limit("notices-to", to, NOTICES_PER_ACCOUNT, DAY).and_then(|_| self.mail_budget(Mail::Notice));
         match counted {
             Ok(()) => self.send_later(to, mail),
             Err(_) => println!("NOTICE NOT SENT to {}: {}", self.tag(to), mail.0),
@@ -451,8 +484,9 @@ impl Caller {
                     let s = address.segments();
                     vec![
                         (format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]), 1),
-                        (format!("{:x}:{:x}:{:x}:{:x}::/56", s[0], s[1], s[2], s[3] & 0xff00), 2),
-                        (format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2]), 4),
+                        (format!("{:x}:{:x}:{:x}:{:x}::/56", s[0], s[1], s[2], s[3] & 0xff00), 4),
+                        // Carriers put many customers in one /48: one of them must not use up the others' share.
+                        (format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2]), 16),
                     ]
                 }
             },
@@ -573,7 +607,26 @@ async fn admit(state: &Arc<State>, request: Request, next: axum::middleware::Nex
     }
     // Without a length there is either no body, or one of a size not known beforehand.
     let large = length.map_or(parts.headers.contains_key(header::TRANSFER_ENCODING), |length| length > SMALL_BODY);
-    let reading = if large { Some(state.large_bodies.try_acquire().map_err(|_| busy("busy"))?) } else { None };
+    // Only someone signed in sends anything large (records), so only they get to: the session
+    // is looked up before a place for a large body is given, and an account has two of those.
+    let reading = if large {
+        let token = parts.headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()?.strip_prefix("Bearer "));
+        let session = token.map(|token| db::session(&state.db(), &sha256(token.as_bytes()))).transpose()?.flatten();
+        let Some((session, _)) = session else { return Err(refused(StatusCode::UNAUTHORIZED, "signed_out")) };
+        let key = format!("account {}", session.user);
+        let mine = {
+            let mut under_way = state.under_way.lock().unwrap_or_else(|e| e.into_inner());
+            let count = under_way.entry(key.clone()).or_insert(0);
+            if *count >= LARGE_BODIES_PER_ACCOUNT {
+                return Err(Error { status: StatusCode::TOO_MANY_REQUESTS, code: "too_many", retry: Some(1) });
+            }
+            *count += 1;
+            UnderWay(state.clone(), key)
+        };
+        Some((mine, state.large_bodies.try_acquire().map_err(|_| busy("busy"))?))
+    } else {
+        None
+    };
     let read = tokio::time::timeout(state.config.body, axum::body::to_bytes(body, most)).await;
     let bytes = read.map_err(|_| refused(StatusCode::REQUEST_TIMEOUT, "too_slow"))?.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "too_large"))?;
     drop(reading);

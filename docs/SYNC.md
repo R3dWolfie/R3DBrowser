@@ -16,8 +16,11 @@ It can see:
 - each device's name, when it signed in and when it was last seen, and the address it came from
   while a request is being served (addresses are used for rate limits, kept in memory and never
   stored);
-- for the 20 networks an account last signed in from, a keyed hash of each (not the address),
-  so that the account's owner is not locked out when others guess at the password;
+- for the 20 networks an account last signed in from, a keyed hash of each, so that the
+  account's owner is not locked out when others guess at the password. The key is the server's
+  own secret, which is in the same database: whoever holds the database can try all IPv4
+  addresses against a hash and find the one it stands for. It keeps addresses out of the file
+  and its backups as plain text, not from someone who has both;
 - the public keys of the account's passkeys;
 - for each record: its collection (`bookmarks`, `history`, `logins`, `passkeys`, `cards`, `addresses`, `tabs`),
   an id that is a keyed hash, its size, when it last changed, and for history when it expires.
@@ -147,8 +150,9 @@ A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/ke
   gets an email saying so. `login` and `reset/check` give the same error, after the same work,
   whether the address is unknown or the secret is wrong.
 - **Rate limits**, in memory. A caller is an IPv4 address or an IPv6 /64. Because a home line or
-  a tunnel hands out a whole /56 or /48, those are counted too, with twice and four times the
-  room. Limits that protect an account are on the pair of caller and email address, so that one
+  a tunnel hands out a whole /56 or /48, those are counted too, with 4 and 16 times the room: a
+  carrier's /48 holds many customers, and one of them must not use up the others' share. The
+  widest is asked first, and a refused request leaves nothing behind in the limiter. Limits that protect an account are on the pair of caller and email address, so that one
   caller cannot lock the owner out.
 
 | What | Per caller and address | Per address, from anyone | Per caller |
@@ -162,21 +166,26 @@ A session is `token, device_id, email`. "Keys" are the fields of `/v1/account/ke
   from before is let past it for signing in and for resetting, held only by its own limits. From
   a new place, while the account is under attack from very many networks, signing in has to wait.
   Signing up has no such pass (it would tell who has an account): many networks together can
-  hold up one address's sign-up for an hour.
+  hold up one address's sign-up for an hour. The pass itself tells a little: while an address is
+  at its ceiling, a caller on a network one of its owners signed in from is answered `wrong_login`
+  where anyone else gets `too_many`, which says that the address has an account. Only someone
+  already on such a network (the same household or office, as a rule) can ask.
 - **Five codes can be good at once** for an address, which gives a guess five times the odds:
   with the 50 tries a code takes from everyone, about 1 in 400 000 at the very most.
 - **Load.** A sign-in is counted before its password is hashed. At most 3 hashes run at once, with
   24 more waiting; past that the server answers `503 busy`. A caller has 4 requests at once. A
   request's body is read whole, within 5 seconds, before the request takes one of the 24 places
   for requests being answered; requests that hash a password wait in the hashing queue instead
-  and take none of those. 16 bodies over 64 KiB are read at once, and 256 connections are open.
+  and take none of those. Bodies over 64 KiB are only read for a signed-in session: 2 at once for
+  an account and 16 in all. 256 connections are open at once.
 - **Limits of the whole server**, set in its environment: 30 emails an hour and 100 a day, 50 new
-  accounts a day (both days' counts are kept in the database), and a database of 5 GB in use,
-  after which nothing new is stored (`507 server_full`) until something is deleted. Three in ten
-  of the emails are kept for notices such as "your password was changed", which asking for codes
-  cannot use up; an address gets at most 10 notices an hour. The limits per caller come first,
-  so these are a backstop. When one is reached, the log says `LIMIT REACHED`, and a notice that
-  could not be sent is logged as `NOTICE NOT SENT`.
+  accounts a day (the days' counts are kept in the database), and a database of 5 GB in use,
+  after which nothing new is stored (`507 server_full`) until something is deleted. The emails
+  are in three parts that cannot use each other up: 35 in 100 for sign-up codes, 35 for reset
+  codes, and 30 for notices such as "your password was changed". An account gets at most 3
+  notices a day; further ones that day are not sent, and logged as `NOTICE NOT SENT`. The limits
+  per caller come first, so these are a backstop. When one is reached the log says
+  `LIMIT REACHED`: look for it.
 - **Limits**: a request is at most 2 MiB, a record 256 KiB, an upload 500 records, an answer about
   4 MiB of records, an account 50 MB and 200 000 records. A new connection has 15 seconds to send
   its first request's head; a request is answered within 45 seconds or given up. A connection
@@ -306,6 +315,15 @@ curl https://sync.r3dwolfie.com/health
 not r3dwolfie.com, add it by hand in Cloudflare instead: a proxied CNAME `sync` pointing at
 `<id>.cfargotunnel.com`. To take it offline again: `systemctl --user disable --now
 cloudflared-r3dsync.service`.
+
+### In front of it
+
+The server's own limits keep it standing and keep the mailbox under its limits, but they cannot
+tell a person from a script: someone with many addresses can use up the day's sign-up codes, and
+nobody new can sign up until tomorrow. Before many people use it, add a rule in Cloudflare for
+`sync.r3dwolfie.com`: a rate-limiting rule on `POST /v1/signup/start` and `POST /v1/reset/start`
+(a handful per address per hour, well under what the server allows), or a Turnstile challenge
+on those two paths if the browser learns to answer one. Nothing in the repository sets this up.
 
 ### Settings
 

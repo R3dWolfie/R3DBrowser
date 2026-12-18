@@ -153,11 +153,11 @@ fn right_code(state: &State, email: &str, kind: &str, code: &str, caller: &Calle
 /// What asking for a code is held to: a few an hour per caller, so that the limits on what
 /// the server sends in all are a backstop and not the first thing one caller runs into; so
 /// many per address from anyone; and then those limits.
-fn may_send(state: &State, email: &str, user: Option<&User>, caller: &Caller) -> Result<(), Error> {
+fn may_send(state: &State, kind: crate::Mail, email: &str, user: Option<&User>, caller: &Caller) -> Result<(), Error> {
     mail_ready(state)?;
     state.limit_caller("send-ip", "", caller, 3, HOUR)?;
     ceiling(state, "send-email", email, user, caller, 15, HOUR)?;
-    state.mail_budget()
+    state.mail_budget(kind)
 }
 
 fn mail_ready(state: &State) -> Result<(), Error> {
@@ -202,7 +202,7 @@ pub struct Email {
 pub async fn signup_start(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Email>) -> Answer {
     let email = email(&body.email)?;
     // Nobody is let past the address's ceiling here: that would tell who has an account.
-    may_send(&state, &email, None, &caller)?;
+    may_send(&state, crate::Mail::Signup, &email, None, &caller)?;
     let known = db::user_by_email(&state.db(), &email)?.is_some();
     // The same work either way: a code is made and hashed even if it is thrown away.
     let code = new_code();
@@ -410,7 +410,7 @@ pub async fn sign_out_others(S(state): S<Arc<State>>, auth: Auth) -> Answer {
 pub async fn reset_start(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Email>) -> Answer {
     let email = email(&body.email)?;
     let user = db::user_by_email(&state.db(), &email)?;
-    may_send(&state, &email, user.as_ref(), &caller)?;
+    may_send(&state, crate::Mail::Reset, &email, user.as_ref(), &caller)?;
     let known = user.is_some();
     let code = new_code();
     let hash = code_hash(&state, &email, "reset", &code);
