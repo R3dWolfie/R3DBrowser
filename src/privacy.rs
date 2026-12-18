@@ -15,7 +15,7 @@ use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
 
 /// What a site can be allowed for good: the name in the settings file, and the one people see.
 const KINDS: &[(&str, &str)] =
-    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::autoplay::KIND, "Autoplay")];
+    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::autoplay::KIND, "Autoplay"), (crate::fingerprint::KIND, "Fingerprinting")];
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {
@@ -362,6 +362,18 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         move |_| app.reapply_filters()
     ));
     group.add(&reject);
+    let chosen = crate::fingerprint::CHOICES.iter().position(|c| c.1 == app.settings.borrow().fingerprinting).unwrap_or_default();
+    group.add(&choice(
+        "Fingerprinting protection",
+        "Sites get slightly different answers about your graphics, sound and screen, so they cannot recognise this computer. The lock in the address bar turns it off on one site",
+        &crate::fingerprint::CHOICES.iter().map(|c| c.0).collect::<Vec<_>>(),
+        chosen,
+        clone!(
+            #[weak]
+            app,
+            move |at| app.change(|s| s.fingerprinting = crate::fingerprint::CHOICES[at].1)
+        ),
+    ));
 
     let group = prefs.group(&page, "Site Permissions", "Sites ask before they use your camera, microphone or location, or show notifications. Answers you asked to be remembered are listed here.");
     let choices: Vec<&str> = crate::autoplay::CHOICES.iter().map(|c| c.0).collect();

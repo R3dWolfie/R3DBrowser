@@ -26,6 +26,14 @@ pub enum Autoplay {
     BlockAll,
 }
 
+/// How much is done against sites that recognise the computer by how it draws and sounds.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Fingerprinting {
+    /// Noise in what pages read back, and a common screen size.
+    Standard,
+    Off,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -90,8 +98,10 @@ pub struct Settings {
     pub reject_cookies: bool,
     /// Sites can differ, with "autoplay" in `permissions`.
     pub autoplay: Autoplay,
+    /// Sites can go without, with "fingerprinting" in `permissions`. Private windows never do.
+    pub fingerprinting: Fingerprinting,
     /// What each site may do without asking: origin, then "camera", "microphone", "location",
-    /// "notifications" or "autoplay".
+    /// "notifications", "autoplay" or "fingerprinting".
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
     /// Origins where saving a password is never offered.
     pub never_save: BTreeSet<String>,
@@ -174,6 +184,7 @@ impl Default for Settings {
             block_third_party_cookies: true,
             reject_cookies: true,
             autoplay: Autoplay::BlockAudio,
+            fingerprinting: Fingerprinting::Standard,
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),
             offer_translation: true,

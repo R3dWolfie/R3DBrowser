@@ -174,9 +174,11 @@ pub struct Tab {
     blocking: Cell<Option<bool>>,
     /// The site whose hiding rules `view` has, and those rules.
     hiding: RefCell<Option<(String, UserStyleSheet)>>,
+    /// The fingerprinting protection `view` has.
+    pub(crate) fingerprint: RefCell<Option<crate::fingerprint::Installed>>,
     group: Cell<Option<u32>>,
     /// The container whose cookies and site data the tab uses, if any. Never in a private window.
-    container: Cell<Option<u32>>,
+    pub(crate) container: Cell<Option<u32>>,
     /// Selected along with the tab in front, which never has this set itself.
     picked: Cell<bool>,
     muted: Cell<bool>,
@@ -435,6 +437,7 @@ impl Browser {
             host: RefCell::default(),
             blocking: Cell::default(),
             hiding: RefCell::default(),
+            fingerprint: RefCell::default(),
             // A tab opened from a grouped tab belongs with it.
             group: Cell::new(parent.and_then(|p| self.tab_of(p)).and_then(|t| t.group.get())),
             // And a tab opened from a tab in a container stays in it.
@@ -690,6 +693,9 @@ impl Browser {
         tab.owner.replace(Rc::downgrade(self));
         tab.blocking.set(None);
         tab.hiding.take();
+        // What a new window shows first, before anything loads, is its opener's.
+        tab.fingerprint.take();
+        crate::fingerprint::update(self, tab, &opener.and_then(|o| o.uri()).unwrap_or_default());
         tab.failed.take();
         tab.cover_with(None);
         tab.committed.take();
@@ -783,6 +789,8 @@ impl Browser {
                 }
                 LoadEvent::Committed => {
                     let uri = view.uri().unwrap_or_default();
+                    // For a page that came back whole from history, without an answer to wait for.
+                    crate::fingerprint::update(&this, &tab, &uri);
                     tab.committed.replace(passwords::origin(&uri).unwrap_or_else(|| uri.into()));
                     tab.close_panel("popup"); // It was about the page that is gone.
                     tab.forget_forms();
@@ -940,6 +948,11 @@ impl Browser {
             if response.is_main_frame_main_resource() && (attachment || !response.is_mime_type_supported()) {
                 decision.download();
                 return true;
+            }
+            // The page is about to arrive, and this is its address after every redirect: the
+            // last moment to give it the protection of its own site.
+            if response.is_main_frame_main_resource() && let Some(uri) = response.response().and_then(|r| r.uri()) {
+                crate::fingerprint::update(self, tab, &uri);
             }
         }
         false

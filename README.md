@@ -54,6 +54,10 @@ never replaces itself; at most it says that a newer version exists.
   [autoconsent](https://github.com/duckduckgo/autoconsent), which starts only on a page that shows one. Nothing is
   ever accepted. The shield button turns it off on one site.
 - **Command palette** (`src/palette.rs`): Ctrl+K finds every command, open tab and settings page as you type.
+- **Fingerprinting protection** (`src/fingerprint.rs`): what a page reads back from a canvas, from WebGL and from
+  audio carries a little noise, the same all session on one site and different on the next, and the screen is
+  reported as a common size. So a site cannot tell this computer from others by how it draws and sounds. Off for
+  one site under the lock, or everywhere in the settings; private windows always have it.
 - **Autoplay** (`src/autoplay.rs`): sound does not start by itself, unless you allow it for a site under the
   lock in the address bar. Settings can allow everything or block silent video too.
 - **Importing** (`src/import.rs`): bookmarks, history, passwords, cards, addresses and cookies from Brave, Chrome, Chromium

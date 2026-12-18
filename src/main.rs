@@ -12,6 +12,7 @@ mod downloads;
 mod extensions;
 mod extensions_page;
 mod favicons;
+mod fingerprint;
 mod footprint;
 mod groups;
 mod history;

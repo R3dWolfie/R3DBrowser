@@ -59,6 +59,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/password_manager.rs` | The Passwords & Autofill page. Holds no passwords; reads one when it is needed |
 | `src/wallet_page.rs` | The cards and addresses on that page |
 | `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
+| `src/fingerprint.rs` | Fingerprinting protection: a seed for each site and session, and which tabs get `src/fingerprint.js`, the noise in what a page reads back |
 | `src/autoplay.rs` | Whether a site may start video and sound by itself: the rule WebKit gets for each navigation |
 | `src/palette.rs` | The command palette: finds commands, open tabs and settings pages. Built when opened, dropped when closed |
 | `src/feed.js` | Feeds of full-height videos: one notch of the wheel is one video |

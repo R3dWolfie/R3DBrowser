@@ -38,6 +38,74 @@ What this does not cover:
 - A stolen signing key. There is no second key and no way to revoke the first one; that would
   need a new release installed by hand.
 
+## Fingerprinting
+
+A site can recognise a computer without cookies, by what the browser tells any page: how exactly
+it draws text and shapes, what its graphics card is called, how it mixes sound, how large the
+screen is. R3DBrowser makes those answers useless for that (`src/fingerprint.rs`).
+
+What WebKit does by itself, for every page and every worker, with nothing a page can undo:
+
+- WebGL names the graphics card "Apple GPU" by "Apple Inc." on every computer.
+- `navigator.hardwareConcurrency` is never more than 8, and plugins and MIME types are one fixed
+  list.
+
+What R3DBrowser adds, with a script at the start of every document and frame
+(`src/fingerprint.js`):
+
+- Canvas: `toDataURL`, `toBlob`, `getImageData` and `OffscreenCanvas.convertToBlob` give the
+  picture with the lowest bit changed in a few places. WebGL: `readPixels`, and
+  `getBufferSubData` of pixels read into a buffer, likewise. Audio: the samples of an
+  `AudioBuffer` and what an `AnalyserNode` reports, likewise.
+- Where the changes go depends on a seed. The browser makes it from a random key, which exists
+  only in memory and is new at each start, and the name of the site the tab shows
+  (`example.com` for `www.example.com`, by the public suffix list). The page gets the seed of its
+  own site and nothing else. So a site reads the same answers all session, which is what keeps
+  pages working; another site reads others; and after a restart all are new. Frames get the
+  seed of the site around them. Each container and each private window has seeds of its own.
+- Flat colour, empty space and silence stay exact, and so does anything smaller than 256
+  pixels: they are the same on every computer, and pages that look a thing up by its exact
+  colour, as maps do for what is under the mouse, depend on them.
+- `screen.width`, `height`, `availWidth` and `availHeight` are the smallest common screen size
+  the window fits on, and the window is reported at its corner. `devicePixelRatio` stays true,
+  because pages are laid out by it. `hardwareConcurrency` is 8 on smaller computers too.
+
+Settings > Privacy & Ads switches it off, and the lock in the address bar does for one site.
+Private windows always have it. A tab that an AI agent drives has it like any other.
+
+The script runs in the page's own world, since that is where these functions are, so the page
+can reach it. It is built for that: the functions it replaces show the engine's source and have
+the engine's shape; what it uses later is called in a way the page cannot listen in on; and
+the only secret it holds is the seed of the site it is on, which says nothing about any other
+site or session.
+
+What this does not cover:
+
+- Fonts. A page can still find out which fonts are installed by measuring text. WebKitGTK has no
+  way to hold pages to a standard list: its setting for that (`ShouldAllowUserInstalledFonts`)
+  does nothing in this port.
+- Workers. WebKit runs no such script in a web worker or service worker, so an `OffscreenCanvas`
+  drawn and read inside one gets no noise. Neither does audio read inside an audio worklet.
+- A page that tries. The functions that read a canvas are replaced when a document first asks
+  for something to draw with, because doing it for every document and frame would cost each of
+  them twice the memory; a page that takes them from their prototypes before that holds the
+  engine's own. It can also take them from a frame in the instant before that frame's first
+  document arrives, and it can tell that the answers carry noise by
+  drawing the same thing on several sites that compare notes, or by averaging many drawings. The
+  noise is against the scripts that fingerprint everyone, not against one written for this
+  browser.
+- The screen as style sheets see it (`device-width` in a media query), the time zone, the
+  languages, the list of WebGL extensions, how text measures (`measureText`), and the address
+  the connection comes from.
+- Advanced Fingerprinting Protection as Safari has it. That is part of WebKit, but WebKitGTK
+  offers no way to switch it on.
+
+Every document and frame pays for the script, used or not: about a third of a millisecond
+and some 150 kB.
+
+Noise can break a page that computes with what it reads back, such as one that runs numbers on
+the graphics card and packs them into colours. The switch under the lock is for those.
+
 ## Passkeys
 
 WebKitGTK has no WebAuthn, so R3DBrowser is the authenticator itself (`src/passkeys.rs`): it

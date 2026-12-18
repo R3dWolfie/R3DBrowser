@@ -5,6 +5,14 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Fingerprinting protection. Sites tell computers apart by small differences in how they draw and
+  sound; now what a page reads back from a canvas, from WebGL and from audio carries a little
+  noise that cannot be seen or heard. A site gets the same answers all session, the next site
+  gets others, and they are new after a restart, so they are no use for following you around.
+  Each container and each private window has its own. The screen is reported as a common size
+  that fits the window, and every computer as having eight processors. On by default in
+  Settings > Privacy & Ads; the lock in the address bar turns it off on a site that breaks.
+  Private windows always have it. Fonts and web workers are not covered yet: see `SECURITY.md`.
 - Workspaces: separate sets of tabs, such as Work, Games and School, each with its own tabs, pinned
   tabs and groups, a name, a picture or an emoji, a colour, and if you like a container that its
   new tabs open in. The sidebar has them in a row at the bottom, with a "+" for a new one; with
