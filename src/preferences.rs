@@ -846,6 +846,11 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         let app = app.clone();
         move |size| app.change(|s| s.min_font_size = size as u32)
     }));
+    let sizes = crate::browser::READER_SIZES;
+    group.add(&number("Reader view text size", "In percent. The A− and A+ buttons of reader view change it too", (sizes.0 as f64, sizes.1 as f64), settings.reader_text_size.clamp(sizes.0, sizes.1) as f64, {
+        let app = app.clone();
+        move |size| app.change(|s| s.reader_text_size = size as u32)
+    }));
     page
 }
 

@@ -35,6 +35,9 @@ mod bench;
 mod context;
 mod errors;
 mod panels;
+mod reader;
+pub use reader::SIZES as READER_SIZES;
+mod screenshot;
 pub(crate) mod selection;
 mod tabs;
 
@@ -87,6 +90,7 @@ struct Ui {
     body: gtk::Box,
     menu: gtk::MenuButton,
     key: gtk::Button,
+    reader: gtk::Button,
     shield: gtk::Button,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
@@ -124,6 +128,8 @@ pub struct Tab {
     /// document it was typed into.
     typed_login: RefCell<Option<Login>>,
     autofill: autofill::State,
+    /// Whether the page looks like an article; `None` until it has been looked at.
+    readerable: Cell<Option<bool>>,
     /// Small windows in the page's corner that wait for an answer, such as the offer to save a
     /// password. Each is named after its kind.
     panels: gtk::Box,
@@ -281,6 +287,7 @@ impl Browser {
     pub fn apply_settings(&self) {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
         self.apply_tab_layout();
+        self.restyle_readers();
         crate::privacy::apply(self);
     }
 
@@ -361,6 +368,7 @@ impl Browser {
             login_form: Cell::default(),
             typed_login: RefCell::default(),
             autofill: Default::default(),
+            readerable: Cell::default(),
             panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
@@ -675,6 +683,7 @@ impl Browser {
                     view.set_background_color(&gdk::RGBA::WHITE);
                     tab.provisional.set(false);
                     this.clear_failure(&tab);
+                    this.reader_left(&tab);
                     let host = host(&view.uri().unwrap_or_default());
                     let old = tab.host.replace(host.clone());
                     if !old.is_empty() && old != host {
@@ -698,6 +707,7 @@ impl Browser {
                     tab.provisional.set(false);
                     tab.page.set_loading(false);
                     this.record(&tab, view);
+                    this.look_for_article(&tab);
                 }
                 _ => {}
             }
@@ -988,6 +998,7 @@ impl Browser {
         tab.last_used.set(Instant::now());
         self.ui.find.set_search_mode(false);
         self.ui.urlbar.reset();
+        self.look_for_article(&tab);
         self.refresh();
         match &*tab.view.borrow() {
             Some(view) => view.grab_focus(),
@@ -1011,12 +1022,13 @@ impl Browser {
         ui.urlbar.show(&uri, security, !uri.is_empty() && self.app.store.is_bookmarked(&uri));
         let loading = view.is_some_and(|v| v.is_loading());
         ui.urlbar.entry.set_progress_fraction(if loading { view.map_or(0.0, |v| v.estimated_load_progress()) } else { 0.0 });
-        ui.back.set_sensitive(view.is_some_and(|v| v.can_go_back()));
+        ui.back.set_sensitive(view.is_some_and(|v| v.can_go_back()) || tab.reader().is_some());
         ui.forward.set_sensitive(view.is_some_and(|v| v.can_go_forward()));
         ui.reload.set_sensitive(view.is_some());
         ui.reload.set_icon_name(if loading { "process-stop-symbolic" } else { "view-refresh-symbolic" });
         let allow_fill = tab.login_form.get() && tab.control.borrow().is_none();
         ui.key.set_visible(allow_fill);
+        self.show_reader_button(&tab, &ui.reader);
         let host = host(&uri);
         let blocking = !self.ads_allowed(&host);
         ui.shield.set_sensitive(!host.is_empty());
@@ -1057,13 +1069,13 @@ impl Browser {
                 glib::Propagation::Stop
             }
         ));
-        ui.back.connect_clicked(on!(|this, _| this.with_view(|v| v.go_back())));
+        ui.back.connect_clicked(on!(|this, _| this.go_back()));
         ui.forward.connect_clicked(on!(|this, _| this.with_view(|v| v.go_forward())));
         // The side buttons of a mouse, anywhere in the window. Taken before the page sees them.
         let side = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         side.connect_pressed(on!(|this, gesture, _, _, _| {
             match gesture.current_button() {
-                8 => this.with_view(|v| v.go_back()),
+                8 => this.go_back(),
                 9 => this.with_view(|v| v.go_forward()),
                 _ => return,
             }
@@ -1258,6 +1270,7 @@ impl Ui {
         home.set_action_name(Some("win.home"));
         let key = button("dialog-password-symbolic", "Fill in a saved password");
         let shield = button("security-high-symbolic", "");
+        let reader = reader::button();
         let urlbar = UrlBar::new();
 
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
@@ -1270,6 +1283,7 @@ impl Ui {
         header.pack_end(&menu);
         header.pack_end(&shield);
         header.pack_end(&key);
+        header.pack_end(&reader);
 
         let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
         let find_count = gtk::Label::builder().width_chars(11).xalign(0.0).css_classes(["dim-label", "numeric"]).build();
@@ -1314,7 +1328,7 @@ impl Ui {
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&layer));
         Self {
-            tab_view, toolbar, toasts, back, forward, reload, home, urlbar, header, tab_bar, body, menu, key, shield, find,
+            tab_view, toolbar, toasts, back, forward, reload, home, urlbar, header, tab_bar, body, menu, key, reader, shield, find,
             find_entry, find_count, link, agent_bar,
         }
     }
