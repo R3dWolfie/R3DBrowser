@@ -28,7 +28,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/tidy.rs` | Closing duplicate tabs, archiving tabs left alone for long, and the list of archived tabs |
 | `src/browser/gestures.rs` | Mouse gestures over a page: following the right button, the trail, and when the right-click menu opens |
 | `src/browser/webapp.rs` | A site installed as an app: the offer to install the page in front, and the window an app runs in |
-| `src/browser/bench.rs` | A test that times everyday actions |
+| `src/browser/bench.rs` | Tests that time everyday actions, and the loading of real pages for `scripts/bench-speed.sh` |
 | `src/sidebar.rs` | Vertical tabs, and the row of workspaces. Shows what the tab view on screen holds; owns no tabs |
 | `src/containers.rs` | Containers: the list, a WebKit session for each one in use, deleting one, and their part of the settings |
 | `src/gestures.rs` | Which shape a mouse gesture is and what it does. No GTK widgets here |
@@ -147,6 +147,9 @@ Look at a screenshot of any interface you change.
 `scripts/kwin.sh`, inside `headless.sh`, runs a test under a KWin of its own, for what only KDE does.
 `scripts/bench-memory.sh` measures memory; compare a release build with the one before, twice. The
 virtual display draws in software, which adds 50 to 150 MB to each process that a real card does not.
+`scripts/bench-speed.sh` measures speed: Speedometer, JetStream, starts and page loads, beside Firefox
+and Chromium or beside another build. `docs/SPEED.md` has the method, the numbers, and what they miss
+without a graphics card.
 
 On Windows: `. windows\env.ps1`, then `cargo test` in `windows/`. `cargo test -- --ignored real_pages`
 opens a real window for half a minute, with a throwaway profile. `windows\fetch.ps1` downloads the

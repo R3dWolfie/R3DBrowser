@@ -106,6 +106,8 @@ never replaces itself; at most it says that a newer version exists.
 - **Low memory** (`src/app.rs`, `src/footprint.rs`): background tabs sleep after a minute (five for the one used
   last), or sooner while the browser takes more than 600 MB, and reload when opened. Tabs that are pinned, playing
   sound, or hold typed text stay loaded. `scripts/bench-memory.sh` measures it.
+- **Speed** (`docs/SPEED.md`): `scripts/bench-speed.sh` measures Speedometer, JetStream, starts and page loads
+  beside Firefox and Chromium, and what each feature costs.
 - **Signed updates** (`src/update.rs`): see [SECURITY.md](SECURITY.md).
 
 ## Status and known limits

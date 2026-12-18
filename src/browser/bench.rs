@@ -5,9 +5,9 @@ use crate::store::Visit;
 use crate::testing::{self, page, pause, serve, until};
 use adw::prelude::*;
 use gtk::glib;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use webkit6::prelude::*;
 
 /// Waits until the window has drawn a frame that started after this call.
@@ -151,5 +151,62 @@ fn everyday_actions_are_fast() {
             assert!(took < 400.0, "{what} took {took:.0} ms");
         }
         assert!(settings < 1500.0, "the settings window took {settings:.0} ms");
+    });
+}
+
+/// How long real pages take to load, and the longest the browser's own main loop was held up
+/// meanwhile, which is as long as its window did not answer. For `scripts/bench-speed.sh`: it
+/// names the pages in BENCH_PAGES, gives a profile that has the ad filters in BENCH_DATA, and
+/// reads the numbers. Does nothing when run with the other tests.
+#[gtk::test]
+#[ignore]
+fn real_pages_load() {
+    let Ok(pages) = std::env::var("BENCH_PAGES") else { return };
+    let loads = std::env::var("BENCH_LOADS").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 1).unwrap_or(5);
+    let fresh = tempfile::tempdir().unwrap();
+    let data = std::env::var("BENCH_DATA").map_or(fresh.path().to_path_buf(), Into::into);
+    glib::MainContext::default().block_on(async {
+        let app = testing::app(&data).await;
+        let browser = app.front();
+        browser.open("about:blank", true);
+        let view = browser.current_view().unwrap();
+        // A timer that should run every other millisecond: how late it is, is how long something
+        // else kept the main loop.
+        let (last, stall) = (Rc::new(Cell::new(Instant::now())), Rc::new(Cell::new(0.0f64)));
+        let probe = glib::timeout_add_local(Duration::from_millis(2), {
+            let (last, stall) = (last.clone(), stall.clone());
+            move || {
+                let late = last.replace(Instant::now()).elapsed().as_secs_f64() * 1000.0 - 2.0;
+                stall.set(stall.get().max(late));
+                glib::ControlFlow::Continue
+            }
+        });
+        for (n, address) in pages.split_whitespace().enumerate() {
+            let mut times = Vec::new();
+            for _ in 0..loads {
+                view.load_uri(address);
+                // The end of the load event, as the page counts it: what the other browsers are asked too.
+                let mut took = 0.0;
+                for _ in 0..1200 {
+                    pause(50).await;
+                    if !view.is_loading() && view.uri().as_deref() != Some("about:blank") {
+                        took = testing::js(&view, "performance.getEntriesByType('navigation')[0].loadEventEnd").await.parse().unwrap_or(0.0);
+                        if took > 0.0 {
+                            break;
+                        }
+                    }
+                }
+                assert!(took > 0.0, "{address} did not load");
+                times.push(took);
+                view.load_uri("about:blank");
+                until("the page to be left", || !view.is_loading() && view.uri().as_deref() == Some("about:blank")).await;
+            }
+            let mut again = times.split_off(1);
+            again.sort_by(f64::total_cmp);
+            println!("RESULT page{n}-first-ms {:.0}", times[0]);
+            println!("RESULT page{n}-again-ms {:.0}", again[again.len() / 2]);
+        }
+        probe.remove();
+        println!("RESULT longest-stall-ms {:.0}", stall.get());
     });
 }

@@ -5,6 +5,18 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Speed, measured: `scripts/bench-speed.sh` runs Speedometer 3.1, JetStream 2.2, starts and page
+  loads in R3DBrowser, Firefox and Chromium under the same conditions, and `docs/SPEED.md` has
+  the numbers, what they leave out, and what each of R3DBrowser's own features costs. Three
+  things it found are fixed. Dark pages turned every light frame of a page around in a picture of
+  its own: a page with eight frames took 370 MB more for it, and whatever runs in a frame, as
+  Speedometer does, drew a quarter slower. Page and frames are now turned while the picture is
+  put together. A frame without a colour of its own, whose text stayed dark on the dark page, is
+  readable now; the line around a frame takes the page's colours. Watching for cookie pop-ups
+  had the page tell of every change it made, which took a page that redraws a long list up to
+  twice as long; now a page is read at intervals while it is busy, and tells of its changes only
+  once it has come to rest. And the ad filters are read while the window is built, which takes
+  4% off a start with a page.
 - Fingerprinting protection. Sites tell computers apart by small differences in how they draw and
   sound; now what a page reads back from a canvas, from WebGL and from audio carries a little
   noise that cannot be seen or heard. A site gets the same answers all session, the next site
