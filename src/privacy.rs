@@ -334,6 +334,19 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         |s| s.block_third_party_cookies,
         |s, on| s.block_third_party_cookies = on,
     ));
+    let reject = switch(
+        app,
+        "Reject cookie pop-ups",
+        "Answers no for you when a site asks about cookies. The shield in the toolbar turns this off on one site",
+        |s| s.reject_cookies,
+        |s, on| s.reject_cookies = on,
+    );
+    reject.connect_active_notify(clone!(
+        #[weak]
+        app,
+        move |_| app.reapply_filters()
+    ));
+    group.add(&reject);
 
     let group = prefs.group(&page, "Site Permissions", "Sites ask before they use your camera, microphone or location, or show notifications. Answers you asked to be remembered are listed here.");
     Removable::new(

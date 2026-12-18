@@ -32,6 +32,8 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/history_view.rs` | The history window |
 | `src/favicons.rs` | Site icons for lists, with a letter where WebKit has none |
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
+| `src/consent.rs` | Rejecting cookie pop-ups: gives autoconsent the rules for a frame and runs its code in the page. `src/consent.js` is its way here |
+| `src/autoconsent/` | DuckDuckGo's autoconsent and its rules, unchanged (MPL 2.0). `consent.rs` names the version |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |
 | `src/wallet.rs` | Payment cards and addresses, in the keyring like logins. `countries.txt` names the countries |

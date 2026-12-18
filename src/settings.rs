@@ -73,6 +73,8 @@ pub struct Settings {
     pub custom_lists: Vec<String>,
     pub https_only: bool,
     pub block_third_party_cookies: bool,
+    /// Answer cookie pop-ups with "reject".
+    pub reject_cookies: bool,
     /// What each site may do without asking: origin, then "camera", "microphone", "location" or
     /// "notifications".
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
@@ -138,6 +140,7 @@ impl Default for Settings {
             custom_lists: Vec::new(),
             https_only: false,
             block_third_party_cookies: true,
+            reject_cookies: true,
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),
             welcomed: false,

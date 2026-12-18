@@ -48,6 +48,8 @@ never replaces itself; at most it says that a newer version exists.
 - **History** (`src/history_view.rs`): Ctrl+H, by day, with search; Ctrl+Shift+Delete clears recent history.
 - **Ad blocking** (`src/blocker.rs`): EasyList, EasyPrivacy and uBlock's lists, compiled to WebKit's own
   filter format and refreshed every four days. The shield button allows ads on one site.
+- **Cookie pop-ups** (`src/consent.rs`): rejected for you, without showing, by DuckDuckGo's
+  [autoconsent](https://github.com/duckduckgo/autoconsent). Nothing is ever accepted. The shield button turns it off on one site.
 - **Importing** (`src/import.rs`): bookmarks, history, passwords, cards, addresses and cookies from Brave, Chrome, Chromium
   and Firefox, including Flatpak and Snap installs. Source profiles are copied, never modified.
 - **Passwords** (`src/passwords.rs`): kept in the system keyring. Pages cannot reach the code that fills

@@ -5,6 +5,10 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Cookie pop-ups are answered with "reject", without showing: DuckDuckGo's autoconsent knows the
+  consent platforms of most sites and presses "Reject all", or unticks every purpose and saves. On
+  a pop-up it does not know, only a button that says no is pressed; nothing is ever accepted. The
+  shield button turns it off on one site, and Settings > Privacy & Ads everywhere.
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.
   While it does, the tab used last sleeps too after a minute; going back and forth between two
   tabs stays instant.

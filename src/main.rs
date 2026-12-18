@@ -3,6 +3,7 @@ mod address;
 mod app;
 mod blocker;
 mod browser;
+mod consent;
 mod default_browser;
 mod dialogs;
 mod downloads;
