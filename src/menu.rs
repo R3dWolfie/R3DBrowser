@@ -126,6 +126,7 @@ impl Menu {
         self.action(&main, "Downloads", "downloads");
         self.action(&main, "Passwords", "passwords");
         self.action(&main, "Extensions and Themes", "extensions");
+        self.action(&main, "Sync", "sync");
         separator(&main);
         self.action(&main, "Print…", "print");
         self.action(&main, "Save Page As…", "save-page");
@@ -172,6 +173,20 @@ impl Menu {
         }
         for visit in &recent {
             self.link(&history, &visit.title, &visit.url);
+        }
+
+        // What is open on the account's other computers, as of the last sync. Not in a private window.
+        let devices = if self.browser.private { vec![] } else { crate::sync::other_devices(&self.browser.app) };
+        if !devices.is_empty() {
+            separator(&history);
+            self.submenu(&history, "Tabs From Other Devices", "other-tabs");
+            let page = self.page("other-tabs", Some("Tabs From Other Devices"));
+            for (name, tabs) in &devices {
+                caption(&page, name);
+                for (url, title) in tabs.iter().take(LISTED) {
+                    self.link(&page, title, url);
+                }
+            }
         }
 
         let bookmarks = self.page("bookmarks", Some("Bookmarks"));

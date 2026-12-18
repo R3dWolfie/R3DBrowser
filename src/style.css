@@ -379,3 +379,5 @@ popover.form-fill list.suggestions > row.section { min-height: 34px; margin-top:
 .reader { background: var(--ink-0); }
 .reader-bar { padding: 4px 8px 4px 16px; background: var(--ink-50); border-bottom: 1px solid var(--ink-200); }
 .reader-bar .heading { color: var(--ink-500); }
+/* The recovery key of sync: large enough to copy by hand. */
+.recovery-key { font-family: monospace; font-size: 1.25em; letter-spacing: 0.06em; padding: 14px 18px; border-radius: 10px; background: var(--ink-100); color: var(--ink-800); }

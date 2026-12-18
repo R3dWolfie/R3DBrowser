@@ -536,11 +536,14 @@ pub async fn save(passkey: &Passkey) -> Result<(), Error> {
     let attributes = HashMap::from([("rp_id", passkey.rp_id.as_str()), ("id", &passkey.id), ("user", &passkey.user_name), ("created", &created), KIND]);
     let label = format!("R3DBrowser: passkey for {} ({})", passkey.rp_id, passkey.user_name);
     let json = serde_json::to_string(passkey).expect("a passkey is JSON");
-    libsecret::password_store_future(Some(&schema()), attributes, Some(libsecret::COLLECTION_DEFAULT), &label, &json).await.map_err(Error::keyring)
+    libsecret::password_store_future(Some(&schema()), attributes, Some(libsecret::COLLECTION_DEFAULT), &label, &json).await.map_err(Error::keyring)?;
+    crate::sync::changed();
+    Ok(())
 }
 
 pub async fn delete(id: &str) -> Result<(), Error> {
     libsecret::password_clear_future(Some(&schema()), HashMap::from([("id", id), KIND])).await.map_err(Error::keyring)?;
+    crate::sync::changed();
     Ok(())
 }
 

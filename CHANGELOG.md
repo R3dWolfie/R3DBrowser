@@ -56,6 +56,20 @@ release whose number is higher than its own.
   passkeys in their login form list them under the field, with the saved passwords. They are
   listed and deleted under Settings > Passwords & Autofill. A private window uses the passkeys
   you have and makes none. `SECURITY.md` says what a page can and cannot do.
+- Sync: an R3D account keeps bookmarks, history (the last 90 days), passwords, cards, addresses and
+  open tabs the same on all your computers. Everything is encrypted with your password before it
+  leaves the computer, so the server cannot read it. Create an account or sign in under
+  Settings > Sync, with a code sent to your email. There you choose what syncs, see and sign out
+  your devices, change your password, and delete the account. The tabs open on your other
+  computers are under History > Tabs From Other Devices in the menu.
+- A recovery key, shown once when the account is made, keeps your synced data if you forget your
+  password. Resetting the password without it erases the data on the server, and the computer that
+  signs in next uploads it again. When two computers change a login to different passwords, both
+  are kept.
+- Nothing of sync runs, and nothing of it is on disk, until you sign in. Private windows are never
+  synced.
+- For developers: the sync server is in `server/`, to host yourself; `docs/SYNC.md` has the
+  protocol, the encryption and what the server can see.
 
 ## 0.1.2 (18 December 2026)
 

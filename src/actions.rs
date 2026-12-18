@@ -111,6 +111,18 @@ pub const ACTIONS: &[Action] = &[
     action("passwords", "Passwords", &[], |b| {
         crate::preferences::open(b, "passwords");
     }),
+    action("sync", "Sync", &[], |b| {
+        crate::preferences::open(b, "sync");
+    }),
+    action("sync-now", "Sync Now", &[], |b| {
+        let app = b.app.clone();
+        glib::spawn_future_local(async move {
+            match crate::sync::run(&app).await {
+                Ok(()) => app.toast("Synced"),
+                Err(problem) => app.toast(&problem),
+            }
+        });
+    }),
     action("extensions", "Extensions", &[], |b| {
         crate::preferences::open(b, "extensions");
     }),

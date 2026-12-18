@@ -102,6 +102,13 @@ pub struct Settings {
     /// The new tab page has made its first offers (import, vertical tabs, default browser) and
     /// the user has put them away.
     pub welcomed: bool,
+    /// The R3D account this computer syncs with; empty while signed out. Its secrets are in the
+    /// keyring, not here.
+    pub sync_email: String,
+    /// A random name for this computer's list of open tabs, made at the first sign-in.
+    pub sync_device: String,
+    /// What is not synced, by collection: "bookmarks", "history", "logins", "cards", "addresses", "tabs".
+    pub sync_off: BTreeSet<String>,
     /// The size of the window used last, and whether it filled the screen.
     pub window_size: (i32, i32),
     pub maximized: bool,
@@ -168,6 +175,9 @@ impl Default for Settings {
             always_translate: BTreeSet::new(),
             never_translate: BTreeSet::new(),
             welcomed: false,
+            sync_email: String::new(),
+            sync_device: String::new(),
+            sync_off: BTreeSet::new(),
             window_size: (1200, 800),
             maximized: false,
         }

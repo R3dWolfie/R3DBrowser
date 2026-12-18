@@ -30,6 +30,7 @@ pub const PAGES: &[(&str, &str, &str)] = &[
     ("shortcuts", "Shortcuts", "input-keyboard-symbolic"),
     ("privacy", "Privacy & Ads", "security-high-symbolic"),
     ("passwords", "Passwords & Autofill", "dialog-password-symbolic"),
+    ("sync", "Sync", "emblem-synchronizing-symbolic"),
     ("extensions", "Extensions", "application-x-addon-symbolic"),
     ("agents", "AI Agents", "system-run-symbolic"),
     ("about", "About & Updates", "help-about-symbolic"),
@@ -126,6 +127,7 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
         shortcuts::page(&prefs),
         privacy::page(&prefs),
         password_manager::page(&prefs),
+        crate::sync::page::page(&prefs),
         crate::extensions_page::page(&prefs.app),
         agents(&prefs),
         about(&prefs),
@@ -1075,7 +1077,7 @@ mod tests {
             let prefs = open(&browser, "passwords");
             assert_eq!(prefs.stack.visible_child_name().as_deref(), Some("passwords"));
             assert!(Rc::ptr_eq(&open(&browser, "general"), &prefs), "a second settings window opened");
-            let all = ["general", "appearance", "shortcuts", "privacy", "passwords", "extensions", "agents", "about"];
+            let all = ["general", "appearance", "shortcuts", "privacy", "passwords", "sync", "extensions", "agents", "about"];
 
             // Turning agents off also takes back their access to history.
             app.change(|s| s.agent_search = true);

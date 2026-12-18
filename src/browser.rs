@@ -1224,6 +1224,7 @@ impl Browser {
             Ok(false) => self.toast("Bookmark removed"),
             Err(e) => self.toast(&format!("Could not save the bookmark: {e:#}")),
         }
+        crate::sync::changed();
         self.refresh();
     }
 
