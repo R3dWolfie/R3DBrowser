@@ -3,6 +3,15 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
+## Unreleased
+
+- Passkeys. WebKitGTK has none, so R3DBrowser makes and keeps them itself, in the system keyring
+  next to your logins, and they work on every site that offers them. A dialog names the site and
+  the account before one is saved or used; with several accounts you choose. Sites that offer
+  passkeys in their login form list them under the field, with the saved passwords. They are
+  listed and deleted under Settings > Passwords & Autofill. A private window uses the passkeys
+  you have and makes none. `SECURITY.md` says what a page can and cannot do.
+
 ## 0.1.2 (18 December 2026)
 
 - Background tabs go to sleep early once the whole browser takes more than 600 MB, down from 1 GB.

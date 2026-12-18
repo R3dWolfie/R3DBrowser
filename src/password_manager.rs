@@ -1,5 +1,6 @@
 //! The password manager page of the settings window. Passwords are read from the keyring one at
 //! a time, when one is shown, copied, checked or exported; the list itself holds none.
+use crate::passkeys;
 use crate::passwords::{self, Entry, Login};
 use crate::preferences::{Prefs, Removable, keep, switch};
 use crate::wallet_page::Wallet;
@@ -63,6 +64,7 @@ pub fn manager(prefs: &Rc<Prefs>) -> (adw::PreferencesPage, Rc<Manager>) {
     let wallet = Wallet::new(prefs, &page);
 
     let group = prefs.group(&page, "Saved Logins", "");
+    Passkeys::new(prefs, &page);
     let this = Rc::new(Manager {
         prefs: Rc::downgrade(prefs),
         entries: RefCell::default(),
@@ -162,6 +164,87 @@ pub fn manager(prefs: &Rc<Prefs>) -> (adw::PreferencesPage, Rc<Manager>) {
     ));
     keep(&page, this.clone());
     (page, this)
+}
+
+/// The passkeys on the page: for which site and account, and since when. Their keys stay in the
+/// keyring; a row holds none.
+pub struct Passkeys {
+    prefs: Weak<Prefs>,
+    group: adw::PreferencesGroup,
+    rows: RefCell<Vec<adw::ActionRow>>,
+}
+
+impl Passkeys {
+    /// Adds the group to the page. It fills in a moment.
+    fn new(prefs: &Rc<Prefs>, page: &adw::PreferencesPage) -> Rc<Self> {
+        let group = prefs.group(page, "Passkeys", "Sign you in without a password. Kept in your system keyring");
+        let this = Rc::new(Self { prefs: Rc::downgrade(prefs), group, rows: RefCell::default() });
+        keep(page, this.clone());
+        glib::spawn_future_local(clone!(
+            #[strong]
+            this,
+            async move { this.reload().await }
+        ));
+        this
+    }
+
+    /// Reads the list again and shows it.
+    pub async fn reload(self: &Rc<Self>) {
+        let Some(prefs) = self.prefs.upgrade() else { return };
+        let entries = match passkeys::list().await {
+            Ok(entries) => entries,
+            Err(e) => return prefs.toast(&e.message),
+        };
+        for row in self.rows.take() {
+            self.group.remove(&row);
+        }
+        let mut rows = Vec::new();
+        for entry in entries {
+            let name = if entry.user_name.is_empty() { "No name" } else { &entry.user_name };
+            let subtitle = format!("{name}  ·  Saved {}", passkeys::date(entry.created));
+            let row = adw::ActionRow::builder().title(&entry.rp_id).subtitle(subtitle).use_markup(false).build();
+            row.add_prefix(&gtk::Image::from_icon_name("auth-fingerprint-symbolic"));
+            let delete = icon_button("user-trash-symbolic", "Delete");
+            row.add_suffix(&delete);
+            delete.connect_clicked(clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_| {
+                    let entry = entry.clone();
+                    glib::spawn_future_local(async move { this.delete(entry).await });
+                }
+            ));
+            rows.push(row);
+        }
+        if rows.is_empty() {
+            rows.push(adw::ActionRow::builder().title("No passkeys yet").css_classes(["dim-label"]).build());
+        }
+        rows.iter().for_each(|row| self.group.add(row));
+        self.rows.replace(rows);
+    }
+
+    /// Asks first: a deleted passkey cannot be brought back, and the account may have no other key.
+    async fn delete(self: Rc<Self>, entry: passkeys::Entry) {
+        let Some(prefs) = self.prefs.upgrade() else { return };
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Delete the passkey for {}?", entry.rp_id))
+            .body(format!(
+                "You will no longer sign in as {} with it. Make sure you have another way in, and remove the passkey from your account on the site as well.",
+                if entry.user_name.is_empty() { "this account" } else { &entry.user_name }
+            ))
+            .close_response("cancel")
+            .build();
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("delete", "Delete");
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        if dialog.choose_future(Some(&prefs.window)).await != "delete" {
+            return;
+        }
+        if let Err(e) = passkeys::delete(&entry.id).await {
+            prefs.toast(&e.message);
+        }
+        self.reload().await;
+    }
 }
 
 /// The origin for what someone typed as a site: `example.com` means `https://example.com`.
@@ -645,5 +728,84 @@ mod tests {
         assert_eq!(typed_origin("ftp://example.com"), None);
         assert_eq!(typed_origin("just words"), None);
         assert_eq!(typed_origin(""), None);
+    }
+
+    /// Runs with libsecret's file backend, as scripts/headless.sh sets it up.
+    #[gtk::test]
+    #[ignore]
+    fn passkeys_are_listed_and_deleted_after_asking() {
+        use crate::testing::{self, button, pause, until};
+        assert_eq!(std::env::var("SECRET_BACKEND").as_deref(), Ok("file"), "refusing to touch a real keyring");
+        let data = tempfile::tempdir().unwrap();
+        glib::MainContext::default().block_on(async {
+            for (rp_id, user_name, created) in [("github.com", "r3dwolfie", 1_797_000_000), ("example.org", "", 1_750_000_000)] {
+                let request = passkeys::Creation {
+                    rp_id: rp_id.into(),
+                    rp_name: String::new(),
+                    origin: format!("https://{rp_id}"),
+                    user_id: vec![1],
+                    user_name: user_name.into(),
+                    display_name: String::new(),
+                    challenge: vec![],
+                    exclude: vec![],
+                    cred_props: false,
+                    prf: None,
+                };
+                passkeys::save(&passkeys::make(&request, created).0).await.unwrap();
+            }
+            let app = testing::app(data.path()).await;
+            let prefs = crate::preferences::open(&app.front(), "passwords");
+            let list = Passkeys::new(&prefs, &adw::PreferencesPage::new());
+            let shown = || list.rows.borrow().iter().map(|row| (row.title().to_string(), row.subtitle().unwrap_or_default().to_string())).collect::<Vec<_>>();
+            until("the passkeys", || shown().len() == 2).await;
+            let rows = shown();
+            assert_eq!(rows[0].0, "example.org");
+            assert!(rows[0].1.starts_with("No name  ·  Saved ") && rows[0].1.ends_with(" 2025"), "{}", rows[0].1);
+            assert_eq!(rows[1].0, "github.com");
+            assert!(rows[1].1.starts_with("r3dwolfie  ·  Saved ") && rows[1].1.ends_with("December 2026"), "{}", rows[1].1);
+            if let Ok(folder) = std::env::var("SHOTS") {
+                // The settings window itself, scrolled to the passkeys, once light and once dark.
+                let style = adw::StyleManager::default();
+                for (scheme, look) in [(adw::ColorScheme::ForceLight, "light"), (adw::ColorScheme::ForceDark, "dark")] {
+                    style.set_color_scheme(scheme);
+                    let mut group = prefs.window.child();
+                    let mut stack: Vec<gtk::Widget> = group.take().into_iter().collect();
+                    while let Some(widget) = stack.pop() {
+                        if widget.downcast_ref::<adw::PreferencesGroup>().is_some_and(|g| g.title() == "Passkeys" && g.is_mapped()) {
+                            let middle = gtk::graphene::Point::new(0.0, 300.0);
+                            let scroll = widget.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().unwrap();
+                            let at = widget.compute_point(&scroll, &middle).unwrap();
+                            scroll.vadjustment().set_value(scroll.vadjustment().value() + at.y() as f64 - 400.0);
+                        }
+                        stack.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling()));
+                    }
+                    pause(700).await;
+                    let display = std::env::var("DISPLAY").unwrap();
+                    let to = format!("{folder}/passkeys-page-{look}.png");
+                    std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-f", "x11grab", "-video_size", "1280x900", "-i", &display, "-frames:v", "1", &to]).status().unwrap();
+                }
+            }
+
+            // Deleting asks first, and Cancel keeps the passkey.
+            let delete = || button(&list.rows.borrow()[1], "Delete").unwrap().emit_clicked();
+            let asked = async |answer: &str| {
+                until("the question", || prefs.window.visible_dialog().is_some()).await;
+                let dialog = prefs.window.visible_dialog().and_downcast::<adw::AlertDialog>().unwrap();
+                assert_eq!(dialog.heading().unwrap(), "Delete the passkey for github.com?");
+                assert!(dialog.body().contains("as r3dwolfie"));
+                dialog.set_close_response(answer);
+                dialog.close();
+                until("the question to go", || prefs.window.visible_dialog().is_none()).await;
+            };
+            delete();
+            asked("cancel").await;
+            pause(200).await;
+            assert_eq!(passkeys::list().await.unwrap().len(), 2);
+            delete();
+            asked("delete").await;
+            until("the passkey to go", || shown().len() == 1).await;
+            let left = passkeys::list().await.unwrap();
+            assert_eq!((left.len(), left[0].rp_id.as_str()), (1, "example.org"));
+        });
     }
 }

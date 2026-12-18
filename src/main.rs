@@ -16,6 +16,7 @@ mod history_view;
 mod import;
 mod menu;
 mod newtab;
+mod passkeys;
 mod password_manager;
 mod passwords;
 mod preferences;

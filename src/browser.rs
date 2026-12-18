@@ -35,6 +35,7 @@ mod bench;
 mod context;
 mod errors;
 mod panels;
+mod passkeys;
 pub(crate) mod selection;
 mod tabs;
 
@@ -124,6 +125,7 @@ pub struct Tab {
     /// document it was typed into.
     typed_login: RefCell<Option<Login>>,
     autofill: autofill::State,
+    passkeys: passkeys::State,
     /// Small windows in the page's corner that wait for an answer, such as the offer to save a
     /// password. Each is named after its kind.
     panels: gtk::Box,
@@ -361,6 +363,7 @@ impl Browser {
             login_form: Cell::default(),
             typed_login: RefCell::default(),
             autofill: Default::default(),
+            passkeys: Default::default(),
             panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
@@ -458,6 +461,7 @@ impl Browser {
     pub(crate) fn sleep(&self, tab: &Tab) {
         let uri = tab.uri();
         let Some(view) = tab.view.take() else { return };
+        tab.forget_passkeys();
         tab.failed.take();
         tab.cover_with(None);
         let state = view.session_state().and_then(|s| s.serialize());
@@ -527,6 +531,23 @@ impl Browser {
             &[],
             &[],
         ));
+        // Passkeys: a small part in the page's own world, which is all a page can reach, and its
+        // way to the browser in ours. Both run before the page's first script.
+        content.add_script(&UserScript::new(
+            include_str!("passkeys.js"),
+            UserContentInjectedFrames::TopFrame,
+            UserScriptInjectionTime::Start,
+            &[],
+            &[],
+        ));
+        content.add_script(&UserScript::for_world(
+            include_str!("passkeys-bridge.js"),
+            UserContentInjectedFrames::TopFrame,
+            UserScriptInjectionTime::Start,
+            WORLD,
+            &[],
+            &[],
+        ));
         content.add_script(&UserScript::for_world(
             include_str!("feed.js"),
             UserContentInjectedFrames::TopFrame,
@@ -535,6 +556,24 @@ impl Browser {
             &[],
             &[],
         ));
+        content.register_script_message_handler_with_reply(passkeys::HANDLER, Some(WORLD));
+        content.connect_script_message_with_reply_received(
+            Some(passkeys::HANDLER),
+            clone!(
+                #[weak]
+                tab,
+                #[upgrade_or]
+                false,
+                move |_, message, reply| {
+                    let Some(context) = message.context() else { return false };
+                    let reply = passkeys::Reply(reply.clone(), context);
+                    if let (Some(this), Ok(message)) = (tab.owner(), serde_json::from_str(&message.to_str())) {
+                        this.passkey_message(&tab, &message, reply);
+                    }
+                    true
+                }
+            ),
+        );
         content.connect_script_message_received(
             Some(WORLD),
             clone!(
