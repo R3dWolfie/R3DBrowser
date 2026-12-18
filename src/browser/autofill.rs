@@ -906,6 +906,8 @@ mod tests {
             holds(&view, "the first step", BOTH, "me").await;
             js(&view, "u.value = ''").await;
             hands.click(&view, "u").await;
+            // Keys sent before the click has given the field the focus are lost on a busy machine.
+            holds(&view, "the field to have the focus", "String(document.activeElement === u)", "true").await;
             hands.text("zz").await;
             holds(&view, "the second step", "String(!!document.querySelector('#p'))", "true").await;
             pause(700).await;
