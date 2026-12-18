@@ -172,19 +172,30 @@
 
       <section id="arch" class="system" aria-labelledby="arch-title">
         <h3 id="arch-title">Arch Linux, with pacman</h3>
-        <p>There is a <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/packaging/arch/PKGBUILD">PKGBUILD</a>
-          that builds the latest release. It is not in the AUR yet.</p>
-        <pre><code>git clone https://github.com/R3dWolfie/R3DBrowser
-cd R3DBrowser/packaging/arch
+        <p>R3DBrowser is in the AUR, twice:
+          <a href="https://aur.archlinux.org/packages/r3dbrowser-bin">r3dbrowser-bin</a> installs the
+          program of the latest release, and
+          <a href="https://aur.archlinux.org/packages/r3dbrowser">r3dbrowser</a> builds it from source.</p>
+        <pre><code>git clone https://aur.archlinux.org/r3dbrowser-bin.git
+cd r3dbrowser-bin
 makepkg -si</code></pre>
-        <p>A copy installed this way does not replace itself. It tells you when a newer version exists.</p>
+        <p>An AUR helper does the same: <code>yay -S r3dbrowser-bin</code>. pacman keeps a copy
+          installed this way up to date, so it does not check for updates itself.</p>
       </section>
 
       <section id="windows" class="system" aria-labelledby="windows-title">
         <h3 id="windows-title">Windows</h3>
-        <p>There is an early preview, without the sandbox that keeps pages apart on Linux, and no
-          download yet. Developers can build it from the
-          <a href="https://github.com/R3dWolfie/R3DBrowser/tree/master/windows">windows folder</a>;
+        <p>There is an early preview for Windows 10 and 11. It is not for everyday browsing yet:
+          pages are not kept apart by a sandbox as they are on Linux, and it does not update itself,
+          so security fixes only arrive when you install a newer one. Video on YouTube and most
+          streaming sites, ad blocking, saved passwords, history, bookmarks and extensions do not work yet.</p>
+        <ul class="files">
+          <li><a href="https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/R3DBrowser-windows-x86_64-setup.exe">R3DBrowser-windows-x86_64-setup.exe</a>
+            and its <a href="https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/R3DBrowser-windows-x86_64-setup.exe.minisig">signature</a></li>
+        </ul>
+        <p>It installs for you alone and needs no administrator. Windows will warn that it does not
+          know the publisher: the installer is signed with the project’s minisign key, as the Linux
+          files are, but not with a certificate from Microsoft’s programme.
           <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/docs/PLATFORMS.md">PLATFORMS.md</a>
           explains what a finished Windows version would take.</p>
       </section>
