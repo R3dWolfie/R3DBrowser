@@ -50,8 +50,9 @@ never replaces itself; at most it says that a newer version exists.
 - **History** (`src/history_view.rs`): Ctrl+H, by day, with search; Ctrl+Shift+Delete clears recent history.
 - **Ad blocking** (`src/blocker.rs`): EasyList, EasyPrivacy and uBlock's lists, compiled to WebKit's own
   filter format and refreshed every four days. The shield button allows ads on one site.
-- **Cookie pop-ups** (`src/consent.rs`): rejected for you, without showing, by DuckDuckGo's
-  [autoconsent](https://github.com/duckduckgo/autoconsent). Nothing is ever accepted. The shield button turns it off on one site.
+- **Cookie pop-ups** (`src/consent.rs`): rejected for you by DuckDuckGo's
+  [autoconsent](https://github.com/duckduckgo/autoconsent), which starts only on a page that shows one. Nothing is
+  ever accepted. The shield button turns it off on one site.
 - **Command palette** (`src/palette.rs`): Ctrl+K finds every command, open tab and settings page as you type.
 - **Autoplay** (`src/autoplay.rs`): sound does not start by itself, unless you allow it for a site under the
   lock in the address bar. Settings can allow everything or block silent video too.

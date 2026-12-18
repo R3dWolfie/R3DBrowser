@@ -5,10 +5,12 @@ release whose number is higher than its own.
 
 ## Unreleased
 
-- Cookie pop-ups are answered with "reject", without showing: DuckDuckGo's autoconsent knows the
-  consent platforms of most sites and presses "Reject all", or unticks every purpose and saves. On
-  a pop-up it does not know, only a button that says no is pressed; nothing is ever accepted. The
-  shield button turns it off on one site, and Settings > Privacy & Ads everywhere.
+- Cookie pop-ups are answered with "reject": DuckDuckGo's autoconsent knows the consent platforms
+  of most sites and presses "Reject all", or unticks every purpose and saves. On a pop-up it does
+  not know, only a button that says no is pressed; nothing is ever accepted. A page is only
+  watched for a pop-up, which costs it next to nothing; autoconsent starts when one shows, so the
+  pop-up can be seen for a moment. The shield button turns it off on one site, and
+  Settings > Privacy & Ads everywhere.
 - Windows: each release now has an installer of the preview, `R3DBrowser-windows-x86_64-setup.exe`,
   built on GitHub and signed with the release key. Still without a sandbox, and it does not update
   itself.
