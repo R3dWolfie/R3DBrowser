@@ -306,6 +306,7 @@ pub async fn login(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<Log
 
 pub async fn logout(S(state): S<Arc<State>>, auth: Auth) -> Answer {
     db::delete_session(&state.db(), &auth.user, &auth.session)?;
+    state.sessions_ended(&auth.user);
     Ok(Json(json!({})))
 }
 
@@ -361,6 +362,7 @@ pub async fn change_password(S(state): S<Arc<State>>, auth: Auth, Json(body): Js
         db::set_password(&db, &user.id, &body.salt.0, &hash, &body.wrapped_key.0)?;
         db::delete_sessions(&db, &user.id, Some(&auth.session))?;
     }
+    state.sessions_ended(&user.id);
     state.notify(&user.email, mail::password_changed());
     println!("password changed for {}", state.tag(&user.email));
     Ok(Json(json!({})))
@@ -371,6 +373,7 @@ pub async fn delete_account(S(state): S<Arc<State>>, auth: Auth, Json(body): Jso
     // Sessions, passkeys and records go with it.
     let id = user.id.clone();
     state.with_db(move |db| Ok(db::delete_user(db, &id)?)).await?;
+    state.sessions_ended(&user.id);
     state.notify(&user.email, mail::account_deleted());
     println!("account deleted for {}", state.tag(&user.email));
     Ok(Json(json!({})))
@@ -390,11 +393,13 @@ pub async fn sign_out_device(S(state): S<Arc<State>>, auth: Auth, Path(id): Path
     if !db::delete_session(&state.db(), &auth.user, &id)? {
         return Err(refused(StatusCode::NOT_FOUND, "not_found"));
     }
+    state.sessions_ended(&auth.user);
     Ok(Json(json!({})))
 }
 
 pub async fn sign_out_others(S(state): S<Arc<State>>, auth: Auth) -> Answer {
     db::delete_sessions(&state.db(), &auth.user, Some(&auth.session))?;
+    state.sessions_ended(&auth.user);
     Ok(Json(json!({})))
 }
 
@@ -500,6 +505,7 @@ pub async fn reset_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): J
         db::user_by_id(db, &id)?.ok_or_else(expired)
     });
     let user = user.await?;
+    state.sessions_ended(&user.id);
     state.notify(&user.email, mail::password_reset(!erased));
     println!("password reset for {}, data {}", state.tag(&user.email), if erased { "erased" } else { "kept" });
     signed_in(&state, &user)

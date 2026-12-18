@@ -66,10 +66,11 @@ const NOTICES_PER_ACCOUNT: u32 = 3;
 const LARGE_BODIES_PER_ACCOUNT: u32 = 2;
 /// Devices waiting to be told of new records (`/v1/sync/{collection}/wait`). Each holds a
 /// connection open and nothing else, so they have limits of their own: for one device (two, so
-/// that one whose connection broke can ask again at once), one account, one caller, and all
-/// together well under the connections there are, so that waiting never crowds out the rest.
+/// that one whose connection broke can ask again at once), one account, one caller (with more
+/// room on the wider networks it is part of, as for the rate limits), and all together well
+/// under the connections there are, so that waiting never crowds out the rest.
 const WAITS_PER_DEVICE: u32 = 2;
-const WAITS_PER_ACCOUNT: u32 = 8;
+const WAITS_PER_ACCOUNT: u32 = 4;
 const WAITS_PER_CALLER: u32 = 16;
 const WAITS_AT_ONCE: usize = 96;
 
@@ -153,7 +154,7 @@ pub struct State {
     pub hashes_peak: Arc<AtomicUsize>,
     requests: Arc<tokio::sync::Semaphore>,
     /// What wakes the devices of an account that wait for news, while any does.
-    waiting: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    waiting: Mutex<HashMap<String, Arc<News>>>,
     waits: Arc<tokio::sync::Semaphore>,
     /// Whether email can be sent, and when that was last looked up.
     mail_ready: Mutex<(i64, bool)>,
@@ -411,26 +412,48 @@ impl State {
     }
 
     /// A place among the devices that wait for news of an account, and what wakes them.
-    fn wait_for(self: &Arc<Self>, auth: &Auth, caller: &Caller) -> Result<Waiting, Error> {
+    fn wait_for(self: &Arc<Self>, auth: &Auth, caller: &Caller, collection: &str) -> Result<Waiting, Error> {
         // A minute: a device that is refused goes back to looking now and then by itself.
         let later = |mut e: Error| {
             e.retry = Some(60);
             e
         };
-        let held = (
+        let mut held = vec![
             self.hold(format!("wait device {}", auth.session), WAITS_PER_DEVICE).map_err(later)?,
             self.hold(format!("wait account {}", auth.user), WAITS_PER_ACCOUNT).map_err(later)?,
-            self.hold(format!("wait caller {}", caller.net()), WAITS_PER_CALLER).map_err(later)?,
-            self.waits.clone().try_acquire_owned().map_err(|_| later(busy("busy")))?,
-        );
+        ];
+        // Whoever has a /56 or a /48 has many networks to wait from: those are counted too.
+        for (net, times) in &caller.nets {
+            held.push(self.hold(format!("wait caller {net}"), WAITS_PER_CALLER * times).map_err(later)?);
+        }
+        let place = self.waits.clone().try_acquire_owned().map_err(|_| {
+            self.say("as many devices wait for news as may: more are told to ask later");
+            later(busy("busy"))
+        })?;
         let news = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).entry(auth.user.clone()).or_default().clone();
-        Ok(Waiting { state: self.clone(), user: auth.user.clone(), news, _held: held })
+        news.watched.lock().unwrap_or_else(|e| e.into_inner()).entry(collection.to_string()).or_insert((0, 0)).1 += 1;
+        Ok(Waiting { state: self.clone(), user: auth.user.clone(), collection: collection.to_string(), news, _held: (held, place) })
     }
 
-    /// Tells the devices of an account that wait that something was stored.
-    fn wake(&self, user: &str) {
+    /// Tells the devices of an account that wait that something was stored in a collection,
+    /// and the `modified` it got. They compare that with what they have seen: none of them
+    /// asks the database again, however many wait and however often something is stored.
+    fn wake(&self, user: &str, collection: &str, modified: i64) {
         if let Some(news) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).get(user) {
-            news.notify_waiters();
+            // Only collections somebody waits for are noted, so the list stays as short as the waiters are few.
+            if let Some(newest) = news.watched.lock().unwrap_or_else(|e| e.into_inner()).get_mut(collection) {
+                newest.0 = newest.0.max(modified);
+                news.told.notify_waiters();
+            }
+        }
+    }
+
+    /// Tells the devices of an account that wait that some of its sessions have ended, so that
+    /// those whose session it was stop waiting.
+    fn sessions_ended(&self, user: &str) {
+        if let Some(news) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).get(user) {
+            news.ended.fetch_add(1, Ordering::SeqCst);
+            news.told.notify_waiters();
         }
     }
 
@@ -642,12 +665,44 @@ impl Drop for UnderWay {
 struct Waiting {
     state: Arc<State>,
     user: String,
-    news: Arc<tokio::sync::Notify>,
-    _held: (UnderWay, UnderWay, UnderWay, tokio::sync::OwnedSemaphorePermit),
+    collection: String,
+    news: Arc<News>,
+    _held: (Vec<UnderWay>, tokio::sync::OwnedSemaphorePermit),
+}
+
+/// What the waiting devices of one account are told, while any of them waits.
+#[derive(Default)]
+struct News {
+    told: tokio::sync::Notify,
+    /// For each collection somebody waits for: the newest `modified` stored in it since, and
+    /// how many wait for it.
+    watched: Mutex<HashMap<String, (i64, u32)>>,
+    /// Goes up whenever sessions of the account are ended.
+    ended: std::sync::atomic::AtomicU64,
+}
+
+impl Waiting {
+    /// Whether something newer than `since` was stored in the collection since the wait began.
+    fn newer(&self, since: i64) -> bool {
+        self.news.watched.lock().unwrap_or_else(|e| e.into_inner()).get(&self.collection).is_some_and(|newest| newest.0 > since)
+    }
+
+    /// How often sessions of the account were ended so far.
+    fn ended(&self) -> u64 {
+        self.news.ended.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
+        let mut watched = self.news.watched.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = watched.get_mut(&self.collection) {
+            entry.1 -= 1;
+            if entry.1 == 0 {
+                watched.remove(&self.collection);
+            }
+        }
+        drop(watched);
         // The last one to go takes the account's entry along: the list and this one hold it.
         let mut waiting = self.state.waiting.lock().unwrap_or_else(|e| e.into_inner());
         if Arc::strong_count(&self.news) <= 2 {

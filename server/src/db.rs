@@ -111,12 +111,26 @@ pub fn open(path: &Path) -> Result<Connection> {
              user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, collection TEXT NOT NULL,
              id TEXT NOT NULL, modified INTEGER NOT NULL, deleted INTEGER NOT NULL, payload BLOB NOT NULL,
              expires INTEGER, PRIMARY KEY(user, collection, id)) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS records_modified ON records(user, collection, modified);
+         -- With `expires` in it, what changed since a moment is answered from the index alone,
+         -- however many records have run out of time and wait to be swept.
+         DROP INDEX IF EXISTS records_modified;
+         CREATE INDEX IF NOT EXISTS records_changed ON records(user, collection, modified, expires);
          CREATE INDEX IF NOT EXISTS records_expires ON records(expires) WHERE expires IS NOT NULL;",
     )?;
     // Devices used to be kept by name, as they sent it. Names are the account's own data and
     // are among its encrypted records now; the column stays so that an older database opens.
-    db.execute("UPDATE sessions SET name='' WHERE name<>''", [])?;
+    // Once: the names are written over where they lay, and the pages and the log that still
+    // held them are made anew, so that nothing of them is left in the file.
+    if counted(&db, "names dropped")? == 0 {
+        db.execute_batch(
+            "PRAGMA secure_delete=ON;
+             UPDATE sessions SET name='' WHERE name<>'';
+             VACUUM;
+             PRAGMA wal_checkpoint(TRUNCATE);
+             PRAGMA secure_delete=OFF;",
+        )?;
+        count_up(&db, "names dropped")?;
+    }
     // How much each account holds is kept on its row, so that nothing has to add it up per request.
     let counted = db.prepare("SELECT 1 FROM pragma_table_info('users') WHERE name='bytes'")?.exists([])?;
     if !counted {
@@ -295,6 +309,10 @@ pub fn sessions(db: &Connection, user: &str) -> Result<Vec<Session>> {
     rows.collect()
 }
 
+pub fn session_lives(db: &Connection, user: &str, id: &str) -> Result<bool> {
+    db.prepare_cached("SELECT 1 FROM sessions WHERE id=?1 AND user=?2")?.exists([id, user])
+}
+
 pub fn delete_session(db: &Connection, user: &str, id: &str) -> Result<bool> {
     Ok(db.execute("DELETE FROM sessions WHERE user=?1 AND id=?2", [user, id])? == 1)
 }
@@ -362,9 +380,10 @@ pub fn changes(db: &Connection, user: &str, collection: &str, since: i64, limit:
 
 /// Whether the collection holds a record changed after `since`.
 pub fn newer(db: &Connection, user: &str, collection: &str, since: i64, now: i64) -> Result<bool> {
-    db.prepare_cached("SELECT 1 FROM records WHERE user=?1 AND collection=?2 AND modified > ?3 AND (expires IS NULL OR expires > ?4) LIMIT 1")?
-        .exists(params![user, collection, since, now])
+    db.prepare_cached(NEWER)?.exists(params![user, collection, since, now])
 }
+
+const NEWER: &str = "SELECT 1 FROM records WHERE user=?1 AND collection=?2 AND modified > ?3 AND (expires IS NULL OR expires > ?4) LIMIT 1";
 
 /// Writes the records whose `base` is the `modified` the server has (0 for none), and names the
 /// others. All or nothing when the account would grow past its limits.
@@ -448,4 +467,26 @@ pub fn backup(db: &Connection, to: &Path) -> Result<()> {
     db.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
     private(to);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Found by the review of sent tabs: with the index lacking `expires`, each record that had
+    /// run out of time and was not swept yet cost a look into the table, 200 000 of them a third
+    /// of a second with the database held.
+    #[test]
+    fn news_is_answered_from_the_index_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(&dir.path().join("r3dsync.db")).unwrap();
+        let plan: Vec<String> = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {NEWER}"))
+            .unwrap()
+            .query_map(params!["u", "tabs", 0, 0], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert!(plan.iter().any(|step| step.contains("COVERING INDEX records_changed")), "{plan:?}");
+    }
 }

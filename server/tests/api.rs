@@ -1527,63 +1527,80 @@ async fn waiting_has_limits_of_its_own_and_holds_nothing_else_up() {
     let user = user_of(&s, &token).await;
     let home = elsewhere();
     s.from.set(Some(home));
+    let refused = (429, json!({ "error": "too_many" }), 60);
 
     // A device waits twice at most: once, and once more when its connection broke.
     let mut asked = vec![wait(&s, &token, home, 0), wait(&s, &token, home, 0)];
     waiting(&s, 2).await;
-    assert_eq!(wait(&s, &token, home, 0).await.unwrap(), (429, json!({ "error": "too_many" }), 60));
-    // An account's devices wait eight at once between them.
-    let devices: Vec<String> = (0..4).map(|_| session(&s, &user)).collect();
-    for device in &devices[..3] {
-        asked.extend([wait(&s, device, home, 0), wait(&s, device, home, 0)]);
-    }
-    waiting(&s, 8).await;
-    assert_eq!(wait(&s, &devices[3], home, 0).await.unwrap(), (429, json!({ "error": "too_many" }), 60));
+    assert_eq!(wait(&s, &token, home, 0).await.unwrap(), refused);
+    // An account's devices wait four at once between them.
+    let devices: Vec<String> = (0..2).map(|_| session(&s, &user)).collect();
+    asked.extend([wait(&s, &devices[0], home, 0), wait(&s, &devices[0], home, 0)]);
+    waiting(&s, 4).await;
+    assert_eq!(wait(&s, &devices[1], home, 0).await.unwrap(), refused);
 
-    // Eight wait from this address, where four requests at once is all a caller gets: those
+    // Four wait from this address, where four requests at once is all a caller gets: those
     // who wait take none of them, nor a place among the requests being answered.
     for _ in 0..30 {
         s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
     }
-    // Storing is not held up either, and wakes all eight.
+    // Storing is not held up either, and wakes all four.
     s.ok("POST", "/v1/sync/tabs", Some(&token), json!({ "records": [record("tab", 0, b"sealed")] })).await;
     for wait in asked.drain(..) {
         assert_eq!(wait.await.unwrap().1, json!({ "changed": true }));
     }
     waiting(&s, 0).await;
 
-    // One address has sixteen waiting, whatever the accounts.
+    // Straight into the database: signing up this many would use up the hour's emails.
     let since = i64::MAX;
-    let mut users = vec![];
-    for n in 0..13 {
-        // Straight into the database: signing up that many would use up the hour's emails.
+    let users = (0..30).map(|n| {
         let user = r3dsync::db::User {
             id: format!("user{n}"), email: format!("user{n}@example.com"), created: 0, salt: vec![], auth_hash: vec![], wrapped_key: vec![],
             recovery_wrapped_key: vec![], recovery_verifier: vec![], recovery_escrow: vec![],
         };
         assert!(r3dsync::db::add_user(&s.state.db(), &user).unwrap());
-        users.push(user.id);
+        user.id
+    });
+    let mut users = users.collect::<Vec<_>>().into_iter();
+    // An account's four waits, from one address: no more at once than a caller may ask at once.
+    let mut four = |s: &Server, asked: &mut Vec<_>, from: &'static str| {
+        let user = users.next().unwrap();
+        for _ in 0..2 {
+            let device = session(s, &user);
+            asked.extend([wait(s, &device, from, since), wait(s, &device, from, since)]);
+        }
+        asked.len()
+    };
+
+    // One address has sixteen waiting, whatever the accounts.
+    for _ in 0..4 {
+        let now = four(&s, &mut asked, home);
+        waiting(&s, now).await;
     }
-    for user in &users[..2] {
+    let one_more = session(&s, "user29");
+    assert_eq!(wait(&s, &one_more, home, since).await.unwrap(), refused);
+
+    // Found by the review: whoever has a /56 has 256 networks to wait from, and a dozen
+    // accounts spread over them held every place. A /56 has four networks' worth between them.
+    for network in ["2001:db8:0:1::1", "2001:db8:0:2::1", "2001:db8:0:3::1", "2001:db8:0:4::1"] {
         for _ in 0..4 {
-            let device = session(&s, user);
-            asked.extend([wait(&s, &device, home, since), wait(&s, &device, home, since)]);
+            let now = four(&s, &mut asked, network);
+            waiting(&s, now).await;
         }
     }
-    waiting(&s, 16).await;
-    assert_eq!(wait(&s, &session(&s, &users[2]), home, since).await.unwrap(), (429, json!({ "error": "too_many" }), 60));
+    assert_eq!(wait(&s, &one_more, "2001:db8:0:5::1", since).await.unwrap(), refused);
+    // The next /56 is somebody else.
+    let now = four(&s, &mut asked, "2001:db8:0:100::1");
+    waiting(&s, now).await;
 
     // And the whole server 96, from wherever: then it says it is busy, and the device goes
     // back to asking now and then. Everything else is answered as before.
-    for user in &users[2..12] {
-        let from = elsewhere();
-        for _ in 0..4 {
-            let device = session(&s, user);
-            asked.extend([wait(&s, &device, from, since), wait(&s, &device, from, since)]);
-        }
+    for _ in 0..3 {
+        let now = four(&s, &mut asked, elsewhere());
+        waiting(&s, now).await;
     }
-    waiting(&s, 96).await;
-    assert_eq!(wait(&s, &session(&s, &users[12]), elsewhere(), since).await.unwrap(), (503, json!({ "error": "busy" }), 60));
+    assert_eq!(s.state.waiting(), 96);
+    assert_eq!(wait(&s, &one_more, elsewhere(), since).await.unwrap(), (503, json!({ "error": "busy" }), 60));
     s.ok("GET", "/v1/account", Some(&token), Value::Null).await;
     s.ok("POST", "/v1/prelogin", None, json!({ "email": "someone@example.com" })).await;
 
@@ -1594,6 +1611,59 @@ async fn waiting_has_limits_of_its_own_and_holds_nothing_else_up() {
     }
     waiting(&s, 0).await;
     assert_eq!(wait(&s, &token, home, 0).await.unwrap().1, json!({ "changed": true }));
+}
+
+/// Found by the review: a device that was signed out from elsewhere went on waiting, and was
+/// still told when something came.
+#[tokio::test]
+async fn a_device_that_is_signed_out_stops_waiting() {
+    let s = server_with(Config { wait: std::time::Duration::from_secs(20), ..Config::default() });
+    let first = s.account("me@example.com", &Secrets::new()).await;
+    let user = user_of(&s, &first).await;
+    let (second, third, from) = (session(&s, &user), session(&s, &user), elsewhere());
+    let (kept, gone, also_gone) = (wait(&s, &first, from, 0), wait(&s, &second, from, 0), wait(&s, &third, from, 0));
+    waiting(&s, 3).await;
+    s.ok("POST", "/v1/logout", Some(&third), Value::Null).await;
+    assert_eq!(also_gone.await.unwrap().0, 401);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!gone.is_finished() && !kept.is_finished(), "a device that is still signed in stopped waiting");
+    s.ok("POST", "/v1/devices/signout-others", Some(&first), Value::Null).await;
+    assert_eq!(gone.await.unwrap(), (401, json!({ "error": "signed_out" }), 0));
+    // The one that stayed still waits, and still hears of news.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!kept.is_finished());
+    s.ok("POST", "/v1/sync/tabs", Some(&first), json!({ "records": [record("tab", 0, b"sealed")] })).await;
+    assert_eq!(kept.await.unwrap().1, json!({ "changed": true }));
+    waiting(&s, 0).await;
+}
+
+/// Found by the review: blanking the names left them in the file's free pages and its log.
+#[test]
+fn old_device_names_are_gone_from_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r3dsync.db");
+    {
+        // A database as it was before: sessions by name, and no note that the names were dropped.
+        let db = r3dsync::db::open(&path).unwrap();
+        db.execute("DELETE FROM meta WHERE key='names dropped'", []).unwrap();
+        db.execute("INSERT INTO users(id, email, created, salt, auth_hash, wrapped_key, recovery_wrapped_key, recovery_verifier, recovery_escrow, epoch) VALUES('u', 'me@example.com', 0, '', '', '', '', '', '', 'e')", []).unwrap();
+        for n in 0..50 {
+            db.execute("INSERT INTO sessions VALUES(?1, 'u', ?2, ?3, 0, 0)", (n.to_string(), n.to_string(), format!("wolfs-den-computer-{n}"))).unwrap();
+        }
+    }
+    let held = |path: &std::path::Path| {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes.extend(std::fs::read(format!("{}-wal", path.display())).unwrap_or_default());
+        bytes.windows(9).any(|w| w == b"wolfs-den")
+    };
+    assert!(held(&path), "the test's own names are not in the file");
+    let db = r3dsync::db::open(&path).unwrap();
+    assert!(!held(&path), "a device's name is still in the file");
+    assert_eq!(db.query_row("SELECT count(*) FROM sessions WHERE name=''", [], |r| r.get::<_, i64>(0)).unwrap(), 50);
+    // Once: the next start does not make the file anew again.
+    assert_eq!(r3dsync::db::counted(&db, "names dropped").unwrap(), 1);
+    drop(db);
+    assert_eq!(r3dsync::db::counted(&r3dsync::db::open(&path).unwrap(), "names dropped").unwrap(), 1);
 }
 
 /// Over a real connection: a browser that goes away while it waits frees its place at once,

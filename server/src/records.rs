@@ -46,18 +46,38 @@ pub async fn wait(
     S(state): S<Arc<State>>, auth: Auth, caller: Caller, Extension(places): Extension<Places>, Path(name): Path<String>, Query(query): Query<Since>,
 ) -> Answer {
     collection(&name)?;
-    let waiting = state.wait_for(&auth, &caller)?;
+    let waiting = state.wait_for(&auth, &caller, &name)?;
     let until = tokio::time::Instant::now() + state.config.wait;
+    let (mut asked, mut ended) = (false, waiting.ended());
     loop {
         // Listening before looking, so that what is stored in between is not missed.
-        let news = std::pin::pin!(waiting.news.notified());
-        let mut news = news;
-        news.as_mut().enable();
-        let changed = db::newer(&state.db(), &auth.user, &name, query.since, state.now())?;
+        let mut told = std::pin::pin!(waiting.news.told.notified());
+        told.as_mut().enable();
+        // The database is asked once, as any request asks it: off the threads that answer, and
+        // while this still holds its caller's place. After that, whoever stores something says
+        // what it stored, and no waiter asks again.
+        let changed = if asked {
+            waiting.newer(query.since)
+        } else {
+            asked = true;
+            let (user, name, since, now) = (auth.user.clone(), name.clone(), query.since, state.now());
+            state.with_db(move |db| Ok(db::newer(db, &user, &name, since, now)?)).await? || waiting.newer(query.since)
+        };
         // From here on it only waits: that takes none of the places for requests being answered.
         places.give_back();
-        if changed || tokio::time::timeout_at(until, news).await.is_err() {
-            return Ok(Json(json!({ "changed": changed })));
+        if changed {
+            return Ok(Json(json!({ "changed": true })));
+        }
+        // Sessions of the account were ended: if this one was among them, it has no business
+        // waiting on, or hearing that something came. One row, by its key.
+        if waiting.ended() != ended {
+            ended = waiting.ended();
+            if !db::session_lives(&state.db(), &auth.user, &auth.session)? {
+                return Err(refused(StatusCode::UNAUTHORIZED, "signed_out"));
+            }
+        }
+        if tokio::time::timeout_at(until, told).await.is_err() {
+            return Ok(Json(json!({ "changed": false })));
         }
     }
 }
@@ -103,15 +123,15 @@ pub async fn store(S(state): S<Arc<State>>, auth: Auth, Path(name): Path<String>
     }
     let now = state.now();
     let room = state.clone();
-    let user = auth.user.clone();
+    let (user, collection_name) = (auth.user.clone(), name.clone());
     let stored = state.with_db(move |db| {
         room.room(db)?;
         Ok(db::store(db, &auth.user, &name, &uploads, now)?)
     });
     match stored.await? {
         Stored::Done { stored, conflicts } => {
-            if !stored.is_empty() {
-                state.wake(&user);
+            if let Some(newest) = stored.iter().map(|s| s.1).max() {
+                state.wake(&user, &collection_name, newest);
             }
             let stored: serde_json::Map<String, serde_json::Value> = stored.into_iter().map(|(id, modified)| (id, modified.into())).collect();
             Ok(Json(json!({ "stored": stored, "conflicts": conflicts })))
