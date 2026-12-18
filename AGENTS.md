@@ -42,6 +42,8 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/blocker.rs` | Filter lists compiled to WebKit's own format |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
 | `src/passwords.rs` | Logins, in the system keyring through libsecret |
+| `src/passkeys.rs` | Passkeys: the authenticator, its keys in the keyring, and the dialogs. Its top says how a passkey is stored |
+| `src/browser/passkeys.rs` | Passkeys for pages: what `src/passkeys.js` (the page's world) asks through `src/passkeys-bridge.js` (ours), checked |
 | `src/wallet.rs` | Payment cards and addresses, in the keyring like logins. `countries.txt` names the countries |
 | `src/dialogs.rs` | Smaller secondary windows |
 | `src/preferences.rs` | The settings window, its search, and the General, Appearance and About pages |

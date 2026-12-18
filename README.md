@@ -63,6 +63,9 @@ never replaces itself; at most it says that a newer version exists.
 - **Translation** (`src/translate.rs`, `src/browser/translate.rs`): a page in another language than yours is
   offered for translation with Kagi Translate, which needs a Kagi account (the free kind is enough). The
   browser adds Kagi's own extension when it is first wanted, and never talks to Kagi itself.
+- **Passkeys** (`src/passkeys.rs`): WebKitGTK has none, so R3DBrowser makes and keeps them itself, in the system
+  keyring, and they work on every site that offers them. Nothing is saved or signed without a dialog that names
+  the site and the account. What a page can and cannot do is in [SECURITY.md](SECURITY.md).
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.

@@ -50,6 +50,12 @@ release whose number is higher than its own.
   private windows, and nothing leaves the computer until a translation is asked for.
 - Extensions are told when cookies change (`cookies.onChanged`) while their background page is
   awake, and can close `storage.session` to their content scripts (`setAccessLevel`).
+- Passkeys. WebKitGTK has none, so R3DBrowser makes and keeps them itself, in the system keyring
+  next to your logins, and they work on every site that offers them. A dialog names the site and
+  the account before one is saved or used; with several accounts you choose. Sites that offer
+  passkeys in their login form list them under the field, with the saved passwords. They are
+  listed and deleted under Settings > Passwords & Autofill. A private window uses the passkeys
+  you have and makes none. `SECURITY.md` says what a page can and cannot do.
 
 ## 0.1.2 (18 December 2026)
 

@@ -19,6 +19,7 @@ mod import;
 mod menu;
 mod newtab;
 mod palette;
+mod passkeys;
 mod password_manager;
 mod passwords;
 mod preferences;
