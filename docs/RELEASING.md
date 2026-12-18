@@ -54,6 +54,10 @@ key as the Linux files. To try a change without releasing, run the Windows workf
   interface for Windows changes between builds without notice, and the test that opens pages is
   what notices. Fix it on the same branch (a push there runs the check again), or close the pull
   request and delete its branch and pre-release; next month's run proposes a newer build.
+- **A green check does not show that pages are painted.** GitHub's computers have no graphics
+  card, so there the test does everything but look at the screen. Before merging, run
+  `cargo test -- --ignored real_pages` in `windows/` on a real Windows computer with the new build
+  (`windows\fetch.ps1`, then `. windows\env.ps1`), or install the check's installer and look.
 - **Old `webkit-*` pre-releases** are deleted by hand, never by a workflow. Keep the one master's
   `webkit-build.txt` names, any that the `webkit-build.txt` of a `v*` tag names (that release's
   installer can only be built again with it), and beyond those the newest three. Delete with

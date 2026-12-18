@@ -128,5 +128,6 @@ Look at a screenshot of any interface you change.
 virtual display draws in software, which adds 50 to 150 MB to each process that a real card does not.
 
 On Windows: `. windows\env.ps1`, then `cargo test` in `windows/`. `cargo test -- --ignored real_pages`
-opens a real window for half a minute, with a throwaway profile. To run the program by hand, set
-`R3DBROWSER_DATA` to a throwaway folder first.
+opens a real window for half a minute, with a throwaway profile. `windows\fetch.ps1` downloads the
+GTK and WebKit that `env.ps1` points at. GitHub runs both, but cannot see whether a page is painted.
+To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.
