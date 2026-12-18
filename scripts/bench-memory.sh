@@ -27,10 +27,15 @@ case $program in
   *) start=("$program"); add=("$program"); names='WebKit|R3DBrowser';;
 esac
 "${start[@]}" "${@:1:1}" > /dev/null 2>&1 &
+root=$!
 [ $# -gt 1 ] && sleep 10
 for address in "${@:2}"; do "${add[@]}" "$address" > /dev/null 2>&1 & sleep 3; done
+# Only the browser started here and what it started: other programs use WebKit too.
+mine() {
+  ps -e -o pid=,ppid= | awk -v root="$root" '{up[$1]=$2} END{for(p in up){q=p; for(i=0;i<64&&q>1;i++){if(q==root){print "/proc/"p; break} q=up[q]}}}'
+}
 measure() {
-  for p in /proc/[0-9]*; do
+  for p in $(mine); do
     read -r name < "$p/comm" 2> /dev/null || continue
     [[ $name =~ ^($names) ]] || continue
     awk -v name="${name// /-}" '/^Pss:/{p=$2}/^Private/{u+=$2}END{if(p>3000)printf "%s %d %d\n",name,p/1024,u/1024}' "$p/smaps_rollup" 2> /dev/null
@@ -38,7 +43,7 @@ measure() {
 }
 sleep "$seconds"; measure
 if [ "$verbose" ]; then
-  for p in /proc/[0-9]*; do
+  for p in $(mine); do
     read -r name < "$p/comm" 2> /dev/null || continue
     [[ $name =~ ^($names) ]] || continue
     echo "    $name"
