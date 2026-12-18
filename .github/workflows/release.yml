@@ -43,9 +43,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  windows:
+    name: Windows
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows.yml
+
   sign:
     name: Sign
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -60,6 +66,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: unsigned
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-windows
+          path: dist
       - name: Sign
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -72,7 +82,7 @@ jobs:
             exit 1
           fi
           chmod +x signer
-          ./signer sign dist/R3DBrowser-linux-* dist/SHA256SUMS
+          ./signer sign dist/R3DBrowser-linux-* dist/R3DBrowser-windows-* dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
