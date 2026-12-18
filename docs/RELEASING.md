@@ -105,6 +105,5 @@ the signature if `minisign` is installed; install it), and writes each `.SRCINFO
 then shows that the package still builds; `namcap PKGBUILD *.pkg.tar.zst` says more if installed.
 The AUR accepts only a branch named `master`.
 
-Both packages say `license=('LicenseRef-unknown')` because the project has no licence yet. Choose
-one before publishing, set its SPDX name in both PKGBUILDs, and install the file to
-`/usr/share/licenses/`.
+Both packages say `license=('MPL-2.0' 'Apache-2.0')`: the project's licence, and the bundled
+Readability's. Both are common licences on Arch, so neither file needs installing.

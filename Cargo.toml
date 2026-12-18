@@ -2,6 +2,7 @@
 name = "r3dbrowser"
 version = "0.1.2"
 edition = "2024"
+license = "MPL-2.0"
 build = "src/agent/build.rs"
 
 # The process name people see in a task manager.

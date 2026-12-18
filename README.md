@@ -108,5 +108,9 @@ visit, the filter list downloads, and the update check, which carries no identif
 
 ## Licence
 
-Not chosen yet. Reader view uses Mozilla's [Readability](https://github.com/mozilla/readability) 0.6.0, unchanged,
-under the Apache License 2.0: see `src/readability/LICENSE.md`.
+R3DBrowser is under the [Mozilla Public License 2.0](LICENSE), the licence Firefox uses.
+
+Reader view uses Mozilla's [Readability](https://github.com/mozilla/readability) 0.6.0, unchanged,
+under the Apache License 2.0: see `src/readability/LICENSE.md`. Cookie pop-ups are answered by
+DuckDuckGo's [autoconsent](https://github.com/duckduckgo/autoconsent), under the MPL 2.0 as well:
+see `src/autoconsent/LICENSE`.

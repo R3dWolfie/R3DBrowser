@@ -2,6 +2,7 @@
 name = "r3dsync"
 version = "0.1.0"
 edition = "2024"
+license = "MPL-2.0"
 description = "The server behind R3D accounts and sync. It stores encrypted records it cannot read."
 publish = false
 

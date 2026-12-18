@@ -5,6 +5,7 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- R3DBrowser is open source under the Mozilla Public License 2.0, the licence Firefox uses.
 - Cookie pop-ups are answered with "reject": DuckDuckGo's autoconsent knows the consent platforms
   of most sites and presses "Reject all", or unticks every purpose and saves. On a pop-up it does
   not know, only a button that says no is pressed; nothing is ever accepted. A page is only

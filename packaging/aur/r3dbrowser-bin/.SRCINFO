@@ -4,7 +4,8 @@ pkgbase = r3dbrowser-bin
 	pkgrel = 1
 	url = https://github.com/R3dWolfie/R3DBrowser
 	arch = x86_64
-	license = LicenseRef-unknown
+	license = MPL-2.0
+	license = Apache-2.0
 	depends = webkitgtk-6.0>=2.52
 	depends = libadwaita>=1:1.6
 	depends = gtk4>=1:4.18
