@@ -137,7 +137,10 @@ mod tests {
         assert_eq!(without_nvidia(Vec::new()), None);
     }
 
+    /// It weighs the whole process, so it runs alone, as scripts/test.sh runs the ignored tests:
+    /// beside other tests (such as sync's, which stretch passwords in 64 MiB) the figures mean nothing.
     #[test]
+    #[ignore]
     fn freed_memory_goes_back() {
         // Small pieces with one kept now and then, which is what keeps glibc from returning the rest.
         let pieces = || (0..400_000).map(|_| vec![1u8; 300]).collect::<Vec<_>>();
