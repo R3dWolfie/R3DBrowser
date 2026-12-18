@@ -91,6 +91,14 @@ pub struct Settings {
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
     /// Origins where saving a password is never offered.
     pub never_save: BTreeSet<String>,
+    /// Offer to translate pages written in another language than `translate_into`.
+    pub offer_translation: bool,
+    /// The language pages are translated into, as a code such as "en"; empty for the system's.
+    pub translate_into: String,
+    /// Languages whose pages are translated as they open, by code.
+    pub always_translate: BTreeSet<String>,
+    /// Sites where translation is never offered, by host.
+    pub never_translate: BTreeSet<String>,
     /// The new tab page has made its first offers (import, vertical tabs, default browser) and
     /// the user has put them away.
     pub welcomed: bool,
@@ -155,6 +163,10 @@ impl Default for Settings {
             autoplay: Autoplay::BlockAudio,
             permissions: BTreeMap::new(),
             never_save: BTreeSet::new(),
+            offer_translation: true,
+            translate_into: String::new(),
+            always_translate: BTreeSet::new(),
+            never_translate: BTreeSet::new(),
             welcomed: false,
             window_size: (1200, 800),
             maximized: false,

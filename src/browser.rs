@@ -42,6 +42,8 @@ mod screenshot;
 pub(crate) mod selection;
 mod split;
 mod tabs;
+mod translate;
+pub(crate) use translate::settings as translation_settings;
 
 /// Isolated script world, so pages cannot reach the password code.
 const WORLD: &str = "r3dbrowser";
@@ -138,6 +140,7 @@ pub struct Tab {
     autofill: autofill::State,
     /// Whether the page looks like an article; `None` until it has been looked at.
     readerable: Cell<Option<bool>>,
+    translate: translate::State,
     /// Small windows in the page's corner that wait for an answer, such as the offer to save a
     /// password. Each is named after its kind.
     panels: gtk::Box,
@@ -384,6 +387,7 @@ impl Browser {
             typed_login: RefCell::default(),
             autofill: Default::default(),
             readerable: Cell::default(),
+            translate: Default::default(),
             panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
@@ -736,6 +740,7 @@ impl Browser {
             }
             this.apply_filters(&tab);
             this.refresh();
+            this.translation_load_changed(&tab, event);
         }));
         view.connect_web_process_terminated(on!(|this, tab, _, reason| {
             this.sleep(&tab);
@@ -1016,6 +1021,7 @@ impl Browser {
         self.wake(&tab);
         extensions::activated(self, &tab);
         self.split_selected(&tab);
+        self.consider_translation(&tab);
         // Idle time counts from leaving a tab, not from opening it.
         if let Some(left) = self.front.replace(Rc::downgrade(&tab)).upgrade() {
             left.last_used.set(Instant::now());

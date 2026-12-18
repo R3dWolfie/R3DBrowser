@@ -74,6 +74,7 @@ pub const ACTIONS: &[Action] = &[
     action("reload", "Reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
     action("reload-all", "Reload Without Cache", &["<Ctrl><Shift>r", "<Ctrl>F5"], |b| b.reload(true)),
     action("find", "Find in Page", &["<Ctrl>f"], |b| b.show_find()),
+    action("translate-page", "Translate Page", &[], |b| b.translate_page()),
     action("print", "Print", &["<Ctrl>p"], |b| b.print()),
     action("save-page", "Save Page As", &["<Ctrl>s"], |b| b.save_page()),
     action("screenshot", "Screenshot of Whole Page", &["<Ctrl><Shift>s"], |b| b.screenshot()),

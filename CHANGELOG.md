@@ -40,6 +40,16 @@ release whose number is higher than its own.
   passwords, the ad blocker and per-site settings are shared; clearing browsing data clears the
   containers too. A container costs nothing until its first tab, which takes what a tab of a new
   site takes. Private windows have none.
+- Pages in another language can be translated with Kagi Translate. The tab in front offers it in
+  its corner: Translate, Always Translate that language, or Never for This Site. The first time,
+  Kagi's own extension is added from addons.mozilla.org after one question, and Kagi's sign-in
+  opens if it is needed: Kagi translates for people with an account, of which the free kind is
+  enough. After that, the next pages of the site in that tab are translated as they open. "Translate
+  Page" in the menu does it for any page. Settings > General has the language to translate into,
+  which is the system's unless chosen, and both lists. Nothing is looked at in background tabs or
+  private windows, and nothing leaves the computer until a translation is asked for.
+- Extensions are told when cookies change (`cookies.onChanged`) while their background page is
+  awake, and can close `storage.session` to their content scripts (`setAccessLevel`).
 
 ## 0.1.2 (18 December 2026)
 

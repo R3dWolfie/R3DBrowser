@@ -78,6 +78,15 @@ impl Runtime {
     async fn storage(self: &Rc<Self>, app: &Rc<App>, method: &str, arg: &Value) -> Result<Value> {
         ensure!(self.has("storage"), "Missing storage permission");
         let (area, op) = method.split_once('.').context("Invalid storage area")?;
+        if method == "session.setAccessLevel" {
+            let open = match arg["accessLevel"].as_str() {
+                Some("TRUSTED_AND_UNTRUSTED_CONTEXTS") => true,
+                Some("TRUSTED_CONTEXTS") => false,
+                _ => bail!("Invalid access level"),
+            };
+            self.session_open.set(open);
+            return Ok(Value::Null);
+        }
         let _lock = self.local.lock().await;
         ensure!(self.enabled.get(), "Disabled");
         let (result, changes) = match area {
@@ -352,6 +361,106 @@ impl Runtime {
             _ => bail!("Unsupported extension API"),
         }
     }
+}
+
+/// What tells extensions that a cookie changed. WebKit only says that some cookie did, so
+/// the cookies are compared with how they were. None of this runs, and nothing is kept, unless
+/// an extension that is awake listens: one that sleeps has nothing a change could make stale.
+#[derive(Default)]
+pub struct CookieWatch {
+    connected: Cell<bool>,
+    /// The cookies when they were last looked at; `None` while nobody listens.
+    seen: RefCell<Option<HashMap<String, Value>>>,
+    looking: Cell<bool>,
+}
+
+async fn all_cookies(app: &App) -> Option<HashMap<String, Value>> {
+    let cookies = app.session.cookie_manager()?.all_cookies_future().await.ok()?;
+    let entry = |mut cookie: soup::Cookie| {
+        let details = cookie_json(&mut cookie);
+        (format!("{}\n{}\n{}", details["domain"], details["path"], details["name"]), details)
+    };
+    Some(cookies.into_iter().map(entry).collect())
+}
+
+/// What happened between two looks at the cookies, as `cookies.onChanged` reports it: whether
+/// the cookie went away, the cookie, and why.
+fn cookie_changes(old: &HashMap<String, Value>, new: &HashMap<String, Value>) -> Vec<(bool, Value, &'static str)> {
+    let mut changes = vec![];
+    for (key, cookie) in old {
+        match new.get(key) {
+            None => changes.push((true, cookie.clone(), "explicit")),
+            Some(now) if now != cookie => {
+                changes.push((true, cookie.clone(), "overwrite"));
+                changes.push((false, now.clone(), "explicit"));
+            }
+            _ => {}
+        }
+    }
+    changes.extend(new.iter().filter(|(key, _)| !old.contains_key(*key)).map(|(_, cookie)| (false, cookie.clone(), "explicit")));
+    changes
+}
+
+/// Starts telling extensions about cookies, now that one of them listens.
+pub(super) fn watch_cookies(app: &Rc<App>) {
+    let watch = &app.extensions.cookies;
+    if !watch.connected.replace(true)
+        && let Some(manager) = app.session.cookie_manager()
+    {
+        manager.connect_changed(glib::clone!(
+            #[weak]
+            app,
+            move |_| {
+                let watch = &app.extensions.cookies;
+                if watch.seen.borrow().is_none() || watch.looking.replace(true) {
+                    return;
+                }
+                glib::spawn_future_local(async move {
+                    // A page that loads sets many cookies in a row; they are looked at once.
+                    glib::timeout_future(Duration::from_millis(300)).await;
+                    let watch = &app.extensions.cookies;
+                    watch.looking.set(false);
+                    let listeners: Vec<_> = app.extensions.running().into_iter().filter(|rt| rt.hears("cookies.onChanged")).collect();
+                    if listeners.is_empty() {
+                        watch.seen.take();
+                        return;
+                    }
+                    let Some(new) = all_cookies(&app).await else { return };
+                    let Some(old) = watch.seen.replace(Some(new.clone())) else { return };
+                    for (removed, cookie, cause) in cookie_changes(&old, &new).into_iter().take(64) {
+                        let host = cookie["domain"].as_str().unwrap_or_default().trim_start_matches('.');
+                        let path = cookie["path"].as_str().unwrap_or("/");
+                        for rt in &listeners {
+                            if rt.has("cookies") && ["http", "https"].iter().any(|scheme| rt.allows(&format!("{scheme}://{host}{path}"))) {
+                                rt.tell("cookies.onChanged", json!([{"removed": removed, "cookie": cookie, "cause": cause}]));
+                            }
+                        }
+                    }
+                });
+            }
+        ));
+    }
+    if watch.seen.borrow().is_none() {
+        let app = app.clone();
+        glib::spawn_future_local(async move {
+            let cookies = all_cookies(&app).await;
+            let seen = &app.extensions.cookies.seen;
+            if seen.borrow().is_none() {
+                seen.replace(cookies);
+            }
+        });
+    }
+}
+
+#[test]
+fn cookie_changes_are_told_apart() {
+    let cookie = |name: &str, value: &str| (name.to_string(), json!({"name": name, "value": value}));
+    let old = HashMap::from([cookie("kept", "1"), cookie("gone", "2"), cookie("changed", "3")]);
+    let new = HashMap::from([cookie("kept", "1"), cookie("changed", "4"), cookie("new", "5")]);
+    let mut changes: Vec<_> = cookie_changes(&old, &new).into_iter().map(|(removed, c, cause)| format!("{removed} {}={} {cause}", c["name"].as_str().unwrap(), c["value"].as_str().unwrap())).collect();
+    changes.sort();
+    assert_eq!(changes, ["false changed=4 explicit", "false new=5 explicit", "true changed=3 overwrite", "true gone=2 explicit"]);
+    assert!(cookie_changes(&new, &new).is_empty());
 }
 
 fn cookie_json(c: &mut soup::Cookie) -> Value {

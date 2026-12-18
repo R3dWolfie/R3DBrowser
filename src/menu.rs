@@ -132,6 +132,7 @@ impl Menu {
         self.action(&main, "Screenshot of Whole Page", "screenshot");
         self.action(&main, "Find in Page…", "find");
         self.action(&main, "Reader View", "reader-view");
+        self.action(&main, "Translate Page", "translate-page");
         self.zoom(&main);
         separator(&main);
         self.action(&main, "Command Palette", "command-palette");
