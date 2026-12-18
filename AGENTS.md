@@ -18,6 +18,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/autofill.rs` | Filling in logins, cards and addresses, and the list under a field. `src/page.js` finds the fields, `src/fill.js` fills them |
 | `src/browser/translate.rs` | Offering to translate the page in front, and starting Kagi Translate's extension for it |
 | `src/browser/context.rs` | The right-click menu of a page |
+| `src/browser/pip.rs` | Picture-in-picture: a tab's view moved into a small window while `pip.css` shows its video alone, which `pip.js` chose. Its end has the script that KWin keeps the window on top with |
 | `src/browser/reader.rs` | Reader view: the article in a second view in front of the page. `reader.css` styles it |
 | `src/readability/` | Mozilla's Readability 0.6.0, unchanged (Apache-2.0). Runs in a script world of its own |
 | `src/browser/screenshot.rs` | Screenshot of a whole page, saved and copied |
@@ -60,6 +61,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/wallet_page.rs` | The cards and addresses on that page |
 | `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
 | `src/fingerprint.rs` | Fingerprinting protection: a seed for each site and session, and which tabs get `src/fingerprint.js`, the noise in what a page reads back |
+| `src/dark.rs` | Dark pages: which pages get `dark.js`, which looks whether a page is light, and `dark.css`, which turns it dark. The site's switch |
 | `src/autoplay.rs` | Whether a site may start video and sound by itself: the rule WebKit gets for each navigation |
 | `src/palette.rs` | The command palette: finds commands, open tabs and settings pages. Built when opened, dropped when closed |
 | `src/feed.js` | Feeds of full-height videos: one notch of the wheel is one video |
@@ -133,6 +135,7 @@ something else is being read: let a page finish its first read before saving in 
 it, and builds it first if `scripts/test.sh` has not. The server never logs a password, key, token,
 code or email body, and an email address only as a keyed hash.
 Look at a screenshot of any interface you change.
+`scripts/kwin.sh`, inside `headless.sh`, runs a test under a KWin of its own, for what only KDE does.
 `scripts/bench-memory.sh` measures memory; compare a release build with the one before, twice. The
 virtual display draws in software, which adds 50 to 150 MB to each process that a real card does not.
 

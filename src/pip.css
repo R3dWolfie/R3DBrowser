@@ -1,0 +1,41 @@
+/* Picture-in-picture: the marked video alone, filling the view. In the page's user style sheet
+   while its view is in the small window, so that it wins from the page's own rules. */
+:root[r3d-pip-path] { background: #000 !important; overflow: hidden !important; filter: none !important; }
+:root[r3d-pip-path] * { visibility: hidden !important; }
+/* Nothing on the way down may give the video another box to fill than the window, or cut it. */
+[r3d-pip-path] {
+  transform: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  perspective: none !important;
+  contain: none !important;
+  container-type: normal !important;
+  will-change: auto !important;
+  clip-path: none !important;
+  mask: none !important;
+  opacity: 1 !important;
+}
+/* The second name is for the page itself, where the rule that hides everything counts for
+   more; the first for a video inside a component, which that rule does not reach. */
+[r3d-pip], :root[r3d-pip-path] [r3d-pip] {
+  visibility: visible !important;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  object-fit: contain !important;
+  background: #000 !important;
+  z-index: 2147483647 !important;
+  transform: none !important;
+  filter: none !important;
+  clip-path: none !important;
+  opacity: 1 !important;
+}

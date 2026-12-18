@@ -252,6 +252,7 @@ impl Menu {
         self.action(&tools, if vertical { "Use Horizontal Tabs" } else { "Use Vertical Tabs" }, "vertical-tabs");
         let split = self.browser.current().is_some_and(|t| self.browser.split_partner(&t).is_some());
         self.action(&tools, if split { "Close Split View" } else { "Split View" }, "split-view");
+        self.action(&tools, "Picture-in-Picture", "picture-in-picture");
         self.action(&tools, "Task Manager", "task-manager");
         self.action(&tools, "Developer Tools", "inspect");
         separator(&tools);

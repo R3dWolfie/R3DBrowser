@@ -779,6 +779,20 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         themes.append(&button);
     }
     group.add(&themes);
+    let group = prefs.group(&page, "Pages", "");
+    let choices: Vec<&str> = crate::dark::CHOICES.iter().map(|c| c.0).collect();
+    let chosen = crate::dark::CHOICES.iter().position(|c| c.1 == settings.dark_pages).unwrap_or_default();
+    group.add(&choice(
+        "Dark pages",
+        "Light sites are shown dark. Ctrl+Alt+D turns it off on one site",
+        &choices,
+        chosen,
+        clone!(
+            #[weak]
+            app,
+            move |at| app.change(|s| s.dark_pages = crate::dark::CHOICES[at].1)
+        ),
+    ));
 
     let group = prefs.group(&page, "Accent Colour", "");
     let swatches = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).margin_top(10).margin_bottom(10).build();

@@ -188,6 +188,7 @@ impl Browser {
         let Some(tab) = self.tab_of(page) else { return };
         crate::extensions::closed(self, &tab);
         super::agent::detach(&tab);
+        self.end_pip(&tab);
         self.split_closing(&tab);
         if tab.extension.borrow().is_none() && !tab.uri().is_empty() {
             self.closed.borrow_mut().push((tab.uri(), tab.page.title().into(), tab.container.get()));

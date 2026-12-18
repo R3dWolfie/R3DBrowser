@@ -15,7 +15,7 @@ use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
 
 /// What a site can be allowed for good: the name in the settings file, and the one people see.
 const KINDS: &[(&str, &str)] =
-    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::autoplay::KIND, "Autoplay"), (crate::fingerprint::KIND, "Fingerprinting")];
+    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::autoplay::KIND, "Autoplay"), (crate::fingerprint::KIND, "Fingerprinting"), (crate::dark::KIND, "Dark pages")];
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {
@@ -107,7 +107,14 @@ pub fn request(browser: &Rc<Browser>, uri: &str, request: &PermissionRequest) {
 /// "Camera allowed · Location blocked"
 fn describe(site: &std::collections::BTreeMap<String, bool>) -> String {
     let known = KINDS.iter().filter_map(|(kind, name)| Some((name, site.get(*kind)?)));
-    known.map(|(name, allow)| format!("{name} {}", if *allow { "allowed" } else { "blocked" })).collect::<Vec<_>>().join(" · ")
+    // Dark pages are no wish of the site's to allow or block.
+    let word = |name: &str, allow: bool| match (name == "Dark pages", allow) {
+        (true, true) => "on",
+        (true, false) => "off",
+        (false, true) => "allowed",
+        (false, false) => "blocked",
+    };
+    known.map(|(name, allow)| format!("{name} {}", word(name, *allow))).collect::<Vec<_>>().join(" · ")
 }
 
 // ---- Clearing data ----

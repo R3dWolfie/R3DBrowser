@@ -85,6 +85,11 @@ never replaces itself; at most it says that a newer version exists.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
   with a certificate nobody vouches for, such as a router, can be continued to; that is remembered for that
   site and certificate, and the address bar shows a warning instead of a lock from then on.
+- **Picture-in-picture** (`src/browser/pip.rs`): Ctrl+Alt+P or a right click on a video puts it in a small
+  window that plays on over other tabs and programs. The tab's own page moves there, so it costs nothing more.
+  It stays on top on KDE Plasma; other desktops do not let a program ask for that.
+- **Dark pages** (`src/dark.rs`): light sites are shown dark while the browser is, unless they have a dark look
+  of their own. Ctrl+Alt+D or the lock in the address bar turns it off for one site.
 - **Reader view** (`src/browser/reader.rs`): Ctrl+Alt+R, or the book button that appears on articles, shows the
   article alone in R3D colours. Nothing in it runs, and Back returns to the page as it was.
 - **Screenshots** (`src/browser/screenshot.rs`): Ctrl+Shift+S saves the whole page, top to bottom, in

@@ -86,6 +86,8 @@ pub const ACTIONS: &[Action] = &[
     action("save-page", "Save Page As", &["<Ctrl>s"], |b| b.save_page()),
     action("screenshot", "Screenshot of Whole Page", &["<Ctrl><Shift>s"], |b| b.screenshot()),
     action("reader-view", "Reader View", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
+    action("picture-in-picture", "Picture-in-Picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
+    action("dark-site", "Dark Pages On or Off for This Site", &["<Ctrl><Alt>d"], |b| b.toggle_dark_site()),
     action("bookmark", "Bookmark This Page", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("agent-control", "Agent Control", &[], crate::browser::agent::preferences),
     action("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"], dialogs::bookmarks),

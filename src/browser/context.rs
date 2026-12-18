@@ -18,6 +18,8 @@ pub(super) enum Command {
     SavePage,
     Print,
     Screenshot,
+    /// With the address of the video that was clicked.
+    PictureInPicture(Option<String>),
 }
 
 /// WebKit's entries that open a window of their own, or do what a plain click does.
@@ -50,8 +52,10 @@ pub(super) fn first_entries(link: Option<&str>, image: Option<&str>, media: Opti
 }
 
 /// The entries that follow one of WebKit's own.
-pub(super) fn entries_after(stock: Stock, selection: bool, search_engine: &str) -> Vec<(String, Command)> {
+pub(super) fn entries_after(stock: Stock, selection: bool, search_engine: &str, media: Option<&str>) -> Vec<(String, Command)> {
     match stock {
+        // WebKit offers this for a video and not for sound alone.
+        Stock::EnterVideoFullscreen => vec![("Picture-in-Picture".into(), Command::PictureInPicture(media.map(Into::into)))],
         Stock::Copy if selection => vec![(format!("Search {search_engine} for Selection"), Command::SearchSelection)],
         Stock::Reload => vec![("Save Page As…".into(), Command::SavePage), ("Print…".into(), Command::Print), ("Screenshot of Whole Page".into(), Command::Screenshot)],
         _ => vec![],
@@ -89,7 +93,7 @@ impl Browser {
                 continue;
             }
             menu.append(item);
-            for (label, command) in entries_after(item.stock_action(), hit.context_is_selection(), &engine) {
+            for (label, command) in entries_after(item.stock_action(), hit.context_is_selection(), &engine, media.as_deref()) {
                 menu.append(&entry(&label, command));
             }
         }
@@ -126,6 +130,7 @@ impl Browser {
             Command::SavePage => self.save_page(),
             Command::Print => self.print(),
             Command::Screenshot => self.screenshot(),
+            Command::PictureInPicture(media) => self.toggle_pip_of(tab, media.clone()),
         }
     }
 }
@@ -147,9 +152,11 @@ mod tests {
         assert_eq!(labels(private), ["Open Link in New Tab", "Open Link in New Private Window", "Open Image in New Tab"]);
         assert!(first_entries(None, None, None, false).is_empty());
 
-        assert_eq!(entries_after(Stock::Copy, true, "Kagi")[0].0, "Search Kagi for Selection");
-        assert!(entries_after(Stock::Copy, false, "Kagi").is_empty(), "Copy in a text field without a selection");
-        assert_eq!(entries_after(Stock::Reload, false, "")[0].1, Command::SavePage);
+        assert_eq!(entries_after(Stock::Copy, true, "Kagi", None)[0].0, "Search Kagi for Selection");
+        assert!(entries_after(Stock::Copy, false, "Kagi", None).is_empty(), "Copy in a text field without a selection");
+        assert_eq!(entries_after(Stock::Reload, false, "", None)[0].1, Command::SavePage);
+        let video = entries_after(Stock::EnterVideoFullscreen, false, "", Some("https://a.test/v.webm"));
+        assert_eq!(video, [("Picture-in-Picture".to_string(), Command::PictureInPicture(Some("https://a.test/v.webm".into())))]);
         assert!(DROPPED.contains(&Stock::OpenLinkInNewWindow) && !DROPPED.contains(&Stock::DownloadLinkToDisk));
     }
 }

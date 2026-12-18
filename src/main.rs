@@ -6,6 +6,7 @@ mod blocker;
 mod browser;
 mod consent;
 mod containers;
+mod dark;
 mod default_browser;
 mod dialogs;
 mod downloads;

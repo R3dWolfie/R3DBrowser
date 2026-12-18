@@ -1,0 +1,6 @@
+/* Dark pages: a light page turned around, and what must not be turned around turned back. */
+:root[r3d-dark] { filter: invert(1) hue-rotate(180deg) !important; }
+:root[r3d-dark="bare"] { background-color: #fff !important; }
+:root[r3d-dark] :is(img, video, canvas, iframe, embed, object, [style*="background-image"], [style*="url("]) { filter: invert(1) hue-rotate(180deg) !important; }
+/* Once is enough for a picture inside something that has been turned back. */
+:root[r3d-dark] :is([style*="background-image"], [style*="url("]) :is(img, video, canvas, iframe, embed, object, [style*="background-image"], [style*="url("]) { filter: none !important; }

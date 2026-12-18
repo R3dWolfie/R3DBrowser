@@ -190,7 +190,12 @@ impl App {
         adw::StyleManager::default().connect_dark_notify(clone!(
             #[weak]
             this,
-            move |_| this.apply_theme()
+            move |_| {
+                this.apply_theme();
+                // Dark pages can go with the theme.
+                let windows = this.windows.borrow().clone();
+                windows.iter().for_each(|window| window.apply_dark_pages());
+            }
         ));
         crate::extensions::register(&this);
         this.tidy_containers();

@@ -34,6 +34,15 @@ pub enum Fingerprinting {
     Off,
 }
 
+/// When light pages are shown dark.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum DarkPages {
+    Off,
+    /// While the browser itself is dark.
+    WithDarkTheme,
+    Always,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -45,6 +54,8 @@ pub struct Settings {
     /// Search address; `%s` stands for the query.
     pub search: String,
     pub scheme: Scheme,
+    /// Sites can differ, with "dark" in `permissions`.
+    pub dark_pages: DarkPages,
     /// The one number the whole R3D palette is built from, as on the R3D website.
     pub accent_hue: u16,
     pub vertical_tabs: bool,
@@ -101,7 +112,7 @@ pub struct Settings {
     /// Sites can go without, with "fingerprinting" in `permissions`. Private windows never do.
     pub fingerprinting: Fingerprinting,
     /// What each site may do without asking: origin, then "camera", "microphone", "location",
-    /// "notifications", "autoplay" or "fingerprinting".
+    /// "notifications", "autoplay", "fingerprinting" or "dark".
     pub permissions: BTreeMap<String, BTreeMap<String, bool>>,
     /// Origins where saving a password is never offered.
     pub never_save: BTreeSet<String>,
@@ -126,6 +137,10 @@ pub struct Settings {
     /// The size of the window used last, and whether it filled the screen.
     pub window_size: (i32, i32),
     pub maximized: bool,
+    /// How wide the picture-in-picture window was last, and the corner of the screen it was
+    /// left in, from the top left clockwise. Only KDE says where it is.
+    pub pip_width: i32,
+    pub pip_corner: u8,
 }
 
 pub const SEARCH_ENGINES: &[(&str, &str)] = &[
@@ -149,6 +164,7 @@ impl Default for Settings {
             home_button: true,
             search: SEARCH_ENGINES[0].1.into(),
             scheme: Scheme::Dark,
+            dark_pages: DarkPages::WithDarkTheme,
             accent_hue: ACCENTS[0].1,
             vertical_tabs: false,
             sidebar_width: 240,
@@ -197,6 +213,8 @@ impl Default for Settings {
             sync_off: BTreeSet::new(),
             window_size: (1200, 800),
             maximized: false,
+            pip_width: 400,
+            pip_corner: 2,
         }
     }
 }

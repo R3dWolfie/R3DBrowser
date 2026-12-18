@@ -40,6 +40,7 @@ mod reader;
 pub use reader::SIZES as READER_SIZES;
 mod screenshot;
 mod passkeys;
+mod pip;
 pub(crate) mod selection;
 mod split;
 mod tabs;
@@ -165,6 +166,8 @@ pub struct Tab {
     readerable: Cell<Option<bool>>,
     translate: translate::State,
     passkeys: passkeys::State,
+    /// The small window the tab's video plays in, while it does.
+    pip: RefCell<Option<pip::Pip>>,
     /// Small windows in the page's corner that wait for an answer, such as the offer to save a
     /// password. Each is named after its kind.
     panels: gtk::Box,
@@ -172,6 +175,8 @@ pub struct Tab {
     host: RefCell<String>,
     /// Whether ad blocking is on in `view`; `None` if its filters need to be set again.
     blocking: Cell<Option<bool>>,
+    /// Whether `view` has the script that darkens light pages.
+    pub(crate) dark: Cell<bool>,
     /// The site whose hiding rules `view` has, and those rules.
     hiding: RefCell<Option<(String, UserStyleSheet)>>,
     /// The fingerprinting protection `view` has.
@@ -334,6 +339,7 @@ impl Browser {
         self.ui.home.set_visible(self.app.settings.borrow().home_button);
         self.apply_tab_layout();
         self.restyle_readers();
+        self.apply_dark_pages();
         crate::privacy::apply(self);
     }
 
@@ -432,10 +438,12 @@ impl Browser {
             readerable: Cell::default(),
             translate: Default::default(),
             passkeys: Default::default(),
+            pip: RefCell::default(),
             panels,
             recorded: RefCell::default(),
             host: RefCell::default(),
             blocking: Cell::default(),
+            dark: Cell::default(),
             hiding: RefCell::default(),
             fingerprint: RefCell::default(),
             // A tab opened from a grouped tab belongs with it.
@@ -488,6 +496,7 @@ impl Browser {
     }
 
     pub(crate) fn replace_tab(self: &Rc<Self>, tab: &Rc<Tab>, uri: &str, owner: Option<String>) {
+        self.end_pip(tab);
         tab.extension.replace(owner);
         tab.page.set_icon(gio::Icon::NONE);
         tab.view.take();
@@ -537,6 +546,7 @@ impl Browser {
 
     /// Drops the tab's web process, keeping its history and scroll position.
     pub(crate) fn sleep(&self, tab: &Tab) {
+        self.end_pip(tab);
         let uri = tab.uri();
         let Some(view) = tab.view.take() else { return };
         tab.forget_passkeys();
@@ -571,7 +581,7 @@ impl Browser {
                     || v.display_capture_state() != off
             });
             let kept_awake = self.app.settings.borrow().never_sleeps(&tab.host.borrow());
-            !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() && !self.on_screen(tab)
+            !busy && !kept_awake && !tab.edited.get() && !tab.page.is_pinned() && !self.on_screen(tab) && !tab.in_pip()
         });
         tabs.sort_by_key(|t| std::cmp::Reverse(t.last_used.get()));
         tabs
@@ -667,6 +677,7 @@ impl Browser {
     }
 
     fn make_view(self: &Rc<Self>, tab: &Rc<Tab>, opener: Option<&WebView>) -> WebView {
+        self.end_pip(tab);
         let content = UserContentManager::new();
         if tab.control.borrow().is_none() && !agent::headless() {
             self.connect_passwords(tab, &content);
@@ -692,6 +703,7 @@ impl Browser {
         tab.view.replace(Some(view.clone()));
         tab.owner.replace(Rc::downgrade(self));
         tab.blocking.set(None);
+        tab.dark.set(false);
         tab.hiding.take();
         // What a new window shows first, before anything loads, is its opener's.
         tab.fingerprint.take();
@@ -827,6 +839,8 @@ impl Browser {
                 _ => {}
             }
             this.apply_filters(&tab);
+            // A page that has arrived is acted on too: it may have been redirected to its site.
+            crate::dark::apply(&this, &tab, matches!(event, LoadEvent::Committed | LoadEvent::Finished));
             this.refresh();
             this.translation_load_changed(&tab, event);
         }));
@@ -1239,6 +1253,7 @@ impl Browser {
             move |_| {
                 let tabs = this.tabs.borrow().clone();
                 for tab in tabs { agent::detach(&tab); }
+                this.end_all_pip();
                 extensions::window_event(&this, "windows.onRemoved");
                 this.remember_size();
                 this.app.closed(&this);

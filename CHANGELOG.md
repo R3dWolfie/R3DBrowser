@@ -13,6 +13,27 @@ release whose number is higher than its own.
   that fits the window, and every computer as having eight processors. On by default in
   Settings > Privacy & Ads; the lock in the address bar turns it off on a site that breaks.
   Private windows always have it. Fonts and web workers are not covered yet: see `SECURITY.md`.
+- Picture-in-picture: Ctrl+Alt+P, the right-click menu of a video, or More Tools in the menu puts
+  the video of the page in front into a small window of its own, which plays on while you use
+  other tabs or other programs. It takes the video that is playing, else the largest one in view.
+  The tab says where its video is; "Back to Tab", the command again, or closing the small window
+  puts it back, and closing the tab closes both. The window is dragged by any part of it, shows
+  play and "back to tab" buttons under the mouse, and opens as wide as it was last. It is the
+  page itself that moves there, so nothing loads twice and nothing more is kept in memory; such a
+  tab never sleeps. On KDE Plasma the window stays above the others, on every desktop, and comes
+  back in the corner it was left in. Other desktops let no program ask for that: there it is an
+  ordinary window. A player that a page embeds from another site is shown whole, without the
+  play button.
+- Dark pages: light sites are shown dark while R3DBrowser is dark. Sites with a dark look of
+  their own are told to use it, as before, and are left alone; only a page that is still light
+  once its own styles are in is turned around, pictures and video excepted, before it is first
+  drawn. Settings > Appearance has it: off, with a dark theme (the default), or always.
+  Ctrl+Alt+D, or the switch under the lock in the address bar, turns it off or on for one site,
+  at once and for good. Dark Reader's way of doing this looked better but took about 45 MB more
+  for each tab and held a page such as GitHub's up for most of a second, so pages are turned
+  around with one small style sheet instead: a dark header comes out light, and a picture that a
+  page puts behind its text comes out as a negative. Reader view, PDFs and pictures opened alone
+  are never touched.
 - Workspaces: separate sets of tabs, such as Work, Games and School, each with its own tabs, pinned
   tabs and groups, a name, a picture or an emoji, a colour, and if you like a container that its
   new tabs open in. The sidebar has them in a row at the bottom, with a "+" for a new one; with
