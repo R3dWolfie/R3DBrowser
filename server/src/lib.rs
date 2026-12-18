@@ -40,12 +40,26 @@ pub const SESSION_LIFE: i64 = 365 * DAY;
 pub const HASHES_AT_ONCE: usize = 3;
 /// How many more may wait for their turn before the server says it is busy.
 const HASHES_WAITING: usize = 24;
-/// Requests being answered at once, and connections open at once.
+/// Requests being answered at once, and connections open at once. Requests that hash a
+/// password are not among these: they wait in the hashing queue, which has its own bound,
+/// and so cannot take the places of everything else.
 const REQUESTS_AT_ONCE: usize = 24;
 const CONNECTIONS: usize = 256;
+/// One caller's requests at once, whatever they are.
+const REQUESTS_PER_CALLER: u32 = 4;
+/// A body up to this size is read without further ado. Larger ones (uploads of records) are
+/// read a few at a time, so that what is being read never takes much memory.
+const SMALL_BODY: usize = 64 << 10;
+const LARGE_BODIES_AT_ONCE: usize = 16;
 /// The limiter remembers at most this many callers. Past it, new ones are refused until old
 /// ones run out, rather than the memory growing.
-const LIMITS_KEPT: usize = 200_000;
+const LIMITS_KEPT: usize = 50_000;
+/// Of the emails the server may send, this share is kept for notices nobody asked for ("your
+/// password was changed"): asking for codes cannot use it up, so a notice still goes out
+/// after someone drained the rest.
+const NOTICE_SHARE: u32 = 30;
+/// Notices to one address in an hour. More would be someone using them to pester.
+const NOTICES_PER_ADDRESS: u32 = 10;
 
 pub struct Config {
     /// For passkeys: `https://sync.r3dwolfie.com` and `sync.r3dwolfie.com`.
@@ -60,6 +74,13 @@ pub struct Config {
     pub accounts_per_day: u32,
     /// The database file may grow to this many bytes. Then nothing new is stored.
     pub max_database: i64,
+    /// How long a new connection has to send its first request's head, and how long one that
+    /// was answered may stay idle before the next: longer than the proxy in front keeps its
+    /// connections, or it would now and then send a request into a closed one.
+    pub first_head: Duration,
+    pub idle: Duration,
+    /// How long a request's body may take to arrive, all of it.
+    pub body: Duration,
 }
 
 impl Default for Config {
@@ -72,9 +93,15 @@ impl Default for Config {
             mail_per_day: 100,
             accounts_per_day: 50,
             max_database: 5 << 30,
+            first_head: Duration::from_secs(15),
+            idle: Duration::from_secs(120),
+            body: Duration::from_secs(5),
         }
     }
 }
+
+/// What the limiter counts, by what and who.
+type Counted = HashMap<String, (i64, i64, u32)>;
 
 pub struct State {
     db: Mutex<Connection>,
@@ -82,12 +109,20 @@ pub struct State {
     path: Option<std::path::PathBuf>,
     secret: Vec<u8>,
     pub mailer: Arc<dyn mail::Mailer>,
-    /// By what and who: when the window began, how long it is, and the count in it.
-    limits: Mutex<HashMap<String, (i64, i64, u32)>>,
+    /// By what and who: when the window began, how long it is, and the count in it. With when
+    /// the old ones were last thrown out.
+    limits: Mutex<(Counted, i64)>,
+    /// How many requests each caller has under way.
+    under_way: Mutex<HashMap<String, u32>>,
+    large_bodies: tokio::sync::Semaphore,
+    /// When each global limit last said so in the log.
+    said: Mutex<HashMap<&'static str, i64>>,
     passkeys: passkeys::Passkeys,
     config: Config,
     hashing: Arc<tokio::sync::Semaphore>,
-    hashes_waiting: AtomicUsize,
+    /// Places for hashes running or waiting. Each is held by the hash's own work, never by a
+    /// counter that a caller who hangs up could leave behind.
+    hash_places: Arc<tokio::sync::Semaphore>,
     hashes_running: Arc<AtomicUsize>,
     /// The most password hashes that ever ran at once, for tests.
     pub hashes_peak: Arc<AtomicUsize>,
@@ -114,7 +149,10 @@ impl State {
             passkeys: passkeys::Passkeys::new(&config)?,
             config,
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHES_AT_ONCE)),
-            hashes_waiting: AtomicUsize::new(0),
+            hash_places: Arc::new(tokio::sync::Semaphore::new(HASHES_AT_ONCE + HASHES_WAITING)),
+            under_way: Mutex::default(),
+            large_bodies: tokio::sync::Semaphore::new(LARGE_BODIES_AT_ONCE),
+            said: Mutex::default(),
             hashes_running: Arc::default(),
             hashes_peak: Arc::default(),
             requests: tokio::sync::Semaphore::new(REQUESTS_AT_ONCE),
@@ -139,17 +177,15 @@ impl State {
     /// Runs one password hash, a few at a time. When too many wait already, says so instead
     /// of letting them pile up.
     async fn hash<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
-        if self.hashes_waiting.fetch_add(1, Ordering::SeqCst) >= HASHES_WAITING {
-            self.hashes_waiting.fetch_sub(1, Ordering::SeqCst);
-            return Err(busy("busy"));
-        }
+        // A place in the queue, given back when this is dropped: also when the caller hangs up
+        // while waiting, which a counter would never hear of.
+        let place = self.hash_places.clone().try_acquire_owned().map_err(|_| busy("busy"))?;
         let permit = self.hashing.clone().acquire_owned().await;
-        self.hashes_waiting.fetch_sub(1, Ordering::SeqCst);
         let (running, peak) = (self.hashes_running.clone(), self.hashes_peak.clone());
-        // The permit goes with the work, not with this request: a caller that hangs up does
-        // not free a place while its hash still runs.
+        // Both go with the work, not with this request: a caller that hangs up does not free
+        // a place while its hash still runs.
         let done = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let _held = (place, permit);
             peak.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             let out = work();
             running.fetch_sub(1, Ordering::SeqCst);
@@ -181,11 +217,18 @@ impl State {
     /// Checked and counted in one step, so that requests arriving together cannot all pass.
     fn limit(&self, what: &str, who: &str, max: u32, window: i64) -> Result<(), Error> {
         let now = self.now();
-        let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.limits.lock().unwrap_or_else(|e| e.into_inner());
+        let (limits, pruned) = &mut *guard;
         let key = format!("{what} {who}");
         if !limits.contains_key(&key) && limits.len() >= LIMITS_KEPT {
-            limits.retain(|_, (start, window, _)| now < *start + *window);
+            // Going through all of them is not done for every request that finds it full.
+            if (now - *pruned).abs() >= 10_000 {
+                *pruned = now;
+                limits.retain(|_, (start, window, _)| now < *start + *window);
+            }
             if limits.len() >= LIMITS_KEPT {
+                drop(guard);
+                self.say("the limiter is full: new callers are refused");
                 return Err(Error { status: StatusCode::TOO_MANY_REQUESTS, code: "too_many", retry: Some(60) });
             }
         }
@@ -202,14 +245,47 @@ impl State {
 
     /// Takes back one count, for a try that turned out right.
     fn refund(&self, what: &str, who: &str) {
-        if let Some(entry) = self.limits.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&format!("{what} {who}")) {
+        if let Some(entry) = self.limits.lock().unwrap_or_else(|e| e.into_inner()).0.get_mut(&format!("{what} {who}")) {
             entry.2 = entry.2.saturating_sub(1);
         }
     }
 
+    /// A limit on a caller: on its own network, and with more room on the wider ones it is
+    /// part of, since whoever has a /48 has 65 536 networks to call from. `who` is put before
+    /// each (an email address, for limits on the pair). All are counted, or none.
+    fn limit_caller(&self, what: &str, who: &str, caller: &Caller, max: u32, window: i64) -> Result<(), Error> {
+        for (n, (net, times)) in caller.nets.iter().enumerate() {
+            if let Err(e) = self.limit(what, &format!("{who} {net}"), max * times, window) {
+                caller.nets[..n].iter().for_each(|(net, _)| self.refund(what, &format!("{who} {net}")));
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    fn refund_caller(&self, what: &str, who: &str, caller: &Caller) {
+        caller.nets.iter().for_each(|(net, _)| self.refund(what, &format!("{who} {net}")));
+    }
+
     fn forget_old_limits(&self) {
         let now = self.now();
-        self.limits.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (start, window, _)| now < *start + *window);
+        self.limits.lock().unwrap_or_else(|e| e.into_inner()).0.retain(|_, (start, window, _)| now < *start + *window);
+    }
+
+    /// Says in the log that a limit of the whole server was reached, at most once a minute
+    /// each: these are what someone should look at.
+    fn say(&self, what: &'static str) {
+        let now = self.now();
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        if said.get(what).is_none_or(|last| (now - last).abs() >= MINUTE) {
+            said.insert(what, now);
+            println!("LIMIT REACHED: {what}");
+        }
+    }
+
+    /// Stands for a caller's network where it is kept, so that no address is ever stored.
+    fn net_tag(&self, caller: &Caller) -> Vec<u8> {
+        self.mac("caller", &caller.nets[0].0)[..16].to_vec()
     }
 
     /// Whether email can be sent. The password file is looked for at most twice a minute.
@@ -222,15 +298,32 @@ impl State {
         known.1
     }
 
-    /// Counts one email against what the server sends in all. Refuses when the hour or the day
-    /// is used up: the mailbox behind it has its own limits, and must stay well under them.
-    fn mail_budget(&self) -> Result<(), Error> {
-        self.limit("mail", "hour", self.config.mail_per_hour, HOUR)?;
-        let today = db::count_up(&self.db(), &format!("mail {}", date(self.now())))?;
-        if today > self.config.mail_per_day as i64 {
-            return Err(busy("email_busy"));
+    /// What the day and the hour allow of one kind of email, out of all the server may send.
+    fn share(&self, notices: bool, of: u32) -> u32 {
+        let kept = (of * NOTICE_SHARE / 100).max(1);
+        if notices { kept } else { of.saturating_sub(kept).max(1) }
+    }
+
+    /// Counts one email of its kind. Refuses when the hour or the day is used up: the mailbox
+    /// behind the server has limits of its own, and must stay well under them. The day's count
+    /// is kept in the database, so a restart does not hand out another day's worth.
+    fn count_mail(&self, notices: bool) -> Result<(), Error> {
+        let kind = if notices { "notices" } else { "mail" };
+        let full = |e| {
+            self.say(if notices { "the emails kept for notices are used up" } else { "the emails for codes are used up: sign-up and reset are off for now" });
+            e
+        };
+        self.limit(kind, "hour", self.share(notices, self.config.mail_per_hour), HOUR).map_err(full)?;
+        let today = db::count_up(&self.db(), &format!("{kind} {}", date(self.now())))?;
+        if today > self.share(notices, self.config.mail_per_day) as i64 {
+            return Err(full(busy("email_busy")));
         }
         Ok(())
+    }
+
+    /// Counts an email with a code against what the server sends in all.
+    fn mail_budget(&self) -> Result<(), Error> {
+        self.count_mail(false)
     }
 
     /// Sends an email after the request was answered, so that the answer takes equally long
@@ -244,17 +337,20 @@ impl State {
         });
     }
 
-    /// A notice nobody asked for: sent if the budget allows, and dropped otherwise.
+    /// A notice nobody asked for, such as "your password was changed". These have emails kept
+    /// for them that codes cannot use up, so nobody can drain the budget and then act unseen.
     fn notify(self: &Arc<Self>, to: &str, mail: (String, String)) {
-        match self.mail_budget() {
+        let counted = self.limit("notices-to", to, NOTICES_PER_ADDRESS, HOUR).and_then(|_| self.count_mail(true));
+        match counted {
             Ok(()) => self.send_later(to, mail),
-            Err(_) => println!("a notice to {} was not sent: too many emails", self.tag(to)),
+            Err(_) => println!("NOTICE NOT SENT to {}: {}", self.tag(to), mail.0),
         }
     }
 
     /// Refuses once the database file is as large as it may get.
     fn room(&self, db: &Connection) -> Result<(), Error> {
         if db::size(db)? >= self.config.max_database {
+            self.say("the database is as large as it may get: nothing new is stored");
             return Err(refused(StatusCode::INSUFFICIENT_STORAGE, "server_full"));
         }
         Ok(())
@@ -334,20 +430,47 @@ impl IntoResponse for Error {
 
 type Answer = Result<Json<serde_json::Value>, Error>;
 
-/// Where a request came from, for rate limits: an IPv4 address, or the /64 of an IPv6 one,
-/// since whoever has one address there has all of its network.
-struct Caller(String);
+/// Where a request came from, for rate limits: an IPv4 address, or for IPv6 the /64 the
+/// address is in, since whoever has one address there has all of them. With it the /56 and the
+/// /48 around it, which a home line or a tunnel hands out whole: those get limits too, with
+/// more room (the number says how many times more).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Caller {
+    nets: Vec<(String, u32)>,
+}
 
-fn network(address: std::net::IpAddr) -> String {
-    match address {
-        std::net::IpAddr::V4(v4) => v4.to_string(),
-        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        },
+impl Caller {
+    fn of(address: Option<std::net::IpAddr>) -> Self {
+        let v4 = |v4: std::net::Ipv4Addr| vec![(v4.to_string(), 1)];
+        let nets = match address {
+            None => vec![("unknown".into(), 1)],
+            Some(std::net::IpAddr::V4(address)) => v4(address),
+            Some(std::net::IpAddr::V6(address)) => match address.to_ipv4_mapped() {
+                Some(address) => v4(address),
+                None => {
+                    let s = address.segments();
+                    vec![
+                        (format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]), 1),
+                        (format!("{:x}:{:x}:{:x}:{:x}::/56", s[0], s[1], s[2], s[3] & 0xff00), 2),
+                        (format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2]), 4),
+                    ]
+                }
+            },
+        };
+        Self { nets }
+    }
+
+    fn from(parts: &Parts, state: &State) -> Self {
+        // Only a real address counts. Anything else in the header falls back to where the
+        // connection comes from, so made-up values do not each get limits of their own.
+        let named = state.config.client_ip_header.as_ref().and_then(|name| parts.headers.get(name)?.to_str().ok()?.trim().parse().ok());
+        let connected = || parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+        Self::of(named.or_else(connected))
+    }
+
+    /// The narrowest: what one caller is.
+    fn net(&self) -> &str {
+        &self.nets[0].0
     }
 }
 
@@ -361,11 +484,7 @@ impl FromRequestParts<Arc<State>> for Caller {
     type Rejection = Error;
 
     async fn from_request_parts(parts: &mut Parts, state: &Arc<State>) -> Result<Self, Error> {
-        // Only a real address counts. Anything else in the header falls back to where the
-        // connection comes from, so made-up values do not each get limits of their own.
-        let named = state.config.client_ip_header.as_ref().and_then(|name| parts.headers.get(name)?.to_str().ok()?.trim().parse().ok());
-        let connected = || parts.extensions.get::<axum::extract::ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
-        Ok(Caller(named.or_else(connected).map_or_else(|| "unknown".into(), network)))
+        Ok(Caller::from(parts, state))
     }
 }
 
@@ -410,15 +529,62 @@ async fn health(axum::extract::State(state): axum::extract::State<Arc<State>>, r
     Json(json!({ "ok": true, "email": state.mail_ready() }))
 }
 
-/// One line per request, and no more than a few answered at once: past that the server says it
-/// is busy instead of taking on more than its memory allows. The path of a request holds no
-/// secret, and its query is left out.
+/// One of a caller's requests under way. Counted down when dropped, however the request ends.
+struct UnderWay(Arc<State>, String);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let mut under_way = self.0.under_way.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = under_way.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                under_way.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// Requests that hash a password. They wait in the hashing queue, not among the others.
+fn hashes(path: &str) -> bool {
+    let paths = ["/v1/login", "/v1/signup/finish", "/v1/reset/finish", "/v1/account/verify", "/v1/account/password", "/v1/account/delete", "/v1/passkeys/register/start", "/v1/sync"];
+    paths.contains(&path)
+}
+
+/// What every request goes through before it is answered: a few per caller at once; its
+/// body read whole within a few seconds, before it takes one of the places for requests being
+/// answered, so that bodies that trickle in hold nothing up; and then such a place.
+async fn admit(state: &Arc<State>, request: Request, next: axum::middleware::Next) -> Result<Response, Error> {
+    let (parts, body) = request.into_parts();
+    let caller = Caller::from(&parts, state);
+    let _mine = {
+        let mut under_way = state.under_way.lock().unwrap_or_else(|e| e.into_inner());
+        let count = under_way.entry(caller.net().to_string()).or_insert(0);
+        if *count >= REQUESTS_PER_CALLER {
+            return Err(Error { status: StatusCode::TOO_MANY_REQUESTS, code: "too_many", retry: Some(1) });
+        }
+        *count += 1;
+        UnderWay(state.clone(), caller.net().to_string())
+    };
+    let hashes = hashes(parts.uri.path());
+    let most = if hashes { SMALL_BODY } else { MAX_REQUEST };
+    let length = parts.headers.get(header::CONTENT_LENGTH).and_then(|l| l.to_str().ok()?.parse::<usize>().ok());
+    if length.is_some_and(|length| length > most) {
+        return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
+    }
+    // Without a length there is either no body, or one of a size not known beforehand.
+    let large = length.map_or(parts.headers.contains_key(header::TRANSFER_ENCODING), |length| length > SMALL_BODY);
+    let reading = if large { Some(state.large_bodies.try_acquire().map_err(|_| busy("busy"))?) } else { None };
+    let read = tokio::time::timeout(state.config.body, axum::body::to_bytes(body, most)).await;
+    let bytes = read.map_err(|_| refused(StatusCode::REQUEST_TIMEOUT, "too_slow"))?.map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "too_large"))?;
+    drop(reading);
+    let _place = if hashes { None } else { Some(state.requests.try_acquire().map_err(|_| busy("busy"))?) };
+    Ok(next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await)
+}
+
+/// One line per request. The path of a request holds no secret, and its query is left out.
 async fn log(axum::extract::State(state): axum::extract::State<Arc<State>>, request: Request, next: axum::middleware::Next) -> Response {
     let (method, path, start) = (request.method().clone(), request.uri().path().to_string(), std::time::Instant::now());
-    let response = match state.requests.try_acquire() {
-        Ok(_permit) => next.run(request).await,
-        Err(_) => busy("busy").into_response(),
-    };
+    let response = admit(&state, request, next).await.unwrap_or_else(|e| e.into_response());
     if path != "/health" {
         println!("{method} {path} {} {}ms", response.status().as_u16(), start.elapsed().as_millis());
     }
@@ -454,21 +620,21 @@ pub fn app(state: Arc<State>) -> Router {
         .route("/v1/sync/{collection}", get(records::changes).post(records::store))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "not_found") })
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST))
-        // A request that is not answered in time, or whose body stops coming, is given up.
-        .layer(tower_http::timeout::RequestBodyTimeoutLayer::new(BODY_PATIENCE))
+        // A request that is not answered in time is given up. Its body was read before that.
         .layer(tower_http::timeout::TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, ANSWER_PATIENCE))
         .layer(axum::middleware::from_fn_with_state(state.clone(), log))
         .with_state(state)
 }
 
-const HEADER_PATIENCE: Duration = Duration::from_secs(15);
-const BODY_PATIENCE: Duration = Duration::from_secs(20);
 const ANSWER_PATIENCE: Duration = Duration::from_secs(45);
 
-/// Answers connections until `stop` is done. A connection that does not send its request's
-/// head in time is closed, and no more than a few hundred are open at once.
+/// Answers connections until `stop` is done. A new connection that does not send its first
+/// request's head in time is closed. One that was answered may stay idle for longer than the
+/// proxy in front keeps its connections, so the proxy never sends into one that was just closed.
+/// No more than a few hundred are open at once.
 pub async fn serve(listener: tokio::net::TcpListener, state: Arc<State>, stop: impl Future<Output = ()>) {
     use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+    let (first_head, idle) = (state.config.first_head, state.config.idle);
     let app = app(state);
     let open = Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
     let mut stop = std::pin::pin!(stop);
@@ -482,12 +648,31 @@ pub async fn serve(listener: tokio::net::TcpListener, state: Arc<State>, stop: i
             continue;
         };
         let Ok(permit) = open.clone().try_acquire_owned() else { continue };
-        let service = hyper_util::service::TowerToHyperService::new(app.clone().layer(axum::Extension(axum::extract::ConnectInfo(address))));
+        // Set once a request's head has arrived whole on this connection.
+        let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noting = asked.clone();
+        let app = app.clone().layer(axum::Extension(axum::extract::ConnectInfo(address))).layer(axum::middleware::from_fn(
+            move |request: Request, next: axum::middleware::Next| {
+                noting.store(true, Ordering::Relaxed);
+                next.run(request)
+            },
+        ));
+        let service = hyper_util::service::TowerToHyperService::new(app);
         tokio::spawn(async move {
             let _permit = permit;
             let mut server = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-            server.http1().timer(TokioTimer::new()).header_read_timeout(HEADER_PATIENCE);
-            let _ = server.serve_connection(TokioIo::new(stream), service).await;
+            // The library has one time for every head, also the wait for the next on a
+            // connection that is kept open. That one is the long one; the first is cut short here.
+            server.http1().timer(TokioTimer::new()).header_read_timeout(idle);
+            let connection = server.serve_connection(TokioIo::new(stream), service);
+            let mut connection = std::pin::pin!(connection);
+            tokio::select! {
+                _ = &mut connection => return,
+                _ = tokio::time::sleep(first_head) => {}
+            }
+            if asked.load(Ordering::Relaxed) {
+                let _ = connection.await;
+            }
         });
     }
 }
@@ -548,7 +733,7 @@ fn prune(backups: &std::path::Path, last: &str) {
 }
 
 /// `2026-12-18`, in UTC.
-fn date(ms: i64) -> String {
+pub(crate) fn date(ms: i64) -> String {
     // Howard Hinnant's days-to-civil.
     let days = ms.div_euclid(86_400_000) + 719_468;
     let (era, day_of_era) = (days.div_euclid(146_097), days.rem_euclid(146_097));
@@ -564,6 +749,31 @@ fn date(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_limiter_refuses_new_callers_without_going_through_all_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(&dir.path().join("r3dsync.db")).unwrap();
+        let state = State::new(db, Arc::new(mail::NoMail), Config::default()).unwrap();
+        for n in 0..LIMITS_KEPT {
+            state.limit("try", &n.to_string(), 1, HOUR).unwrap();
+        }
+        // Full: those it knows are still counted, new ones are refused.
+        assert!(state.limit("try", "0", 2, HOUR).is_ok());
+        assert_eq!(state.limit("try", "new", 1, HOUR).unwrap_err().code, "too_many");
+        let pruned = state.limits.lock().unwrap().1;
+        let start = std::time::Instant::now();
+        for n in 0..20_000 {
+            assert!(state.limit("try", &format!("new{n}"), 1, HOUR).is_err());
+        }
+        assert_eq!(state.limits.lock().unwrap().1, pruned, "the whole map was gone through again");
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        assert_eq!(state.limits.lock().unwrap().0.len(), LIMITS_KEPT);
+        // Once the old ones have run out, there is room again.
+        state.skew.fetch_add(HOUR + MINUTE, Ordering::Relaxed);
+        state.limit("try", "new", 1, HOUR).unwrap();
+        assert_eq!(state.limits.lock().unwrap().0.len(), 1);
+    }
 
     #[test]
     fn dates_and_old_backups() {

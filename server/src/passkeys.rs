@@ -136,8 +136,8 @@ pub async fn remove(S(state): S<Arc<State>>, auth: Auth, Path(id): Path<String>)
     Ok(Json(json!({})))
 }
 
-pub async fn login_start(S(state): S<Arc<State>>, Caller(caller): Caller) -> Answer {
-    state.limit("passkey-ip", &caller, 30, 10 * MINUTE)?;
+pub async fn login_start(S(state): S<Arc<State>>, caller: Caller) -> Answer {
+    state.limit_caller("passkey-ip", "", &caller, 30, 10 * MINUTE)?;
     let (mut options, authentication) = state.passkeys.webauthn.start_discoverable_authentication().map_err(refuse)?;
     // The library marks it for a web page's autofill. Here the browser itself asks, at once.
     options.mediation = None;
@@ -153,7 +153,7 @@ pub struct LoginFinish {
     device: String,
 }
 
-pub async fn login_finish(S(state): S<Arc<State>>, Json(body): Json<LoginFinish>) -> Answer {
+pub async fn login_finish(S(state): S<Arc<State>>, caller: Caller, Json(body): Json<LoginFinish>) -> Answer {
     let wrong = || refused(StatusCode::UNAUTHORIZED, "passkey_refused");
     let Ceremony::SignIn(authentication) = state.passkeys.take(&body.id, state.now())? else {
         return Err(bad("passkey_expired"));
@@ -179,6 +179,7 @@ pub async fn login_finish(S(state): S<Arc<State>>, Json(body): Json<LoginFinish>
         {
             db::update_passkey(&db, id, &json)?;
         }
+        db::know_caller(&db, &user, &state.net_tag(&caller), state.now())?;
         db::user_by_id(&db, &user)?.ok_or_else(wrong)?
     };
     accounts::signed_in(&state, &db_user, &body.device)
