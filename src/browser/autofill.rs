@@ -996,7 +996,11 @@ mod tests {
                 hidden(&tab).await;
                 js(&view, "document.querySelector('#u') && (u.style.display = '', u.blur())").await;
             }
-            assert!(tab.autofill.list.borrow().is_none() && tab.bin.first_child() == tab.bin.child() && tab.bin.last_child() == tab.bin.child(), "a closed list was left behind");
+            // A closed list leaves the tab when the main loop is next idle, which a busy machine delays.
+            until("a closed list to leave nothing behind", || {
+                tab.autofill.list.borrow().is_none() && tab.bin.first_child() == tab.bin.child() && tab.bin.last_child() == tab.bin.child()
+            })
+            .await;
 
             // A tab an agent drives is never told anything.
             passwords::delete(&Entry { origin: base.clone(), username: "amy".into() }).await.unwrap();
