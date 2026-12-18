@@ -406,6 +406,21 @@ mod tests {
             draw(&mouse, &browser, &view, page, &[(160.0, 0.0)]).await;
             mouse.send_button(3, false);
             at(&view, "/two").await;
+            // In a tab of another workspace too.
+            let home = browser.workspace();
+            let work = app.workspaces.add("Work").unwrap();
+            browser.show_workspace(work.id);
+            browser.open(&format!("{base}/one"), true);
+            let there = browser.current_view().unwrap();
+            at(&there, "/one").await;
+            there.load_uri(&format!("{base}/two"));
+            at(&there, "/two").await;
+            draw(&mouse, &browser, &there, page, &[(-160.0, 0.0)]).await;
+            mouse.send_button(3, false);
+            at(&there, "/one").await;
+            drop(there);
+            browser.show_workspace(home);
+            pause(300).await;
             // Up and down again reloads.
             let loads = asked("/two");
             app.change(|s| s.scheme = crate::settings::Scheme::Light);

@@ -633,6 +633,8 @@ mod tests {
                 assert_eq!(window.window.lookup_action(action).is_some(), there, "{action}");
             }
             assert!(browser.window.lookup_action("app-uninstall").is_none());
+            assert_eq!(window.workspace(), crate::workspaces::NONE, "an app has no workspaces");
+            assert!(window.window.lookup_action("new-workspace").is_none() && window.window.lookup_action("tab-overview").is_none());
             assert!(Rc::ptr_eq(&app.front(), &browser), "links from other programs never open in an app");
             // The desktop is told which launcher entry the window belongs to.
             let class = std::process::Command::new("xprop").args(["-name", "/start", "WM_CLASS"]).output().unwrap();
