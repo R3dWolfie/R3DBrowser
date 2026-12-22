@@ -10,8 +10,8 @@ gvsbuild    2026.10.0 (fcc48112291b113683ac153104d95fd1c57fceb1), https://github
 plugins-rs  https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/0.15.3/gst-plugins-rs-0.15.3.tar.gz
 sha256      3d2da3ece81e7964ec37ad4f2efc99dae3d51d65ccafa9ac7c709e247ca30c39 (the AV1 decoder, dav1ddec, is in this one)
 
-address     none yet: the workflow has not been run on master
-sha256      none yet
+address     https://github.com/R3dWolfie/R3DBrowser/releases/download/gstreamer-1.28.8/gstreamer-win-x86_64-1.28.8.zip
+sha256      881cc6f9e7c9e2d065e290cfd9a12c3c4152469d5d0c6a681d3169007258397a (published 22 December 2026 by run 51153893412)
 
 What it is built from, as gvsbuild's recipes at that commit name them and check them:
 
