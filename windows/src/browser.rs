@@ -151,9 +151,7 @@ impl Browser {
         let reload = button("view-refresh-symbolic", "Reload", "reload-or-stop");
         let bar = UrlBar::new();
         // A window of its own: nothing GTK draws can be seen on top of WebKit's window.
-        if std::env::var_os("R3DBROWSER_TEST_NO_LIST_WINDOW").is_none() {
-            bar.attach_window();
-        }
+        bar.attach_window();
         let bookmarks = gio::Menu::new();
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).menu_model(&menu(&bookmarks)).build();
         let header = adw::HeaderBar::builder().title_widget(&bar.entry).build();
@@ -582,20 +580,6 @@ impl Browser {
 
     /// Counts a page that has loaded as visited, or gives the visit the title that came later.
     pub fn visited(&self, uri: &str, title: &str, first: bool) {
-        // DIAGNOSTIC, to be removed.
-        let start = std::time::Instant::now();
-        struct Took(std::time::Instant, bool);
-        impl Drop for Took {
-            fn drop(&mut self) {
-                if cfg!(test) && (self.1 || self.0.elapsed().as_micros() > 1000) {
-                    eprintln!("DIAG write took {:?} first={}", self.0.elapsed(), self.1);
-                }
-            }
-        }
-        let _took = Took(start, first);
-        if std::env::var_os("R3DBROWSER_TEST_NO_HISTORY").is_some() && !uri.ends_with("/two") && !uri.ends_with('/') {
-            return;
-        }
         if first {
             if let Err(why) = self.store.visit(uri, title) {
                 eprintln!("could not write history: {why:#}");
@@ -1100,38 +1084,10 @@ mod tests {
             assert_eq!(browser.tabs.n_pages(), 1, "a page opens no windows by itself");
 
             go("/ask", "Ask").await;
-            eprintln!("DIAG clicking on ask");
+            // A click in the instant a page has loaded is sometimes lost on GitHub's computers.
+            glib::timeout_future(Duration::from_millis(500)).await;
             click(&browser);
             let dialog = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::Window>().ok()).find(|w| w.is_visible());
-            // DIAGNOSTIC, to be removed.
-            {
-                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled};
-                use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-                let state = |when: &str| {
-                    let view = browser.current().unwrap().view().unwrap().window();
-                    let tops: Vec<String> = gtk::Window::list_toplevels().into_iter().map(|w| format!("{}:{}", w.type_().name(), w.is_visible())).collect();
-                    unsafe {
-                        eprintln!(
-                            "DIAG {when}: title={:?} bar_open={} bar_text={:?} hwnd={:?} view={:?} focus={:?} active={:?} foreground={:?} capture={:?} enabled={} view_visible={} gtk_active={} tops={tops:?}",
-                            title(&browser), browser.bar.is_open(), browser.bar.entry.text(), browser.hwnd(), view, GetFocus(), GetActiveWindow(), GetForegroundWindow(), GetCapture(),
-                            IsWindowEnabled(browser.hwnd()), IsWindowVisible(view), browser.window.is_active(),
-                        );
-                    }
-                };
-                state("after the click");
-                for round in 0..4 {
-                    for _ in 0..60 {
-                        if dialog().is_some() {
-                            break;
-                        }
-                        glib::timeout_future(Duration::from_millis(50)).await;
-                    }
-                    if dialog().is_some() {
-                        break;
-                    }
-                    state(&format!("no question after round {round}"));
-                }
-            }
             until("the question is shown", || dialog().is_some()).await;
             dialog().unwrap().default_widget().and_downcast::<gtk::Button>().unwrap().emit_clicked();
             until("the page gets the answer", || title(&browser) == "true").await;
@@ -1143,6 +1099,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(data.path().join("got/report.txt")).unwrap(), "the report");
             browser.note.set_revealed(false);
             go("/save", "Save").await;
+            glib::timeout_future(Duration::from_millis(500)).await;
             click(&browser);
             until("a link can ask for a download", || browser.note.is_revealed()).await;
             assert_eq!(browser.note.title(), "Downloaded saved.html");
