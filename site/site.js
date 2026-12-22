@@ -15,7 +15,7 @@ const system =
 const arm = /aarch64|arm/i.test(platform + " " + ua);
 
 const notes = {
-  windows: "You are on Windows. R3DBrowser is for Linux; for Windows there is only an early preview that you build yourself.",
+  windows: "You are on Windows. R3DBrowser is for Linux; for Windows there is only an early preview, without a sandbox or updates.",
   mac: "You are on a Mac. R3DBrowser is for Linux, and there is no Mac version yet.",
   phone: "R3DBrowser is a desktop browser for Linux. Open this page on your computer to install it.",
 };

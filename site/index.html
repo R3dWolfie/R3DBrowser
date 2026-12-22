@@ -25,6 +25,7 @@
   <a class="brand" href="#"><img src="icon-64.png" width="32" height="32" alt="">R3DBrowser</a>
   <nav aria-label="Sections">
     <a href="#memory">Memory</a>
+    <a href="#speed">Speed</a>
     <a href="#download">Download</a>
     <a href="https://github.com/R3dWolfie/R3DBrowser">Source code</a>
   </nav>
@@ -34,7 +35,7 @@
   <section class="hero" aria-labelledby="title">
     <h1 id="title">A light web browser for Linux</h1>
     <p class="lede">R3DBrowser runs on WebKit, with Rust and GTK around it. No Chromium and no Electron:
-      one 6&nbsp;MB program on top of the WebKit your system already has.</p>
+      one 10&nbsp;MB program on top of the WebKit your system already has.</p>
 
     <p class="for-you" id="for-you" hidden></p>
     <div class="address" role="group" aria-label="Install command">
@@ -55,14 +56,14 @@
     <h2 id="memory-title">Memory</h2>
     <p>What each browser took, in megabytes, measured the same way on the same PC with
       <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/scripts/bench-memory.sh">scripts/bench-memory.sh</a>
-      in December 2026.</p>
+      on 22 December 2026.</p>
 
     <figure class="bars" aria-labelledby="one-tab">
       <figcaption id="one-tab"><strong>One new tab</strong></figcaption>
       <dl>
-        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="6.26%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>150</span></dd></div>
-        <div class="bar"><dt>Chromium</dt><dd><svg width="20.86%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>500</span></dd></div>
-        <div class="bar"><dt>Firefox</dt><dd><svg width="33.79%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>810</span></dd></div>
+        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="7.67%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>184</span></dd></div>
+        <div class="bar"><dt>Chromium</dt><dd><svg width="20.92%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>502</span></dd></div>
+        <div class="bar"><dt>Firefox</dt><dd><svg width="33.25%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>798</span></dd></div>
       </dl>
     </figure>
 
@@ -70,14 +71,14 @@
       <figcaption id="ten-tabs"><strong>Ten tabs</strong> of GitHub, YouTube, Wikipedia, the Arch wiki and Claude,
         25 seconds after the last one opened</figcaption>
       <dl>
-        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="29.12%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>698</span></dd></div>
-        <div class="bar"><dt>Chromium</dt><dd><svg width="49.60%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>1189</span></dd></div>
-        <div class="bar"><dt>Firefox</dt><dd><svg width="76.00%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>1822</span></dd></div>
+        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="34.38%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>825</span></dd></div>
+        <div class="bar"><dt>Chromium</dt><dd><svg width="46.71%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>1121</span></dd></div>
+        <div class="bar"><dt>Firefox</dt><dd><svg width="76.38%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>1833</span></dd></div>
       </dl>
     </figure>
 
-    <p>A minute later, once its background tabs had gone to sleep, R3DBrowser was down to 487 MB;
-      Chromium was at 1133 and Firefox at 1798. With a single heavy site open, such as YouTube or
+    <p>A minute later, once its background tabs had gone to sleep, R3DBrowser was down to 628 MB;
+      Chromium was at 1029 and Firefox at 1802. With a single heavy site open, such as YouTube or
       Claude, Chromium uses less. Every site is different, so take these as a guide.</p>
 
     <details>
@@ -86,21 +87,68 @@
         <table>
           <thead><tr><th scope="col">Open</th><th scope="col">R3DBrowser</th><th scope="col">Chromium</th><th scope="col">Firefox</th></tr></thead>
           <tbody>
-            <tr><th scope="row">One new tab</th><td>150</td><td>500</td><td>810</td></tr>
-            <tr><th scope="row">A Wikipedia article</th><td>433</td><td>498</td><td>826</td></tr>
-            <tr><th scope="row">A GitHub repository</th><td>545</td><td>578</td><td>895</td></tr>
-            <tr><th scope="row">YouTube</th><td>855</td><td>752</td><td>1065</td></tr>
-            <tr><th scope="row">Claude’s sign-in page</th><td>847</td><td>714</td><td>1250</td></tr>
-            <tr><th scope="row">Five GitHub repositories</th><td>1027</td><td>875</td><td>1383</td></tr>
-            <tr><th scope="row">Ten tabs of five sites</th><td>698</td><td>1189</td><td>1822</td></tr>
+            <tr><th scope="row">One new tab</th><td>184</td><td>502</td><td>798</td></tr>
+            <tr><th scope="row">A Wikipedia article</th><td>587</td><td>507</td><td>814</td></tr>
+            <tr><th scope="row">A GitHub repository</th><td>634</td><td>561</td><td>875</td></tr>
+            <tr><th scope="row">YouTube</th><td>991</td><td>752</td><td>1045</td></tr>
+            <tr><th scope="row">Claude’s sign-in page</th><td>960</td><td>720</td><td>1247</td></tr>
+            <tr><th scope="row">Five GitHub repositories</th><td>1214</td><td>874</td><td>1336</td></tr>
+            <tr><th scope="row">Ten tabs of five sites</th><td>825</td><td>1121</td><td>1833</td></tr>
           </tbody>
         </table>
       </div>
       <p>Each browser started with a fresh profile on a virtual display, opened the pages, and was
         measured 25 seconds later. Memory is PSS: memory that processes share is split between them,
         so the parts add up to what the browser costs. All three drew in software on that virtual
-        display; with a real graphics card the numbers differ. R3DBrowser 0.1.2 was measured on its
-        second start, once its ad-blocking lists were ready.</p>
+        display; with a real graphics card the numbers differ. R3DBrowser 0.2.0 was measured on its
+        second start, once its ad-blocking lists were ready, with dark pages on as it comes; drawn in
+        software, darkening a light page such as Wikipedia costs it about 70&nbsp;MB that a graphics
+        card does not. All three were measured on 22 December 2026.</p>
+    </details>
+  </section>
+
+  <section id="speed" aria-labelledby="speed-title">
+    <h2 id="speed-title">Speed</h2>
+    <p>R3DBrowser 0.2.0 and Firefox 162 on the same PC, an Intel i7-12700K with an AMD Radeon RX 7900 XTX,
+      measured with <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/scripts/bench-speed.sh">scripts/bench-speed.sh</a>
+      on 22 December 2026. Each number is the middle one of three runs.</p>
+
+    <figure class="bars" aria-labelledby="speedometer">
+      <figcaption id="speedometer"><strong>Speedometer 3.1</strong>, how quickly web apps respond. Higher is faster</figcaption>
+      <dl>
+        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="82.33%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>24.7</span></dd></div>
+        <div class="bar"><dt>Firefox</dt><dd><svg width="91.33%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>27.4</span></dd></div>
+      </dl>
+    </figure>
+
+    <figure class="bars" aria-labelledby="jetstream">
+      <figcaption id="jetstream"><strong>JetStream 2.2</strong>, JavaScript and WebAssembly. Higher is faster</figcaption>
+      <dl>
+        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="89.11%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>401</span></dd></div>
+        <div class="bar"><dt>Firefox</dt><dd><svg width="68.22%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>307</span></dd></div>
+      </dl>
+    </figure>
+
+    <figure class="bars" aria-labelledby="start">
+      <figcaption id="start"><strong>Starting with a page</strong>, in milliseconds. Lower is faster</figcaption>
+      <dl>
+        <div class="bar ours"><dt>R3DBrowser</dt><dd><svg width="36.38%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>291</span></dd></div>
+        <div class="bar"><dt>Firefox</dt><dd><svg width="80.63%" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true"><rect width="1" height="1"/></svg><span>645</span></dd></div>
+      </dl>
+    </figure>
+
+    <p>Firefox is ahead in Speedometer. R3DBrowser runs JavaScript about 30% faster and starts in
+      less than half the time.</p>
+
+    <details>
+      <summary>How these were measured</summary>
+      <p>Each browser ran with a fresh profile that had been started once before, drawing on the
+        graphics card in a desktop of its own with a 1920&times;1080 screen. R3DBrowser had everything
+        on as it comes: the ad blocker, cookie pop-up rejection, fingerprinting protection and dark pages.
+        Speedometer and JetStream are the official versions, served from the same PC. A link opened
+        while the browser was already running took 74&nbsp;ms in R3DBrowser and 107&nbsp;ms in Firefox.
+        <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/docs/SPEED.md">docs/SPEED.md</a>
+        has the method and more numbers.</p>
     </details>
   </section>
 
@@ -120,7 +168,15 @@
       <div><dt>Runs extensions</dt>
         <dd>Add them with one click on addons.mozilla.org or in the Chrome Web Store. Support is partial.</dd></div>
       <div><dt>Tabs your way</dt>
-        <dd>Vertical tabs, tab groups, and selecting several tabs at once.</dd></div>
+        <dd>Vertical tabs, tab groups, workspaces for work and play, two tabs side by side, and a grid of every tab.</dd></div>
+      <div><dt>Keeps sites at a distance</dt>
+        <dd>Cookie pop-ups are answered with “reject”. Sites cannot tell your computer apart by how it draws, and containers keep sign-ins apart.</dd></div>
+      <div><dt>Syncs, encrypted</dt>
+        <dd>An R3D account keeps bookmarks, history, passwords, cards and addresses on all your computers, encrypted before they leave this one. Send a tab to another computer.</dd></div>
+      <div><dt>Videos and articles</dt>
+        <dd>Picture-in-picture, which pops a playing video out when you switch tabs. Light sites turned dark, reader view, and Kagi Summarize and Translate.</dd></div>
+      <div><dt>Sites as apps</dt>
+        <dd>Any site can have a window of its own and an entry in your app launcher.</dd></div>
       <div><dt>Updates itself</dt>
         <dd>It checks at start and once a day, installs only releases signed with its key, and asks you to restart. Your tabs come back.</dd></div>
     </dl>
@@ -172,20 +228,27 @@
       </section>
 
       <section id="arch" class="system" aria-labelledby="arch-title">
-        <h3 id="arch-title">Arch Linux, with pacman</h3>
-        <p>There is a <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/packaging/aur/r3dbrowser/PKGBUILD">PKGBUILD</a>
-          that builds the latest release. It is not in the AUR yet.</p>
-        <pre><code>git clone https://github.com/R3dWolfie/R3DBrowser
-cd R3DBrowser/packaging/aur/r3dbrowser
-makepkg -si</code></pre>
-        <p>A copy installed this way does not replace itself. It tells you when a newer version exists.</p>
+        <h3 id="arch-title">Arch Linux, from the AUR</h3>
+        <p><a href="https://aur.archlinux.org/packages/r3dbrowser-bin">r3dbrowser-bin</a> installs the
+          signed program of the latest release; <a href="https://aur.archlinux.org/packages/r3dbrowser">r3dbrowser</a>
+          builds it from source.</p>
+        <pre><code>yay -S r3dbrowser-bin</code></pre>
+        <p>pacman keeps a copy installed this way up to date, so it does not check for updates itself.</p>
       </section>
 
       <section id="windows" class="system" aria-labelledby="windows-title">
         <h3 id="windows-title">Windows</h3>
-        <p>There is an early preview, without the sandbox that keeps pages apart on Linux, and no
-          download yet. Developers can build it from the
-          <a href="https://github.com/R3dWolfie/R3DBrowser/tree/master/windows">windows folder</a>;
+        <p>There is an early preview for Windows 10 and 11. It is not for everyday browsing yet:
+          pages are not kept apart by a sandbox as they are on Linux, and it does not update itself,
+          so security fixes only arrive when you install a newer one. Video on YouTube and most
+          streaming sites, ad blocking, saved passwords, history, bookmarks and extensions do not work yet.</p>
+        <ul class="files">
+          <li><a href="https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/R3DBrowser-windows-x86_64-setup.exe">R3DBrowser-windows-x86_64-setup.exe</a>
+            and its <a href="https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/R3DBrowser-windows-x86_64-setup.exe.minisig">signature</a></li>
+        </ul>
+        <p>It installs for you alone and needs no administrator. Windows will warn that it does not
+          know the publisher: the installer is signed with the project’s minisign key, as the Linux
+          files are, but not with a certificate from Microsoft’s programme.
           <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/docs/PLATFORMS.md">PLATFORMS.md</a>
           explains what a finished Windows version would take.</p>
       </section>
