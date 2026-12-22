@@ -18,8 +18,9 @@ concurrency:
 jobs:
   build:
     name: Build and try
-    # Named, not "latest": the build counts on this image's Visual Studio 2022, Rust and MSYS2.
-    runs-on: windows-2025
+    # The image gvsbuild builds its GTK bundle on, so both come from the same compiler, Visual
+    # Studio 2022; windows-2025 has only the next one. Also counts on its Rust and MSYS2.
+    runs-on: windows-2022
     # A build from nothing takes well under an hour; GitHub's limit is six.
     timeout-minutes: 180
     permissions:
