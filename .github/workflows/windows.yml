@@ -88,12 +88,12 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           # EXPERIMENT, to be removed.
           $results = @()
-          foreach ($round in 1..9) {
-            foreach ($arm in 'on', 'off') {
+          foreach ($round in 1..16) {
+            foreach ($arm in 'on') {
               if ($arm -eq 'off') { $env:R3DBROWSER_TEST_NO_HISTORY = '1' } else { Remove-Item Env:R3DBROWSER_TEST_NO_HISTORY -ErrorAction SilentlyContinue }
               cargo test --locked -- --ignored --nocapture real_pages *> out.txt
               $code = $LASTEXITCODE
-              $why = (Select-String -Path out.txt -Pattern 'timed out').Line
+              $why = (Select-String -Path out.txt -Pattern 'timed out|DIAG write|DIAG clicking|ask loads|popup loads').Line -join ' ; '
               $results += "history $arm : exit $code $why"
             }
           }

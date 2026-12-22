@@ -587,8 +587,8 @@ impl Browser {
         struct Took(std::time::Instant, bool);
         impl Drop for Took {
             fn drop(&mut self) {
-                if cfg!(test) && self.0.elapsed().as_micros() > 1500 {
-                    eprintln!("DIAG history write took {:?} first={}", self.0.elapsed(), self.1);
+                if cfg!(test) && (self.1 || self.0.elapsed().as_micros() > 1000) {
+                    eprintln!("DIAG write took {:?} first={}", self.0.elapsed(), self.1);
                 }
             }
         }
@@ -1100,6 +1100,7 @@ mod tests {
             assert_eq!(browser.tabs.n_pages(), 1, "a page opens no windows by itself");
 
             go("/ask", "Ask").await;
+            eprintln!("DIAG clicking on ask");
             click(&browser);
             let dialog = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::Window>().ok()).find(|w| w.is_visible());
             // DIAGNOSTIC, to be removed.
