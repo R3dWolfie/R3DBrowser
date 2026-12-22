@@ -152,8 +152,14 @@ impl Browser {
         let bar = UrlBar::new();
         // A window of its own: nothing GTK draws can be seen on top of WebKit's window.
         bar.attach_window();
+        // The menu's list of bookmarks, filled when the menu opens.
         let bookmarks = gio::Menu::new();
-        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).menu_model(&menu(&bookmarks)).build();
+        let marks = gio::Menu::new();
+        marks.append(Some("Bookmark This Page"), Some("win.bookmark"));
+        marks.append_section(None, &bookmarks);
+        let model = menu();
+        model.insert_submenu(1, Some("Bookmarks"), &marks);
+        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).menu_model(&model).build();
         let header = adw::HeaderBar::builder().title_widget(&bar.entry).build();
         header.pack_start(&back);
         header.pack_start(&forward);
@@ -226,7 +232,15 @@ impl Browser {
         });
         browser.apply_theme();
         browser.connect(app);
-        browser.list_bookmarks();
+        menu.connect_active_notify(clone!(
+            #[weak]
+            browser,
+            move |menu| {
+                if menu.is_active() {
+                    browser.list_bookmarks();
+                }
+            }
+        ));
         // WebKit's windows are children of this one, which must not paint over them.
         WidgetExt::realize(&browser.window);
         // SAFETY: the window exists from here to the end of the program.
@@ -581,15 +595,18 @@ impl Browser {
     /// Counts a page that has loaded as visited, or gives the visit the title that came later.
     pub fn visited(&self, uri: &str, title: &str, first: bool) {
         // EXPERIMENT, to be removed.
-        if std::env::var_os("R3DBROWSER_TEST_NO_HISTORY").is_some() && !uri.ends_with("/two") && !uri.ends_with('/') {
-            return;
-        }
+        let skip = std::env::var("R3DBROWSER_TEST_SKIP").unwrap_or_default();
+        let skip = |what: &str| skip == what && !uri.ends_with("/two") && !uri.ends_with('/');
         if first {
-            if let Err(why) = self.store.visit(uri, title) {
-                eprintln!("could not write history: {why:#}");
+            if !skip("visit") {
+                if let Err(why) = self.store.visit(uri, title) {
+                    eprintln!("could not write history: {why:#}");
+                }
             }
-            self.places.visited(uri, title);
-        } else if !title.is_empty() {
+            if !skip("sites") {
+                self.places.visited(uri, title);
+            }
+        } else if !title.is_empty() && !skip("titled") {
             self.places.titled(&self.store, uri, title);
         }
     }
@@ -600,11 +617,10 @@ impl Browser {
         if let Err(why) = self.store.toggle_bookmark(&tab.uri(), &tab.page().title()) {
             self.notify(&format!("Could not save the bookmark: {why:#}"), None);
         }
-        self.list_bookmarks();
         self.tab_changed(&tab);
     }
 
-    /// Fills the menu's list of bookmarks.
+    /// Fills the menu's list of bookmarks. Only when the menu opens: a start should not wait for it.
     fn list_bookmarks(&self) {
         self.bookmarks.remove_all();
         for mark in self.store.bookmarks("").unwrap_or_default() {
@@ -803,7 +819,7 @@ impl Host for Browser {
     fn identity_rows(self: &Rc<Self>, _: &str, _: Security, _: &gtk::Box, _: &gtk::Popover) {}
 }
 
-fn menu(bookmarks: &gio::Menu) -> gio::Menu {
+fn menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let section = |items: &[(&str, &str)]| {
         let section = gio::Menu::new();
@@ -813,11 +829,6 @@ fn menu(bookmarks: &gio::Menu) -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("Reopen Closed Tab", "reopen-tab")]));
-    let marks = section(&[("Bookmark This Page", "bookmark")]);
-    marks.append_section(None, bookmarks);
-    let with_marks = gio::Menu::new();
-    with_marks.append_submenu(Some("Bookmarks"), &marks);
-    menu.append_section(None, &with_marks);
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     let choices = |name: &str, items: Vec<(&str, String)>| {
         let choices = gio::Menu::new();
@@ -1049,6 +1060,7 @@ mod tests {
             until("the star is empty", || star() == "non-starred-symbolic").await;
             ctrl(&browser, b'D').await;
             until("Ctrl+D bookmarks the page", || star() == "starred-symbolic").await;
+            browser.list_bookmarks(); // As opening the menu does.
             assert_eq!(browser.bookmarks.n_items(), 1);
             go("/two", "Two").await;
             until("another page has no star", || star() == "non-starred-symbolic").await;

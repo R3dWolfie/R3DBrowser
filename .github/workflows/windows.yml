@@ -81,22 +81,24 @@ jobs:
         # This computer has no graphics card, so whether a page is painted is not checked here:
         # run the test on a real Windows computer for that.
         working-directory: windows
-        timeout-minutes: 25
+        timeout-minutes: 40
         env:
           R3DBROWSER_TEST_NO_PICTURE: "1"
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           # EXPERIMENT, to be removed.
           $results = @()
-          $env:R3DBROWSER_TEST_NO_HISTORY = '1'
-          foreach ($round in 1..16) {
-            cargo test --locked -- --ignored --nocapture real_pages *> out.txt
-            $code = $LASTEXITCODE
-            $why = (Select-String -Path out.txt -Pattern 'timed out|DIAG|clicking again').Line -join ' ; '
-            $results += "round : exit $code $why"
+          foreach ($round in 1..13) {
+            foreach ($arm in 'visit', 'sites', 'titled') {
+              $env:R3DBROWSER_TEST_SKIP = $arm
+              cargo test --locked -- --ignored --nocapture real_pages *> out.txt
+              $code = $LASTEXITCODE
+              $why = (Select-String -Path out.txt -Pattern 'timed out|clicking again').Line -join ' ; '
+              $results += "skip $arm : exit $code $why"
+            }
           }
           $results
-          Remove-Item Env:R3DBROWSER_TEST_NO_HISTORY
+          Remove-Item Env:R3DBROWSER_TEST_SKIP
           cargo test --locked -- --ignored --nocapture real_pages
       - name: Build the installer
         run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
