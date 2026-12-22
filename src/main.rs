@@ -1,5 +1,4 @@
 mod actions;
-mod address;
 mod app;
 mod apps;
 mod apps_page;
@@ -19,7 +18,6 @@ mod fingerprint;
 mod footprint;
 mod gestures;
 mod groups;
-mod history;
 mod history_view;
 mod import;
 mod menu;
@@ -31,10 +29,8 @@ mod passwords;
 mod preferences;
 mod privacy;
 mod scope;
-mod settings;
 mod shortcuts;
 mod sidebar;
-mod store;
 mod summarize;
 mod sync;
 mod tasks;
@@ -51,10 +47,17 @@ mod workspaces;
 use adw::prelude::*;
 use app::App;
 use gtk::{gio, glib};
+// What this version shares with the Windows one, under the names it always had here.
+use r3dbrowser_core::{address, history, settings, store};
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
+
+/// The profile: settings, history, bookmarks, and what WebKit keeps.
+fn data_dir() -> std::path::PathBuf {
+    glib::user_data_dir().join("r3dbrowser")
+}
 
 fn main() -> glib::ExitCode {
     let option = std::env::args_os().nth(1);
@@ -112,8 +115,8 @@ fn main() -> glib::ExitCode {
             // An app that is no longer installed, as from a launcher entry left behind, starts the browser.
             let installed = first_app.filter(|id| apps::valid_id(id)).and_then(|id| apps::find(&glib::user_data_dir(), &id));
             match installed {
-                Some(installed) => App::for_app(gtk, &store::data_dir(), installed),
-                None => App::new(gtk, &store::data_dir()),
+                Some(installed) => App::for_app(gtk, &data_dir(), installed),
+                None => App::new(gtk, &data_dir()),
             }
         })
         .clone()

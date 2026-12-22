@@ -1512,7 +1512,6 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 name = "r3dbrowser"
 version = "0.2.0"
 dependencies = [
- "adblock",
  "aes",
  "aes-gcm",
  "anyhow",
@@ -1536,6 +1535,8 @@ dependencies = [
  "pbkdf2",
  "psl",
  "qrcode",
+ "r3dbrowser-core",
+ "r3dbrowser-widgets",
  "regex",
  "rusqlite",
  "rustix",
@@ -1549,6 +1550,27 @@ dependencies = [
  "webkit6",
  "whatlang",
  "zip",
+]
+
+[[package]]
+name = "r3dbrowser-core"
+version = "0.0.0"
+dependencies = [
+ "adblock",
+ "anyhow",
+ "gio",
+ "glib",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r3dbrowser-widgets"
+version = "0.0.0"
+dependencies = [
+ "gtk4",
+ "r3dbrowser-core",
 ]
 
 [[package]]

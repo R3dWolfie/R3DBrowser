@@ -82,6 +82,7 @@ api! {
     WKPageCanGoForward(Ref) -> bool;
     WKPageCopyTitle(Ref) -> Ref;
     WKPageCopyActiveURL(Ref) -> Ref;
+    WKPageCopyCommittedURL(Ref) -> Ref;
     WKPageGetEstimatedProgress(Ref) -> f64;
     WKPageGetPageZoomFactor(Ref) -> f64;
     WKPageSetPageZoomFactor(Ref, f64);
@@ -598,6 +599,12 @@ impl View {
     }
 
     /// From 0 to 1; 1 when nothing is loading.
+    /// The address of the page that is shown. Unlike `uri`, never one that is only being tried:
+    /// a page that fails to load or turns out to be a download was not visited.
+    pub fn shown(&self) -> String {
+        url_text(Owned(wk!(WKPageCopyCommittedURL(self.page))).0)
+    }
+
     pub fn progress(&self) -> f64 {
         wk!(WKPageGetEstimatedProgress(self.page))
     }

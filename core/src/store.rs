@@ -1,10 +1,10 @@
 //! Bookmarks, history and per-site ad-block exceptions, in one SQLite file.
 use anyhow::Result;
 use rusqlite::{Connection, params};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct Store {
-    pub(crate) db: Connection,
+    pub db: Connection,
 }
 
 pub struct Visit {
@@ -33,12 +33,9 @@ pub struct Archived {
     pub archived: i64,
 }
 
-pub fn data_dir() -> PathBuf {
-    gtk::glib::user_data_dir().join("r3dbrowser")
-}
-
 /// Creates a directory that only its owner can look into, or makes an existing one so. Everything
 /// kept in it is then private whatever mode the files get, also those WebKit writes.
+#[cfg(unix)]
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
@@ -236,9 +233,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn profile_directories_are_private() {
         use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::testing::tempdir().unwrap();
         let old = home.path().join("old");
         std::fs::create_dir(&old).unwrap();
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -250,7 +248,7 @@ mod tests {
 
     #[test]
     fn the_archive_keeps_the_newest_tabs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let s = Store::open(&dir.path().join("t.db")).unwrap();
         for i in 0..6 {
             s.archive(&format!("https://a.test/{i}"), &format!("Page {i}"), (i == 4).then_some(2), 1 + i % 2, 100 + i as i64, 4).unwrap();
@@ -276,7 +274,7 @@ mod tests {
 
     #[test]
     fn import_is_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let mut s = Store::open(&dir.path().join("t.db")).unwrap();
         let visit = |url: &str, visits| Visit { url: url.into(), title: "Rust".into(), visits, last: 5 };
         let history = [visit("https://a.test/rust", 50), visit("https://b.test/rust", 3)];
