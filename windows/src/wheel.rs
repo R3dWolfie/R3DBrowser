@@ -1,0 +1,126 @@
+//! Smooth scrolling for a mouse wheel. WebKit's Windows build is compiled without it, so one notch
+//! would jump the page 100 pixels at once. The notch is handed to WebKit in smaller parts instead,
+//! as a touchpad would send it.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_MOUSEWHEEL, WM_NCDESTROY, WM_TIMER,
+    WNDPROC,
+};
+
+/// Any number WebKit does not use for timers of its own.
+const TIMER: usize = 0x5233;
+const CONTROL_HELD: usize = 0x8; // MK_CONTROL
+const NOTCH: i32 = WHEEL_DELTA as i32;
+
+struct State {
+    /// WebKit's own window procedure.
+    webkit: WNDPROC,
+    /// What is still to be scrolled, in wheel units.
+    left: i32,
+    /// The keys held and the position of the last notch, passed on with each part.
+    keys: usize,
+    at: LPARAM,
+}
+
+thread_local! {
+    static WINDOWS: RefCell<HashMap<usize, State>> = RefCell::default();
+}
+
+/// The part of what is left that is scrolled now: large first, so the page answers at once, then
+/// ever smaller, so that it comes to rest softly.
+fn part(left: i32) -> i32 {
+    left.signum() * (left.abs() / 4).max(8).min(left.abs())
+}
+
+/// Makes the wheel glide over the window of a page.
+pub fn smooth(window: HWND) {
+    // SAFETY: the window was just made, on this thread.
+    let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
+    // SAFETY: what Windows gave as the window procedure is one.
+    let webkit = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
+    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, left: 0, keys: 0, at: 0 }));
+}
+
+unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Never held while WebKit runs.
+    let Some(webkit) = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.webkit)) else {
+        // SAFETY: passed through as received.
+        return unsafe { DefWindowProcW(window, message, wparam, lparam) };
+    };
+    let pass = |message, wparam, lparam| {
+        // SAFETY: `webkit` is this window's own procedure.
+        unsafe { CallWindowProcW(webkit, window, message, wparam, lparam) }
+    };
+    match message {
+        WM_MOUSEWHEEL => {
+            let delta = i32::from((wparam >> 16) as i16);
+            let keys = wparam & 0xffff;
+            // A touchpad sends small parts already, and Ctrl zooms in steps.
+            let notches = delta != 0 && delta % NOTCH == 0 && keys & CONTROL_HELD == 0;
+            let animate = gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations());
+            WINDOWS.with_borrow_mut(|all| {
+                if let Some(state) = all.get_mut(&window.addr()) {
+                    // Turning the other way stops what was still coming.
+                    if !(notches && animate) || state.left.signum() != delta.signum() {
+                        state.left = 0;
+                    }
+                    if notches && animate {
+                        (state.left, state.keys, state.at) = (state.left + delta, keys, lparam);
+                    }
+                }
+            });
+            if !(notches && animate) {
+                return pass(message, wparam, lparam);
+            }
+            // SAFETY: the window exists. About one part for every frame.
+            unsafe { SetTimer(window, TIMER, 10, None) };
+            0
+        }
+        WM_TIMER if wparam == TIMER => {
+            let next = WINDOWS.with_borrow_mut(|all| {
+                let state = all.get_mut(&window.addr())?;
+                let now = part(state.left);
+                state.left -= now;
+                Some((now, state.left, state.keys, state.at))
+            });
+            if let Some((now, left, keys, at)) = next {
+                if left == 0 {
+                    // SAFETY: as above.
+                    unsafe { KillTimer(window, TIMER) };
+                }
+                if now != 0 {
+                    pass(WM_MOUSEWHEEL, (usize::from(now as i16 as u16) << 16) | keys, at);
+                }
+            }
+            0
+        }
+        WM_NCDESTROY => {
+            WINDOWS.with_borrow_mut(|all| all.remove(&window.addr()));
+            pass(message, wparam, lparam)
+        }
+        _ => pass(message, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notch_is_scrolled_whole_in_ever_smaller_parts() {
+        for notches in [1, -1, 5] {
+            let mut left = notches * NOTCH;
+            let mut parts = Vec::new();
+            while left != 0 {
+                parts.push(part(left));
+                left -= parts.last().unwrap();
+                assert!(parts.len() < 40, "it comes to an end");
+            }
+            assert_eq!(parts.iter().sum::<i32>(), notches * NOTCH);
+            assert!(parts.len() >= 6);
+            assert!(parts.windows(2).all(|two| two[1].abs() <= two[0].abs()));
+        }
+    }
+}

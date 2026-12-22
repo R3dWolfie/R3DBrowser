@@ -11,6 +11,7 @@ mod settings;
 mod single;
 mod tab;
 mod webkit;
+mod wheel;
 
 use adw::prelude::*;
 use browser::Browser;
