@@ -114,6 +114,9 @@ jobs:
               "gst-plugins-bad:$only;-Dgpl=disabled;-Dorc=enabled;-Dvideoparsers=enabled;-Dopus=enabled;-Dd3d11=enabled;-Dd3d11-math=enabled;-Dd3d-hlsl-precompile=enabled;-Dd3d11-hlsl-precompile=enabled;-Dmediafoundation=enabled;-Dwasapi2=enabled"
           )
           $extra = $options | ForEach-Object { '--extra-opts'; $_ }
+          # Git brings a cat, an mv and a /tmp of its own, which gvsbuild lets through and puts
+          # before those of MSYS2. libvpx's configure, run by MSYS2's shell, then loses its files.
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\Git\\(usr|mingw64)\\bin' }) -join ';'
           $env:PYTHONPATH = "$env:RUNNER_TEMP\gvsbuild"
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -c 'from gvsbuild.main import run; run()' build `
               meson ninja nasm perl msys2 orc opus dav1d libvpx gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad `
