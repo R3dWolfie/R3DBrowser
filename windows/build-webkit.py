@@ -2,14 +2,16 @@
 """Builds WebKit's Windows port, with our patches, on one of GitHub's Windows machines.
 
 usage: python windows\\build-webkit.py tools | source ROOT | configure ROOT
-                                      | build ROOT MINUTES | package ROOT FOLDER
+                                      | build ROOT MINUTES | package ROOT FOLDER | keep ROOT
 
 .github/workflows/webkit-build-windows.yml runs these in order, and docs/WINDOWS-WEBKIT.md says
 why each thing is done. ROOT holds src\\ (WebKit at the commit windows/webkit-build.txt names) and
-build\\ (everything made from it). A build takes longer than one job may run, so build\\ is handed
-from job to job: "build" stops ninja after MINUTES and exits with 75, and the next job goes on
-from there. Nothing here is specific to GitHub except that it expects its Windows machines: Visual
-Studio, LLVM, CMake, Ninja, Perl, Ruby and vcpkg installed, and gperf from "ROOT\\gperf".
+build\\ (everything made from it). build\\ is handed from job to job, so that a later job compiles
+only what has changed, and so that a build which takes longer than a job may run still ends:
+"build" stops ninja after MINUTES and exits with 75, "keep" readies the tree for the hand-over,
+and the next job goes on from there. Nothing here is specific to GitHub except that it expects
+its Windows machines: Visual Studio, LLVM, CMake, Ninja, Perl, Ruby and vcpkg installed, and
+gperf in "ROOT\\gperf".
 """
 import ctypes
 import hashlib
@@ -115,12 +117,16 @@ def links(folder):
     return found
 
 
-def remember_links(root):
-    """The build tree reaches some of WebKit's folders through links, and the archive that hands
-    the tree to the next job brings them back as something else. So they are listed, and made
-    again by `source`."""
+def keep(root):
+    """Takes the links out of the build tree before it is handed on, and lists them. The build
+    reaches some of WebKit's folders through links, and the archive that carries the tree to the
+    next job brings a link back as something that cannot even be removed. `source` makes them
+    again."""
     listed = links(root / "build")
     (root / "build" / "links.txt").write_text("".join(f"{path}\n{target}\n" for path, target in listed), encoding="utf-8")
+    for path, _ in listed:
+        os.unlink(path)
+    print(f"Took {len(listed)} links out of the build tree")
 
 
 def restore_links(root):
@@ -129,14 +135,10 @@ def restore_links(root):
         return
     lines = listed.read_text(encoding="utf-8").splitlines()
     for path, target in zip(lines[::2], lines[1::2]):
-        path = Path(path)
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
-        elif path.exists() or path.is_symlink():
-            path.unlink()
         # A link written "\\?\D:\..." is read back that way, and only made again without it.
         target = target.removeprefix("\\\\?\\")
-        os.symlink(target, path, target_is_directory=(path.parent / target).is_dir())
+        os.symlink(target, path, target_is_directory=Path(path).parent.joinpath(target).is_dir())
+    listed.unlink()
     print(f"Made {len(lines) // 2} links in the build tree again")
 
 
@@ -208,7 +210,6 @@ def configure(root):
         return
     run("cmake", "-S", root / "src", "-B", build, "-G", "Ninja", *options, env=env)
     asked.write_text("\n".join(options), encoding="utf-8")
-    remember_links(root)
 
 
 def build(root, minutes):
@@ -261,7 +262,6 @@ def build(root, minutes):
         time.sleep(10)  # What ninja stopped may take a moment to let go of its files.
         code = OUT_OF_TIME
     reader.join()
-    remember_links(root)
     sys.exit(code)
 
 
@@ -302,8 +302,8 @@ if __name__ == "__main__":
     step, arguments = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
     if step == "tools" and not arguments:
         print(tools())
-    elif step in ("source", "configure") and len(arguments) == 1:
-        {"source": source, "configure": configure}[step](Path(arguments[0]))
+    elif step in ("source", "configure", "keep") and len(arguments) == 1:
+        {"source": source, "configure": configure, "keep": keep}[step](Path(arguments[0]))
     elif step == "build" and len(arguments) == 2:
         build(Path(arguments[0]), int(arguments[1]))
     elif step == "package" and len(arguments) == 2:

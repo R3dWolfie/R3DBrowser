@@ -3,9 +3,10 @@ name: WebKit for Windows, our build
 # patches in windows/webkit-patches/ and with content rule lists (the ad blocker's engine)
 # switched on, which WebKit's own build leaves off. docs/WINDOWS-WEBKIT.md has the reasons.
 #
-# A build from nothing takes longer than the six hours one job may run. So it is done in parts:
-# each builds until its time is nearly up, keeps the build tree in the cache, and the next goes
-# on from there. Later builds start from the kept tree and compile only what has changed.
+# The build tree is kept in the cache, so the next build compiles only what has changed. A build
+# from nothing takes a little over an hour. Should one ever take more than the six hours a job
+# may run, it still ends: the build job runs in parts, each of which stops when its time is
+# nearly up and hands the tree on to the next.
 #
 # Run by hand on master, it publishes the result as a pre-release named webkit-own-<revision>.
 # On the branch below it only builds and tests, and leaves the archive with the run.
@@ -23,7 +24,7 @@ concurrency:
 
 env:
   # Raise this to throw the kept build tree away and build from nothing.
-  STATE: 2
+  STATE: 3
   # Minutes after its start at which a part stops building, to keep what it has.
   BUDGET: 40
 
@@ -140,10 +141,14 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # Also after a failure, so that a fix goes on from here. Not before the tree was restored.
-        id: keep
+      # Also after a failure, so that a fix goes on from here. Not before the tree was restored.
+      - name: Ready the build tree for keeping
+        id: ready
         if: ${{ !cancelled() && (steps.configure.outcome == 'success' || steps.configure.outcome == 'failure') }}
+        run: python windows\build-webkit.py keep $env:WK
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: keep
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         with:
           path: |
             ${{ env.WK }}\build
