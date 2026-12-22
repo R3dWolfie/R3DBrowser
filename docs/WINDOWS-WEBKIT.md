@@ -204,7 +204,7 @@ too slow on real PCs.
 
 | Source | Verdict |
 |---|---|
-| **gvsbuild** 2026.10.0, the release our GTK already comes from | **Use this.** It has recipes for GStreamer 1.28.8, the base, good and bad plugin sets, libvpx, opus and dav1d 1.5.4 (`gvsbuild/projects/gstreamer.py`, `dav1d.py`), each from the official tarball with a checksum. It builds them with Microsoft's compiler against the very GLib we ship. Its released GTK bundle contains no GStreamer (checked: no `gst*` library in it), so we run it ourselves on a GitHub Windows machine and keep the result as a release, as we do for WebKit. Not confirmed: that its bad-plugins recipe picks up dav1d when dav1d is built first. |
+| **gvsbuild** 2026.10.0, the release our GTK already comes from | **Use this.** It has recipes for GStreamer 1.28.8, the base, good and bad plugin sets, libvpx, opus and dav1d 1.5.4 (`gvsbuild/projects/gstreamer.py`, `dav1d.py`), each from the official tarball with a checksum. It builds them with Microsoft's compiler against the very GLib we ship. Its released GTK bundle contains no GStreamer (checked: no `gst*` library in it), so we run it ourselves on a GitHub Windows machine and keep the result as a release, as we do for WebKit. It has no recipe for an AV1 decoder plugin: GStreamer's `dav1ddec` is not in the bad set but in gst-plugins-rs, which the workflow builds with cargo after gvsbuild is done. |
 | Official installer, `gstreamer-1.0-msvc-x86_64-1.28.10.exe` from gstreamer.freedesktop.org (532 MB, SHA-256 `7c43ad88…d3df11`) | Fallback. It is an Inno Setup program, so it cannot be unpacked on Linux without running it, and it brings its own `glib-2.0-0.dll` beside ours. One process can load only one library of that name; GStreamer would then run on our newer GLib, which should work and is not something to discover in the field. |
 | vcpkg, where WebKit's other libraries come from | No. Its GStreamer port would build a third GLib, and cross-compiling GStreamer's build system from Linux is one more unknown. |
 
@@ -228,7 +228,7 @@ settled only by running it: GStreamer says which element is missing when one is.
 | MP4: `qtdemux` | `isomp4` (good) | LGPL-2.1+ |
 | Parsers: `vp9parse`, `av1parse`, `h264parse`; `opusparse`; `aacparse` | `videoparsersbad`, `opusparse` (bad), `audioparsers` (good) | LGPL-2.1+ |
 | **VP9** (and VP8) | `vpx` (good) with libvpx | LGPL-2.1+; libvpx BSD-3 |
-| **AV1** | `dav1d` (bad) with dav1d | LGPL-2.1+; dav1d BSD-2 |
+| **AV1** | `dav1d` (gst-plugins-rs, in Rust) with dav1d | MIT or Apache-2.0; dav1d BSD-2 |
 | **Opus** | `opus` (base) with libopus | LGPL-2.1+; libopus BSD-3 |
 | **H.264** | `d3d11` (bad): `d3d11h264dec`, also `d3d11vp9dec`, `d3d11av1dec` | LGPL-2.1+. The decoding is done by the graphics card's driver |
 | **AAC** (and MP3) | `mediafoundation` (bad): `mfaacdec`, `mfmp3dec` | LGPL-2.1+. The decoding is done by Windows |
@@ -270,9 +270,43 @@ are LGPL and are shipped already. For GStreamer as separate DLLs:
 
 It is outside "MIT, BSD, Apache-2.0 or MPL-2.0 only", like GTK. The owner's decision, as before.
 
-**Installer size.** Estimated from the usual sizes of these DLLs, not measured: 20 to 30 MB on
-disk, 8 to 12 MB more in the compressed installer. The official installer is
-532 MB with everything in it; shipping only the table is what keeps this small.
+**Installer size.** Measured on the build below: its 64 libraries are 19.6 MB on disk, and that
+is with helper libraries no plugin of ours uses, which the installer can leave out. Expect 8 to
+12 MB more in the compressed installer. The official installer is 532 MB with everything in it;
+shipping only the table is what keeps this small.
+
+**What is built** (22 December 2026). `.github/workflows/gstreamer-windows.yml` builds GStreamer
+1.28.8 on GitHub's `windows-2022` machine, the image and compiler gvsbuild's GTK bundle comes
+from, in about 14 minutes from nothing. It unpacks that bundle where gvsbuild builds, runs
+gvsbuild 2026.10.0 at its release commit for orc, Opus, dav1d, libvpx and the core, base, good and
+bad sets without building any of GTK again, then builds `dav1ddec` from gst-plugins-rs 0.15.3
+with cargo. Each set gets `auto_features=disabled` and the plugins of the table by name, so 24
+plugins come out and no other. Whatever is new in the folder afterwards goes into one zip of
+17 MB: libraries, plugins, tools, headers, import libraries and pkg-config files, to unpack over
+the bundle. `windows/gstreamer-build.txt` names every source with its checksum.
+
+Nothing GPL, checked four ways: only named plugins are built, and the bad set says
+"(A)GPL license allowed: false" in its build summary; the run fails if a crate in `dav1ddec` is
+not under MIT, Apache-2.0, BSD or the like, if a new library has a name such as x264 or libav, or
+if any plugin `gst-inspect-1.0` finds reports a licence other than LGPL, MIT, BSD or MPL.
+
+`windows/gstreamer-check.ps1` then tries the zip in an empty folder with a fresh copy of the
+bundle. On GitHub's machine: all the elements above are found, by GStreamer itself from where its
+library is; a VP9 and Opus WebM made in the run decodes to its 50 pictures and two seconds of
+sound, also through `decodebin`; a small AV1 file (`windows/gstreamer-test-av1.mp4`, made once
+with ffmpeg, since no AV1 encoder is built) decodes to its 25 pictures. As expected there is no
+`d3d11h264dec` without a graphics card, so H.264 is untested. Not expected: Windows' AAC decoder
+and encoder are there and `mfaacdec` decodes, and `autoaudiosink` plays there.
+The script runs on any Windows PC, which is how H.264 gets tried: unpack bundle and zip into
+one folder and run `windows\gstreamer-check.ps1 -Root <folder>`.
+
+To renew it, when GStreamer has security fixes: wait for a gvsbuild release whose recipes name
+the newer GStreamer, and move `windows/webkit-build.txt` to that release's GTK bundle first if
+its GLib is newer. Then put the release, its commit and the versions into
+`windows/gstreamer-build.txt`, make `windows/gstreamer-requirements.txt` again as its first lines
+say, push to `win/gstreamer` to see it build, and after merging run the workflow by hand on
+master. That keeps the zip as the pre-release `gstreamer-<version>`; put its address and checksum
+into `gstreamer-build.txt`. WebKit must then be built again against it.
 
 ### Upstream
 
@@ -364,7 +398,8 @@ smaller installer and no new libraries, does not outweigh months of work on code
 own. Do it in this order, stopping if a step fails:
 
 1. Build our own WebKit as planned in section 3, without video changes, and ship ad blocking.
-2. Build GStreamer with gvsbuild on GitHub (a new workflow), with only the plugins above.
+2. Build GStreamer with gvsbuild on GitHub (a new workflow), with only the plugins above. Done:
+   see "What is built" above.
 3. Write the patch (items 1 to 7), compile, and fix what the compiler finds.
 4. Get the canvas test above passing on GitHub.
 5. Kodas tries YouTube.

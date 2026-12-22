@@ -1,0 +1,247 @@
+name: GStreamer for Windows
+# Builds GStreamer for the Windows version as windows/gstreamer-build.txt names it: gvsbuild's
+# recipes, against the GLib of the GTK bundle we ship, with only the plugins video on the web
+# needs and nothing GPL. Tries the result on that machine. Run by hand on master, it keeps the
+# zip as a pre-release named gstreamer-<version>, the way webkit-windows.yml keeps WebKit builds.
+on:
+  workflow_dispatch:
+  # The branch this workflow is worked on. Builds and tries; publishes nothing.
+  push:
+    branches: ["win/gstreamer"]
+
+permissions: {}
+
+concurrency:
+  group: gstreamer-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and try
+    # The image gvsbuild builds its GTK bundle on, so both come from the same compiler, Visual
+    # Studio 2022; windows-2025 has only the next one. Also counts on its Rust and MSYS2.
+    runs-on: windows-2022
+    # A build from nothing takes well under an hour; GitHub's limit is six.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # Where gvsbuild builds, and where the GTK bundle was built: its pkg-config files say so.
+      GTK: C:\gtk-build\gtk\x64\release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read what to build
+        run: |
+          $ours = Get-Content windows\gstreamer-build.txt
+          $gtk = Get-Content windows\webkit-build.txt
+          function Line($lines, $pattern) {
+              $found = @($lines | ForEach-Object { if ($_ -match $pattern) { $Matches[1] } })
+              if (-not $found) { throw "no line like $pattern" }
+              $found[0]
+          }
+          $sums = @($gtk | ForEach-Object { if ($_ -match '^sha256\s+([0-9a-f]{64})') { $Matches[1] } })
+          @(
+              "GST_VERSION=$(Line $ours '^version\s+(\S+)')"
+              "GVSBUILD_COMMIT=$(Line $ours '^gvsbuild\s+\S+\s+\(([0-9a-f]{40})\)')"
+              "RS_ADDRESS=$(Line $ours '^plugins-rs\s+(https://\S+)')"
+              "RS_SUM=$(Line $ours '^sha256\s+([0-9a-f]{64})')"
+              "GTK_ADDRESS=$(Line $gtk '^GTK\s+(https://\S+)')"
+              "GTK_SUM=$($sums[1])"
+          ) | Add-Content $env:GITHUB_ENV
+
+      # Sources as downloaded. Each is checked against its checksum on every run, by gvsbuild or
+      # below, so nothing a cache was made to hold instead gets into the build.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: downloads
+        with:
+          path: |
+            C:\gtk-build\src
+            ${{ runner.temp }}\downloads
+          key: gstreamer-sources-${{ hashFiles('windows/gstreamer-build.txt', 'windows/webkit-build.txt') }}
+
+      - name: Unpack the GTK bundle
+        # The one the browser ships, so GStreamer links against exactly that GLib and brings none.
+        run: |
+          function Fetch($address, $sum, $zip) {
+              $right = { (Test-Path $zip) -and (Get-FileHash $zip -Algorithm SHA256).Hash -eq $sum }
+              if (& $right) { return }
+              Write-Host "Downloading $address"
+              curl.exe -fL --proto '=https' --retry 3 -o $zip $address
+              if ($LASTEXITCODE) { throw "could not download $address" }
+              if (-not (& $right)) { throw "$address is not the file its checksum describes" }
+          }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\downloads", $env:GTK | Out-Null
+          Fetch $env:GTK_ADDRESS $env:GTK_SUM "$env:RUNNER_TEMP\downloads\gtk.zip"
+          Fetch $env:RS_ADDRESS $env:RS_SUM "$env:RUNNER_TEMP\downloads\plugins-rs.tar.gz"
+          tar.exe -xf "$env:RUNNER_TEMP\downloads\gtk.zip" -C $env:GTK --exclude '*.pdb'
+          if ($LASTEXITCODE) { throw 'could not unpack the GTK bundle' }
+          # What was there before the build. Whatever is new afterwards is GStreamer's.
+          Get-ChildItem $env:GTK -Recurse -File | ForEach-Object { $_.FullName.Substring($env:GTK.Length + 1) } |
+              Set-Content "$env:RUNNER_TEMP\before.txt"
+          (Get-FileHash "$env:GTK\bin\glib-2.0-0.dll" -Algorithm SHA256).Hash | Set-Content "$env:RUNNER_TEMP\glib.txt"
+
+      - name: Fetch gvsbuild
+        # Its source at the commit of the release, and the Python packages its own lock file
+        # names, each checked against its checksum.
+        run: |
+          $source = "$env:RUNNER_TEMP\gvsbuild"
+          git init -q $source
+          git -C $source fetch -q --depth 1 https://github.com/wingtk/gvsbuild.git $env:GVSBUILD_COMMIT
+          if ($LASTEXITCODE) { throw 'could not fetch gvsbuild' }
+          git -C $source -c advice.detachedHead=false checkout -q FETCH_HEAD
+          if ((git -C $source rev-parse HEAD) -ne $env:GVSBUILD_COMMIT) { throw 'gvsbuild is not at the commit gstreamer-build.txt names' }
+          python -m venv "$env:RUNNER_TEMP\venv"
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -m pip install --disable-pip-version-check --require-hashes -r windows\gstreamer-requirements.txt
+          if ($LASTEXITCODE) { throw 'could not install what gvsbuild needs' }
+
+      - name: Build GStreamer
+        # --no-deps: nothing gvsbuild would build for GTK is built again; the bundle has it. So the
+        # tools and every library are named here, in order. Each module gets auto_features=disabled
+        # and then the plugins we want, so that nothing is built because a library happened to be
+        # found; the bad set also gets gpl=disabled, which is its default, said out loud.
+        run: |
+          $only = '-Dauto_features=disabled'
+          $options = @(
+              "gstreamer:$only;-Dtools=enabled"
+              # -Dc_link_args= takes back the ogg.lib the recipe links everything with: no Ogg here.
+              "gst-plugins-base:$only;-Dc_link_args=;-Dtools=enabled;-Dorc=enabled;-Dapp=enabled;-Daudioconvert=enabled;-Daudioresample=enabled;-Dplayback=enabled;-Dtypefind=enabled;-Dvideoconvertscale=enabled;-Dvolume=enabled;-Dpbtypes=enabled;-Dopus=enabled;-Daudiotestsrc=enabled;-Dvideotestsrc=enabled"
+              "gst-plugins-good:$only;-Dorc=enabled;-Daudiofx=enabled;-Daudioparsers=enabled;-Dautodetect=enabled;-Disomp4=enabled;-Dmatroska=enabled;-Dvpx=enabled"
+              "gst-plugins-bad:$only;-Dgpl=disabled;-Dorc=enabled;-Dvideoparsers=enabled;-Dopus=enabled;-Dd3d11=enabled;-Dd3d11-math=enabled;-Dd3d-hlsl-precompile=enabled;-Dd3d11-hlsl-precompile=enabled;-Dmediafoundation=enabled;-Dwasapi2=enabled"
+          )
+          $extra = $options | ForEach-Object { '--extra-opts'; $_ }
+          # Git brings a cat, an mv and a /tmp of its own, which gvsbuild lets through and puts
+          # before those of MSYS2. libvpx's configure, run by MSYS2's shell, then loses its files.
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\Git\\(usr|mingw64)\\bin' }) -join ';'
+          $env:PYTHONPATH = "$env:RUNNER_TEMP\gvsbuild"
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -c 'from gvsbuild.main import run; run()' build `
+              meson ninja nasm perl msys2 orc opus dav1d libvpx gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad `
+              --no-deps --configuration release --vs-ver vs2022 @extra
+          if ($LASTEXITCODE) { throw 'gvsbuild failed' }
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        # Only after a build that worked, so the cache holds every source and not the first few.
+        if: steps.downloads.outputs.cache-hit != 'true'
+        with:
+          path: |
+            C:\gtk-build\src
+            ${{ runner.temp }}\downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - name: Build the AV1 decoder
+        # dav1ddec is not in GStreamer's own plugin sets but in gst-plugins-rs, in Rust, around the
+        # dav1d that gvsbuild just built. Every crate that goes into it must be under a permissive
+        # licence, as it becomes part of the plugin's file.
+        run: |
+          $source = "$env:RUNNER_TEMP\plugins-rs"
+          New-Item -ItemType Directory $source | Out-Null
+          tar.exe -xf "$env:RUNNER_TEMP\downloads\plugins-rs.tar.gz" -C $source --strip-components 1
+          if ($LASTEXITCODE) { throw 'could not unpack gst-plugins-rs' }
+          $env:PKG_CONFIG = "$env:GTK\bin\pkg-config.exe"
+          $env:PKG_CONFIG_PATH = "$env:GTK\lib\pkgconfig"
+          $env:LIB = "$env:GTK\lib;$env:LIB"
+          $env:PATH = "$env:GTK\bin;$env:PATH"
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP\plugins-rs-target"
+          Set-Location $source
+          $licences = cmd /c 'cargo tree --locked -p gst-plugin-dav1d -e normal,build --prefix none --format {l}@@{p} 2>&1'
+          if ($LASTEXITCODE) { $licences; throw 'cargo tree failed' }
+          $licences = $licences | Where-Object { $_ -match '@@' } | Sort-Object -Unique
+          $licences
+          $other = $licences | Where-Object { $_ -notmatch '^[^@]*\b(MIT|Apache-2\.0|BSD-[23]-Clause|MPL-2\.0|ISC|Zlib|Unlicense)\b' }
+          if ($other) { throw "crates without a permissive licence: $($other -join '; ')" }
+          # Cargo reports progress on the error stream, which PowerShell would take for a failure.
+          cmd /c 'cargo build --release --locked -p gst-plugin-dav1d 2>&1'
+          if ($LASTEXITCODE) { throw 'cargo build failed' }
+          Copy-Item "$env:CARGO_TARGET_DIR\release\gstdav1d.dll" "$env:GTK\lib\gstreamer-1.0\"
+
+      - name: Package what is new
+        id: package
+        run: |
+          if ((Get-FileHash "$env:GTK\bin\glib-2.0-0.dll" -Algorithm SHA256).Hash -ne (Get-Content "$env:RUNNER_TEMP\glib.txt")) { throw 'the build replaced the GLib of the bundle' }
+          $built = (Select-String '^Version:\s*(\S+)' "$env:GTK\lib\pkgconfig\gstreamer-1.0.pc").Matches[0].Groups[1].Value
+          if ($built -ne $env:GST_VERSION) { throw "gstreamer-build.txt says $env:GST_VERSION, gvsbuild built $built" }
+          $before = [System.Collections.Generic.HashSet[string]]::new([string[]](Get-Content "$env:RUNNER_TEMP\before.txt"), [StringComparer]::OrdinalIgnoreCase)
+          $new = @(Get-ChildItem $env:GTK -Recurse -File | ForEach-Object { $_.FullName.Substring($env:GTK.Length + 1) } |
+              Where-Object { -not $before.Contains($_) -and $_ -notlike '*.pdb' } | Sort-Object)
+          # A second look for anything GPL or patent-encumbered, by the names such things have.
+          $unwanted = $new | Where-Object { $_ -match '(?i)\.(dll|lib)$' -and $_ -match '(?i)x264|x265|faad|faac|fdk|openh264|avcodec|avformat|avutil|libav|ffmpeg|mpeg2|a52|dts|mad|lame|mpg123|cdio|dvd|ugly|gpl' }
+          if ($unwanted) { throw "these should not have been built: $($unwanted -join ', ')" }
+          $libraries = $new | Where-Object { $_ -like '*.dll' }
+          Write-Host "$($new.Count) new files, $($libraries.Count) of them libraries:"
+          $libraries | ForEach-Object { '{0,10}  {1}' -f (Get-Item (Join-Path $env:GTK $_)).Length, $_ }
+          New-Item -ItemType Directory dist | Out-Null
+          $zip = "$PWD\dist\gstreamer-win-x86_64-$env:GST_VERSION.zip"
+          $new | Set-Content "$env:RUNNER_TEMP\new.txt"
+          tar.exe -a -cf $zip -C $env:GTK -T "$env:RUNNER_TEMP\new.txt"
+          if ($LASTEXITCODE) { throw 'could not make the zip' }
+          $sum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $zip).Length
+          $onDisk = ($libraries | ForEach-Object { (Get-Item (Join-Path $env:GTK $_)).Length } | Measure-Object -Sum).Sum
+          @(
+              "### GStreamer $env:GST_VERSION for Windows"
+              "- ``$(Split-Path -Leaf $zip)``, $size bytes, $($new.Count) files"
+              "- sha256 ``$sum``"
+              "- its $($libraries.Count) libraries take $onDisk bytes unpacked"
+          ) | Add-Content $env:GITHUB_STEP_SUMMARY
+          Write-Host "sha256 $sum  $size bytes"
+
+      - name: Try it where nothing was built
+        # The bundle and the zip unpacked into an empty folder, as a build of WebKit will have
+        # them: shows that the zip holds everything GStreamer needs beside the bundle. This
+        # machine has no graphics card, so H.264 is not expected to decode here.
+        timeout-minutes: 15
+        run: |
+          $folder = "$env:RUNNER_TEMP\try"
+          New-Item -ItemType Directory $folder | Out-Null
+          tar.exe -xf "$env:RUNNER_TEMP\downloads\gtk.zip" -C $folder --exclude '*.pdb'
+          tar.exe -xf (Get-Item dist\*.zip).FullName -C $folder
+          if ($LASTEXITCODE) { throw 'could not unpack the zip' }
+          windows\gstreamer-check.ps1 -Root $folder -Work "$env:RUNNER_TEMP\check"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gstreamer-windows
+          path: dist/
+          if-no-files-found: error
+          # A zip, which would gain nothing from being compressed again.
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Keep it as a pre-release
+    needs: build
+    # Only when started by hand on master. A branch builds and tries, and publishes nothing.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gstreamer-windows
+          path: dist
+      - name: Keep it as a pre-release
+        # A pre-release is never GitHub's "latest", which installed copies update from. Made with
+        # its file in one step: this repository's releases cannot be changed once published. So a
+        # second build of the same version is refused; it would have another checksum.
+        run: |
+          zip=$(ls dist/gstreamer-win-x86_64-*.zip)
+          version=${zip#dist/gstreamer-win-x86_64-}
+          version=${version%.zip}
+          sha256sum "$zip"
+          if gh release view "gstreamer-$version" > /dev/null 2>&1; then
+            echo "::error::The pre-release gstreamer-$version exists already, and windows/gstreamer-build.txt has its checksum. This build is in the run's artifacts only."
+            exit 1
+          fi
+          gh release create "gstreamer-$version" "$zip" --prerelease --target "$GITHUB_SHA" \
+            --title "GStreamer $version for Windows" \
+            --notes "GStreamer $version built for the Windows version of R3DBrowser with gvsbuild's recipes, from the official sources that windows/gstreamer-build.txt lists, at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/windows/gstreamer-build.txt. Only the plugins video on the web needs; nothing GPL. Libraries, plugins, headers, import libraries and pkg-config files, to unpack over gvsbuild's GTK bundle. GStreamer is LGPL-2.1-or-later; libvpx, dav1d, Opus and ORC are BSD. Not a release of R3DBrowser."
+          echo "Now put the address and the checksum above into windows/gstreamer-build.txt." >> "$GITHUB_STEP_SUMMARY"
