@@ -149,7 +149,8 @@ Look at a screenshot of any interface you change.
 virtual display draws in software, which adds 50 to 150 MB to each process that a real card does not.
 `scripts/bench-speed.sh` measures speed: Speedometer, JetStream, starts and page loads, beside Firefox
 and Chromium or beside another build. `docs/SPEED.md` has the method, the numbers, and what they miss
-without a graphics card.
+without a graphics card. With `-g` it measures on the graphics
+card instead, through `scripts/gpu.sh`: for benchmarks only, never tests, and not while the card is busy.
 
 On Windows: `. windows\env.ps1`, then `cargo test` in `windows/`. `cargo test -- --ignored real_pages`
 opens a real window for half a minute, with a throwaway profile. `windows\fetch.ps1` downloads the

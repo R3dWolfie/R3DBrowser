@@ -90,6 +90,26 @@ the test's doing, not the browser's.) Everyday actions, from `browser::bench::ev
 in a debug build: switching tabs 10 to 23 ms, a new tab 18 to 20 ms, a keystroke in the address
 bar 15 to 18 ms, with 3 to 200 tabs open.
 
+## On the Graphics Card
+
+Measured on 22 December 2026 with `scripts/bench-speed.sh -g`: R3DBrowser 0.2.0 (as installed,
+with dark pages and everything else on) and Firefox 162, each drawing with an AMD Radeon RX 7900
+XTX in a KWin of its own on a 1920x1080 screen that is not there, an Intel i7-12700K, the desktop
+locked and idle. Median of three runs, with the lowest and highest.
+
+| | R3DBrowser 0.2.0 | Firefox 162 |
+|---|---|---|
+| Speedometer 3.1 | **24.7** (24.5 to 24.9) | 27.4 (26.8 to 27.5) |
+| ...the ± Speedometer gives its score | 1.5 | 1.8 |
+| JetStream 2.2 | **401** (400 to 405) | 307 (299 to 308) |
+| Cold start, ms | **291** (280 to 293) | 645 (625 to 652) |
+| Warm start, ms | **74** (74 to 83) | 107 (101 to 119) |
+
+On the card R3DBrowser comes to 90% of Firefox in Speedometer, against 64% in software: most of
+the gap in software was the drawing, as What the Numbers Leave Out says. It is 30% ahead in JetStream and
+starts in under half the time. 0.2.0 also no longer has pages clean up as if on 512 MB, which is
+worth about 11% of JetStream (see Left for the Owner).
+
 ## What Changed, and What It Gained
 
 | | Before | After |
@@ -226,6 +246,7 @@ Each of these trades speed for memory, or speed for a feature. None is changed.
     scripts/bench-speed.sh                            # all four tests, all three browsers
     scripts/bench-speed.sh -b target/release/R3DBrowser -b old/R3DBrowser speedometer
     scripts/bench-speed.sh -b target/release/R3DBrowser -s '{"dark_pages":"Off"}' -v speedometer
+    scripts/bench-speed.sh -g speedometer jetstream startup   # on the graphics card
 
 The second line compares two builds; the third switches a feature off through `settings.json`
 and lists the time of each of Speedometer's tests and steps. A full run takes about an hour.
