@@ -119,11 +119,12 @@ def links(folder):
 
 def keep(root):
     """Takes the links out of the build tree before it is handed on, and lists them. The build
-    reaches some of WebKit's folders through links, and the archive that carries the tree to the
-    next job brings a link back as something that cannot even be removed. `source` makes them
-    again."""
+    reaches WebKit's headers through thousands of links, and the archive that carries the tree to
+    the next job brings a link back as something that cannot even be removed. `source` makes them
+    again, as old as they were: ninja looks at the age of the link, not of what it points to."""
     listed = links(root / "build")
-    (root / "build" / "links.txt").write_text("".join(f"{path}\n{target}\n" for path, target in listed), encoding="utf-8")
+    lines = [f"{path}\n{target}\n{int(os.lstat(path).st_mtime)}\n" for path, target in listed]
+    (root / "build" / "links.txt").write_text("".join(lines), encoding="utf-8")
     for path, _ in listed:
         os.unlink(path)
     print(f"Took {len(listed)} links out of the build tree")
@@ -133,13 +134,22 @@ def restore_links(root):
     listed = root / "build" / "links.txt"
     if not listed.exists():
         return
+    windows = ctypes.windll.kernel32
+    windows.CreateFileW.restype = ctypes.c_void_p
     lines = listed.read_text(encoding="utf-8").splitlines()
-    for path, target in zip(lines[::2], lines[1::2]):
+    for path, target, seconds in zip(lines[::3], lines[1::3], lines[2::3]):
         # A link written "\\?\D:\..." is read back that way, and only made again without it.
         target = target.removeprefix("\\\\?\\")
         os.symlink(target, path, target_is_directory=Path(path).parent.joinpath(target).is_dir())
+        # Python cannot set the time of a link itself on Windows. Opened for writing attributes,
+        # as a link and not as what it points to, also when that is a folder.
+        link = windows.CreateFileW(path, 0x100, 7, None, 3, 0x02000000 | 0x00200000, None)
+        time = ctypes.c_ulonglong((int(seconds) + 11644473600) * 10_000_000)  # Counted from 1601.
+        if link in (None, ctypes.c_void_p(-1).value) or not windows.SetFileTime(ctypes.c_void_p(link), None, None, ctypes.byref(time)):
+            sys.exit(f"could not set the time of the link {path}")
+        windows.CloseHandle(ctypes.c_void_p(link))
     listed.unlink()
-    print(f"Made {len(lines) // 2} links in the build tree again")
+    print(f"Made {len(lines) // 3} links in the build tree again")
 
 
 def source(root):
