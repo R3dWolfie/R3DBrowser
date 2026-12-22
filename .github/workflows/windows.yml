@@ -88,6 +88,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           # EXPERIMENT, to be removed.
           $results = @()
+          $env:R3DBROWSER_TEST_NO_HISTORY = '1'
           foreach ($round in 1..16) {
             cargo test --locked -- --ignored --nocapture real_pages *> out.txt
             $code = $LASTEXITCODE
@@ -95,6 +96,7 @@ jobs:
             $results += "round : exit $code $why"
           }
           $results
+          Remove-Item Env:R3DBROWSER_TEST_NO_HISTORY
           cargo test --locked -- --ignored --nocapture real_pages
       - name: Build the installer
         run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
