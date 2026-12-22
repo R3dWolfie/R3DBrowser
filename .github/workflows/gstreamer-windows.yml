@@ -116,7 +116,7 @@ jobs:
           $env:PYTHONPATH = "$env:RUNNER_TEMP\gvsbuild"
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -c 'from gvsbuild.main import run; run()' build `
               meson ninja nasm perl msys2 orc opus dav1d libvpx gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad `
-              --no-deps --configuration release --vs-ver 17 @extra
+              --no-deps --configuration release --vs-ver vs2022 @extra
           if ($LASTEXITCODE) { throw 'gvsbuild failed' }
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
