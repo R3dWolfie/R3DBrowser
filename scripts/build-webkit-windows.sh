@@ -18,6 +18,14 @@
 # (default 8; each compiler job can take 2 GB), R3D_MEDIA_SOURCE=1 (fails to compile until a Media
 # Source backend for Windows exists, see the document), R3D_DEBUG_INFO=1 (keep debug information:
 # several times the disk and memory).
+#
+# R3D_GSTREAMER=FOLDER builds video on WebKit's GStreamer backend, with Media Source, and without
+# the Media Foundation player ("Video through GStreamer" in the document). Off by default. FOLDER
+# holds GLib and GStreamer for Windows, unpacked: include/, lib/*.lib and lib/pkgconfig/*.pc. GLib
+# is in the GTK bundle windows/webkit-build.txt names; GStreamer has to be built against that
+# GLib first, with gvsbuild on a Windows machine, and unpacked over it. Nothing in FOLDER is run.
+# It needs our patch in windows/webkit-patches/, which is not written yet: WebKit's Windows build
+# files have no GStreamer option, so without the patch the options given here change nothing.
 set -eu
 
 accept=
@@ -182,6 +190,30 @@ build() {
     cd "$source"
     options="-DENABLE_CONTENT_EXTENSIONS=ON -DENABLE_API_TESTS=OFF -DENABLE_LAYOUT_TESTS=OFF"
     [ "${R3D_MEDIA_SOURCE:-0}" = 1 ] && options="$options -DENABLE_MEDIA_SOURCE=ON"
+    if [ -n "${R3D_GSTREAMER:-}" ]; then
+        # UNVERIFIED, every line of this block. Nobody has built WebKit for Windows with GStreamer
+        # since 2014, and the patch these options rely on does not exist yet.
+        for file in lib/pkgconfig/glib-2.0.pc lib/pkgconfig/gstreamer-1.0.pc lib/pkgconfig/gstreamer-video-1.0.pc; do
+            [ -f "$R3D_GSTREAMER/$file" ] || { echo "R3D_GSTREAMER: no $file in $R3D_GSTREAMER" >&2; exit 1; }
+        done
+        ls "$repository"/windows/webkit-patches/*gstreamer*.patch >/dev/null 2>&1 || {
+            echo "R3D_GSTREAMER needs a patch named *gstreamer*.patch in windows/webkit-patches/." >&2
+            echo "docs/WINDOWS-WEBKIT.md, \"Video through GStreamer\", lists what it must change." >&2
+            exit 1
+        }
+        command -v pkg-config >/dev/null || { echo "missing: pkg-config" >&2; exit 1; }
+        # WebKit finds GLib and GStreamer through pkg-config (Source/cmake/FindGLib.cmake,
+        # FindGStreamer.cmake). Only the Windows files may be seen, never this machine's own
+        # GStreamer. UNVERIFIED: that the .pc files, written on Windows with a prefix of their
+        # own, resolve here (--define-prefix), and that vcpkg's toolchain file lets CMake search
+        # a folder outside its own tree.
+        export PKG_CONFIG_LIBDIR="$R3D_GSTREAMER/lib/pkgconfig"
+        export PKG_CONFIG_PATH=
+        export PKG_CONFIG="pkg-config --define-prefix"
+        # USE_GSTREAMER and USE_MEDIA_FOUNDATION become options only with the patch.
+        # USE_GSTREAMER_GL stays off: it is the EGL and DMA-BUF path, which is Linux only.
+        options="$options -DUSE_GSTREAMER=ON -DUSE_GSTREAMER_GL=OFF -DUSE_MEDIA_FOUNDATION=OFF -DENABLE_MEDIA_SOURCE=ON -DCMAKE_PREFIX_PATH=$R3D_GSTREAMER"
+    fi
     set -- --win --release "--makeargs=-j$jobs" "--cmakeargs=$options"
     if [ "${R3D_DEBUG_INFO:-0}" != 1 ]; then
         # WebKit's toolchain file adds /Z7 (debug information in every object file) to release
@@ -201,6 +233,12 @@ build() {
     echo "  $output/Release/vcpkg_installed/x64-windows-webkit/bin/   the libraries they load"
     echo "Not built here: vcruntime140.dll, vcruntime140_1.dll and msvcp140.dll. Take them from"
     echo "the official build this repository already ships, or from Microsoft's redistributable."
+    if [ -n "${R3D_GSTREAMER:-}" ]; then
+        echo "Built with GStreamer: the installer must also carry GStreamer's DLLs from"
+        echo "  $R3D_GSTREAMER/bin/ and its plugins from $R3D_GSTREAMER/lib/gstreamer-1.0/,"
+        echo "and the browser must point GST_PLUGIN_SYSTEM_PATH_1_0 at the plugins before it"
+        echo "starts WebKit. windows/package.ps1 does neither yet."
+    fi
     # UNVERIFIED: both paths, and that nothing else has to be copied. Compare the list of files
     # with the official archive (windows/webkit-build.txt) before packaging.
 }
