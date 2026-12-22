@@ -1,5 +1,4 @@
-//! What people type in the address bar, and names for downloads. Shared with the Windows version.
-use gtk::glib;
+//! What people type in the address bar, and names for downloads.
 use std::path::{Path, PathBuf};
 
 pub fn host(uri: &str) -> String {
@@ -99,7 +98,7 @@ mod tests {
 
     #[test]
     fn downloads_stay_in_their_folder_and_never_overwrite() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "").unwrap();
         assert_eq!(free_path(dir.path(), "a.txt"), dir.path().join("a (1).txt"));
         assert_eq!(free_path(dir.path(), "../../.bashrc"), dir.path().join(".bashrc"));

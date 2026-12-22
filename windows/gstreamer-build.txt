@@ -1,0 +1,35 @@
+GStreamer for Windows, for the video backend our own WebKit will get (docs/WINDOWS-WEBKIT.md).
+Nobody publishes a build that fits, so .github/workflows/gstreamer-windows.yml builds it on
+GitHub's Windows machine with gvsbuild's recipes, against the GLib of the GTK bundle that
+webkit-build.txt names, and keeps the result among this repository's releases. Only the plugins
+that workflow switches on are built, none of them GPL. To renew: move these lines to a newer
+gvsbuild, whose recipes name a newer GStreamer, and run the workflow.
+
+version     1.28.8
+gvsbuild    2026.10.0 (fcc48112291b113683ac153104d95fd1c57fceb1), https://github.com/wingtk/gvsbuild
+plugins-rs  https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/0.15.3/gst-plugins-rs-0.15.3.tar.gz
+sha256      3d2da3ece81e7964ec37ad4f2efc99dae3d51d65ccafa9ac7c709e247ca30c39 (the AV1 decoder, dav1ddec, is in this one)
+
+address     https://github.com/R3dWolfie/R3DBrowser/releases/download/gstreamer-1.28.8/gstreamer-win-x86_64-1.28.8.zip
+sha256      881cc6f9e7c9e2d065e290cfd9a12c3c4152469d5d0c6a681d3169007258397a (published 22 December 2026 by run 51153893412)
+
+What it is built from, as gvsbuild's recipes at that commit name them and check them:
+
+gstreamer         https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.8.tar.xz
+                  baa8e86985ad6417cc0ad6e7b79ff2884c6779c8b1c7a6240e7121822c86e524
+gst-plugins-base  https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.8.tar.xz
+                  ade70e3381fcbb024f1f20aa9ede9b5654aeed39d5bd70b1a98f53015e501117
+gst-plugins-good  https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.8.tar.xz
+                  a7670ed900d3d03be744d25c1873b239896e9a82ce6d17f8febc6fffbaee9521
+gst-plugins-bad   https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.8.tar.xz
+                  670d888bde8242579b0d8e91f60cf337aa7be20ca7c315ebfbdd6e5a9218d104
+                  with gvsbuild's patches/gst-plugins-bad/wasapisink-reduce-buffer-latency.patch
+orc 0.4.44        https://gstreamer.freedesktop.org/src/orc/orc-0.4.44.tar.xz
+                  4aeb97aea2b58224029dc2b23d7d064cfa990cb4fb8c4da440bcbe9c95bc5d2d
+opus 1.6.1        https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+                  6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+libvpx 1.17.0     https://github.com/webmproject/libvpx/archive/v1.17.0.tar.gz
+                  1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a
+                  with the two patches in gvsbuild's patches/libvpx
+dav1d 1.5.4       https://code.videolan.org/videolan/dav1d/-/archive/1.5.4/dav1d-1.5.4.tar.gz
+                  a1d5b63d2d38ec9bd03acf643caa51fa22edd1e89c5a109c4807717216bbec07

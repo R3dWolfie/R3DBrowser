@@ -3,6 +3,7 @@
 use crate::history::site;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib, pango};
+use r3dbrowser_widgets::icons::{letter, letter_of};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -161,12 +162,6 @@ fn show(stack: &gtk::Stack, icon: &gdk::Texture) {
     stack.set_visible_child(&image);
 }
 
-fn letter_of(site: &str) -> (String, usize) {
-    let first = site.chars().find(|c| c.is_alphanumeric()).unwrap_or('?');
-    let hue = site.bytes().fold(0u32, |sum, b| sum.wrapping_mul(31).wrapping_add(b as u32)) % 8;
-    (first.to_uppercase().to_string(), hue as usize)
-}
-
 /// The same letter as a picture, for tabs, which take nothing else.
 pub fn letter_icon(url: &str) -> Option<gdk::Texture> {
     letter_icon_of(url, 32)
@@ -210,17 +205,6 @@ pub fn letter_icon_of(url: &str, size: i32) -> Option<gdk::Texture> {
     let stride = surface.stride() as usize;
     let pixels = glib::Bytes::from(&*surface.data().ok()?);
     Some(gdk::MemoryTexture::new(size, size, gdk::MemoryFormat::B8g8r8a8Premultiplied, &pixels, stride).upcast())
-}
-
-/// The site's first letter on a colour that is always the same for that site.
-fn letter(site: &str, size: i32) -> gtk::Label {
-    let (first, hue) = letter_of(site);
-    gtk::Label::builder()
-        .label(first)
-        .width_request(size)
-        .height_request(size)
-        .css_classes(["letter", &format!("hue-{hue}"), if size > 20 { "large" } else { "small" }])
-        .build()
 }
 
 #[cfg(test)]

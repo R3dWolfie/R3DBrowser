@@ -69,10 +69,11 @@ jobs:
           restore-keys: windows-target-
 
       - name: Test
+        # With the tests of the code this version shares with the Linux one.
         working-directory: windows
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
-          cargo test --locked
+          cargo test --locked -p r3dbrowser-windows -p r3dbrowser-core -p r3dbrowser-widgets
       - name: Test with real pages
         # Opens a window and drives pages from a server of its own, for half a minute. The one test
         # that notices when another build of WebKit has changed its interface. Its output is shown,

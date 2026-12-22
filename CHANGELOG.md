@@ -3,6 +3,14 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
+## Unreleased
+
+- Windows: history, bookmarks and the address bar of the Linux version. Visits are kept in the
+  same database as on Linux. The address bar completes the sites you use most and lists history,
+  bookmarks, open tabs and past searches as you type. The star in the bar or Ctrl+D bookmarks a
+  page, and the menu lists the bookmarks. Both versions now run the same code for this, from
+  `core/` and `widgets/`; nothing changes on Linux.
+
 ## 0.2.0 (22 December 2026)
 
 - A video playing with sound pops out into the picture-in-picture window when you switch to

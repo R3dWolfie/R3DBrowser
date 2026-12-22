@@ -1,5 +1,7 @@
 //! The window: tabs, toolbar, commands, and what is remembered between starts.
+use crate::history::{self, Places};
 use crate::settings::{ACCENTS, SEARCH_ENGINES, Scheme, Settings};
+use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::webkit::{Engine, Ref, View};
 use crate::{address, dialogs};
@@ -7,7 +9,9 @@ use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
-use std::cell::{Cell, OnceCell, RefCell};
+use r3dbrowser_widgets::icons;
+use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
+use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::HWND;
@@ -53,6 +57,7 @@ const ACTIONS: &[Action] = &[
     action("tab-8", &["<Ctrl>8"], |b| b.select_tab(7)),
     action("last-tab", &["<Ctrl>9"], |b| b.select_tab(b.tabs.n_pages() - 1)),
     action("address", &["<Ctrl>l", "F6"], |b| b.focus_address()),
+    action("bookmark", &["<Ctrl>d"], |b| b.toggle_bookmark()),
     action("back", &["<Alt>Left"], |b| b.with_view(|v| v.back())),
     action("forward", &["<Alt>Right"], |b| b.with_view(|v| v.forward())),
     action("reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
@@ -75,7 +80,12 @@ pub struct Browser {
     window: adw::ApplicationWindow,
     tabs: adw::TabView,
     all: RefCell<Vec<Rc<Tab>>>,
-    entry: gtk::Entry,
+    /// History and bookmarks, in the same file and tables as on Linux.
+    store: Store,
+    places: Rc<Places>,
+    bar: Rc<UrlBar<Browser>>,
+    /// The bookmarks as the menu lists them.
+    bookmarks: gio::Menu,
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
@@ -130,20 +140,39 @@ fn command(key: gdk::Key, held: gdk::ModifierType) -> Option<&'static Action> {
 impl Browser {
     pub fn new(app: &adw::Application, data: &Path) -> Rc<Self> {
         let settings = Settings::load(&data.join("settings.json"));
+        let file = data.join("browser.db");
+        let opened = Store::open(&file).and_then(|store| Ok((store, Places::new(&file)?)));
+        let (store, places) = opened.unwrap_or_else(|why| {
+            dialogs::fatal(&format!("{}: {why:#}", file.display()));
+            std::process::exit(1)
+        });
         let logo = gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../../data/logo.png"))).expect("the logo is a PNG");
         let tabs = adw::TabView::new();
         let back = button("go-previous-symbolic", "Back", "back");
         let forward = button("go-next-symbolic", "Forward", "forward");
         let reload = button("view-refresh-symbolic", "Reload", "reload-or-stop");
-        let entry = gtk::Entry::builder().hexpand(true).placeholder_text("Search or enter address").css_classes(["address"]).build();
+        let bar = UrlBar::new();
+        // A window of its own: nothing GTK draws can be seen on top of WebKit's window.
+        bar.attach_window();
+        // The menu's list of bookmarks, filled when the menu opens.
+        let bookmarks = gio::Menu::new();
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
         // Built when first opened: its widgets and icons would be a good part of starting up.
-        menu.set_create_popup_func(|button| {
-            if button.menu_model().is_none() {
-                button.set_menu_model(Some(&main_menu()));
+        menu.set_create_popup_func(clone!(
+            #[strong]
+            bookmarks,
+            move |button| {
+                if button.menu_model().is_none() {
+                    let marks = gio::Menu::new();
+                    marks.append(Some("Bookmark This Page"), Some("win.bookmark"));
+                    marks.append_section(None, &bookmarks);
+                    let model = main_menu();
+                    model.insert_submenu(1, Some("Bookmarks"), &marks);
+                    button.set_menu_model(Some(&model));
+                }
             }
-        });
-        let header = adw::HeaderBar::builder().title_widget(&entry).build();
+        ));
+        let header = adw::HeaderBar::builder().title_widget(&bar.entry).build();
         header.pack_start(&back);
         header.pack_start(&forward);
         header.pack_start(&reload);
@@ -192,12 +221,15 @@ impl Browser {
             window,
             tabs,
             all: RefCell::default(),
-            entry,
+            store,
+            places,
+            bar,
+            bookmarks,
             back,
             forward,
             reload,
             #[cfg(test)]
-            menu,
+            menu: menu.clone(),
             find,
             find_entry,
             note,
@@ -214,6 +246,15 @@ impl Browser {
         });
         browser.apply_theme();
         browser.connect(app);
+        menu.connect_active_notify(clone!(
+            #[weak]
+            browser,
+            move |menu| {
+                if menu.is_active() {
+                    browser.list_bookmarks();
+                }
+            }
+        ));
         // WebKit's windows are children of this one, which must not paint over them.
         WidgetExt::realize(&browser.window);
         // SAFETY: the window exists from here to the end of the program.
@@ -254,27 +295,18 @@ impl Browser {
             move |_| this.apply_theme()
         ));
 
-        self.entry.connect_activate(clone!(
+        self.bar.connect(self);
+        let open_bookmark = gio::SimpleAction::new("open-bookmark", Some(glib::VariantTy::STRING));
+        open_bookmark.connect_activate(clone!(
             #[weak(rename_to = this)]
             self,
-            move |entry| {
-                let uri = address::to_uri(&entry.text(), &this.settings.borrow().search);
-                if let (Some(uri), Some(tab)) = (uri, this.current()) {
-                    tab.load(&uri);
-                    this.focus_page();
+            move |_, address| {
+                if let Some(address) = address.and_then(|a| a.get::<String>()) {
+                    this.navigate(&address);
                 }
             }
         ));
-        // The first click selects the whole address, as in other browsers.
-        let focus = gtk::EventControllerFocus::new();
-        focus.connect_enter(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_| {
-                glib::idle_add_local_once(move || this.entry.select_region(0, -1));
-            }
-        ));
-        self.entry.add_controller(focus);
+        self.window.add_action(&open_bookmark);
 
         // A click on the toolbar does not take the keyboard from WebKit's window by itself.
         let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -501,8 +533,15 @@ impl Browser {
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
         tab.wake();
         self.find.set_search_mode(false);
+        self.bar.reset(); // What was typed belonged to the tab that was in front.
         self.tab_changed(&tab);
-        if tab.is_blank() { self.focus_address() } else { self.focus_page() }
+        if tab.is_blank() {
+            // Ready to type in, but the list stays shut until it is asked for.
+            self.take_keyboard();
+            self.bar.entry.grab_focus();
+        } else {
+            self.focus_page();
+        }
         self.save_soon();
     }
 
@@ -523,21 +562,16 @@ impl Browser {
             self.reload.set_icon_name(icon);
             self.reload.set_tooltip_text(Some(tip));
         }
-        self.entry.set_progress_fraction(if loading { progress } else { 0.0 });
-        let typing = self.entry.has_focus() || self.entry.delegate().is_some_and(|text| text.has_focus());
-        if !typing && self.entry.text() != uri {
-            self.entry.set_text(&uri);
-        }
+        self.bar.entry.set_progress_fraction(if loading { progress } else { 0.0 });
         // Untrusted certificates are never accepted, so a page that did load over HTTPS was verified.
-        let (icon, tip) = match uri.split(':').next() {
-            _ if loading || tab.failed() => (None, ""),
-            Some("https") => (Some("channel-secure-symbolic"), "Connection is secure"),
-            Some("http") => (Some("dialog-warning-symbolic"), "Connection is not secure"),
-            _ => (None, ""),
+        let security = match uri.split(':').next() {
+            _ if uri.is_empty() => Security::Blank,
+            Some("https") if loading || tab.failed() || tab.view().is_none() => Security::Unknown,
+            Some("https") => Security::Secure,
+            Some("http") => Security::Insecure,
+            _ => Security::Local,
         };
-        self.entry.set_icon_from_icon_name(gtk::EntryIconPosition::Primary, icon);
-        self.entry.set_icon_tooltip_text(gtk::EntryIconPosition::Primary, Some(tip));
-        if uri.starts_with("http:") { self.entry.add_css_class("insecure") } else { self.entry.remove_css_class("insecure") }
+        self.bar.show(&uri, security, !uri.is_empty() && self.store.is_bookmarked(&uri));
         self.window.set_title(Some(&format!("{} - R3DBrowser", tab.page().title())));
     }
 
@@ -559,7 +593,51 @@ impl Browser {
 
     fn focus_address(&self) {
         self.take_keyboard();
-        self.entry.grab_focus();
+        self.bar.focus();
+    }
+
+    /// Loads what was typed or chosen in the tab in front.
+    fn navigate(self: &Rc<Self>, text: &str) {
+        let uri = address::to_uri(text, &self.settings.borrow().search);
+        if let (Some(uri), Some(tab)) = (uri, self.current()) {
+            self.bar.reset();
+            tab.load(&uri);
+            self.focus_page();
+        }
+    }
+
+    /// Counts a page that has loaded as visited, or gives the visit the title that came later.
+    pub fn visited(&self, uri: &str, title: &str, first: bool) {
+        if first {
+            if let Err(why) = self.store.visit(uri, title) {
+                eprintln!("could not write history: {why:#}");
+            }
+            self.places.visited(uri, title);
+        } else if !title.is_empty() {
+            self.places.titled(&self.store, uri, title);
+        }
+    }
+
+    fn toggle_bookmark(self: &Rc<Self>) {
+        let Some(tab) = self.current().filter(|tab| !tab.is_blank()) else { return };
+        // The star says that it worked; only a failure needs words.
+        if let Err(why) = self.store.toggle_bookmark(&tab.uri(), &tab.page().title()) {
+            self.notify(&format!("Could not save the bookmark: {why:#}"), None);
+        }
+        self.tab_changed(&tab);
+    }
+
+    /// Fills the menu's list of bookmarks. Only when the menu opens: a start should not wait for it.
+    fn list_bookmarks(&self) {
+        self.bookmarks.remove_all();
+        for mark in self.store.bookmarks("").unwrap_or_default() {
+            let name = if mark.title.is_empty() { history::tidy(&mark.url) } else { mark.title };
+            // An underscore would underline the letter after it.
+            let name: String = name.chars().take(60).collect::<String>().replace('_', "__");
+            let item = gio::MenuItem::new(Some(&name), None);
+            item.set_action_and_target_value(Some("win.open-bookmark"), Some(&mark.url.to_variant()));
+            self.bookmarks.append_item(&item);
+        }
     }
 
     fn focus_page(&self) {
@@ -687,6 +765,67 @@ impl Browser {
     }
 }
 
+impl Host for Browser {
+    fn store(&self) -> &Store {
+        &self.store
+    }
+
+    fn places(&self) -> &Rc<Places> {
+        &self.places
+    }
+
+    fn settings(&self) -> Borrowed<'_, Settings> {
+        self.settings.borrow()
+    }
+
+    /// There are no private windows here yet.
+    fn private(&self) -> bool {
+        false
+    }
+
+    fn open_pages(&self) -> Vec<(String, String)> {
+        self.all.borrow().iter().map(|tab| (tab.uri(), tab.page().title().into())).collect()
+    }
+
+    /// WebKit's interface here gives no site icons, so every site has its letter.
+    fn icon(&self, url: &str, size: i32) -> gtk::Widget {
+        icons::placeholder(url, size)
+    }
+
+    fn navigate(self: &Rc<Self>, url: &str) {
+        Browser::navigate(self, url);
+    }
+
+    fn open_tab(self: &Rc<Self>, url: &str) {
+        self.open(url, true);
+    }
+
+    fn switch_to(self: &Rc<Self>, url: &str) -> bool {
+        let wanted = history::key(url);
+        let found = self.all.borrow().iter().find(|tab| !tab.is_blank() && history::key(&tab.uri()) == wanted).cloned();
+        let Some(found) = found else { return false };
+        self.bar.reset();
+        // The blank tab the user typed in has served its purpose.
+        let blank = self.current().filter(|tab| tab.is_blank() && self.tabs.n_pages() > 1);
+        self.tabs.set_selected_page(found.page());
+        if let Some(blank) = blank {
+            self.close_page(blank.page());
+        }
+        true
+    }
+
+    fn focus_page(&self) {
+        Browser::focus_page(self);
+    }
+
+    fn toggle_bookmark(self: &Rc<Self>) {
+        Browser::toggle_bookmark(self);
+    }
+
+    /// Nothing can be set for one site here yet.
+    fn identity_rows(self: &Rc<Self>, _: &str, _: Security, _: &gtk::Box, _: &gtk::Popover) {}
+}
+
 fn main_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let section = |items: &[(&str, &str)]| {
@@ -719,6 +858,7 @@ fn main_menu() -> gio::Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use r3dbrowser_widgets::urlbar::Item;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
@@ -747,7 +887,8 @@ mod tests {
                     "/two" => ("", "<title>Two</title>needle needle".into()),
                     "/link" => ("", format!("<title>Link</title><a {big} href='/opened' target='_blank'>open</a>")),
                     "/opened" => ("", format!("<title>Opened</title><button {big} onclick='window.close()'>close</button>")),
-                    "/ask" => ("", format!("<title>Ask</title><button {big} onclick='document.title = confirm(\"Sure?\")'>ask</button>")),
+                    // It asks once, however often it is clicked.
+                    "/ask" => ("", format!("<title>Ask</title><button {big} onclick='if (!this.name) {{ this.name = 1; document.title = confirm(\"Sure?\") }}'>ask</button>")),
                     "/save" => ("", format!("<title>Save</title><a {big} href='/two' download='saved.html'>save</a>")),
                     "/popup" => ("", "<title>Popup</title><script>open('/opened')</script>".into()),
                     "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "the report".into()),
@@ -782,6 +923,23 @@ mod tests {
         }
     }
     type LParam = windows_sys::Win32::Foundation::LPARAM;
+
+    /// Clicks until it has an effect. On GitHub's computers, in about one run in eight, a click late
+    /// in the test does nothing; why is not known. It is said aloud, so that the runs show how often.
+    async fn click_until(browser: &Browser, what: &str, done: impl Fn() -> bool) {
+        let polls = Cell::new(0);
+        until(what, || {
+            if polls.get() % 40 == 0 {
+                if polls.get() > 0 {
+                    println!("the click on the page did nothing; clicking again");
+                }
+                click(browser);
+            }
+            polls.set(polls.get() + 1);
+            done()
+        })
+        .await;
+    }
 
     /// Whether the page in front can be seen: those with something to click are teal all over.
     fn is_teal(browser: &Browser) -> bool {
@@ -852,16 +1010,16 @@ mod tests {
             until("the menu opens", || browser.menu.popover().is_some_and(|menu| menu.is_visible())).await;
             browser.menu.popdown();
             let go = async |path: &str, name: &str| {
-                browser.entry.set_text(&format!("{site}{path}"));
-                browser.entry.emit_activate();
+                browser.bar.entry.set_text(&format!("{site}{path}"));
+                browser.bar.entry.emit_activate();
                 until(&format!("{path} loads"), || title(&browser) == name).await;
                 until("it is complete", || !browser.loading.get()).await;
             };
 
             go("/", "Shop").await;
             go("/two", "Two").await;
-            until("the address is shown", || browser.entry.text().ends_with("/two")).await;
-            assert!(browser.entry.has_css_class("insecure"));
+            until("the address is shown", || browser.bar.entry.text().ends_with("/two")).await;
+            assert!(browser.bar.entry.has_css_class("insecure"));
             until("there is a page to go back to", || browser.back.is_sensitive()).await;
             browser.with_view(|view| view.back());
             until("back", || title(&browser) == "Shop").await;
@@ -888,6 +1046,58 @@ mod tests {
             browser.find_entry.set_text("needle");
             until("it makes room for the find bar", covers).await;
             browser.find.set_search_mode(false);
+
+            // History, in the tables the Linux version has, and what the address bar makes of it.
+            let visits = |text: &str| {
+                let found = history::list(&browser.store.db, text, 0, 9).unwrap();
+                found.into_iter().map(|visit| visit.title).collect::<Vec<_>>()
+            };
+            until("the visits are in history, with their titles", || visits("/two") == ["Two"] && visits("").len() == 2).await;
+            let bar = &browser.bar;
+            let type_text = |text: &str| {
+                bar.entry.set_text(text);
+                bar.entry.set_position(-1);
+            };
+            let offered = || {
+                let pages = bar.items().into_iter().filter_map(|item| match item {
+                    Item::Page(page) => Some(page.title),
+                    _ => None,
+                });
+                pages.collect::<Vec<_>>()
+            };
+            browser.focus_address();
+            until("the list opens with the sites used most", || bar.is_open() && offered() == ["Shop"]).await;
+            type_text("tw");
+            until("the address bar offers a page from history", || offered() == ["Two"]).await;
+            glib::timeout_future(Duration::from_millis(500)).await;
+            assert!(bar.is_open(), "the list stays open while typing");
+            assert!(covers(), "and the page stays where it is");
+            bar.press(gdk::Key::Down, gdk::ModifierType::empty());
+            assert!(bar.entry.text().ends_with("/two"));
+            bar.press(gdk::Key::Return, gdk::ModifierType::empty());
+            until("choosing it loads the page", || title(&browser) == "Two").await;
+            assert!(!bar.is_open());
+            browser.focus_address();
+            type_text("127");
+            until("a site used before is completed", || *bar.entry.text() == format!("{}/", &site["http://".len()..])).await;
+            bar.press(gdk::Key::Return, gdk::ModifierType::empty());
+            until("Enter goes to it", || title(&browser) == "Shop").await;
+            until("it is complete", || !browser.loading.get()).await;
+
+            // Bookmarks: the star, Ctrl+D, the menu, and the file they are kept in.
+            let star = || bar.entry.icon_name(gtk::EntryIconPosition::Secondary).unwrap_or_default();
+            until("the star is empty", || star() == "non-starred-symbolic").await;
+            ctrl(&browser, b'D').await;
+            until("Ctrl+D bookmarks the page", || star() == "starred-symbolic").await;
+            browser.list_bookmarks(); // As opening the menu does.
+            assert_eq!(browser.bookmarks.n_items(), 1);
+            go("/two", "Two").await;
+            until("another page has no star", || star() == "non-starred-symbolic").await;
+            gio::prelude::ActionGroupExt::activate_action(&browser.window, "open-bookmark", Some(&format!("{site}/").to_variant()));
+            until("the menu opens the bookmark", || title(&browser) == "Shop" && star() == "starred-symbolic").await;
+            until("it is complete", || !browser.loading.get()).await;
+            let kept = Store::open(&data.path().join("browser.db")).unwrap().bookmarks("").unwrap();
+            assert_eq!(kept.iter().map(|mark| (mark.url.as_str(), mark.title.as_str())).collect::<Vec<_>>(), [(format!("{site}/").as_str(), "Shop")]);
 
             // A link to a new tab, which then closes itself.
             go("/link", "Link").await;
@@ -928,28 +1138,29 @@ mod tests {
             assert_eq!(browser.tabs.n_pages(), 1, "a page opens no windows by itself");
 
             go("/ask", "Ask").await;
-            click(&browser);
             let dialog = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::Window>().ok()).find(|w| w.is_visible());
-            until("the question is shown", || dialog().is_some()).await;
+            click_until(&browser, "the question is shown", || dialog().is_some()).await;
             dialog().unwrap().default_widget().and_downcast::<gtk::Button>().unwrap().emit_clicked();
             until("the page gets the answer", || title(&browser) == "true").await;
 
-            browser.entry.set_text(&format!("{site}/file"));
-            browser.entry.emit_activate();
+            browser.bar.entry.set_text(&format!("{site}/file"));
+            browser.bar.entry.emit_activate();
             until("the download is announced", || browser.note.is_revealed()).await;
             assert_eq!(browser.note.title(), "Downloaded report.txt");
             assert_eq!(std::fs::read_to_string(data.path().join("got/report.txt")).unwrap(), "the report");
             browser.note.set_revealed(false);
             go("/save", "Save").await;
-            click(&browser);
-            until("a link can ask for a download", || browser.note.is_revealed()).await;
+            click_until(&browser, "a link can ask for a download", || browser.note.is_revealed()).await;
             assert_eq!(browser.note.title(), "Downloaded saved.html");
             assert_eq!(title(&browser), "Save", "the page stays");
 
-            browser.entry.set_text("http://127.0.0.1:1/");
-            browser.entry.emit_activate();
+            browser.bar.entry.set_text("http://127.0.0.1:1/");
+            browser.bar.entry.emit_activate();
             until("a page that cannot load says so", || browser.current().unwrap().failed()).await;
             assert_eq!(browser.current().unwrap().uri(), "http://127.0.0.1:1/");
+            glib::timeout_future(Duration::from_millis(300)).await;
+            assert!(visits("127.0.0.1:1/").is_empty(), "a page that did not load was not visited");
+            assert!(visits("/file").is_empty(), "nor was a download");
             go("/", "Shop").await;
 
             browser.save_tabs();

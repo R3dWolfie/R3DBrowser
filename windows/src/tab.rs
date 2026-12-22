@@ -22,6 +22,8 @@ pub struct Tab {
     uri: RefCell<String>,
     failed: Cell<bool>,
     queued: Cell<bool>,
+    /// The address last counted in history, so that a page is one visit however often it changes.
+    recorded: RefCell<String>,
 }
 
 impl Tab {
@@ -44,6 +46,7 @@ impl Tab {
             uri: RefCell::new(uri.into()),
             failed: Cell::default(),
             queued: Cell::default(),
+            recorded: RefCell::default(),
         });
         tab.area.connect_resize(clone!(
             #[weak]
@@ -184,6 +187,20 @@ impl Tab {
             let uri = view.uri();
             if !uri.is_empty() {
                 self.uri.replace(uri);
+            }
+        }
+        if let Some(view) = &view
+            && !self.failed.get()
+            && view.progress() >= 1.0
+        {
+            let uri = view.shown();
+            // Single-page sites change address without loading; that is a visit too.
+            if uri.starts_with("http") {
+                let first = *self.recorded.borrow() != uri;
+                if first {
+                    self.recorded.replace(uri.clone());
+                }
+                browser.visited(&uri, &view.title(), first);
             }
         }
         let title = view.as_ref().map(|v| v.title()).filter(|t| !t.is_empty() && !self.failed.get());

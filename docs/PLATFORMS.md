@@ -280,31 +280,43 @@ WinSparkle or Velopack would do updates.
 
 Decided on 17 December 2026: the WebKit port, see the correction above.
 
-## What is shared, and the refactor that makes it usable
+## What is shared
+
+Since 22 December 2026 the code both versions use is in two crates, and each version has one copy
+of it. `core/` knows neither GTK nor WebKit; it uses GLib for its main loop and for reading
+addresses, which a shell without GLib would have to replace. `widgets/` is GTK without WebKit, so
+it serves Linux and Windows and not a macOS shell in AppKit. Neither decides where the profile is:
+`Store::open`, `Places::new` and `Settings::load` are given paths by the shell.
+
+| Shared now | In | Used by Windows |
+|---|---|---|
+| Settings and the theme (`settings.rs`, `style.css`) | `core` | yes |
+| The SQLite store: history, bookmarks, exceptions, archived tabs (`store.rs`) | `core` | history and bookmarks |
+| History search and ranking, completion, most used sites (`history.rs`) | `core` | yes |
+| Address parsing and download names (`address.rs`) | `core` | yes |
+| Filter lists to content blockers: `convert`, `hiding_rules`, `sites_of` (`filters.rs`, feature `filters`) | `core` | not yet: it has no ad blocker |
+| The address bar and its list (`urlbar.rs`); a window is its `Host` | `widgets` | yes |
+| The letter for a site without an icon (`icons.rs`) | `widgets` | yes |
+
+The root is a Cargo workspace of the Linux browser, `core` and `widgets`. `windows/` stays a
+project of its own with its own `Cargo.lock`, as `server/` is, and takes the two crates by path:
+its dependencies differ too much (no WebKitGTK, SQLite compiled in) to share one lock file, and
+the release checks read its version from its own files.
+
+Still to share, each when a second shell needs it:
 
 | Module | Portable today | In the way |
 |---|---|---|
-| `settings.rs` | yes | nothing; the theme is CSS for GTK, and other shells only need the hue |
-| `store.rs` | nearly | `data_dir()` asks GLib for the data directory |
-| `blocker.rs`: `convert`, `hiding_rules`, `sites_of` | yes | they share a file with `Blocker`, which is WebKitGTK |
 | `update.rs`: versions, signature check | Linux only by design | macOS uses Sparkle |
-| `import.rs` | mostly | profile paths are Linux's; cookie and password decryption differs per system (Keychain on macOS, DPAPI on Windows); uses GLib for D-Bus |
-| `passwords.rs` | only `origin` | libsecret; macOS needs the Keychain |
-| `actions.rs` | the table's shape | each entry calls the GTK `Browser` |
-| `browser.rs`, `dialogs.rs`, `app.rs`, `style.css` | no | GTK and WebKitGTK throughout |
+| `import.rs` | mostly | profile paths are Linux's; cookie and password decryption differs per system (Keychain on macOS, DPAPI on Windows); uses GLib for D-Bus. Put the keyring lookups behind one small trait and move the rest to `core` |
+| `passwords.rs` | only `origin` | libsecret; macOS needs the Keychain, Windows its Credential Manager or DPAPI |
+| `actions.rs` | the table's shape | each entry calls the GTK `Browser`. Split into names, labels and default keys (shared) and the functions they run (per shell); Windows has a short table of its own until then |
+| `history_view.rs`, `newtab.rs`, `favicons.rs` | the widgets | they take the Linux `Browser` and WebKit's icon database; give them a `Host` as the address bar has |
+| `browser.rs`, `dialogs.rs`, `app.rs` | no | GTK and WebKitGTK throughout |
 
-The smallest change that lets a second shell use the shared parts:
-
-1. Make the repository a Cargo workspace with a crate `core` (no GTK, no WebKit) and move in
-   `settings.rs`, `store.rs` and the pure half of `blocker.rs` as `filters.rs`.
-2. Have `data_dir()` take its directory from the shell.
-3. In `import.rs`, put the keyring lookups behind one small trait and move the rest to `core`.
-4. Split `actions.rs` into names, labels and default keys (shared) and the functions they run
-   (per shell).
-
-This is a day of work and mostly moving files. It was **not done** in this branch, because other
-branches are editing these same files right now and a move would conflict with all of them. Do it
-as the first step of the macOS work, when nothing else is in flight.
+On Windows the address bar's list is a window of its own (a popover that never takes the
+keyboard), because nothing GTK draws shows above the page there and pushing the page down would
+lay it out again at every keystroke.
 
 No macOS shell was written. It could not have been run or even compiled here, and untested
 interface code is worth less than this document.

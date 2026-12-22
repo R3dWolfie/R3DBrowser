@@ -10,8 +10,14 @@ build = "src/agent/build.rs"
 name = "R3DBrowser"
 path = "src/main.rs"
 
+# core/ and widgets/ are what this version shares with the Windows one. windows/ is a project of
+# its own, with its own Cargo.lock, as server/ is; so is every checkout an assistant works in.
+[workspace]
+members = ["core", "widgets"]
+default-members = [".", "core", "widgets"]
+exclude = ["windows", ".claude"]
+
 [dependencies]
-adblock = { version = "0.13", default-features = false, features = ["content-blocking", "embedded-domain-resolver", "full-regex-handling", "single-thread"] }
 adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
 aes = "0.9"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
@@ -34,6 +40,8 @@ pangocairo = "0.22"
 pbkdf2 = "0.13"
 psl = "2"
 qrcode = { version = "0.14", default-features = false }
+r3dbrowser-core = { path = "core", features = ["filters"] }
+r3dbrowser-widgets = { path = "widgets" }
 regex = "1"
 rusqlite = "0.44"
 rustix = { version = "1", features = ["event", "fs", "net", "process"] }

@@ -1,13 +1,8 @@
 //! R3DBrowser for Windows: the GTK interface around WebKit's own Windows build.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[path = "../../src/address.rs"]
-mod address;
 mod browser;
 mod dialogs;
-#[path = "../../src/settings.rs"]
-#[allow(dead_code)] // The Linux version has more settings than this one can act on yet.
-mod settings;
 mod single;
 mod tab;
 mod webkit;
@@ -16,13 +11,15 @@ mod wheel;
 use adw::prelude::*;
 use browser::Browser;
 use gtk::{gio, glib};
+// What this version shares with the Linux one.
+use r3dbrowser_core::{address, history, settings, store};
 use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
 
-/// Settings, the open tabs, cookies and caches. A test sets the variable to stay out of the real one.
+/// Settings, history and bookmarks, the open tabs, cookies and caches. A test sets the variable to stay out of the real one.
 fn data_dir() -> PathBuf {
     std::env::var_os("R3DBROWSER_DATA").map_or_else(|| glib::user_data_dir().join("R3DBrowser"), PathBuf::from)
 }
