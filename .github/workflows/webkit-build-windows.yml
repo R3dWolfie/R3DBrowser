@@ -23,9 +23,9 @@ concurrency:
 
 env:
   # Raise this to throw the kept build tree away and build from nothing.
-  STATE: 1
+  STATE: 2
   # Minutes after its start at which a part stops building, to keep what it has.
-  BUDGET: 100
+  BUDGET: 40
 
 jobs:
   build:

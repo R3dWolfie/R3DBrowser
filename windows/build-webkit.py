@@ -102,6 +102,44 @@ def tools():
     ])
 
 
+def links(folder):
+    """Every link in the build tree, with what it points to."""
+    found, folders = [], [folder]
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    found.append((entry.path, os.readlink(entry.path)))
+                elif entry.is_dir():
+                    folders.append(entry.path)
+    return found
+
+
+def remember_links(root):
+    """The build tree reaches some of WebKit's folders through links, and the archive that hands
+    the tree to the next job brings them back as something else. So they are listed, and made
+    again by `source`."""
+    listed = links(root / "build")
+    (root / "build" / "links.txt").write_text("".join(f"{path}\n{target}\n" for path, target in listed), encoding="utf-8")
+
+
+def restore_links(root):
+    listed = root / "build" / "links.txt"
+    if not listed.exists():
+        return
+    lines = listed.read_text(encoding="utf-8").splitlines()
+    for path, target in zip(lines[::2], lines[1::2]):
+        path = Path(path)
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif path.exists() or path.is_symlink():
+            path.unlink()
+        # A link written "\\?\D:\..." is read back that way, and only made again without it.
+        target = target.removeprefix("\\\\?\\")
+        os.symlink(target, path, target_is_directory=(path.parent / target).is_dir())
+    print(f"Made {len(lines) // 2} links in the build tree again")
+
+
 def source(root):
     """WebKit at the pinned commit, with our patches, looking as old as it did to the last job."""
     revision, commit = pinned()
@@ -145,6 +183,7 @@ def source(root):
     listed.parent.mkdir(exist_ok=True)
     listed.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"WebKit {revision}@main with {len(patches())} patches: {len(lines)} files, {changed} new or changed")
+    restore_links(root)
 
 
 def configure(root):
@@ -169,6 +208,7 @@ def configure(root):
         return
     run("cmake", "-S", root / "src", "-B", build, "-G", "Ninja", *options, env=env)
     asked.write_text("\n".join(options), encoding="utf-8")
+    remember_links(root)
 
 
 def build(root, minutes):
@@ -221,6 +261,7 @@ def build(root, minutes):
         time.sleep(10)  # What ninja stopped may take a moment to let go of its files.
         code = OUT_OF_TIME
     reader.join()
+    remember_links(root)
     sys.exit(code)
 
 
