@@ -38,7 +38,7 @@ jobs:
       # One after the other. A part that finds the build finished has nothing to do.
       max-parallel: 1
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3]
     permissions:
       contents: read
       # To see whether an earlier part finished, and to remove the tree the last part kept.
@@ -118,7 +118,7 @@ jobs:
           python windows\build-webkit.py build $env:WK ([math]::Max($left, 1))
           if ($LASTEXITCODE -eq 75) {
               # The tree is kept all the same, so a second run starts where this one stopped.
-              if (${{ matrix.part }} -eq 5) { throw 'Five parts were not enough. Run the workflow again: it goes on from here.' }
+              if (${{ matrix.part }} -eq 3) { throw 'Three parts were not enough. Run the workflow again: it goes on from here.' }
               "::notice::Part ${{ matrix.part }} ran out of time; the next one goes on from here."
               exit 0
           }

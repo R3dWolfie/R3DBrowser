@@ -179,8 +179,9 @@ def build(root, minutes):
     # Ninja can only be asked to stop through a console, and a job may have none.
     ctypes.windll.kernel32.AllocConsole()
     jobs = (os.cpu_count() or 4) + 1
+    # "-k 0": after a failure ninja builds all it still can, so that one run shows every error.
     ninja = subprocess.Popen(
-        ["ninja", "-C", str(folder), "-j", str(jobs)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        ["ninja", "-C", str(folder), "-j", str(jobs), "-k", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
     )
 
