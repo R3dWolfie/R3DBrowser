@@ -865,7 +865,8 @@ mod tests {
                     "/two" => ("", "<title>Two</title>needle needle".into()),
                     "/link" => ("", format!("<title>Link</title><a {big} href='/opened' target='_blank'>open</a>")),
                     "/opened" => ("", format!("<title>Opened</title><button {big} onclick='window.close()'>close</button>")),
-                    "/ask" => ("", format!("<title>Ask</title><button {big} onclick='document.title = confirm(\"Sure?\")'>ask</button>")),
+                    // It asks once, however often it is clicked.
+                    "/ask" => ("", format!("<title>Ask</title><button {big} onclick='if (!this.name) {{ this.name = 1; document.title = confirm(\"Sure?\") }}'>ask</button>")),
                     "/save" => ("", format!("<title>Save</title><a {big} href='/two' download='saved.html'>save</a>")),
                     "/popup" => ("", "<title>Popup</title><script>open('/opened')</script>".into()),
                     "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "the report".into()),
@@ -1084,11 +1085,28 @@ mod tests {
             assert_eq!(browser.tabs.n_pages(), 1, "a page opens no windows by itself");
 
             go("/ask", "Ask").await;
-            // A click in the instant a page has loaded is sometimes lost on GitHub's computers.
-            glib::timeout_future(Duration::from_millis(500)).await;
-            click(&browser);
             let dialog = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::Window>().ok()).find(|w| w.is_visible());
-            until("the question is shown", || dialog().is_some()).await;
+            // On GitHub's computers this click is lost about one time in seven, so it is repeated.
+            let polls = Cell::new(0);
+            until("the question is shown", || {
+                if polls.get() % 40 == 0 {
+                    if polls.get() > 0 {
+                        println!("the click on the page did nothing; clicking again");
+                        // DIAGNOSTIC, to be removed.
+                        let (mut shown, mut inside) = (RECT::default(), RECT::default());
+                        let view = browser.current().unwrap().view().unwrap().window();
+                        unsafe {
+                            GetWindowRect(view, &mut shown);
+                            windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(view, &mut inside);
+                        }
+                        eprintln!("DIAG view at {},{} to {},{} client {}x{} covers={}", shown.left, shown.top, shown.right, shown.bottom, inside.right, inside.bottom, covers());
+                    }
+                    click(&browser);
+                }
+                polls.set(polls.get() + 1);
+                dialog().is_some()
+            })
+            .await;
             dialog().unwrap().default_widget().and_downcast::<gtk::Button>().unwrap().emit_clicked();
             until("the page gets the answer", || title(&browser) == "true").await;
 
@@ -1099,7 +1117,6 @@ mod tests {
             assert_eq!(std::fs::read_to_string(data.path().join("got/report.txt")).unwrap(), "the report");
             browser.note.set_revealed(false);
             go("/save", "Save").await;
-            glib::timeout_future(Duration::from_millis(500)).await;
             click(&browser);
             until("a link can ask for a download", || browser.note.is_revealed()).await;
             assert_eq!(browser.note.title(), "Downloaded saved.html");
