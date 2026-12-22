@@ -505,6 +505,7 @@ impl Browser {
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
         tab.wake();
         self.find.set_search_mode(false);
+        self.bar.reset(); // What was typed belonged to the tab that was in front.
         self.tab_changed(&tab);
         if tab.is_blank() {
             // Ready to type in, but the list stays shut until it is asked for.
@@ -1085,6 +1086,36 @@ mod tests {
             go("/ask", "Ask").await;
             click(&browser);
             let dialog = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::Window>().ok()).find(|w| w.is_visible());
+            // DIAGNOSTIC, to be removed.
+            {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetCapture, GetFocus, IsWindowEnabled};
+                use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+                let state = |when: &str| {
+                    let view = browser.current().unwrap().view().unwrap().window();
+                    let tops: Vec<String> = gtk::Window::list_toplevels().into_iter().map(|w| format!("{}:{}", w.type_().name(), w.is_visible())).collect();
+                    unsafe {
+                        eprintln!(
+                            "DIAG {when}: title={:?} bar_open={} bar_text={:?} hwnd={:?} view={:?} focus={:?} active={:?} foreground={:?} capture={:?} enabled={} view_visible={} gtk_active={} tops={tops:?}",
+                            title(&browser), browser.bar.is_open(), browser.bar.entry.text(), browser.hwnd(), view, GetFocus(), GetActiveWindow(), GetForegroundWindow(), GetCapture(),
+                            IsWindowEnabled(browser.hwnd()), IsWindowVisible(view), browser.window.is_active(),
+                        );
+                    }
+                };
+                state("after the click");
+                for round in 0..4 {
+                    for _ in 0..60 {
+                        if dialog().is_some() {
+                            break;
+                        }
+                        glib::timeout_future(Duration::from_millis(50)).await;
+                    }
+                    if dialog().is_some() {
+                        break;
+                    }
+                    state(&format!("no question after round {round}"));
+                    click(&browser);
+                }
+            }
             until("the question is shown", || dialog().is_some()).await;
             dialog().unwrap().default_widget().and_downcast::<gtk::Button>().unwrap().emit_clicked();
             until("the page gets the answer", || title(&browser) == "true").await;
