@@ -56,6 +56,9 @@ box.suggestions {
   background: var(--ink-50);
   box-shadow: 0 14px 36px rgb(0 0 0 / 40%);
 }
+/* The same list in a window of its own, where it cannot be drawn over the page. */
+popover.suggestions > contents { padding: 6px; border: 1px solid var(--ink-300); border-radius: 12px; background: var(--ink-50); }
+popover.suggestions box.suggestions { padding: 0; border: none; background: none; box-shadow: none; }
 list.suggestions { background: none; }
 list.suggestions > row { min-height: 36px; padding: 0 6px 0 10px; border-radius: 7px; }
 list.suggestions > row:hover { background: var(--ink-200); }

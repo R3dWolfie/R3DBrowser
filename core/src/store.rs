@@ -1,10 +1,10 @@
 //! Bookmarks, history and per-site ad-block exceptions, in one SQLite file.
 use anyhow::Result;
 use rusqlite::{Connection, params};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct Store {
-    pub(crate) db: Connection,
+    pub db: Connection,
 }
 
 pub struct Visit {
@@ -33,12 +33,9 @@ pub struct Archived {
     pub archived: i64,
 }
 
-pub fn data_dir() -> PathBuf {
-    gtk::glib::user_data_dir().join("r3dbrowser")
-}
-
 /// Creates a directory that only its owner can look into, or makes an existing one so. Everything
 /// kept in it is then private whatever mode the files get, also those WebKit writes.
+#[cfg(unix)]
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
@@ -236,6 +233,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(unix)]
     fn profile_directories_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();

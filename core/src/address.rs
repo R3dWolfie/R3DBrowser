@@ -1,5 +1,4 @@
-//! What people type in the address bar, and names for downloads. Shared with the Windows version.
-use gtk::glib;
+//! What people type in the address bar, and names for downloads.
 use std::path::{Path, PathBuf};
 
 pub fn host(uri: &str) -> String {

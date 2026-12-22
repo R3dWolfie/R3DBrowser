@@ -2,8 +2,7 @@
 //! history window are filled from. No widgets here.
 use crate::store::{Bookmark, Store, Visit};
 use anyhow::Result;
-use gtk::glib::prelude::*;
-use gtk::{gio, glib};
+use glib::prelude::*;
 use rusqlite::types::Value;
 use rusqlite::{Connection, InterruptHandle, OpenFlags, params, params_from_iter};
 use std::cell::{Cell, RefCell};

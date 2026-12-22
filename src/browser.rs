@@ -1352,7 +1352,6 @@ impl Browser {
         }
     }
 
-    #[cfg(test)]
     pub fn urlbar(&self) -> &Rc<UrlBar> {
         &self.ui.urlbar
     }

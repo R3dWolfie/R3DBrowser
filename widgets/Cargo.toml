@@ -1,0 +1,13 @@
+# The GTK widgets the Linux and the Windows version share. GTK, but no WebKit: what a widget needs
+# from the browser around it, it asks through a trait that each version answers.
+# It has no version of its own: it is only ever built as part of a browser.
+[package]
+name = "r3dbrowser-widgets"
+version = "0.0.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
+r3dbrowser-core = { path = "../core" }
