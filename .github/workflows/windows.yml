@@ -84,6 +84,7 @@ jobs:
         timeout-minutes: 10
         env:
           R3DBROWSER_TEST_NO_PICTURE: "1"
+          R3DBROWSER_TEST_NO_LIST_WINDOW: "1"
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages

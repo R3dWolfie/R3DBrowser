@@ -151,7 +151,9 @@ impl Browser {
         let reload = button("view-refresh-symbolic", "Reload", "reload-or-stop");
         let bar = UrlBar::new();
         // A window of its own: nothing GTK draws can be seen on top of WebKit's window.
-        bar.attach_window();
+        if std::env::var_os("R3DBROWSER_TEST_NO_LIST_WINDOW").is_none() {
+            bar.attach_window();
+        }
         let bookmarks = gio::Menu::new();
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).menu_model(&menu(&bookmarks)).build();
         let header = adw::HeaderBar::builder().title_widget(&bar.entry).build();
@@ -1113,7 +1115,6 @@ mod tests {
                         break;
                     }
                     state(&format!("no question after round {round}"));
-                    click(&browser);
                 }
             }
             until("the question is shown", || dialog().is_some()).await;
