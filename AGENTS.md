@@ -106,6 +106,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
+| `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK and WebKit; setting up a build; building the installer with Inno Setup |

@@ -89,6 +89,8 @@ pub struct Browser {
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
+    #[cfg(test)]
+    menu: gtk::MenuButton,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
     note: adw::Banner,
@@ -154,12 +156,22 @@ impl Browser {
         bar.attach_window();
         // The menu's list of bookmarks, filled when the menu opens.
         let bookmarks = gio::Menu::new();
-        let marks = gio::Menu::new();
-        marks.append(Some("Bookmark This Page"), Some("win.bookmark"));
-        marks.append_section(None, &bookmarks);
-        let model = menu();
-        model.insert_submenu(1, Some("Bookmarks"), &marks);
-        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).menu_model(&model).build();
+        let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
+        // Built when first opened: its widgets and icons would be a good part of starting up.
+        menu.set_create_popup_func(clone!(
+            #[strong]
+            bookmarks,
+            move |button| {
+                if button.menu_model().is_none() {
+                    let marks = gio::Menu::new();
+                    marks.append(Some("Bookmark This Page"), Some("win.bookmark"));
+                    marks.append_section(None, &bookmarks);
+                    let model = main_menu();
+                    model.insert_submenu(1, Some("Bookmarks"), &marks);
+                    button.set_menu_model(Some(&model));
+                }
+            }
+        ));
         let header = adw::HeaderBar::builder().title_widget(&bar.entry).build();
         header.pack_start(&back);
         header.pack_start(&forward);
@@ -216,6 +228,8 @@ impl Browser {
             back,
             forward,
             reload,
+            #[cfg(test)]
+            menu: menu.clone(),
             find,
             find_entry,
             note,
@@ -812,7 +826,7 @@ impl Host for Browser {
     fn identity_rows(self: &Rc<Self>, _: &str, _: Security, _: &gtk::Box, _: &gtk::Popover) {}
 }
 
-fn menu() -> gio::Menu {
+fn main_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     let section = |items: &[(&str, &str)]| {
         let section = gio::Menu::new();
@@ -853,7 +867,7 @@ mod tests {
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsWindowVisible, PostMessageW, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        GetWindowRect, IsWindowVisible, PostMessageW, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     };
 
     /// A site on this machine. The link and the buttons fill the page, so that a click hits them.
@@ -878,6 +892,7 @@ mod tests {
                     "/save" => ("", format!("<title>Save</title><a {big} href='/two' download='saved.html'>save</a>")),
                     "/popup" => ("", "<title>Popup</title><script>open('/opened')</script>".into()),
                     "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "the report".into()),
+                    "/tall" => ("", "<title>Tall</title><div style='height:5000px'></div><script>let n = 0; onscroll = () => document.title = `moves ${++n}`</script>".into()),
                     _ => ("", "<title>Nothing</title>".into()),
                 };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -990,6 +1005,10 @@ mod tests {
         let site = serve();
         glib::MainContext::default().block_on(async {
             assert!(browser.current().unwrap().view().is_none(), "a blank tab needs no page process");
+            assert!(browser.menu.popover().is_none(), "the menu is not built before it is opened");
+            browser.menu.popup();
+            until("the menu opens", || browser.menu.popover().is_some_and(|menu| menu.is_visible())).await;
+            browser.menu.popdown();
             let go = async |path: &str, name: &str| {
                 browser.bar.entry.set_text(&format!("{site}{path}"));
                 browser.bar.entry.emit_activate();
@@ -1105,6 +1124,14 @@ mod tests {
             browser.window.unminimize();
             browser.window.present();
             until("so can a window that was minimized", || is_teal(&browser)).await;
+
+            // One notch of the wheel moves the page in several small steps, not in one jump.
+            go("/tall", "Tall").await;
+            let window = browser.current().unwrap().view().unwrap().window();
+            unsafe { PostMessageW(window, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, 0) };
+            glib::timeout_future(Duration::from_secs(1)).await;
+            let moves: u32 = title(&browser).trim_start_matches("moves ").parse().unwrap_or(0);
+            assert!(moves >= 4, "the wheel glides, but it moved {moves} times");
 
             go("/popup", "Popup").await;
             glib::timeout_future(Duration::from_millis(500)).await;
