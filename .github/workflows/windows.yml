@@ -4,6 +4,12 @@ name: Windows
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      # From webkit-build-windows.yml: what it has just built, before that is published anywhere.
+      webkit:
+        description: An artifact of the calling run that holds another build of WebKit, zipped, to use in place of the one webkit-build.txt names
+        type: string
+        default: ""
   # A branch that proposes another build of WebKit (see webkit-windows.yml), and fixes pushed to it.
   push:
     branches: ["webkit/**"]
@@ -51,6 +57,20 @@ jobs:
         with:
           path: ${{ runner.temp }}\downloads
           key: ${{ steps.downloads.outputs.cache-primary-key }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.webkit
+        with:
+          name: ${{ inputs.webkit }}
+          path: ${{ runner.temp }}\other-webkit
+      - name: Use the other build of WebKit
+        if: inputs.webkit
+        run: |
+          $webkit = "$env:RUNNER_TEMP\deps\webkit"
+          Remove-Item -Recurse -Force $webkit
+          New-Item -ItemType Directory $webkit | Out-Null
+          tar.exe -xf (Get-Item "$env:RUNNER_TEMP\other-webkit\*.zip").FullName -C $webkit
+          if ($LASTEXITCODE) { throw 'could not unpack it' }
+          Get-Content "$webkit\source.txt"
 
       # Crates as downloaded, which cargo checks against Cargo.lock when it unpacks them.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -86,6 +106,14 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages
+      - name: Test that content rules block a request
+        # WebKit's own build has content rule lists switched off, so only with ours for now.
+        if: inputs.webkit
+        working-directory: windows
+        timeout-minutes: 10
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture content_rules_block_a_request
       - name: Build the installer
         run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
       - name: Install it, start it, remove it

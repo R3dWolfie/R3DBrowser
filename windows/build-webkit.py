@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Builds WebKit's Windows port, with our patches, on one of GitHub's Windows machines.
+
+usage: python windows\\build-webkit.py tools | source ROOT | configure ROOT
+                                      | build ROOT MINUTES | package ROOT FOLDER
+
+.github/workflows/webkit-build-windows.yml runs these in order, and docs/WINDOWS-WEBKIT.md says
+why each thing is done. ROOT holds src\\ (WebKit at the commit windows/webkit-build.txt names) and
+build\\ (everything made from it). A build takes longer than one job may run, so build\\ is handed
+from job to job: "build" stops ninja after MINUTES and exits with 75, and the next job goes on
+from there. Nothing here is specific to GitHub except that it expects its Windows machines: Visual
+Studio, LLVM, CMake, Ninja, Perl, Ruby and vcpkg installed, and gperf from "ROOT\\gperf".
+"""
+import ctypes
+import hashlib
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+OUT_OF_TIME = 75
+
+# The official build has these two on, and they are all it tests.
+# - API and layout tests: programs that test WebKit, a third of the build, shipped by no one.
+# - The two Swift features: a second back-forward list, written in Swift, which the official build
+#   uses in place of the C++ one. It needs a Swift toolchain to build and 30 MB of Swift libraries
+#   beside WebKit. GTK's releases use the C++ one, and so do we.
+OPTIONS = [
+    "-DENABLE_CONTENT_EXTENSIONS=ON",
+    "-DNO_DEBUG_INFORMATION=ON",
+    "-DENABLE_API_TESTS=OFF",
+    "-DENABLE_LAYOUT_TESTS=OFF",
+    "-DENABLE_BACK_FORWARD_LIST_SWIFT=OFF",
+    "-DENABLE_IPC_TESTING_SWIFT=OFF",
+]
+# What Tools/Scripts/build-webkit asks vcpkg for when no feature is switched off.
+VCPKG_FEATURES = "web;jpeg-xl;lcms;skia;woff2"
+
+
+def pinned():
+    """The revision and the commit that windows/webkit-build.txt names."""
+    for line in (HERE / "webkit-build.txt").read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] == ["revision"]:
+            return words[1].split("@")[0], words[2].strip("(),")
+    sys.exit("webkit-build.txt names no revision")
+
+
+def patches():
+    return sorted((HERE / "webkit-patches").glob("*.patch"))
+
+
+def run(*command, **options):
+    print("+", *command, flush=True)
+    subprocess.run([str(word) for word in command], check=True, **options)
+
+
+def output(*command, **options):
+    return subprocess.run(command, check=True, capture_output=True, text=True, **options).stdout.strip()
+
+
+def clang():
+    """LLVM's own clang-cl. Visual Studio brings an older one, which its environment puts first."""
+    return Path(os.environ["ProgramFiles"], "LLVM", "bin", "clang-cl.exe")
+
+
+def environment():
+    """The environment of a Visual Studio command prompt, as WebKit's instructions ask for."""
+    vswhere = Path(os.environ["ProgramFiles(x86)"], "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    studio = output(str(vswhere), "-latest", "-products", "*", "-property", "installationPath")
+    # One string, so that Python leaves its quotes alone.
+    lines = subprocess.run(
+        f'call "{studio}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul && set', shell=True, check=True, capture_output=True, text=True
+    ).stdout
+    env = dict(line.split("=", 1) for line in lines.splitlines() if "=" in line)
+    env["VCPKG_ROOT"] = os.environ["VCPKG_INSTALLATION_ROOT"]
+    env["VCPKG_DISABLE_METRICS"] = "1"
+    env["WK_USE_CCACHE"] = "NO"
+    return env
+
+
+def tools():
+    """What compiles. A build tree made by other versions is not continued."""
+    env = environment()
+    return "\n".join([
+        output(str(clang()), "--version").splitlines()[0],
+        f"MSVC {env['VCToolsVersion']}, Windows SDK {env['WindowsSDKVersion'].strip(chr(92))}",
+        f"{output('cmake', '--version').splitlines()[0]}, ninja {output('ninja', '--version')}",
+        # The folder belongs to whoever made the machine, which git would refuse to read.
+        f"vcpkg {output('git', '-c', 'safe.directory=*', '-C', env['VCPKG_ROOT'], 'rev-parse', 'HEAD')}",
+    ])
+
+
+def source(root):
+    """WebKit at the pinned commit, with our patches, looking as old as it did to the last job."""
+    revision, commit = pinned()
+    src = root / "src"
+    src.mkdir(parents=True)
+    git = ["git", "-C", src, "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "advice.detachedHead=false"]
+    run("git", "init", "-q", src)
+    run(*git, "remote", "add", "origin", "https://github.com/WebKit/WebKit")
+    run(*git, "config", "remote.origin.promisor", "true")
+    run(*git, "config", "remote.origin.partialclonefilter", "blob:none")
+    # Only the files of this one commit, and none of the tests: a few minutes instead of an hour.
+    run(*git, "sparse-checkout", "set", "--cone", "Source", "Tools", "WebKitLibraries")
+    run(*git, "fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit)
+    run(*git, "checkout", "-q", "FETCH_HEAD")
+    for patch in patches():
+        run(*git, "apply", "--index", patch)
+
+    # Ninja builds again whatever is older than the file it is made from, and a fresh checkout
+    # makes every file new. So each file is given the time at which its content was first seen,
+    # kept in a list beside the build: a file that has not changed looks untouched, and one that a
+    # new patch or a new commit changed is newer than everything made from it. Whole seconds,
+    # because that is all an archive of the build keeps.
+    listed = root / "build" / "source-times.txt"
+    seen = {}
+    if listed.exists():
+        for line in listed.read_text(encoding="utf-8").splitlines():
+            content, seconds, path = line.split(" ", 2)
+            seen[path] = (content, int(seconds))
+    lines, changed = [], 0
+    for line in output(*map(str, git), "-c", "core.quotepath=false", "ls-files", "-s", encoding="utf-8").splitlines():
+        content, path = line.split()[1], line.split("\t", 1)[1]
+        file = src / path
+        if not file.exists():
+            continue  # One of the tests, which are listed but not checked out.
+        was, seconds = seen.get(path, ("", 0))
+        if was != content:
+            seconds = int(file.stat().st_mtime)
+            changed += 1
+        os.utime(file, (seconds, seconds))
+        lines.append(f"{content} {seconds} {path}")
+    listed.parent.mkdir(exist_ok=True)
+    listed.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"WebKit {revision}@main with {len(patches())} patches: {len(lines)} files, {changed} new or changed")
+
+
+def configure(root):
+    """As Tools/Scripts/build-webkit --win --release does it, which also only does it once."""
+    build = root / "build"
+    if (build / "CMakeCache.txt").exists() and (build / "build.ninja").exists():
+        print("Configured already; ninja runs CMake again by itself when a CMake file has changed.")
+        return
+    env = environment()
+    env["PATH"] = f"{root / 'gperf' / 'bin'};{env['PATH']}"
+    compiler = clang().as_posix()
+    run(
+        "cmake", "-S", root / "src", "-B", build, "-G", "Ninja",
+        "-DPORT=Win", "-DCMAKE_BUILD_TYPE=Release", "-DDEVELOPER_MODE=ON",
+        f"-DCMAKE_C_COMPILER={compiler}", f"-DCMAKE_CXX_COMPILER={compiler}",
+        f"-DCMAKE_TOOLCHAIN_FILE={Path(env['VCPKG_ROOT'], 'scripts', 'buildsystems', 'vcpkg.cmake').as_posix()}",
+        "-DVCPKG_TARGET_TRIPLET=x64-windows-webkit", f"-DVCPKG_MANIFEST_FEATURES={VCPKG_FEATURES}",
+        *OPTIONS,
+        env=env,
+    )
+
+
+def build(root, minutes):
+    """Runs ninja for at most so many minutes. Exits with 75 when there is more to build."""
+    folder = root / "build"
+    env = environment()
+    env["PATH"] = f"{root / 'gperf' / 'bin'};{env['PATH']}"
+    # Ninja can only be asked to stop through a console, and a job may have none.
+    ctypes.windll.kernel32.AllocConsole()
+    jobs = (os.cpu_count() or 4) + 1
+    ninja = subprocess.Popen(
+        ["ninja", "-C", str(folder), "-j", str(jobs)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+    )
+
+    def show():
+        # Everything goes to a file. The job's log gets a line of progress now and then, and all
+        # that follows a failure, so that the failure can be found in it.
+        failed, count = False, 0
+        with open(root / "ninja.log", "a", encoding="utf-8") as log:
+            for line in ninja.stdout:
+                log.write(line)
+                if line.startswith("["):
+                    failed, count = False, count + 1
+                    if count % 250 == 1:
+                        print(line.rstrip()[:200], flush=True)
+                elif failed or line.startswith(("FAILED:", "ninja:", "CMake", "--")):
+                    failed = failed or line.startswith("FAILED:")
+                    print(line.rstrip(), flush=True)
+
+    reader = threading.Thread(target=show)
+    reader.start()
+    try:
+        code = ninja.wait(timeout=minutes * 60)
+    except subprocess.TimeoutExpired:
+        print(f"== {minutes} minutes are over: asking ninja to stop. The next job goes on from here.", flush=True)
+        stopped = time.time()
+        try:
+            # As Ctrl+C would: ninja stops its compilers and removes what they left half made.
+            ninja.send_signal(signal.CTRL_BREAK_EVENT)
+            ninja.wait(timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            print("== ninja did not stop: ending it, and removing what was being written.", flush=True)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(ninja.pid)])
+            ninja.wait()
+            for file in folder.rglob("*"):
+                if file.suffix in (".obj", ".lib", ".dll", ".exe", ".res", ".pch") and file.stat().st_mtime > stopped - 600:
+                    file.unlink()
+        time.sleep(10)  # What ninja stopped may take a moment to let go of its files.
+        code = OUT_OF_TIME
+    reader.join()
+    sys.exit(code)
+
+
+def package(root, folder):
+    """The same layout as the archive WebKit's own build server makes: everything under bin\\."""
+    revision, commit = pinned()
+    built = root / "build" / "bin"
+    for name in ("WebKit2.dll", "WebKitWebProcess.exe", "WebKitNetworkProcess.exe", "WebKitGPUProcess.exe", "libEGL.dll", "libGLESv2.dll"):
+        if not (built / name).exists():
+            sys.exit(f"the build made no {name}")
+    env = environment()
+    # Microsoft's C++ runtime, from the redistributable folder of the Visual Studio that compiled
+    # this: code built with one version of its headers needs a runtime at least as new. The
+    # official archive carries the same files, from its own compiler.
+    runtime = sorted(Path(env["VCToolsRedistDir"], "x64").glob("Microsoft.VC*.CRT"))[-1]
+    about = (
+        f"WebKit {revision}@main for Windows, built for R3DBrowser.\n"
+        f"Source: https://github.com/WebKit/WebKit/tree/{commit}\n"
+        f"Patches, from windows/webkit-patches/ of https://github.com/R3dWolfie/R3DBrowser, in this order:\n"
+        + "".join(f"  {patch.name}  sha256 {hashlib.sha256(patch.read_bytes()).hexdigest()}\n" for patch in patches())
+        + f"Options: {' '.join(OPTIONS)}\nLibraries from vcpkg: {VCPKG_FEATURES}, at the versions vcpkg-configuration.json of that commit names.\n"
+        f"Built with:\n{tools()}\nMicrosoft's C++ runtime: {runtime}\n"
+    )
+    folder.mkdir(parents=True, exist_ok=True)
+    archive = folder / f"webkit-own-win-x86_64-{revision}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zip:
+        zip.writestr("source.txt", about)
+        for file in sorted(built.rglob("*")):
+            if file.is_file() and file.suffix not in (".ilk", ".pdb", ".lib", ".exp"):
+                zip.write(file, Path("bin", file.relative_to(built)).as_posix())
+        for file in sorted(runtime.glob("*.dll")):
+            zip.write(file, f"bin/{file.name}")
+    print(about)
+    print(f"{archive.name}: {archive.stat().st_size / 2**20:.1f} MB, sha256 {hashlib.sha256(archive.read_bytes()).hexdigest()}")
+
+
+if __name__ == "__main__":
+    step, arguments = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
+    if step == "tools" and not arguments:
+        print(tools())
+    elif step in ("source", "configure") and len(arguments) == 1:
+        {"source": source, "configure": configure}[step](Path(arguments[0]))
+    elif step == "build" and len(arguments) == 2:
+        build(Path(arguments[0]), int(arguments[1]))
+    elif step == "package" and len(arguments) == 2:
+        package(Path(arguments[0]), Path(arguments[1]))
+    else:
+        sys.exit(__doc__)
