@@ -5,6 +5,12 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- A video playing with sound pops out into the picture-in-picture window when you switch to
+  another tab, and goes back into its page when you return to the tab. The browser keeps the
+  keyboard. Settings > General > Picture-in-Picture turns it off.
+- Pages are no longer told to clean up their memory as if the computer had 512 MB: JetStream is
+  11% faster and Speedometer 3.5%. A heavy page can take up to 180 MB more at its peak; ordinary
+  pages take the same.
 - Speed, measured: `scripts/bench-speed.sh` runs Speedometer 3.1, JetStream 2.2, starts and page
   loads in R3DBrowser, Firefox and Chromium under the same conditions, and `docs/SPEED.md` has
   the numbers, what they leave out, and what each of R3DBrowser's own features costs. Three

@@ -91,6 +91,7 @@ never replaces itself; at most it says that a newer version exists.
   site and certificate, and the address bar shows a warning instead of a lock from then on.
 - **Picture-in-picture** (`src/browser/pip.rs`): Ctrl+Alt+P or a right click on a video puts it in a small
   window that plays on over other tabs and programs. The tab's own page moves there, so it costs nothing more.
+  A video playing with sound pops out by itself when you switch tabs, and goes back when you return.
   It stays on top on KDE Plasma; other desktops do not let a program ask for that.
 - **Dark pages** (`src/dark.rs`): light sites are shown dark while the browser is, unless they have a dark look
   of their own. Ctrl+Alt+D or the lock in the address bar turns it off for one site.
@@ -123,7 +124,6 @@ Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
   blocking rules work.
 - A few sites' ads need injected scripts to remove. Only YouTube's are handled.
 - Firefox container cookies and partitioned cookies are not imported.
-- No picture-in-picture: WebKitGTK does not offer it. Media keys and the desktop's media controls work.
 - Sites see WebKitGTK's own user agent (Safari on Linux). Of 27 popular sites tried, none refused it.
 - Security fixes for the engine come from your distribution's WebKitGTK package, not from us.
   Keep your system updated.

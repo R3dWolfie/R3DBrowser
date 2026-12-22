@@ -12,7 +12,7 @@ use gtk::{gdk, gio, glib};
 use serde::Deserialize;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use webkit6::prelude::*;
 use webkit6::{LoadEvent, UserContentInjectedFrames, UserStyleLevel, UserStyleSheet, WebView};
 
@@ -32,6 +32,8 @@ pub(super) struct Pip {
     /// Ends it when the page leaves.
     left: glib::SignalHandlerId,
     asking: glib::SourceId,
+    /// It began because the tab was left, so it ends when the tab is back in front.
+    auto: bool,
 }
 
 /// The video `pip.js` chose.
@@ -69,27 +71,54 @@ impl Browser {
 
     /// The same for any tab. `media` is the address of the video that was right-clicked.
     pub(super) fn toggle_pip_of(self: &Rc<Self>, tab: &Rc<Tab>, media: Option<String>) {
-        if self.end_pip(tab) {
-            return;
+        if !self.end_pip(tab) {
+            self.pip_of(tab, media, false);
         }
+    }
+
+    /// The tab in front is now `tab`, and was `left`. A video that plays with sound in the tab
+    /// that was left goes on in the small window; one that went there so comes back to its tab.
+    pub(super) fn tab_left(self: &Rc<Self>, left: Option<&Rc<Tab>>, tab: &Rc<Tab>) {
+        if tab.pip.borrow().as_ref().is_some_and(|pip| pip.auto) {
+            self.end_pip(tab);
+        }
+        let Some(left) = left.filter(|left| !Rc::ptr_eq(left, tab)) else { return };
+        let playing = left.view().is_some_and(|view| view.is_playing_audio());
+        // Both sides of a split view are on screen.
+        let beside = self.split_partner(tab).is_some_and(|partner| Rc::ptr_eq(&partner, left));
+        if playing && !beside && !left.in_pip() && left.owner().is_some() && self.app.settings.borrow().pip_auto {
+            self.pip_of(left, None, true);
+        }
+    }
+
+    /// Finds the video of `tab` and shows it in the small window. `auto` when the tab was left
+    /// while it played: then only a video that plays goes, and nothing is said if there is none.
+    fn pip_of(self: &Rc<Self>, tab: &Rc<Tab>, media: Option<String>, auto: bool) {
+        let none = move |this: &Self| {
+            if !auto {
+                this.toast("No video on this page");
+            }
+        };
         let page = tab.failed.borrow().is_none() && !tab.controlled() && tab.extension.borrow().is_none();
-        let Some(view) = tab.view().filter(|_| page) else { return self.toast("No video on this page") };
+        let Some(view) = tab.view().filter(|_| page) else { return none(self) };
         let (this, tab) = (self.clone(), tab.clone());
         glib::spawn_future_local(async move {
             let script = format!("{}({})", include_str!("../pip.js"), serde_json::json!(media));
             let found = view.evaluate_javascript_future(&script, Some(WORLD), None).await;
             let Some(video) = found.ok().and_then(|v| serde_json::from_str::<Video>(&v.to_str()).ok()) else {
-                return this.toast("No video on this page");
+                return none(&this);
             };
-            // The page may have gone while it was asked, or the command may have been given twice.
-            if tab.view().as_ref() != Some(&view) || tab.in_pip() || tab.owner().is_none() {
+            // The page may have gone while it was asked, or the command may have been given twice;
+            // a tab that was left may be back in front.
+            let gone = tab.view().as_ref() != Some(&view) || tab.in_pip() || tab.owner().is_none();
+            if gone || (auto && (video.state != "playing" || this.in_front(&tab))) {
                 return unmark(&view);
             }
-            this.start_pip(&tab, &view, &video);
+            this.start_pip(&tab, &view, &video, auto);
         });
     }
 
-    fn start_pip(self: &Rc<Self>, tab: &Rc<Tab>, view: &WebView, video: &Video) {
+    fn start_pip(self: &Rc<Self>, tab: &Rc<Tab>, view: &WebView, video: &Video, auto: bool) {
         let Some(content) = view.user_content_manager() else { return unmark(view) };
         let sheet = UserStyleSheet::new(include_str!("../pip.css"), UserContentInjectedFrames::TopFrame, UserStyleLevel::User, &[], &[]);
         content.add_style_sheet(&sheet);
@@ -223,9 +252,22 @@ impl Browser {
             ),
         );
 
-        tab.pip.replace(Some(Pip { window: window.clone(), holder, sheet, left, asking }));
+        tab.pip.replace(Some(Pip { window: window.clone(), holder, sheet, left, asking, auto }));
         if OPEN.replace(OPEN.get() + 1) == 0 {
             float::start(&self.app);
+        }
+        if auto {
+            // Leaving a tab is no reason to leave the browser: the keys stay with it.
+            let shown = Instant::now();
+            window.connect_is_active_notify(clone!(
+                #[weak(rename_to = main)]
+                self.window,
+                move |window| {
+                    if window.is_active() && shown.elapsed() < Duration::from_secs(2) {
+                        main.present();
+                    }
+                }
+            ));
         }
         window.present();
     }
@@ -600,6 +642,75 @@ mod pages {
             drop(tab);
             until("the window to go", || window.upgrade().is_none_or(|w| !w.is_visible())).await;
             until("the page to go", || weak.upgrade().is_none()).await;
+        });
+    }
+
+    /// The test picture with a tone, which a tab plays with sound.
+    fn film_with_sound() -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("film.webm");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=20", "-f", "lavfi", "-i", "sine=frequency=440:duration=20"])
+            .args(["-c:v", "libvpx", "-b:v", "60k", "-c:a", "libvorbis", "-shortest"])
+            .arg(&file)
+            .status();
+        assert!(made.is_ok_and(|m| m.success()), "ffmpeg is needed to make the video");
+        std::fs::read(file).unwrap()
+    }
+
+    #[gtk::test]
+    #[ignore]
+    fn a_video_with_sound_pops_out_when_its_tab_is_left() {
+        let data = tempfile::tempdir().unwrap();
+        let film = film_with_sound();
+        let (_server, base, _) = serve(move |path, message| match path {
+            "/film.webm" => message.set_response(Some("video/webm"), soup::MemoryUse::Copy, &film),
+            _ => page(message, "<!doctype html><title>sound</title><h1>A film</h1><video id=film src=/film.webm autoplay loop width=320 height=180></video>"),
+        });
+        glib::MainContext::default().block_on(async {
+            let app = testing::app(data.path()).await;
+            app.change(|s| s.autoplay = Autoplay::Allow);
+            let browser = app.front();
+            browser.navigate(&base);
+            let tab = browser.current().unwrap();
+            let view = tab.view().unwrap();
+            until("the film to play with sound", || view.is_playing_audio()).await;
+
+            // Another tab: the video goes on in the small window.
+            browser.open("", true);
+            let other = browser.current().unwrap();
+            until("the small window", || tab.in_pip()).await;
+            let window = window_of(&tab).unwrap();
+            until("the small window to show", || window.is_mapped()).await;
+            assert_eq!(view.root().and_downcast::<adw::Window>().as_ref(), Some(&window));
+            assert!(plays(&view).await, "the video stopped when it moved");
+            // The keys stay with the browser. Only a window manager gives them, so this is seen under
+            // scripts/kwin.sh, which without the browser taking them back gave them to the small window.
+            if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("KDE")) {
+                assert!(browser.window.is_active() && !window.is_active(), "the small window took the keys");
+            }
+            // Back to the tab: the video comes back to its page, and plays on there.
+            browser.select(&tab);
+            until("the video to come back", || !tab.in_pip()).await;
+            assert_eq!(view.parent().as_ref(), Some(tab.bin.upcast_ref()));
+            until("the page to show again", || view.is_mapped()).await;
+            assert!(plays(&view).await, "the video stopped when it came back");
+
+            // One the user put there stays when the tab comes back.
+            browser.toggle_pip();
+            until("the small window", || tab.in_pip()).await;
+            browser.select(&other);
+            browser.select(&tab);
+            pause(500).await;
+            assert!(tab.in_pip(), "the tab took back a video the user had put in the small window");
+            browser.toggle_pip();
+            assert!(!tab.in_pip());
+
+            // Switched off, nothing moves.
+            app.change(|s| s.pip_auto = false);
+            browser.select(&other);
+            pause(1500).await;
+            assert!(!tab.in_pip(), "popped out although switched off");
         });
     }
 

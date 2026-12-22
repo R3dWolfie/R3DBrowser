@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const VENDORS: [&str; 2] = ["/etc/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d"];
 const ONLY: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
 
-/// For WebKit's JavaScript engine. Measured with Speedometer 3.1 on 17 December 2026: 35% less memory
-/// for 2% less speed.
-const ENGINE: [(&str, &str); 2] = [
-    // How much a page's heap may grow before it is cleaned up depends on the computer's memory: on
-    // a large one, garbage piles up in every page. This is 512 MB; it is no limit to a page.
-    ("JSC_forceRAMSize", "536870912"),
+/// For WebKit's JavaScript engine.
+///
+/// Not `JSC_forceRAMSize`, which had pages clean up as if the computer had 512 MB. That cost
+/// JetStream 11% and Speedometer 3.5%, for 180 MB less at the peak of a heavy page, and nothing
+/// on ordinary pages; the owner chose the speed on 22 December 2026 (docs/SPEED.md).
+const ENGINE: [(&str, &str); 1] = [
     // Code is compiled once it has run this often (500 by default), which takes many times its size.
     // Most of a page's code runs a few times, at the start.
     ("JSC_thresholdForJITAfterWarmUp", "2000"),

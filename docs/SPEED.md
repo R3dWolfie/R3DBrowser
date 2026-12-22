@@ -200,12 +200,11 @@ Each of these trades speed for memory, or speed for a feature. None is changed.
    page that runs in a frame; before it, 29% (12.5 against 17.6). On a real graphics card a
    filter is cheap, but this was not measured there. If the numbers on the site are to be the engine's, measure with dark pages
    off; if they are to be the product's, with them on, and say so.
-2. **`JSC_forceRAMSize`** (`src/footprint.rs`), which makes pages clean up their memory as if
-   the computer had 512 MB. Without it Speedometer is 3.5% faster (14.04 against 13.56) and
-   JetStream 11% faster (405 against 365); the page process running Speedometer peaks at about 1460 MB instead of
+2. **`JSC_forceRAMSize`**, which made pages clean up their memory as if the computer had
+   512 MB. Without it Speedometer is 3.5% faster (14.04 against 13.56) and JetStream 11% faster
+   (405 against 365); the page process running Speedometer peaks at about 1460 MB instead of
    1280. Ordinary pages (`text`, `code`, `app` of `bench-memory.sh`) take the same either way.
-   The comment in `footprint.rs` says 2% speed for 35% memory, which Speedometer bears out for
-   speed but JetStream does not.
+   **Decided on 22 December 2026: removed**, for the speed.
 3. **Rules that hide page elements on every site**, 13,900 selectors from the filter lists.
    WebKit matches every element of every page against them, which costs Speedometer 4 to 5%.
    Without them the blank boxes where ads were stay visible on some sites. uBlock Origin looks

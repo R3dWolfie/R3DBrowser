@@ -1170,10 +1170,12 @@ impl Browser {
         self.split_selected(&tab);
         self.consider_translation(&tab);
         // Idle time counts from leaving a tab, not from opening it.
-        if let Some(left) = self.front.replace(Rc::downgrade(&tab)).upgrade() {
+        let left = self.front.replace(Rc::downgrade(&tab)).upgrade();
+        if let Some(left) = &left {
             left.last_used.set(Instant::now());
             left.used.set(self.app.now());
         }
+        self.tab_left(left.as_ref(), &tab);
         tab.last_used.set(Instant::now());
         tab.used.set(self.app.now());
         self.ui.find.set_search_mode(false);

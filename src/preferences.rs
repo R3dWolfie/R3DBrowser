@@ -664,6 +664,15 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         }
     ));
 
+    let group = prefs.group(&page, "Picture-in-Picture", "");
+    group.add(&switch(
+        app,
+        "Pop out playing videos",
+        "A video playing with sound goes on in a small window when you switch to another tab, and comes back when you return",
+        |s| s.pip_auto,
+        |s, on| s.pip_auto = on,
+    ));
+
     let group = prefs.group(
         &page,
         "Mouse Gestures",

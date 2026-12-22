@@ -151,6 +151,8 @@ pub struct Settings {
     /// left in, from the top left clockwise. Only KDE says where it is.
     pub pip_width: i32,
     pub pip_corner: u8,
+    /// A video playing with sound goes on in the picture-in-picture window when its tab is left.
+    pub pip_auto: bool,
 }
 
 pub const SEARCH_ENGINES: &[(&str, &str)] = &[
@@ -229,6 +231,7 @@ impl Default for Settings {
             maximized: false,
             pip_width: 400,
             pip_corner: 2,
+            pip_auto: true,
         }
     }
 }
