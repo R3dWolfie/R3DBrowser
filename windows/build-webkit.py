@@ -38,6 +38,10 @@ OPTIONS = [
     "-DENABLE_LAYOUT_TESTS=OFF",
     "-DENABLE_BACK_FORWARD_LIST_SWIFT=OFF",
     "-DENABLE_IPC_TESTING_SWIFT=OFF",
+    # Video through GStreamer goes here, once its patch is in webkit-patches/ and the workflow
+    # hands this script the GLib and GStreamer that gstreamer-windows.yml builds:
+    # -DUSE_GSTREAMER=ON -DUSE_GSTREAMER_GL=OFF -DUSE_MEDIA_FOUNDATION=OFF -DENABLE_MEDIA_SOURCE=ON
+    # and -DCMAKE_PREFIX_PATH=<that folder>. "Video through GStreamer" in the document has the rest.
 ]
 # What Tools/Scripts/build-webkit asks vcpkg for when no feature is switched off.
 VCPKG_FEATURES = "web;jpeg-xl;lcms;skia;woff2"
@@ -146,14 +150,10 @@ def source(root):
 def configure(root):
     """As Tools/Scripts/build-webkit --win --release does it, which also only does it once."""
     build = root / "build"
-    if (build / "CMakeCache.txt").exists() and (build / "build.ninja").exists():
-        print("Configured already; ninja runs CMake again by itself when a CMake file has changed.")
-        return
     env = environment()
     env["PATH"] = f"{root / 'gperf' / 'bin'};{env['PATH']}"
     compiler = clang().as_posix()
-    run(
-        "cmake", "-S", root / "src", "-B", build, "-G", "Ninja",
+    options = [
         "-DPORT=Win", "-DCMAKE_BUILD_TYPE=Release", "-DDEVELOPER_MODE=ON",
         f"-DCMAKE_C_COMPILER={compiler}", f"-DCMAKE_CXX_COMPILER={compiler}",
         f"-DCMAKE_TOOLCHAIN_FILE={Path(env['VCPKG_ROOT'], 'scripts', 'buildsystems', 'vcpkg.cmake').as_posix()}",
@@ -161,8 +161,14 @@ def configure(root):
         # vcpkg builds the libraries on its own drive, which on these machines is nearly full.
         f"-DVCPKG_INSTALL_OPTIONS=--x-buildtrees-root={(root / 'vcpkg').as_posix()}",
         *OPTIONS,
-        env=env,
-    )
+    ]
+    # Ninja runs CMake again by itself when a CMake file has changed, but not when these have.
+    asked = build / "configured-with.txt"
+    if (build / "build.ninja").exists() and asked.exists() and asked.read_text(encoding="utf-8") == "\n".join(options):
+        print("Configured already, with the same options.")
+        return
+    run("cmake", "-S", root / "src", "-B", build, "-G", "Ninja", *options, env=env)
+    asked.write_text("\n".join(options), encoding="utf-8")
 
 
 def build(root, minutes):

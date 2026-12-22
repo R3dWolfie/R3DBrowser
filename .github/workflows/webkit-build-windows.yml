@@ -30,8 +30,9 @@ env:
 jobs:
   build:
     name: Build, part ${{ matrix.part }}
-    # Named, not "latest": the build counts on this image's Visual Studio, LLVM, CMake and vcpkg.
-    runs-on: windows-2025
+    # The image with Visual Studio 2022 and LLVM 20, which is what WebKit's own builder uses. The
+    # newer image has the same LLVM beside Visual Studio 2026, whose C++ library refuses it.
+    runs-on: windows-2022
     timeout-minutes: 350
     strategy:
       # One after the other. A part that finds the build finished has nothing to do.
@@ -157,15 +158,18 @@ jobs:
           $kept = gh cache list --ref $env:GITHUB_REF --key webkit-build- --limit 100 --json id,key,sizeInBytes | ConvertFrom-Json
           $kept | Format-Table key, @{ n = 'MB'; e = { [math]::Round($_.sizeInBytes / 1MB) } }
           $kept | Where-Object key -ne $env:MINE | ForEach-Object { gh cache delete $_.id }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Gather the logs
         # Everything ninja and vcpkg said; the job's own log has only the failures.
+        if: failure()
+        run: |
+          $logs = New-Item -ItemType Directory "$env:RUNNER_TEMP\logs"
+          Copy-Item "$env:WK\ninja.log", "$env:WK\build\vcpkg-manifest-install.log" $logs -ErrorAction SilentlyContinue
+          Get-ChildItem "$env:WK\vcpkg\*\*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_ "$logs\$($_.Directory.Name)-$($_.Name)" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: logs-part-${{ matrix.part }}
-          path: |
-            ${{ env.WK }}\ninja.log
-            ${{ env.WK }}\build\vcpkg-manifest-install.log
-            C:\vcpkg\buildtrees\*\*.log
+          path: ${{ runner.temp }}\logs\
           retention-days: 3
 
   # The Windows version, built and tested with that WebKit, down to the installer.
