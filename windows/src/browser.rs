@@ -594,19 +594,12 @@ impl Browser {
 
     /// Counts a page that has loaded as visited, or gives the visit the title that came later.
     pub fn visited(&self, uri: &str, title: &str, first: bool) {
-        // EXPERIMENT, to be removed.
-        let skip = std::env::var("R3DBROWSER_TEST_SKIP").unwrap_or_default();
-        let skip = |what: &str| skip == what && !uri.ends_with("/two") && !uri.ends_with('/');
         if first {
-            if !skip("visit") {
-                if let Err(why) = self.store.visit(uri, title) {
-                    eprintln!("could not write history: {why:#}");
-                }
+            if let Err(why) = self.store.visit(uri, title) {
+                eprintln!("could not write history: {why:#}");
             }
-            if !skip("sites") {
-                self.places.visited(uri, title);
-            }
-        } else if !title.is_empty() && !skip("titled") {
+            self.places.visited(uri, title);
+        } else if !title.is_empty() {
             self.places.titled(&self.store, uri, title);
         }
     }
@@ -916,6 +909,23 @@ mod tests {
     }
     type LParam = windows_sys::Win32::Foundation::LPARAM;
 
+    /// Clicks until it has an effect. On GitHub's computers, in about one run in eight, a click late
+    /// in the test does nothing; why is not known. It is said aloud, so that the runs show how often.
+    async fn click_until(browser: &Browser, what: &str, done: impl Fn() -> bool) {
+        let polls = Cell::new(0);
+        until(what, || {
+            if polls.get() % 40 == 0 {
+                if polls.get() > 0 {
+                    println!("the click on the page did nothing; clicking again");
+                }
+                click(browser);
+            }
+            polls.set(polls.get() + 1);
+            done()
+        })
+        .await;
+    }
+
     /// Whether the page in front can be seen: those with something to click are teal all over.
     fn is_teal(browser: &Browser) -> bool {
         const WITH_CONTENT_FROM_THE_GRAPHICS_CARD: u32 = 2;
@@ -1102,27 +1112,7 @@ mod tests {
 
             go("/ask", "Ask").await;
             let dialog = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<adw::Window>().ok()).find(|w| w.is_visible());
-            // On GitHub's computers this click is lost about one time in seven, so it is repeated.
-            let polls = Cell::new(0);
-            until("the question is shown", || {
-                if polls.get() % 40 == 0 {
-                    if polls.get() > 0 {
-                        println!("the click on the page did nothing; clicking again");
-                        // DIAGNOSTIC, to be removed.
-                        let (mut shown, mut inside) = (RECT::default(), RECT::default());
-                        let view = browser.current().unwrap().view().unwrap().window();
-                        unsafe {
-                            GetWindowRect(view, &mut shown);
-                            windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(view, &mut inside);
-                        }
-                        eprintln!("DIAG view at {},{} to {},{} client {}x{} covers={}", shown.left, shown.top, shown.right, shown.bottom, inside.right, inside.bottom, covers());
-                    }
-                    click(&browser);
-                }
-                polls.set(polls.get() + 1);
-                dialog().is_some()
-            })
-            .await;
+            click_until(&browser, "the question is shown", || dialog().is_some()).await;
             dialog().unwrap().default_widget().and_downcast::<gtk::Button>().unwrap().emit_clicked();
             until("the page gets the answer", || title(&browser) == "true").await;
 
@@ -1133,8 +1123,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(data.path().join("got/report.txt")).unwrap(), "the report");
             browser.note.set_revealed(false);
             go("/save", "Save").await;
-            click(&browser);
-            until("a link can ask for a download", || browser.note.is_revealed()).await;
+            click_until(&browser, "a link can ask for a download", || browser.note.is_revealed()).await;
             assert_eq!(browser.note.title(), "Downloaded saved.html");
             assert_eq!(title(&browser), "Save", "the page stays");
 

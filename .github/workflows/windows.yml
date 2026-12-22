@@ -88,17 +88,13 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           # EXPERIMENT, to be removed.
           $results = @()
-          foreach ($round in 1..13) {
-            foreach ($arm in 'visit', 'sites', 'titled') {
-              $env:R3DBROWSER_TEST_SKIP = $arm
-              cargo test --locked -- --ignored --nocapture real_pages *> out.txt
-              $code = $LASTEXITCODE
-              $why = (Select-String -Path out.txt -Pattern 'timed out|clicking again').Line -join ' ; '
-              $results += "skip $arm : exit $code $why"
-            }
+          foreach ($round in 1..24) {
+            cargo test --locked -- --ignored --nocapture real_pages *> out.txt
+            $code = $LASTEXITCODE
+            $why = (Select-String -Path out.txt -Pattern 'timed out|clicking again').Line -join ' ; '
+            $results += "round : exit $code $why"
           }
           $results
-          Remove-Item Env:R3DBROWSER_TEST_SKIP
           cargo test --locked -- --ignored --nocapture real_pages
       - name: Build the installer
         run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
