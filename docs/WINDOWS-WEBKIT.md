@@ -270,9 +270,43 @@ are LGPL and are shipped already. For GStreamer as separate DLLs:
 
 It is outside "MIT, BSD, Apache-2.0 or MPL-2.0 only", like GTK. The owner's decision, as before.
 
-**Installer size.** Estimated from the usual sizes of these DLLs, not measured: 20 to 30 MB on
-disk, 8 to 12 MB more in the compressed installer. The official installer is
-532 MB with everything in it; shipping only the table is what keeps this small.
+**Installer size.** Measured on the build below: its 64 libraries are 19.6 MB on disk, and that
+is with helper libraries no plugin of ours uses, which the installer can leave out. Expect 8 to
+12 MB more in the compressed installer. The official installer is 532 MB with everything in it;
+shipping only the table is what keeps this small.
+
+**What is built** (22 December 2026). `.github/workflows/gstreamer-windows.yml` builds GStreamer
+1.28.8 on GitHub's `windows-2022` machine, the image and compiler gvsbuild's GTK bundle comes
+from, in about 14 minutes from nothing. It unpacks that bundle where gvsbuild builds, runs
+gvsbuild 2026.10.0 at its release commit for orc, Opus, dav1d, libvpx and the core, base, good and
+bad sets without building any of GTK again, then builds `dav1ddec` from gst-plugins-rs 0.15.3
+with cargo. Each set gets `auto_features=disabled` and the plugins of the table by name, so 24
+plugins come out and no other. Whatever is new in the folder afterwards goes into one zip of
+17 MB: libraries, plugins, tools, headers, import libraries and pkg-config files, to unpack over
+the bundle. `windows/gstreamer-build.txt` names every source with its checksum.
+
+Nothing GPL, checked four ways: only named plugins are built, and the bad set says
+"(A)GPL license allowed: false" in its build summary; the run fails if a crate in `dav1ddec` is
+not under MIT, Apache-2.0, BSD or the like, if a new library has a name such as x264 or libav, or
+if any plugin `gst-inspect-1.0` finds reports a licence other than LGPL, MIT, BSD or MPL.
+
+`windows/gstreamer-check.ps1` then tries the zip in an empty folder with a fresh copy of the
+bundle. On GitHub's machine: all the elements above are found, by GStreamer itself from where its
+library is; a VP9 and Opus WebM made in the run decodes to its 50 pictures and two seconds of
+sound, also through `decodebin`; a small AV1 file (`windows/gstreamer-test-av1.mp4`, made once
+with ffmpeg, since no AV1 encoder is built) decodes to its 25 pictures. As expected there is no
+`d3d11h264dec` without a graphics card, so H.264 is untested. Not expected: Windows' AAC decoder
+and encoder are there and `mfaacdec` decodes, and `autoaudiosink` plays there.
+The script runs on any Windows PC, which is how H.264 gets tried: unpack bundle and zip into
+one folder and run `windows\gstreamer-check.ps1 -Root <folder>`.
+
+To renew it, when GStreamer has security fixes: wait for a gvsbuild release whose recipes name
+the newer GStreamer, and move `windows/webkit-build.txt` to that release's GTK bundle first if
+its GLib is newer. Then put the release, its commit and the versions into
+`windows/gstreamer-build.txt`, make `windows/gstreamer-requirements.txt` again as its first lines
+say, push to `win/gstreamer` to see it build, and after merging run the workflow by hand on
+master. That keeps the zip as the pre-release `gstreamer-<version>`; put its address and checksum
+into `gstreamer-build.txt`. WebKit must then be built again against it.
 
 ### Upstream
 
