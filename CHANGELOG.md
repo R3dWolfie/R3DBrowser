@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
-## Unreleased
+## 0.2.0 (22 December 2026)
 
 - A video playing with sound pops out into the picture-in-picture window when you switch to
   another tab, and goes back into its page when you return to the tab. The browser keeps the

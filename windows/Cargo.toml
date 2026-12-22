@@ -2,7 +2,7 @@
 # does not have. What both can use is taken from ../src by path.
 [package]
 name = "r3dbrowser-windows"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MPL-2.0"
 publish = false
