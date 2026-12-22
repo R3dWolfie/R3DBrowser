@@ -1,5 +1,5 @@
 # The Windows version. A crate of its own because the Linux one needs WebKitGTK, which Windows
-# does not have. What both can use is taken from ../src by path.
+# does not have. What both use is in ../core and ../widgets.
 [package]
 name = "r3dbrowser-windows"
 version = "0.2.0"
@@ -16,6 +16,10 @@ adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
 gdk4-win32 = "0.11"
 gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
 libloading = "0.9.1"
+r3dbrowser-core = { path = "../core" }
+r3dbrowser-widgets = { path = "../widgets" }
+# SQLite is compiled into the program: Windows has none to link to.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
