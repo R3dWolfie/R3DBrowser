@@ -43,7 +43,7 @@ never replaces itself; at most it says that a newer version exists.
 
 ## What it does
 
-- **Address bar** (`src/urlbar.rs`, `src/history.rs`): completes the sites you use most as you type and lists
+- **Address bar** (`widgets/src/urlbar.rs`, `core/src/history.rs`): completes the sites you use most as you type and lists
   bookmarks, history, open tabs and past searches, ranked by how often and how recently you used them.
   History is searched on another thread, so typing stays instant with 100,000 pages.
 - **New tab page** (`src/newtab.rs`): your most used sites as shortcuts you can pin, edit, remove and add to.

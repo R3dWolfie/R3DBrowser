@@ -303,7 +303,7 @@ mod tests {
 
     #[test]
     fn unknown_and_missing_fields_keep_the_rest() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         assert_eq!(Settings::load(&path), Settings::default());
         std::fs::write(&path, r#"{"homepage": "https://a.test/", "from_the_future": 1}"#).unwrap();

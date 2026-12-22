@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn downloads_stay_in_their_folder_and_never_overwrite() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "").unwrap();
         assert_eq!(free_path(dir.path(), "a.txt"), dir.path().join("a (1).txt"));
         assert_eq!(free_path(dir.path(), "../../.bashrc"), dir.path().join(".bashrc"));

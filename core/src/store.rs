@@ -236,7 +236,7 @@ mod tests {
     #[cfg(unix)]
     fn profile_directories_are_private() {
         use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::testing::tempdir().unwrap();
         let old = home.path().join("old");
         std::fs::create_dir(&old).unwrap();
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn the_archive_keeps_the_newest_tabs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let s = Store::open(&dir.path().join("t.db")).unwrap();
         for i in 0..6 {
             s.archive(&format!("https://a.test/{i}"), &format!("Page {i}"), (i == 4).then_some(2), 1 + i % 2, 100 + i as i64, 4).unwrap();
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn import_is_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let mut s = Store::open(&dir.path().join("t.db")).unwrap();
         let visit = |url: &str, visits| Visit { url: url.into(), title: "Rust".into(), visits, last: 5 };
         let history = [visit("https://a.test/rust", 50), visit("https://b.test/rust", 3)];

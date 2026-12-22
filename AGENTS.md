@@ -7,7 +7,6 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 
 | File | Holds |
 |---|---|
-| `src/address.rs` | What typed text stands for, and safe names for downloads. Shared with Windows |
 | `src/app.rs` | `App`: what all windows share (settings, store, ad blocker, WebKit context, session) |
 | `src/browser.rs` | `Browser`: one window, its tabs, and the hooks into a page |
 | `src/browser/tabs.rs` | The rest of `Browser`: tab commands, groups, the tab menu, tabs in the session file |
@@ -42,10 +41,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/tasks.rs` | Task manager |
 | `src/testing.rs` | Helpers for tests that drive real pages |
 | `src/actions.rs` | `ACTIONS`: every command, once. Menus, shortcuts and their settings come from it |
-| `src/settings.rs` | `Settings` (settings.json) and the theme palette. Change only through `App::change` |
-| `src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
-| `src/history.rs` | Searching and ranking history, past searches, most used sites. `Places` reads off the main thread |
-| `src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star |
+| `src/urlbar.rs` | What the address bar (`widgets/src/urlbar.rs`) asks of a window, answered by `Browser`; what the lock offers for a site; the bar's test in a real window |
 | `src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
 | `src/history_view.rs` | The history window |
 | `src/favicons.rs` | Site icons for lists, with a letter where WebKit has none |
@@ -53,7 +49,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/summarize.rs` | Summarize with Kagi: the summary beside its page, in a split view or the next tab |
 | `src/browser/send.rs` | Sending a tab or link to another device: the commands and menu entries. The QR code of a page |
 | `src/translate.rs` | Which language a page is in, from its `lang` and a sample of its text. No GTK widgets here |
-| `src/blocker.rs` | Filter lists compiled to WebKit's own format |
+| `src/blocker.rs` | Filter lists, converted by `core/src/filters.rs`, compiled to WebKit's own format |
 | `src/consent.rs` | Rejecting cookie pop-ups: the rules autoconsent gets for a frame. `src/consent.js` watches a page for a pop-up and only then starts autoconsent |
 | `src/autoconsent/` | DuckDuckGo's autoconsent, its rules and how often each was seen at work, unchanged (MPL 2.0). `consent.rs` names the version |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
@@ -83,16 +79,33 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/sync/account.rs`, `api.rs`, `keyring.rs` | Signing up, in and out, reset; the server's HTTP interface; the session and sync key in the keyring |
 | `src/sync/devices.rs` | The account's devices by name, sending a tab to one, and the one request that waits for a tab sent here |
 | `src/sync/page.rs`, `dialogs.rs` | The Sync page of the settings, and the account's dialogs |
-| `src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 
-The Windows version is a crate of its own in `windows/`, around WebKit's Windows build instead of
-WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
+What the Linux and the Windows version share is in two crates, members of the workspace at the
+root. `core/` knows neither GTK nor WebKit, only GLib for its main loop; `widgets/` is GTK without
+WebKit. `src/main.rs` brings `core`'s modules in under the names they always had (`crate::settings`,
+`crate::store`, `crate::history`, `crate::address`). Neither crate decides where the profile is:
+each version hands its data directory in. Code that only one version can use stays out of them.
+
+| File | Holds |
+|---|---|
+| `core/src/address.rs` | What typed text stands for, and safe names for downloads |
+| `core/src/settings.rs` | `Settings` (settings.json) and the theme palette. On Linux, change only through `App::change` |
+| `core/src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
+| `core/src/history.rs` | Searching and ranking history, past searches, most used sites. `Places` reads off the main thread |
+| `core/src/filters.rs` | Filter lists turned into WebKit's content blockers. Behind the feature `filters`, as it brings in the adblock crate |
+| `core/src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
+| `widgets/src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star. The window around it is its `Host`. Its list lies over the page (`attach`) or is a window of its own (`attach_window`) |
+| `widgets/src/icons.rs` | The letter that stands in for a site's icon |
+
+The Windows version is a crate of its own in `windows/`, with its own `Cargo.lock`, around WebKit's
+Windows build instead of WebKitGTK. It is not a member of the workspace; it takes `core/` and
+`widgets/` by path, and its tests run theirs.
 
 | File | Holds |
 |---|---|
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
-| `windows/src/browser.rs` | The window, its commands and menu, the saved tabs, and the test of real pages |
-| `windows/src/tab.rs` | One tab, and where WebKit's own window goes |
+| `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
+| `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK and WebKit; setting up a build; building the installer with Inno Setup |
@@ -152,7 +165,13 @@ and Chromium or beside another build. `docs/SPEED.md` has the method, the number
 without a graphics card. With `-g` it measures on the graphics
 card instead, through `scripts/gpu.sh`: for benchmarks only, never tests, and not while the card is busy.
 
-On Windows: `. windows\env.ps1`, then `cargo test` in `windows/`. `cargo test -- --ignored real_pages`
+`cargo test` at the root also runs the tests of `core/` and `widgets/`. The address bar alone, with
+its list in a window of its own as on Windows: `scripts/headless.sh 60 cargo test -p r3dbrowser-widgets -- --ignored`.
+
+On Windows: `. windows\env.ps1`, then `cargo test -p r3dbrowser-windows -p r3dbrowser-core -p r3dbrowser-widgets`
+in `windows/`, which runs the shared tests too. That is why `core/` and `widgets/` have no
+dev-dependencies: cargo gives a project outside the workspace only the crates the code itself needs.
+`cargo test -- --ignored real_pages`
 opens a real window for half a minute, with a throwaway profile. `windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs both, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

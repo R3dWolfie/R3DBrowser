@@ -605,6 +605,12 @@ impl<H: Host> UrlBar<H> {
         }
         self.panel.set_visible(!self.items.borrow().is_empty());
         self.panel.queue_resize();
+        // In a window of its own, which does not shrink with the list by itself.
+        if let Some(window) = self.panel.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>()
+            && self.panel.get_visible()
+        {
+            window.present();
+        }
     }
 
     fn row(self: &Rc<Self>, browser: &Rc<H>, at: usize, item: &Item, tokens: &[String]) -> gtk::ListBoxRow {
@@ -941,5 +947,125 @@ mod tests {
         let named = |search: &str| engine(&Settings { search: search.into(), ..Default::default() });
         assert_eq!(named("https://duckduckgo.com/?q=%s"), "DuckDuckGo");
         assert_eq!(named("https://www.searx.example/search?q=%s"), "searx.example");
+    }
+
+    /// A window that does what the bar asks and notes where it was sent.
+    struct Window {
+        store: Store,
+        places: Rc<Places>,
+        settings: RefCell<Settings>,
+        went: RefCell<Vec<String>>,
+    }
+
+    impl Host for Window {
+        fn store(&self) -> &Store {
+            &self.store
+        }
+        fn places(&self) -> &Rc<Places> {
+            &self.places
+        }
+        fn settings(&self) -> Ref<'_, Settings> {
+            self.settings.borrow()
+        }
+        fn private(&self) -> bool {
+            false
+        }
+        fn open_pages(&self) -> Vec<(String, String)> {
+            vec![]
+        }
+        fn icon(&self, url: &str, size: i32) -> gtk::Widget {
+            crate::icons::placeholder(url, size)
+        }
+        fn navigate(self: &Rc<Self>, url: &str) {
+            self.went.borrow_mut().push(url.into());
+        }
+        fn open_tab(self: &Rc<Self>, url: &str) {
+            self.went.borrow_mut().push(format!("new tab: {url}"));
+        }
+        fn switch_to(self: &Rc<Self>, _: &str) -> bool {
+            false
+        }
+        fn focus_page(&self) {}
+        fn toggle_bookmark(self: &Rc<Self>) {}
+        fn identity_rows(self: &Rc<Self>, _: &str, _: Security, _: &gtk::Box, _: &gtk::Popover) {}
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            glib::timeout_future(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    /// The bar without a browser around it, with its list in a window of its own as on Windows.
+    /// Needs a display: on Linux, scripts/headless.sh 60 cargo test -p r3dbrowser-widgets -- --ignored
+    /// With SHOTS=directory it saves a picture of the screen there.
+    #[gtk::test]
+    #[ignore]
+    fn the_list_in_a_window_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("r3dbrowser-widgets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("browser.db");
+        let mut store = Store::open(&file).unwrap();
+        let now = history::now();
+        let visit = |url: &str, title: &str, visits| r3dbrowser_core::store::Visit { url: url.into(), title: title.into(), visits, last: now - 3600 };
+        store
+            .import_history(&[
+                visit("https://www.rust-lang.org/", "Rust Programming Language", 9),
+                visit("https://doc.rust-lang.org/book/", "The Rust Programming Language", 18),
+                visit("https://github.com/", "GitHub", 60),
+            ])
+            .unwrap();
+        store.add_search("rust borrow checker").unwrap();
+        let host = Rc::new(Window { store, places: Places::new(&file).unwrap(), settings: RefCell::default(), went: RefCell::default() });
+
+        let css = gtk::CssProvider::new();
+        css.load_from_string(&host.settings().css(true));
+        let display = gtk::gdk::Display::default().unwrap();
+        gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        let bar = UrlBar::new();
+        bar.attach_window();
+        bar.connect(&host);
+        let header = gtk::HeaderBar::builder().title_widget(&bar.entry).build();
+        let page = gtk::Label::new(Some("The page"));
+        let window = gtk::Window::builder().titlebar(&header).child(&page).default_width(900).default_height(600).build();
+        window.present();
+
+        glib::MainContext::default().block_on(async {
+            until("the most used sites", || host.places.complete("git").is_some()).await;
+            let size = (page.width(), page.height());
+            bar.focus();
+            until("the list opens on its own", || bar.is_open() && bar.items().len() == 5).await;
+            bar.entry.set_text("rust");
+            bar.entry.set_position(-1);
+            let pages = || bar.items().into_iter().filter(|item| matches!(item, Item::Page(_))).count();
+            until("history", || pages() == 1).await;
+            assert_eq!(bar.entry.text(), "rust-lang.org/", "the site is completed");
+            glib::timeout_future(std::time::Duration::from_millis(500)).await;
+            assert!(bar.is_open(), "the list stays open while typing");
+            assert!(bar.entry.has_css_class("address") && bar.panel.is_mapped());
+            assert!(bar.entry.focus_child().is_some_and(|text| text.has_focus()), "and typing stays in the bar");
+            assert_eq!((page.width(), page.height()), size, "the page keeps its size");
+            let window = bar.panel.ancestor(gtk::Popover::static_type()).unwrap();
+            assert_eq!(window.height(), window.measure(gtk::Orientation::Vertical, -1).1, "the window shrinks with its list");
+            if let Ok(shots) = std::env::var("SHOTS") {
+                let display = std::env::var("DISPLAY").unwrap();
+                let args = ["-loglevel", "error", "-y", "-f", "x11grab", "-video_size", "1280x900", "-i", &display, "-frames:v", "1"];
+                let _ = std::process::Command::new("ffmpeg").args(args).arg(format!("{shots}/list-in-a-window.png")).status();
+            }
+            // Past the site itself and the search for the word, to the page from history.
+            bar.press(gdk::Key::Down, gdk::ModifierType::empty());
+            bar.press(gdk::Key::Down, gdk::ModifierType::empty());
+            assert_eq!(bar.entry.text(), "https://doc.rust-lang.org/book/");
+            bar.press(gdk::Key::Return, gdk::ModifierType::empty());
+            assert_eq!(*host.went.borrow(), ["https://doc.rust-lang.org/book/"]);
+            assert!(!bar.is_open(), "the list closes when a row is chosen");
+        });
+        drop(host);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

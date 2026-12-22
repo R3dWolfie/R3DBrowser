@@ -565,8 +565,8 @@ mod tests {
     const DAY: i64 = 86400;
     const NOW: i64 = 2_000_000_000;
 
-    fn store() -> (tempfile::TempDir, Store) {
-        let dir = tempfile::tempdir().unwrap();
+    fn store() -> (crate::testing::TempDir, Store) {
+        let dir = crate::testing::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         (dir, store)
     }
@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn an_old_database_gains_the_new_tables_and_keeps_its_data() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let path = dir.path().join("browser.db");
         // Exactly what version 0.1 created.
         let old = Connection::open(&path).unwrap();
