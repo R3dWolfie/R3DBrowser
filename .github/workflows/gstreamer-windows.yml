@@ -62,7 +62,7 @@ jobs:
           path: |
             C:\gtk-build\src
             ${{ runner.temp }}\downloads
-          key: gstreamer-downloads-${{ hashFiles('windows/gstreamer-build.txt', 'windows/webkit-build.txt') }}
+          key: gstreamer-sources-${{ hashFiles('windows/gstreamer-build.txt', 'windows/webkit-build.txt') }}
 
       - name: Unpack the GTK bundle
         # The one the browser ships, so GStreamer links against exactly that GLib and brings none.
@@ -124,8 +124,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'gvsbuild failed' }
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # Also after a build that failed, so the next try does not download them again.
-        if: (success() || failure()) && steps.downloads.outputs.cache-hit != 'true'
+        # Only after a build that worked, so the cache holds every source and not the first few.
+        if: steps.downloads.outputs.cache-hit != 'true'
         with:
           path: |
             C:\gtk-build\src

@@ -14,8 +14,7 @@ $env:PATH = (Join-Path $Root 'bin') + ';' + $env:PATH
 $env:GST_REGISTRY = Join-Path $Work 'registry.bin'
 # No plugin folders named: it has to find its plugins from where its own library is, as it will
 # beside the browser.
-$env:GST_PLUGIN_SYSTEM_PATH = ''
-$env:GST_PLUGIN_PATH = ''
+Remove-Item Env:GST_PLUGIN_SYSTEM_PATH, Env:GST_PLUGIN_PATH -ErrorAction Ignore
 # gst-launch reads a backslash as an escape.
 $w = $Work -replace '\\', '/'
 $av1 = (Join-Path $PSScriptRoot 'gstreamer-test-av1.mp4') -replace '\\', '/'
