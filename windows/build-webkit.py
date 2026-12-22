@@ -78,7 +78,8 @@ def environment():
     lines = subprocess.run(
         f'call "{studio}\\VC\\Auxiliary\\Build\\vcvars64.bat" >nul && set', shell=True, check=True, capture_output=True, text=True
     ).stdout
-    env = dict(line.split("=", 1) for line in lines.splitlines() if "=" in line)
+    # In capitals, as Windows does not care and "Path" is spelt in more than one way.
+    env = {name.upper(): value for name, value in (line.split("=", 1) for line in lines.splitlines() if "=" in line)}
     env["VCPKG_ROOT"] = os.environ["VCPKG_INSTALLATION_ROOT"]
     env["VCPKG_DISABLE_METRICS"] = "1"
     env["WK_USE_CCACHE"] = "NO"
@@ -90,7 +91,7 @@ def tools():
     env = environment()
     return "\n".join([
         output(str(clang()), "--version").splitlines()[0],
-        f"MSVC {env['VCToolsVersion']}, Windows SDK {env['WindowsSDKVersion'].strip(chr(92))}",
+        f"MSVC {env['VCTOOLSVERSION']}, Windows SDK {env['WINDOWSSDKVERSION'].strip(chr(92))}",
         f"{output('cmake', '--version').splitlines()[0]}, ninja {output('ninja', '--version')}",
         # The folder belongs to whoever made the machine, which git would refuse to read.
         f"vcpkg {output('git', '-c', 'safe.directory=*', '-C', env['VCPKG_ROOT'], 'rev-parse', 'HEAD')}",
@@ -157,6 +158,8 @@ def configure(root):
         f"-DCMAKE_C_COMPILER={compiler}", f"-DCMAKE_CXX_COMPILER={compiler}",
         f"-DCMAKE_TOOLCHAIN_FILE={Path(env['VCPKG_ROOT'], 'scripts', 'buildsystems', 'vcpkg.cmake').as_posix()}",
         "-DVCPKG_TARGET_TRIPLET=x64-windows-webkit", f"-DVCPKG_MANIFEST_FEATURES={VCPKG_FEATURES}",
+        # vcpkg builds the libraries on its own drive, which on these machines is nearly full.
+        f"-DVCPKG_INSTALL_OPTIONS=--x-buildtrees-root={(root / 'vcpkg').as_posix()}",
         *OPTIONS,
         env=env,
     )
@@ -225,7 +228,7 @@ def package(root, folder):
     # Microsoft's C++ runtime, from the redistributable folder of the Visual Studio that compiled
     # this: code built with one version of its headers needs a runtime at least as new. The
     # official archive carries the same files, from its own compiler.
-    runtime = sorted(Path(env["VCToolsRedistDir"], "x64").glob("Microsoft.VC*.CRT"))[-1]
+    runtime = sorted(Path(env["VCTOOLSREDISTDIR"], "x64").glob("Microsoft.VC*.CRT"))[-1]
     about = (
         f"WebKit {revision}@main for Windows, built for R3DBrowser.\n"
         f"Source: https://github.com/WebKit/WebKit/tree/{commit}\n"
