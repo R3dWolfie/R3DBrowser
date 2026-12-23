@@ -58,19 +58,52 @@ Copy-WithLibraries $programs $webkit "$stage\webkit"
 Copy-Item -Recurse "$webkit\WebKit.resources" "$stage\webkit"
 # GStreamer, which our WebKit plays video and sound with. Its libraries go beside GLib, which
 # they are built against, and its plugins where it looks for them from there. The plugins are
-# opened by name while running, as is the program that lists them.
+# opened by name while running, as is the program that lists them, so no file names them as
+# needed. Only these are shipped, of the ones gstreamer-windows.yml builds: what a page process
+# loads to play a video (see video_plays and media_source_plays), and what other sites need of
+# the same kind: MP4, AV1, VP8, AAC through Windows, H.264 through the graphics card. Not the
+# two that only make test pictures and test sound.
+$wanted = 'app', 'audioconvert', 'audiofx', 'audioparsers', 'audioresample', 'autodetect', 'coreelements', 'd3d11', 'dav1d', 'isomp4',
+    'matroska', 'mediafoundation', 'opus', 'opusparse', 'pbtypes', 'playback', 'typefindfunctions', 'videoconvertscale', 'videoparsersbad',
+    'volume', 'vpx', 'wasapi2'
 $media = & $dumpbin /nologo /dependents "$webkit\WebKit2.dll" | Where-Object { $_ -match '^\s+(gst\S+\.dll)\s*$' } | ForEach-Object { $_.Trim() }
 Copy-WithLibraries $media "$gtk\bin" $stage
 $plugins = 'lib\gstreamer-1.0'
-if (Test-Path "$gtk\$plugins") {
+if ($media) {
     New-Item -ItemType Directory -Force "$stage\$plugins", "$stage\libexec\gstreamer-1.0" | Out-Null
-    Copy-Item "$gtk\$plugins\*.dll" "$stage\$plugins"
+    foreach ($plugin in $wanted) {
+        if (-not (Test-Path "$gtk\$plugins\gst$plugin.dll")) { throw "GStreamer's plugin $plugin is missing from $gtk\$plugins" }
+        Copy-Item "$gtk\$plugins\gst$plugin.dll" "$stage\$plugins"
+    }
     Copy-Item "$gtk\libexec\gstreamer-1.0\gst-plugin-scanner.exe" "$stage\libexec\gstreamer-1.0"
     $theirs = Get-ChildItem "$stage\$plugins\*.dll", "$stage\libexec\gstreamer-1.0\*.exe" | ForEach-Object { & $dumpbin /nologo /dependents $_.FullName } |
         Where-Object { $_ -match '^\s+(\S+\.dll)\s*$' } | ForEach-Object { $_.Trim() } | Sort-Object -Unique
     Copy-WithLibraries $theirs "$gtk\bin" $stage
+
+    # What is staged must be enough by itself: GStreamer's own tool, run from the staged folder
+    # with nothing else to find libraries in, has to load every plugin and know every element
+    # that WebKit asks for by name or that a common format needs. It is not shipped.
+    $elements = 'playbin3', 'decodebin3', 'uridecodebin3', 'parsebin', 'appsrc', 'appsink', 'queue', 'queue2', 'multiqueue', 'identity',
+        'capsfilter', 'typefind', 'fakesink', 'concat', 'clocksync', 'audioconvert', 'audioresample', 'volume', 'scaletempo', 'autoaudiosink',
+        'wasapi2sink', 'videoconvert', 'videoscale', 'matroskademux', 'qtdemux', 'vp9parse', 'av1parse', 'h264parse', 'opusparse', 'aacparse',
+        'vp8dec', 'vp9dec', 'dav1ddec', 'opusdec'
+    Copy-Item "$gtk\bin\gst-inspect-1.0.exe" $stage
+    $kept = $env:PATH, $env:GST_PLUGIN_SYSTEM_PATH_1_0, $env:GST_REGISTRY_1_0, $env:GST_PLUGIN_PATH_1_0, $env:GST_PLUGIN_PATH
+    try {
+        $env:PATH = "$stage;$env:SystemRoot\System32"
+        $env:GST_PLUGIN_SYSTEM_PATH_1_0 = "$stage\$plugins"
+        $env:GST_REGISTRY_1_0 = Join-Path $PSScriptRoot 'target\package-plugins.bin'
+        Remove-Item Env:GST_PLUGIN_PATH_1_0, Env:GST_PLUGIN_PATH, $env:GST_REGISTRY_1_0 -ErrorAction Ignore
+        $missing = @(foreach ($plugin in $wanted) { cmd /c "`"$stage\gst-inspect-1.0.exe`" --plugin $plugin >nul 2>&1"; if ($LASTEXITCODE) { "the plugin $plugin" } })
+        $missing += @(foreach ($element in $elements) { cmd /c "`"$stage\gst-inspect-1.0.exe`" --exists $element >nul 2>&1"; if ($LASTEXITCODE) { "the element $element" } })
+    } finally {
+        $env:PATH, $env:GST_PLUGIN_SYSTEM_PATH_1_0, $env:GST_REGISTRY_1_0, $env:GST_PLUGIN_PATH_1_0, $env:GST_PLUGIN_PATH = $kept
+        Remove-Item "$stage\gst-inspect-1.0.exe"
+    }
+    if ($missing) { throw "The staged GStreamer lacks $($missing -join ', ')" }
+
     $size = (Get-ChildItem "$stage\gst*.dll", "$stage\$plugins\*", "$stage\libexec\gstreamer-1.0\*" | Measure-Object Length -Sum).Sum
-    Write-Host "GStreamer: $([math]::Round($size / 1MB, 1)) MB, with $((Get-ChildItem "$stage\$plugins").Count) plugins, before the installer compresses it"
+    Write-Host "GStreamer: $([math]::Round($size / 1MB, 1)) MB in $((Get-ChildItem "$stage\gst*.dll").Count) libraries and $((Get-ChildItem "$stage\$plugins").Count) plugins, all of which load, before the installer compresses it"
 }
 # For GTK's libraries, on a computer without Microsoft's C++ runtime.
 Copy-Item "$webkit\vcruntime140.dll", "$webkit\vcruntime140_1.dll", "$webkit\msvcp140.dll" $stage

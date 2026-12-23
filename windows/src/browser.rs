@@ -1448,17 +1448,20 @@ mod tests {
         })().catch(why => say(`failed ${why}`));
         </script>"#;
 
-    /// Asks Windows what the browser's and WebKit's processes weigh, without waiting for the answer:
-    /// the private working set is what a process alone costs, and takes a second to ask for.
+    /// Asks Windows what the browser's and WebKit's processes weigh, and which of GLib's and
+    /// GStreamer's libraries and plugins each has loaded, without waiting for the answer: the
+    /// private working set is what a process alone costs, and takes a second to ask for.
     fn weigh() -> std::process::Child {
-        let ask = "Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'Name like ''WebKit%'' or Name like ''R3DBrowser%''' | ForEach-Object { \
-            '  {0} {1}: private working set {2:N0} K, working set {3:N0} K, committed {4:N0} K' -f $_.Name, $_.IDProcess, ($_.WorkingSetPrivate / 1KB), ($_.WorkingSet / 1KB), ($_.PrivateBytes / 1KB) }";
+        let ask = "Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'Name like ''WebKit%'' or Name like ''R3DBrowser%''' | ForEach-Object { $one = $_; \
+            $media = @((Get-Process -Id $one.IDProcess -ErrorAction SilentlyContinue).Modules.ModuleName | Where-Object { $_ -match '^(glib|gobject|gio|gmodule|gst|intl|pcre2|ffi|orc|opus|dav1d)' } | Sort-Object) -join ','; \
+            '  {0} {1}: private working set {2:N0} K, working set {3:N0} K, committed {4:N0} K, media libraries [{5}]' -f $one.Name, $one.IDProcess, ($one.WorkingSetPrivate / 1KB), ($one.WorkingSet / 1KB), ($one.PrivateBytes / 1KB), $media }";
         std::process::Command::new("powershell").args(["-NoProfile", "-Command", ask]).stdout(std::process::Stdio::piped()).spawn().unwrap()
     }
 
-    fn print_weight(when: &str, asked: std::process::Child) {
-        let answer = asked.wait_with_output().map(|answer| String::from_utf8_lossy(&answer.stdout).into_owned());
-        println!("memory {when}:\n{}", answer.unwrap_or_default().trim_end());
+    fn print_weight(when: &str, asked: std::process::Child) -> String {
+        let answer = asked.wait_with_output().map(|answer| String::from_utf8_lossy(&answer.stdout).into_owned()).unwrap_or_default();
+        println!("memory {when}:\n{}", answer.trim_end());
+        answer
     }
 
     /// A plain `<video>` plays to its end, and its picture is really there. Needs our own build of
@@ -1494,7 +1497,10 @@ mod tests {
             until("a page without a video loads", || title(&browser) == "Plain").await;
             println!("the first page is there {:?} after the window was asked for", begun.elapsed());
             glib::timeout_future(Duration::from_secs(3)).await;
-            print_weight("with one page and no video yet", weigh());
+            let before = print_weight("with one page and no video yet", weigh());
+            // Until a page plays something, none of WebKit's processes has loaded GStreamer or GLib.
+            let early: Vec<&str> = before.lines().filter(|line| line.trim_start().starts_with("WebKit") && !line.ends_with("[]")).collect();
+            assert!(early.is_empty() && before.contains("WebKitWebProcess"), "GLib and GStreamer wait for the first video: {before}");
             print_memory("the same, as the list of tasks has it");
 
             browser.bar.entry.set_text(&format!("{site}/"));
@@ -1527,12 +1533,37 @@ mod tests {
             print_weight("while the video played", playing.expect("it said it was playing"));
             // The page process is still there, and still answers.
             glib::timeout_future(Duration::from_secs(5)).await;
-            print_weight("five seconds after the video ended", weigh());
+            let after = print_weight("five seconds after the video ended", weigh());
+            let loaded = |name: &str| after.lines().any(|line| line.contains("WebKitWebProcess") && line.contains(name));
+            assert!(loaded("gstreamer-1.0-0.dll") && loaded("gstmatroska.dll"), "the page that played has GStreamer and its plugins: {after}");
+            assert!(!after.lines().any(|line| (line.contains("WebKitNetworkProcess") || line.contains("WebKitGPUProcess")) && line.contains("gst")), "and no other process has: {after}");
             assert!(!browser.current().unwrap().failed(), "the page stopped working after the video");
             assert!(title(&browser).starts_with("ended "));
         });
         println!("video_plays passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// Keeps hold of WebKit's page processes, so that it can be asked later how one of them ended.
+    fn page_processes() -> Vec<(u32, isize)> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let listed = std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq WebKitWebProcess.exe", "/FO", "CSV", "/NH"]).output();
+        let listed = listed.map(|list| String::from_utf8_lossy(&list.stdout).into_owned()).unwrap_or_default();
+        let ids = listed.lines().filter_map(|line| line.split(',').nth(1)?.trim_matches('"').parse::<u32>().ok());
+        ids.map(|id| (id, unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) } as isize)).collect()
+    }
+
+    /// With what each of them ended, if it has: a crash leaves the number of its kind.
+    fn how_they_ended(processes: &[(u32, isize)]) -> String {
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        let mut said = String::new();
+        for &(id, process) in processes {
+            let mut code = 0u32;
+            if process != 0 && unsafe { GetExitCodeProcess(process as _, &mut code) } != 0 {
+                said += &format!("page process {id} ended with 0x{code:08X} (0x00000103 is still running); ");
+            }
+        }
+        said
     }
 
     /// A video fed through Media Source in pieces plays to its end, a jump inside what is buffered
@@ -1565,8 +1596,12 @@ mod tests {
             browser.bar.entry.set_text(&format!("{site}/source"));
             browser.bar.entry.emit_activate();
             let (start, mut said) = (Instant::now(), String::new());
+            let mut pages = Vec::new();
             while !said.starts_with("ended ") {
-                assert!(!browser.current().unwrap().failed(), "the page stopped working after: {said}");
+                if browser.current().unwrap().failed() {
+                    glib::timeout_future(Duration::from_millis(500)).await;
+                    panic!("the page stopped working after: {said}. {}", how_they_ended(&pages));
+                }
                 assert!(!said.starts_with("failed "), "{said}");
                 assert!(start.elapsed() < Duration::from_secs(90), "timed out: the video plays to its end. The page last said: {said}");
                 glib::timeout_future(Duration::from_millis(50)).await;
@@ -1574,6 +1609,9 @@ mod tests {
                 if now != said {
                     println!("{:>5.1} s: {now}", start.elapsed().as_secs_f32());
                     said = now;
+                    if pages.is_empty() && said.starts_with("appending ") {
+                        pages = page_processes();
+                    }
                 }
             }
             let word = |name: &str| said.split(' ').find_map(|word| word.strip_prefix(name)).unwrap_or_default().to_string();
@@ -1594,6 +1632,7 @@ mod tests {
             // The page process is still there.
             glib::timeout_future(Duration::from_secs(1)).await;
             assert!(!browser.current().unwrap().failed(), "the page stopped working after the video");
+            print_weight("after the video played through Media Source", weigh());
         });
         println!("media_source_plays passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.

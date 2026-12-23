@@ -23,6 +23,8 @@ release whose number is higher than its own.
   installer brings (about 6 MB more). Both the plain `<video>` and Media Source, the way YouTube
   and most video sites stream, play VP9 and Opus in tests, seeking included, and AV1 is accepted.
   H.264 is decoded by the graphics card only. YouTube itself has not been tried on a real PC yet.
+  GStreamer is loaded only when a page first plays something: until then it costs no memory,
+  and WebKit's network and graphics processes never load it (about 10 MB less in all).
 
 ## 0.2.0 (22 December 2026)
 

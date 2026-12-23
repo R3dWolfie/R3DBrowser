@@ -16,6 +16,7 @@ gperf in "ROOT\\gperf".
 import ctypes
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -47,6 +48,17 @@ OPTIONS = [
     "-DUSE_GSTREAMER=ON",
     "-DENABLE_MEDIA_SOURCE=ON",
 ]
+# The linker, alone, is of a newer LLVM than the compiler. GLib and GStreamer are loaded late
+# (0004), and the code lld-link puts before a function loaded late lost floating point arguments
+# at that function's first call until LLVM 21 (https://llvm.org/bz52599): a page process crashed
+# at its first seek. This is LLVM's own installer of 21.1.8, of which only lld-link.exe is taken.
+LINKER = (
+    "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-win64.exe",
+    "7a5386c26497db1691f320121e5b113364dd0274b98e55f15f4dbc00c0450113",
+)
+# How that code begins as lld-link wrote it before the fix, and since: `check_thunks` looks for both.
+OLD_THUNK = bytes.fromhex("51 52 41 50 41 51 48 83 EC 48 66 0F 7F 04 24")
+NEW_THUNK = bytes.fromhex("48 89 4C 24 08 48 89 54 24 10 4C 89 44 24 18 4C 89 4C 24 20 48 83 EC 68 66 0F 7F 44 24 20")
 # What Tools/Scripts/build-webkit asks vcpkg for when no feature is switched off.
 VCPKG_FEATURES = "web;jpeg-xl;lcms;skia;woff2"
 
@@ -146,6 +158,62 @@ def media(root):
             sys.exit(f"the downloads had no {name}")
     stamp.write_text(made_from, encoding="utf-8")
     print(f"GLib and GStreamer are in {folder}: {sum(1 for file in folder.rglob('*') if file.is_file())} files")
+
+
+def linker(root):
+    """lld-link of the LLVM that LINKER names, in build\\linker, where it is kept with the tree."""
+    address, checksum = LINKER
+    folder = root / "build" / "linker"
+    program, stamp = folder / "lld-link.exe", folder / "made-from.txt"
+    if program.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == f"{address} {checksum}\n":
+        return program
+    if folder.exists():
+        shutil.rmtree(folder)
+    installer = root / "downloads" / address.rsplit("/", 1)[1]
+    installer.parent.mkdir(parents=True, exist_ok=True)
+    print(f"Downloading {address}", flush=True)
+    with urllib.request.urlopen(address) as response, open(installer, "wb") as file:
+        shutil.copyfileobj(response, file)
+    found = hashlib.sha256()
+    with open(installer, "rb") as file:
+        while piece := file.read(1 << 20):
+            found.update(piece)
+    if found.hexdigest() != checksum:
+        sys.exit(f"{address} is not the file that is named with it")
+    # The installer is an archive to 7-Zip, which these machines have. Nothing of it is run.
+    run("7z", "e", "-y", f"-o{folder}", installer, "bin/lld-link.exe", stdout=subprocess.DEVNULL)
+    installer.unlink()
+    if not program.exists():
+        sys.exit("the installer had no bin/lld-link.exe")
+    stamp.write_text(f"{address} {checksum}\n", encoding="utf-8")
+    print(f"The linker is {output(str(program), '--version')}, {program.stat().st_size / 2**20:.0f} MB")
+    return program
+
+
+def use_linker(build, program):
+    """CMake notes the linker it found beside the compiler when a tree is first configured, and
+    goes by its notes from then on, whatever CMAKE_LINKER says. In a tree that is continued the
+    notes are corrected. Says whether that was needed: then CMake has to run again."""
+    corrected = False
+    for notes in build.glob("CMakeFiles/*/CMake*Compiler.cmake"):
+        text = notes.read_text(encoding="utf-8")
+        with_ours = re.sub(r'set\(CMAKE_LINKER "[^"]*"\)', lambda found: f'set(CMAKE_LINKER "{program.as_posix()}")', text)
+        if with_ours != text:
+            notes.write_text(with_ours, encoding="utf-8")
+            corrected = True
+    return corrected
+
+
+def check_thunks(built):
+    """Fails if a library or program was linked by an lld-link that loses arguments on the way
+    to a function loaded late, and if WebKit2.dll, which has such functions, lacks the code of
+    one that does not."""
+    old = [file.name for file in sorted(built.rglob("*")) if file.suffix in (".dll", ".exe") and OLD_THUNK in file.read_bytes()]
+    if old:
+        sys.exit(f"linked by an lld-link before LLVM 21, whose code before a function loaded late loses arguments: {', '.join(old)}")
+    if NEW_THUNK not in (built / "WebKit2.dll").read_bytes():
+        sys.exit("WebKit2.dll has no code of the kind LLVM 21's lld-link puts before a function loaded late")
+    return "No library or program has the code lld-link put before a function loaded late until LLVM 21; WebKit2.dll has the one it puts there since."
 
 
 def environment():
@@ -283,9 +351,11 @@ def configure(root):
     build = root / "build"
     env = building(root)
     compiler = clang().as_posix()
+    link = linker(root)
     options = [
         "-DPORT=Win", "-DCMAKE_BUILD_TYPE=Release", "-DDEVELOPER_MODE=ON",
         f"-DCMAKE_C_COMPILER={compiler}", f"-DCMAKE_CXX_COMPILER={compiler}",
+        f"-DCMAKE_LINKER={link.as_posix()}",
         f"-DCMAKE_TOOLCHAIN_FILE={Path(env['VCPKG_ROOT'], 'scripts', 'buildsystems', 'vcpkg.cmake').as_posix()}",
         "-DVCPKG_TARGET_TRIPLET=x64-windows-webkit", f"-DVCPKG_MANIFEST_FEATURES={VCPKG_FEATURES}",
         # vcpkg builds the libraries on its own drive, which on these machines is nearly full.
@@ -298,7 +368,8 @@ def configure(root):
     ]
     # Ninja runs CMake again by itself when a CMake file has changed, but not when these have.
     asked = build / "configured-with.txt"
-    if (build / "build.ninja").exists() and asked.exists() and asked.read_text(encoding="utf-8") == "\n".join(options):
+    corrected = use_linker(build, link)
+    if not corrected and (build / "build.ninja").exists() and asked.exists() and asked.read_text(encoding="utf-8") == "\n".join(options):
         print("Configured already, with the same options.")
         return
     run("cmake", "-S", root / "src", "-B", build, "-G", "Ninja", *options, env=env)
@@ -364,6 +435,7 @@ def package(root, folder):
     for name in ("WebKit2.dll", "WebKitWebProcess.exe", "WebKitNetworkProcess.exe", "WebKitGPUProcess.exe", "libEGL.dll", "libGLESv2.dll"):
         if not (built / name).exists():
             sys.exit(f"the build made no {name}")
+    checked = check_thunks(built)
     env = environment()
     # Microsoft's C++ runtime, from the redistributable folder of the Visual Studio that compiled
     # this: code built with one version of its headers needs a runtime at least as new. The
@@ -379,6 +451,7 @@ def package(root, folder):
         f"GStreamer, from {' sha256 '.join(named('gstreamer-build.txt', 'address'))}\n"
         "Neither is in this archive: it needs their libraries beside it, of these very builds.\n"
         f"Built with:\n{tools()}\nMicrosoft's C++ runtime: {runtime}\n"
+        f"Linked with: {output(str(linker(root)), '--version')}, from {' sha256 '.join(LINKER)}\n{checked}\n"
     )
     folder.mkdir(parents=True, exist_ok=True)
     archive = folder / f"webkit-own-win-x86_64-{revision}.zip"

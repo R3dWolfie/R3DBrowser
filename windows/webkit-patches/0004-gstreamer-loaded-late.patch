@@ -1,0 +1,264 @@
+GLib and GStreamer are loaded when a page first plays something, not when a process starts.
+With 0003, WebKit2.dll named GStreamer's libraries and JavaScriptCore.dll GLib's, so the
+network process, the graphics process and every page process loaded them at their start: about
+3 MB of memory of its own in each, on GitHub's machine, for something most of them never use.
+
+Windows loads a library late (/DELAYLOAD) only if nothing but functions is taken from it.
+WebKit took 13 variables from gstreamer-1.0-0.dll, all through macros of GStreamer's headers:
+the types behind GST_TYPE_CAPS, GST_VALUE_HOLDS_CAPS() and their like, the level its logging
+macros look at, and three more. GRefPtrGStreamer.h, which everything of the backend includes,
+makes those names stand for functions that give the same values. WebKit's own two logging
+macros ask the category what it lets through, which is what GStreamer checks again anyway.
+
+GLib: two traits of GRefPtr for D-Bus, which Windows does not use, made every process load
+GIO; they are left out there. GLib's functions are no longer declared a second time on
+Windows, where the second declaration lost "comes from a DLL" and the compiler said so.
+
+Then the libraries are named to the linker as loaded late: GLib's for everything WTF is
+linked into, GStreamer's for WebKit2.dll.
+Link it with lld-link of LLVM 21 or later. A function of a library loaded late is looked up
+at its first call, by a piece of code that the linker puts before it, and the one lld-link
+wrote until LLVM 21 lost the second floating point argument of that call on the way
+(https://llvm.org/bz52599): the first gst_element_seek() of a page got a garbage rate and the
+page process crashed. windows/build-webkit.py takes that linker and checks what it made.
+
+Where a page first needs GStreamer, ensureGStreamerInitialized() has every function of the
+nine libraries looked up at once (__HrLoadAllImportsForDll), so that a library that is missing
+shows there, as media that cannot play, and not as a crash at some later call.
+
+diff --git a/Source/WTF/wtf/PlatformWin.cmake b/Source/WTF/wtf/PlatformWin.cmake
+index f42a28491..503bef3b9 100644
+--- a/Source/WTF/wtf/PlatformWin.cmake
++++ b/Source/WTF/wtf/PlatformWin.cmake
+@@ -53,8 +53,18 @@ if (USE_GSTREAMER)
+         glib/RunLoopSourcePriority.h
+         glib/WTFGType.h
+     )
++    # GLib is loaded when something of it is first called, which is when a page first plays
++    # something: no process pays for it at its start. Every library and program that WTF is
++    # linked into gets these, and those that call nothing of GLib have nothing to load late.
++    add_library(GLibLoadedLate INTERFACE)
++    target_link_libraries(GLibLoadedLate INTERFACE GLib::Gio delayimp)
++    target_link_options(GLibLoadedLate INTERFACE
++        /DELAYLOAD:glib-2.0-0.dll
++        /DELAYLOAD:gobject-2.0-0.dll
++        /DELAYLOAD:gio-2.0-0.dll
++    )
+     list(APPEND WTF_LIBRARIES
+-        GLib::Gio
++        GLibLoadedLate
+     )
+ endif ()
+ 
+diff --git a/Source/WTF/wtf/glib/GRefPtr.cpp b/Source/WTF/wtf/glib/GRefPtr.cpp
+index d8e374cb5..04fadbe67 100644
+--- a/Source/WTF/wtf/glib/GRefPtr.cpp
++++ b/Source/WTF/wtf/glib/GRefPtr.cpp
+@@ -24,7 +24,9 @@
+ 
+ namespace WTF {
+ 
++#if !OS(WINDOWS)
+ WTF_DEFINE_GREF_TRAITS(GDBusNodeInfo, g_dbus_node_info_ref, g_dbus_node_info_unref)
++#endif
+ WTF_DEFINE_GREF_TRAITS(GResource, g_resource_ref, g_resource_unref)
+ 
+ } // namespace WTF
+diff --git a/Source/WTF/wtf/glib/GRefPtr.h b/Source/WTF/wtf/glib/GRefPtr.h
+index 0fe8f5be2..4c3d71f67 100644
+--- a/Source/WTF/wtf/glib/GRefPtr.h
++++ b/Source/WTF/wtf/glib/GRefPtr.h
+@@ -30,18 +30,16 @@
+ #include <wtf/HashTraits.h>
+ 
+ #if OS(WINDOWS)
+-// GIO's functions are imported from a DLL there, and have to be declared the way GIO declares them.
++// GLib's functions are imported from a DLL there, and have to be declared the way GLib
++// declares them, not once more below.
+ #include <gio/gio.h>
+-#endif
+-
++#else
+ extern "C" {
+-#if !OS(WINDOWS)
+     typedef struct _GDBusConnection GDBusConnection;
+     typedef struct _GDBusNodeInfo GDBusNodeInfo;
+ 
+     GDBusNodeInfo* g_dbus_node_info_ref(GDBusNodeInfo*);
+     void g_dbus_node_info_unref(GDBusNodeInfo*);
+-#endif
+ 
+     // Since GLib 2.56 a g_object_ref_sink() macro may be defined which propagates
+     // the type of the parameter to the returned value, but it conflicts with the
+@@ -53,6 +51,7 @@ extern "C" {
+     gpointer g_object_ref_sink(gpointer);
+ #endif
+ };
++#endif // OS(WINDOWS)
+ 
+ namespace WTF {
+ 
+@@ -365,7 +364,10 @@ template<typename P> struct HashTraits<GRefPtr<P>> : SimpleClassHashTraits<GRefP
+ #define WTF_DEFINE_GREF_TRAITS_INLINE_ASSERT_ON_FLOATING_REF(typeName, refFunc, derefFunc, isFloatingFunc, shouldBeFloatingOnCreation) WTF_DEFINE_GREF_TRAITS_INLINE(typeName, refFunc, derefFunc, isFloatingFunc)
+ #endif
+ 
++#if !OS(WINDOWS)
++// Nothing uses D-Bus there, and its functions would have every process load GIO.
+ WTF_DECLARE_GREF_TRAITS(GDBusNodeInfo, WTF_EXPORT_PRIVATE)
++#endif
+ WTF_DECLARE_GREF_TRAITS(GResource)
+ 
+ WTF_DEFINE_GREF_TRAITS_INLINE(GArray, g_array_ref, g_array_unref)
+diff --git a/Source/WTF/wtf/glib/GSpanExtras.h b/Source/WTF/wtf/glib/GSpanExtras.h
+index 71cb76d21..11c3fcc68 100644
+--- a/Source/WTF/wtf/glib/GSpanExtras.h
++++ b/Source/WTF/wtf/glib/GSpanExtras.h
+@@ -24,6 +24,8 @@
+ #include <wtf/glib/GRefPtr.h>
+ #include <wtf/glib/GUniquePtr.h>
+ 
++#if !OS(WINDOWS)
++// There GLib's own declarations, which the two headers above bring, say that they come from a DLL.
+ extern "C" {
+ void* g_malloc(size_t);
+ void* g_malloc0(size_t);
+@@ -33,6 +35,7 @@ void* g_try_malloc0(size_t);
+ void* g_try_realloc(void*, size_t);
+ void g_strfreev(char**);
+ }
++#endif
+ 
+ namespace WTF {
+ 
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index fb30e4c61..a9304d532 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -27,6 +27,22 @@ if (USE_GSTREAMER)
+     # The fonts need DirectWrite, and only got it with Media Foundation's libraries. The other
+     # is for asking whether there is a sound device.
+     list(APPEND WebCore_PRIVATE_LIBRARIES dwrite winmm)
++
++    # GStreamer's libraries are loaded when a page first plays something. The network and
++    # graphics processes, and pages without video or sound, never load them.
++    add_library(GStreamerLoadedLate INTERFACE)
++    target_link_libraries(GStreamerLoadedLate INTERFACE delayimp)
++    target_link_options(GStreamerLoadedLate INTERFACE
++        /DELAYLOAD:gstreamer-1.0-0.dll
++        /DELAYLOAD:gstbase-1.0-0.dll
++        /DELAYLOAD:gstapp-1.0-0.dll
++        /DELAYLOAD:gstaudio-1.0-0.dll
++        /DELAYLOAD:gstvideo-1.0-0.dll
++        /DELAYLOAD:gstpbutils-1.0-0.dll
++        /DELAYLOAD:gsttag-1.0-0.dll
++        /DELAYLOAD:gstallocators-1.0-0.dll
++    )
++    list(APPEND WebCore_PRIVATE_LIBRARIES GStreamerLoadedLate)
+ endif ()
+ 
+ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
+index 1e7554e8f..7a555557b 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
+@@ -24,6 +24,36 @@
+ #include <gst/pbutils/encoding-profile.h>
+ #include <wtf/glib/GRefPtr.h>
+ 
++#if OS(WINDOWS)
++// GStreamer's libraries are loaded when a page first plays something, not when a process
++// starts. Windows can load a library that late only if nothing but functions is taken from it,
++// and GStreamer's headers reach for some of its variables, in GST_TYPE_CAPS, GST_VALUE_HOLDS_CAPS()
++// and their like. Here those names stand for the functions that give the same values.
++#define _gst_buffer_type (gst_buffer_get_type())
++#define _gst_caps_type (gst_caps_get_type())
++#define _gst_event_type (gst_event_get_type())
++#define _gst_sample_type (gst_sample_get_type())
++#define _gst_structure_type (gst_structure_get_type())
++#define _gst_tag_list_type (gst_tag_list_get_type())
++#define _gst_fraction_type (gst_fraction_get_type())
++#define _gst_value_list_type (gst_value_list_get_type())
++#define _gst_value_array_type (gst_value_array_get_type())
++// What GStreamer puts into it.
++#define _gst_meta_transform_copy (g_quark_from_static_string("gst-copy"))
++// GStreamer aligns memory to 8 bytes unless built otherwise. Asking for more is always right.
++#define gst_memory_alignment (static_cast<gsize>(15))
++inline GstCapsFeatures* webkitGstSystemMemoryCapsFeatures()
++{
++    static GstCapsFeatures* features = gst_caps_features_new(GST_CAPS_FEATURE_MEMORY_SYSTEM_MEMORY, nullptr);
++    return features;
++}
++#define _gst_caps_features_memory_system_memory (webkitGstSystemMemoryCapsFeatures())
++#ifndef GST_DISABLE_GST_DEBUG
++// Its own logging macros look at this before they call. Let them call: the function looks too.
++#define _gst_debug_min GST_LEVEL_COUNT
++#endif
++#endif // OS(WINDOWS)
++
+ typedef struct _WebKitVideoSink WebKitVideoSink;
+ struct WebKitWebSrc;
+ typedef struct _GstBaseSink GstBaseSink;
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+index 6b18c69d9..a4ac15e87 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+@@ -110,6 +110,8 @@
+ #if OS(WINDOWS)
+ // From <mmsystem.h>, without the rest of Windows' headers and their macros.
+ extern "C" __declspec(dllimport) unsigned __stdcall waveOutGetNumDevs(void);
++// From <delayimp.h>: has every function that this library takes from another, loaded late, looked up now.
++extern "C" long __stdcall __HrLoadAllImportsForDll(const char*);
+ #endif
+ 
+ GST_DEBUG_CATEGORY(webkit_gst_common_debug);
+@@ -469,6 +471,21 @@ bool ensureGStreamerInitialized()
+         gst_registry_fork_set_enabled(FALSE);
+ #endif
+ 
++#if OS(WINDOWS)
++        // GLib's and GStreamer's libraries are loaded late, see GRefPtrGStreamer.h. Here, where a
++        // page first needs them, each is loaded whole, so that a missing library is noticed now,
++        // as media that cannot play. Left alone, Windows would look each function up at its
++        // first call, and a library that is missing would crash the process at that call.
++        // (Looking up at the first call is safe by itself only with lld-link of LLVM 21 or later,
++        // https://llvm.org/bz52599, which is what this is to be linked with.)
++        for (auto* library : { "glib-2.0-0.dll", "gobject-2.0-0.dll", "gstreamer-1.0-0.dll", "gstbase-1.0-0.dll", "gstapp-1.0-0.dll", "gstaudio-1.0-0.dll", "gstvideo-1.0-0.dll", "gstpbutils-1.0-0.dll", "gsttag-1.0-0.dll" }) {
++            if (__HrLoadAllImportsForDll(library) < 0) {
++                WTFLogAlways("GStreamer cannot be used: %s could not be loaded.", library);
++                return;
++            }
++        }
++#endif
++
+         // USE_PLAYBIN3 is dangerous for us because its potential sneaky effect
+         // is to register the playbin3 element under the playbin namespace. We
+         // can't allow this, when we create playbin, we want playbin2, not
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h
+index b3102ff01..286c8e42b 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h
+@@ -49,16 +49,22 @@ inline int fnmatch(const char* pattern, const char* string, int)
+ // Same as gstinfo.h, but with the arguments converted by WTF_LOG_PRINTF_ARGS() so that call sites can pass a string or a CString
+ // directly. The identifier of GST_CAT_LEVEL_LOG_ID() is converted the same way.
+ #ifndef GST_DISABLE_GST_DEBUG
++#if OS(WINDOWS)
++// Without GStreamer's variable for it, see GRefPtrGStreamer.h: what the category itself lets through.
++#define WEBKIT_GST_IS_LOGGED(cat, level) ((cat) && (level) <= gst_debug_category_get_threshold(cat))
++#else
++#define WEBKIT_GST_IS_LOGGED(cat, level) ((level) <= _gst_debug_min)
++#endif
+ #undef GST_CAT_LEVEL_LOG
+ #define GST_CAT_LEVEL_LOG(cat, level, object, format, ...) G_STMT_START { \
+-    if (G_UNLIKELY(((level) <= GST_LEVEL_MAX) && ((level) <= _gst_debug_min))) \
++    if (G_UNLIKELY(((level) <= GST_LEVEL_MAX) && WEBKIT_GST_IS_LOGGED(cat, level))) \
+         gst_debug_log((cat), (level), __FILE__, GST_FUNCTION, __LINE__, (GObject*)(object), format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
+ } G_STMT_END
+ 
+ #ifdef GST_CAT_LEVEL_LOG_ID
+ #undef GST_CAT_LEVEL_LOG_ID
+ #define GST_CAT_LEVEL_LOG_ID(cat, level, id, format, ...) G_STMT_START { \
+-    if (G_UNLIKELY(((level) <= GST_LEVEL_MAX) && ((level) <= _gst_debug_min))) \
++    if (G_UNLIKELY(((level) <= GST_LEVEL_MAX) && WEBKIT_GST_IS_LOGGED(cat, level))) \
+         gst_debug_log_id((cat), (level), __FILE__, GST_FUNCTION, __LINE__, WTF_PRINTF_ARGUMENT(id), format WTF_LOG_PRINTF_ARGS(__VA_ARGS__)); \
+ } G_STMT_END
+ #endif

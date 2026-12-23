@@ -351,24 +351,57 @@ and H.264 in MP4; `canPlayType` says "probably" for the WebM and nothing for H.2
 H.264 is expected, with no graphics card. AV1 was not, and is yes since (see "Media Source
 plays" below). GStreamer's libraries, its 24 plugins and the program that lists them are
 14.7 MB before the installer compresses them, and the installer grew from 59.1 to 65.3 MB.
-`package.ps1` takes all of them for now; choosing only the needed ones, and measuring memory, is
-still to do.
 
-**What it weighs at rest**, on GitHub's machine, with WebKit 331445@main (run 51278417754).
-WebKit2.dll now names GStreamer's libraries, so all three of WebKit's processes load them and
-GLib at their start, whether or not a video ever plays. As the list of tasks has it, with one
-simple page and before any filter list, against the build without GStreamer (run 51248521801):
-network process 28.7 to 31.7 MB, graphics process 21.5 to 25.1 MB, page process 53.0 to 56.2 MB.
-About 10 MB of working set in all, the same in three runs; most of it is the libraries' own
-pages, which Windows shares between processes. Private working set, which `video_plays` now
-prints and for which there is no figure from before: page process 19.9 MB with a page and no
-video, 26.1 MB while the video plays, 24.7 MB five seconds after its end; network process 8.8 MB
-and graphics process 8.3 MB throughout. So a video leaves about 5 MB behind in its page process:
-GStreamer, its list of plugins, and the plugins it loaded. The first page of a new profile was
-there after 346, 802 and 914 ms in three runs with GStreamer and after 365 ms in the one
-without: too far apart to say what the start costs, and worth measuring on a real PC. Loading
-GStreamer's libraries only when a page first needs them (`/DELAYLOAD`) would take them out of
-the network and graphics processes, and out of pages without video. Not tried.
+**What it weighs at rest: nothing, since it is loaded late.** With `0003` alone WebKit2.dll
+named GStreamer's libraries and JavaScriptCore.dll GLib's, so the network process, the graphics
+process and every page process loaded them at their start. Measured on GitHub's machine with one
+plain page and no video, as the private working set, which is what a process alone costs
+(`video_plays` prints it):
+
+| | Without GStreamer (330696, runs 51297288659 and 51297310559) | GStreamer loaded at the start (run 51278417754) | Loaded late (run 51320763995) |
+|---|---|---|---|
+| Network process | 5.5 MB | 8.8 MB | 5.5 MB |
+| Graphics process | 4.7 MB | 8.3 MB | 4.8 MB |
+| Page process | 16.6 MB | 19.9 MB | 16.9 MB |
+| First page of a new profile | 216 and 266 ms | 346, 802 and 914 ms | 354 and 362 ms |
+
+About 10 MB, and probably a part of a second at the start, for something most processes never
+use. `0004-gstreamer-loaded-late.patch` takes it away: the libraries are named to the linker as
+loaded late (`/DELAYLOAD`), and Windows then loads them when a function of theirs is first
+called, which is when a page first plays something. `video_plays` fails if any of WebKit's
+processes has a library of GLib or GStreamer loaded before that, or if the network or graphics
+process ever has one of GStreamer's. A page that has played keeps about 5 MB more: 21.5 MB five
+seconds after the video's end. What the patch had to do:
+
+- Windows loads a library late only if nothing but functions is taken from it. WebKit took 13
+  variables from gstreamer-1.0-0.dll, all through macros of GStreamer's headers
+  (`GST_TYPE_CAPS`, `GST_VALUE_HOLDS_CAPS()`, the level its logging macros look at). One header
+  of the backend makes those names stand for functions that give the same values.
+- JavaScriptCore.dll loaded GIO for two D-Bus helpers nothing on Windows uses. Left out there.
+- **A bug of lld-link, found the hard way, and the linker that has it fixed.** A function of a
+  library loaded late is looked up at its first call, by a piece of code the linker puts before
+  it. The one lld-link wrote until LLVM 21 kept the call's floating point arguments exactly
+  where Microsoft's `__delayLoadHelper2` saves its registers, so the second of them arrived as
+  garbage, once, for each function (<https://llvm.org/bz52599>). The first `gst_element_seek()`
+  of a page got a garbage rate and the page process crashed: every seek through Media Source.
+  The compiler on GitHub's machine is LLVM 20, so the build links with lld-link of LLVM 21.1.8
+  and checks what comes out (section 3, "The linker"). `media_source_plays` passes with that
+  linker and nothing else done about it (run 51327260368).
+- Where a page first needs GStreamer, WebKit has every function of the nine libraries looked
+  up at once (`__HrLoadAllImportsForDll`). A missing library then shows as media that cannot
+  play, not as a crash at some later call.
+
+**What is shipped.** A page process loaded these plugins for the two tests: `app`,
+`audioconvert`, `audiofx`, `audioresample`, `coreelements`, `matroska`, `opus`, `playback`,
+`typefindfunctions`, `videoconvertscale`, `videoparsersbad`, `volume`, `vpx`, and `opusparse`
+for Media Source. `package.ps1` ships those and what other sites need of the same kind:
+`isomp4`, `audioparsers`, `dav1d`, `mediafoundation` (AAC), `d3d11` (H.264 on a graphics card),
+`wasapi2` and `autodetect` (sound that is heard), `pbtypes`. It leaves out the two that only
+make test pictures and test sound, which is all there was to leave: 22 of 24 plugins, 14.5 MB
+before 14.7, and an installer of 65.4 MB as before. The build of GStreamer was already cut to
+what WebKit needs. `package.ps1` then runs GStreamer's own tool from the staged folder, with
+nothing else to find libraries in: every plugin has to load and every element WebKit asks for
+has to be there, or no installer is made.
 
 **Not shown by this:** sound that is heard, H.264 and AAC, seeking, anything on a real graphics
 card, and whether the picture is smooth. The installed program was only started with
@@ -587,10 +620,23 @@ Studio 2026, whose C++ library refuses any Clang older than 22.
 |---|---|---|---|
 | Content rule lists (`ENABLE_CONTENT_EXTENSIONS`) | off | **on** | The ad blocker's engine. Section 2 |
 | Video and sound (`USE_GSTREAMER`, `ENABLE_MEDIA_SOURCE`) | Media Foundation, no Media Source | **GStreamer, with Media Source** | Section 1a. `0003-gstreamer-on-windows.patch` makes it possible. WebKit then needs GLib's and our GStreamer's libraries beside the browser, which the archive does not carry |
+| The linker | lld-link of the builder's LLVM 20 | lld-link of LLVM 21.1.8 | LLVM 20's loses arguments on the way to a function of a library that is loaded late, as GLib and GStreamer are. "The linker" below |
 | Debugging information | in every object file, and `.pdb` files | none (`NO_DEBUG_INFORMATION`, which `0001-no-debug-information.patch` adds) | It multiplies the size of the build tree, which has to fit in the cache, and we ship none of it |
 | API and layout tests | built | not built | Programs that test WebKit. A large part of the build, used by no one here |
 | The back-forward list written in Swift (`ENABLE_BACK_FORWARD_LIST_SWIFT`, `ENABLE_IPC_TESTING_SWIFT`) | on | off | It needs a Swift toolchain on the machine and 30 MB of Swift libraries beside WebKit. Off, WebKit uses its C++ one, as it does wherever Swift is missing |
 | Microsoft's C++ runtime in the archive | from the builder's compiler | from the redistributable folder of the Visual Studio that compiled ours | Code needs a runtime at least as new as the compiler's headers. The official archive's is older than this compiler |
+
+**The linker** is not the machine's. The compiler stays clang-cl of LLVM 20, which WebKit's own
+builder uses, but `build-webkit.py` links with `lld-link.exe` of LLVM 21.1.8, because the one of
+LLVM 20 writes faulty code before every function of a library that is loaded late
+(<https://llvm.org/bz52599>, and section 1a, "What it weighs at rest"), and GLib and GStreamer
+are loaded late. It is taken with 7-Zip out of LLVM's own installer,
+<https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-win64.exe>
+(374 MB, SHA-256 `7a5386c2…0c0450113`, checked; nothing of the installer is run), and kept with
+the build tree in `build\linker`. Before packing, the script looks through every library and
+program it made: none may contain the code the old lld-link put there, and WebKit2.dll must
+contain the new one. `source.txt` in the archive names the linker beside the compiler. When the
+machine's LLVM is 21 or later, this can go.
 
 One tool is downloaded: **gperf**, which WebKit needs and the machine lacks. It is GnuWin32's
 3.0.1, the one WebKit's instructions for Windows name, from
