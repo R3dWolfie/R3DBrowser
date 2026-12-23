@@ -20,9 +20,9 @@ release whose number is higher than its own.
   after that only looks them up, in milliseconds, before any page loads. Hiding the ads a site
   serves itself, HTTPS-only mode and exceptions for single sites are not on Windows yet.
 - Windows: videos in pages play, with GStreamer, which our build of WebKit now uses and the
-  installer brings (about 6 MB more). This is the plain `<video>` of most sites; YouTube's way of
-  streaming (Media Source) is built in but not yet tried, and neither is H.264 without a graphics
-  card.
+  installer brings (about 6 MB more). Both the plain `<video>` and Media Source, the way YouTube
+  and most video sites stream, play VP9 and Opus in tests, seeking included, and AV1 is accepted.
+  H.264 is decoded by the graphics card only. YouTube itself has not been tried on a real PC yet.
 
 ## 0.2.0 (22 December 2026)
 

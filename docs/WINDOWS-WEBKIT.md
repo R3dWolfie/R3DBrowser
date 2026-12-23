@@ -348,8 +348,8 @@ lines in 22 files, and its first lines say what each part is for. Against the li
 
 **Measured there:** `MediaSource.isTypeSupported` says yes to VP9 and Opus in WebM, and no to AV1
 and H.264 in MP4; `canPlayType` says "probably" for the WebM and nothing for H.264 with AAC.
-H.264 is expected, with no graphics card. AV1 is not: the decoder is there, so the cause is
-still to be found. GStreamer's libraries, its 24 plugins and the program that lists them are
+H.264 is expected, with no graphics card. AV1 was not, and is yes since (see "Media Source
+plays" below). GStreamer's libraries, its 24 plugins and the program that lists them are
 14.7 MB before the installer compresses them, and the installer grew from 59.1 to 65.3 MB.
 `package.ps1` takes all of them for now; choosing only the needed ones, and measuring memory, is
 still to do.
@@ -374,10 +374,36 @@ the network and graphics processes, and out of pages without video. Not tried.
 card, and whether the picture is smooth. The installed program was only started with
 `--version`, which loads no WebKit. All of that needs a real PC.
 
-**Media Source, next.** It is switched on in this build and its 5,600 lines compile; nothing in
-them is specific to Linux, and they reach the main thread through WebKit's own queues, not GLib's.
-A test that appends WebM segments should take days, not weeks. What YouTube then needs beyond
-that (quality changes, seeking, its checks of the browser) is the open part.
+**Media Source plays.** It is switched on in this build, and `media_source_plays` in
+`windows/src/browser.rs` passed on GitHub at its first try, with nothing changed in WebKit for
+it: the messages taken off the bus by our handler are enough for it. A page cuts a four-second
+VP9 and Opus WebM where its clusters begin and appends what is before the first one and then
+each of the five clusters by itself, as video sites do. It plays, jumps from the first second
+to 2.5 seconds, where `seeked` fires and `currentTime` is 2.50, plays on to its end at 4.01, and
+the canvas shows the video's red and blue before the jump and after it.
+
+What YouTube asks `MediaSource.isTypeSupported` first, as answered there, on a machine without
+a graphics card:
+
+| Asked | Answer |
+|---|---|
+| `video/webm; codecs="vp09.00.51.08.01.01.01.01.00"` | yes |
+| `audio/webm; codecs="opus"` | yes |
+| `video/mp4; codecs="av01.0.08M.08"` | yes, since the change below |
+| `audio/mp4; codecs="mp4a.40.2"` | yes: AAC is decoded by Windows (`mfaacdec`) |
+| `video/mp4; codecs="avc1.640028"` | no: H.264 is the graphics card's, and there is none |
+
+*AV1 in MP4 said no* although its decoder was there, because WebKit counts MP4 as a container it
+can play only where something decodes H.264 or H.265
+(`GStreamerRegistryScanner::initializeDecoders`). On Linux something always does. Our GStreamer
+leaves both to the graphics card, so on a computer without one MP4 was unknown and AV1 in it
+refused. The patch lets an AV1 decoder with an MP4 demuxer count too. A PC with a graphics card
+never had the problem. Whether AV1 in MP4 then plays is not tested: no AV1 encoder is at hand
+in GStreamer's build, only the small file `gstreamer-check.ps1` decodes.
+
+Still open for YouTube, and not to be had from GitHub's machines: its own checks of the browser,
+changes of quality in the middle of a video (appends in another size), jumps outside what is
+buffered, long videos and what they do to memory, and H.264 on a real graphics card.
 
 ### Upstream
 

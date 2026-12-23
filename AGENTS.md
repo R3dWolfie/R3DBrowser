@@ -120,7 +120,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `docs/WINDOWS-WEBKIT.md` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how it is built and how it is renewed |
 | `.github/workflows/webkit-build-windows.yml`, `windows/build-webkit.py` | Builds that WebKit on GitHub, in parts that hand the build tree on through the cache, and tests the Windows version with it. Called by the monthly workflow or run by hand on master, it then keeps the build as a pre-release and proposes `webkit-build.txt` with it in a pull request |
 | `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names. `0003` is video through GStreamer |
-| `windows/video-test-vp9-opus.webm` | Two seconds of video, red on the left and blue on the right, that `video_plays` in `windows/src/browser.rs` plays |
+| `windows/video-test-vp9-opus.webm`, `video-test-media-source.webm` | Two and four seconds of video, red on the left and blue on the right, that `video_plays` and `media_source_plays` in `windows/src/browser.rs` play; the second has a cluster for each second |
 | `scripts/build-webkit-windows.sh` | The other way to build it, cross-compiled on Linux. Never run, and not used |
 
 The sync server is a crate of its own in `server/`: accounts and encrypted records over HTTP, in
@@ -187,7 +187,8 @@ opens a real window for half a minute, with a throwaway profile. `content_rules_
 WebKit's own build has content rule lists switched off. `ads_are_blocked` downloads the real
 filter lists and compiles them, which takes a minute or two. `video_plays` needs our build too,
 and GStreamer, which `fetch.ps1` unpacks into GTK's folder: a page plays a short video to its end
-and reads its picture back from a canvas.
+and reads its picture back from a canvas. `media_source_plays` does the same through Media
+Source, appending the video in pieces and jumping inside it.
 `windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs all three, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

@@ -140,6 +140,18 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture video_plays
+      - name: Test that a video plays through Media Source
+        # As video sites feed it: the same kind of video appended piece by piece, played, jumped
+        # in and played to its end. Its output says which formats Media Source takes here.
+        working-directory: windows
+        timeout-minutes: 10
+        env:
+          GST_DEBUG: "2,webkit*:4"
+          GST_DEBUG_NO_COLOR: "1"
+          GST_DEBUG_FILE: ${{ runner.temp }}\gstreamer-source-%p.log
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture media_source_plays
       - name: Show what GStreamer said
         # The only clue when the video did not play.
         if: ${{ !cancelled() }}

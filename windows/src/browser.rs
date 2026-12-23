@@ -1388,6 +1388,8 @@ mod tests {
                 let (kind, body): (&str, &[u8]) = match path.as_str() {
                     "/video.webm" => ("video/webm", &include_bytes!("../video-test-vp9-opus.webm")[..]),
                     "/plain" => ("text/html", &b"<title>Plain</title>no video here"[..]),
+                    "/media.webm" => ("video/webm", &include_bytes!("../video-test-media-source.webm")[..]),
+                    "/source" => ("text/html", SOURCE_PAGE.as_bytes()),
                     _ => ("text/html", PAGE.as_bytes()),
                 };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -1396,6 +1398,55 @@ mod tests {
         });
         site
     }
+
+    /// A page that plays four seconds of video through Media Source, as video sites do: it cuts
+    /// the file where its clusters begin, appends what is before the first one and then each
+    /// cluster by itself, plays, jumps from the first second to 2.5 seconds, plays to the end, and
+    /// says in its title what happens. The file is like the one of `serve_video`, with a cluster
+    /// for each second: `media_source_plays` says how it was made.
+    const SOURCE_PAGE: &str = r#"<title>Loading</title><body style='margin:0;background:teal'>
+        <video id='v' muted playsinline width='320' height='180'></video><canvas id='c' width='320' height='180'></canvas>
+        <script>
+        const v = document.getElementById('v'), c = document.getElementById('c').getContext('2d');
+        let appended = 0, parts = 0, most = 0, picture = 'none', landed = 'none', after = 'none', jumped = false;
+        const draw = () => { c.clearRect(0, 0, 320, 180); c.drawImage(v, 0, 0, 320, 180); return [[40, 90], [280, 90]].map(at => Array.from(c.getImageData(at[0], at[1], 1, 1).data).join(',')).join('/') };
+        const asked = ['video/webm; codecs="vp09.00.51.08.01.01.01.01.00"', 'audio/webm; codecs="opus"', 'video/mp4; codecs="av01.0.08M.08"', 'audio/mp4; codecs="mp4a.40.2"', 'video/mp4; codecs="avc1.640028"'];
+        const can = () => { try { return asked.map(type => MediaSource.isTypeSupported(type) ? 'yes' : 'no').join(',') } catch (why) { return 'threw' } };
+        const buffered = () => v.buffered.length ? v.buffered.end(v.buffered.length - 1).toFixed(2) : 'nothing';
+        const say = what => document.title = `${what} time=${most.toFixed(2)} of=${v.duration} size=${v.videoWidth}x${v.videoHeight} appended=${appended}/${parts} buffered=${buffered()} picture=${picture} landed=${landed} after=${after} can=${can()}`;
+        v.ontimeupdate = () => {
+            most = Math.max(most, v.currentTime);
+            if (picture === 'none' && v.currentTime > 0.5) picture = draw();
+            if (!jumped && v.currentTime >= 1) { jumped = true; v.currentTime = 2.5 }
+            if (landed !== 'none' && after === 'none' && v.currentTime > 3) after = draw();
+            if (!v.ended) say('playing');
+        };
+        v.onseeked = () => { landed = v.currentTime.toFixed(2); say('playing') };
+        v.onended = () => say('ended');
+        v.onerror = () => say(`failed ${v.error && v.error.code} ${v.error && v.error.message}`);
+        (async () => {
+            const data = new Uint8Array(await (await fetch('/media.webm')).arrayBuffer());
+            const cuts = [];
+            for (let at = 0; at + 4 <= data.length; at++) if (data[at] === 0x1F && data[at + 1] === 0x43 && data[at + 2] === 0xB6 && data[at + 3] === 0x75) cuts.push(at);
+            const pieces = [data.subarray(0, cuts[0]), ...cuts.map((at, index) => data.subarray(at, index + 1 < cuts.length ? cuts[index + 1] : data.length))];
+            parts = pieces.length;
+            const source = new MediaSource();
+            v.src = URL.createObjectURL(source);
+            await new Promise(opened => source.addEventListener('sourceopen', opened, { once: true }));
+            const buffer = source.addSourceBuffer('video/webm; codecs="vp9, opus"');
+            for (const piece of pieces) {
+                await new Promise((done, failed) => {
+                    buffer.addEventListener('updateend', done, { once: true });
+                    buffer.addEventListener('error', () => failed('an append was refused'), { once: true });
+                    buffer.appendBuffer(piece);
+                });
+                appended++;
+                say('appending');
+            }
+            source.endOfStream();
+            await v.play();
+        })().catch(why => say(`failed ${why}`));
+        </script>"#;
 
     /// Asks Windows what the browser's and WebKit's processes weigh, without waiting for the answer:
     /// the private working set is what a process alone costs, and takes a second to ask for.
@@ -1481,6 +1532,70 @@ mod tests {
             assert!(title(&browser).starts_with("ended "));
         });
         println!("video_plays passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// A video fed through Media Source in pieces plays to its end, a jump inside what is buffered
+    /// lands where it was asked to, and the picture is there before and after. Needs what
+    /// `video_plays` needs. usage: cargo test -- --ignored media_source_plays
+    /// The video: ffmpeg -f lavfi -i color=c=0xE04020:s=160x180:r=25:d=4 -f lavfi -i color=c=0x2040E0:s=160x180:r=25:d=4
+    /// -f lavfi -i sine=frequency=440:sample_rate=48000:duration=4 -filter_complex "[0:v][1:v]hstack=inputs=2,format=yuv420p[v]"
+    /// -map "[v]" -map 2:a -c:v libvpx-vp9 -b:v 0 -crf 40 -g 25 -keyint_min 25 -c:a libopus -b:a 24k -ac 2 -shortest
+    /// -live 1 -cluster_time_limit 1000 -f webm video-test-media-source.webm
+    #[test]
+    #[ignore]
+    fn media_source_plays() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        let data = tempfile::tempdir().unwrap();
+        crate::find_gstreamer(data.path());
+        crate::webkit::load(&PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"))).unwrap();
+        adw::init().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        // Without filter lists: this test is about video, and stays off the internet.
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve_video();
+        glib::MainContext::default().block_on(async {
+            browser.bar.entry.set_text(&format!("{site}/source"));
+            browser.bar.entry.emit_activate();
+            let (start, mut said) = (Instant::now(), String::new());
+            while !said.starts_with("ended ") {
+                assert!(!browser.current().unwrap().failed(), "the page stopped working after: {said}");
+                assert!(!said.starts_with("failed "), "{said}");
+                assert!(start.elapsed() < Duration::from_secs(90), "timed out: the video plays to its end. The page last said: {said}");
+                glib::timeout_future(Duration::from_millis(50)).await;
+                let now = title(&browser);
+                if now != said {
+                    println!("{:>5.1} s: {now}", start.elapsed().as_secs_f32());
+                    said = now;
+                }
+            }
+            let word = |name: &str| said.split(' ').find_map(|word| word.strip_prefix(name)).unwrap_or_default().to_string();
+            assert_eq!(word("appended="), "6/6", "what is before the first cluster, and five clusters: {said}");
+            assert_eq!(word("size="), "320x180", "{said}");
+            let time: f32 = word("time=").parse().unwrap();
+            assert!((3.5..=4.2).contains(&time), "the time went on to the video's end: {said}");
+            let landed: f32 = word("landed=").parse().expect("the jump ended");
+            assert!((2.4..=2.7).contains(&landed), "the jump landed where it was asked to: {said}");
+            // Red on the left and blue on the right, before the jump and after it.
+            let near = |pixel: &[i32], colour: [i32; 3]| pixel.len() == 4 && pixel[3] == 255 && (0..3).all(|part| (pixel[part] - colour[part]).abs() < 48);
+            for name in ["picture=", "after="] {
+                let picture: Vec<Vec<i32>> = word(name).split('/').map(|pixel| pixel.split(',').map(|part| part.parse().unwrap_or(-1)).collect()).collect();
+                assert!(picture.len() == 2 && near(&picture[0], [0xE0, 0x40, 0x20]) && near(&picture[1], [0x20, 0x40, 0xE0]), "the picture is the video's ({name}): {said}");
+            }
+            // What YouTube asks about first: VP9 and Opus in WebM. The rest depends on the computer.
+            assert!(word("can=").starts_with("yes,yes,"), "VP9 and Opus through Media Source: {said}");
+            // The page process is still there.
+            glib::timeout_future(Duration::from_secs(1)).await;
+            assert!(!browser.current().unwrap().failed(), "the page stopped working after the video");
+        });
+        println!("media_source_plays passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 

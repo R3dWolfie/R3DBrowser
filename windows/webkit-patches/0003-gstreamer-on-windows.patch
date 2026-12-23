@@ -37,6 +37,9 @@ to a sink that plays to nowhere, in time. GitHub's Windows machines are such com
 Elements that are not installed. The player asks playbin for deinterlacing and for colour
 balance in software, and where their elements are missing, as in our GStreamer, playbin's
 "missing plugin" message ended every video. They are asked for only where they exist.
+AV1 in MP4. The registry scanner counted MP4 as a container it can play only where something
+decodes H.264 or H.265. Our GStreamer leaves those to the graphics card, so a computer without
+one refused AV1 in MP4 with its decoder at hand. An AV1 decoder and an MP4 demuxer are enough.
 
 diff --git a/Source/WTF/wtf/Platform.h b/Source/WTF/wtf/Platform.h
 index c72041c29..225346941 100644
@@ -445,7 +448,7 @@ index 78a8d6304..b3102ff01 100644
  // directly. The identifier of GST_CAT_LEVEL_LOG_ID() is converted the same way.
  #ifndef GST_DISABLE_GST_DEBUG
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
-index 6e63e89c1..2e3c256de 100644
+index 6e63e89c1..347fb4d58 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
 @@ -27,7 +27,6 @@
@@ -456,6 +459,25 @@ index 6e63e89c1..2e3c256de 100644
  #include <gst/pbutils/codec-utils.h>
  #include <wtf/NeverDestroyed.h>
  #include <wtf/PrintStream.h>
+@@ -572,12 +571,17 @@ void GStreamerRegistryScanner::initializeDecoders(const GStreamerRegistryScanner
+         m_decoderCodecMap.add("hev1*"_s, h265DecoderAvailable);
+     }
+ 
++    // AV1 comes in MP4 too, also where nothing decodes H.264 or H.265: a computer whose only
++    // decoders for those are the graphics card's, and that has no graphics card.
++    auto av1DecoderAvailable = factories.hasElementForMediaType(ElementFactories::Type::VideoDecoder, "video/x-av1"_s, ElementFactories::CheckHardwareClassifier::Yes);
++    if (av1DecoderAvailable && factories.hasElementForMediaType(ElementFactories::Type::Demuxer, "video/quicktime"_s))
++        shouldAddMP4Container = true;
++
+     if (shouldAddMP4Container) {
+         m_decoderMimeTypeSet.add("video/mp4"_s);
+         m_decoderMimeTypeSet.add("video/x-m4v"_s);
+     }
+ 
+-    auto av1DecoderAvailable = factories.hasElementForMediaType(ElementFactories::Type::VideoDecoder, "video/x-av1"_s, ElementFactories::CheckHardwareClassifier::Yes);
+     if ((matroskaSupported || isContainerTypeSupported(Configuration::Decoding, "video/mp4"_s)) && av1DecoderAvailable) {
+         m_decoderCodecMap.add("av01*"_s, av1DecoderAvailable);
+         m_decoderCodecMap.add("av1"_s, av1DecoderAvailable);
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
 index 65c52787a..e7feb343e 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
