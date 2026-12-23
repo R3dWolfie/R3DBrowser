@@ -25,41 +25,88 @@ pub struct Blocker {
     /// The compiled lists, at work in every page while `on`.
     lists: RefCell<Vec<RuleList>>,
     on: Cell<bool>,
-    /// Whether the lists of an earlier run have been looked for.
+    /// Whether pages may load: the lists of an earlier run are at work, or there are none to wait for.
     read: Cell<bool>,
     /// What waits for that.
     waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
 
 impl Blocker {
-    /// Begins to read the lists an earlier run compiled into `folder`, and after that to renew
+    /// Asks WebKit for the lists an earlier run compiled into `folder`, and after that renews
     /// them if they are old. Nothing with a WebKit that has no content rule lists. `failed` hears
     /// why there are no lists when there never were any.
     pub fn start(engine: &Engine, folder: PathBuf, on: bool, lists: Lists, failed: impl Fn(&str) + 'static) -> Option<Rc<Self>> {
         let rules = engine.rules(&folder)?;
         let kept = Kept::new(&folder);
+        // A few names in a small file, read here and not on another thread: its answer would
+        // come only when the main loop next turns, which at the start is after the window has
+        // been built and drawn. The first page would wait for all of that.
+        let known: Vec<String> = kept.installed().into_iter().filter(|name| name.starts_with(VERSION)).collect();
         let this = Rc::new(Self {
             rules,
             folder,
             kept,
             lists: RefCell::default(),
             on: Cell::new(on),
-            read: Cell::default(),
+            // With no lists to find, or none to use, pages have nothing to wait for.
+            read: Cell::new(!on || known.is_empty()),
             waiting: RefCell::default(),
         });
+        // Asked now, so that WebKit reads them while the window is being built, and put to work
+        // where it answers: a task of the main loop's would hear of it only after the window
+        // has been shown.
+        let found = Rc::new(RefCell::new(Vec::new()));
+        let left = Rc::new(Cell::new(known.len()));
+        let (all, answered) = oneshot::channel();
+        let all = Rc::new(RefCell::new(Some(all)));
+        for name in &known {
+            this.rules.lookup(
+                name,
+                glib::clone!(
+                    #[strong]
+                    this,
+                    #[strong]
+                    found,
+                    #[strong]
+                    left,
+                    #[strong]
+                    all,
+                    move |list| {
+                        found.borrow_mut().extend(list);
+                        left.set(left.get() - 1);
+                        // Answers that come after pages stopped waiting are left out, as lists
+                        // may have been compiled since.
+                        if left.get() == 0
+                            && let Some(all) = all.take()
+                            && !all.is_canceled()
+                        {
+                            this.lists.replace(found.take());
+                            this.apply();
+                            this.ready();
+                            let _ = all.send(());
+                        }
+                    }
+                ),
+            );
+        }
         glib::spawn_future_local(glib::clone!(
             #[strong]
             this,
             async move {
+                let folder = this.folder.clone();
+                let none = known.is_empty();
+                let swept = gio::spawn_blocking(move || {
+                    let _ = std::fs::create_dir_all(&folder);
+                    sweep(&folder, &known);
+                });
                 // WebKit always answers, but should it ever not, pages must still load: without
                 // the lists rather than never. They are then compiled again below.
-                if glib::future_with_timeout(Duration::from_secs(2), this.load()).await.is_err() {
+                if !none && glib::future_with_timeout(Duration::from_secs(2), answered).await.is_err() {
                     eprintln!("the ad blocker's lists were not found in time; pages load without them for now");
                 }
-                this.read.set(true);
-                // Taken out first: what waited may load a page, which can come back here.
-                let waiting = this.waiting.take();
-                waiting.into_iter().for_each(|act| act());
+                this.ready();
+                // Before anything is compiled: a new list must not be taken for one out of use.
+                let _ = swept.await;
                 if !this.kept.is_stale(&lists, this.lists.borrow().is_empty()) {
                     return;
                 }
@@ -73,6 +120,14 @@ impl Blocker {
             }
         ));
         Some(this)
+    }
+
+    /// Lets the pages load that waited.
+    fn ready(&self) {
+        self.read.set(true);
+        // Taken out first: what waited may load a page, which can come back here.
+        let waiting = self.waiting.take();
+        waiting.into_iter().for_each(|act| act());
     }
 
     /// Runs `act` once the lists of an earlier run are at work or are known not to exist: at
@@ -89,29 +144,6 @@ impl Blocker {
 
     fn apply(&self) {
         if self.on.get() { self.rules.set(&self.lists.borrow()) } else { self.rules.set(&[]) }
-    }
-
-    /// Finds the lists of an earlier run again, which takes no compiling.
-    async fn load(&self) {
-        let (folder, kept) = (self.folder.clone(), self.kept.clone());
-        let known = gio::spawn_blocking(move || {
-            let _ = std::fs::create_dir_all(&folder);
-            let known: Vec<String> = kept.installed().into_iter().filter(|name| name.starts_with(VERSION)).collect();
-            sweep(&folder, &known);
-            known
-        });
-        let mut lists = Vec::new();
-        for name in known.await.unwrap_or_default() {
-            lists.extend(self.lookup(&name).await);
-        }
-        self.lists.replace(lists);
-        self.apply();
-    }
-
-    async fn lookup(&self, name: &str) -> Option<RuleList> {
-        let (sender, receiver) = oneshot::channel();
-        self.rules.lookup(name, move |list| drop(sender.send(list)));
-        receiver.await.ok().flatten()
     }
 
     /// Downloads the lists and compiles them. If that fails, the lists in use stay.

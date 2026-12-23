@@ -1293,13 +1293,27 @@ mod tests {
             };
             let switch = || gio::prelude::ActionGroupExt::activate_action(&browser.window, "block-ads", None);
 
+            // Whether a page would load at once, and not when the main loop next turns: at the
+            // start that is after the window has been drawn.
+            let at_once = |blocker: &Blocker| {
+                let ran = Rc::new(Cell::new(false));
+                blocker.once_read(clone!(
+                    #[strong]
+                    ran,
+                    move || ran.set(true)
+                ));
+                ran.get()
+            };
+
             // A new profile has no lists yet, and its first page does not wait for them.
+            browser.engine();
+            let blocker = browser.blocker.get().expect("this build of WebKit has content rule lists switched off").clone();
+            assert!(at_once(&blocker), "with no lists to find, the first page waits for nothing");
             let start = Instant::now();
             go("/first", "with the ad").await;
             println!("the first page of a new profile is there after {:?}", start.elapsed());
             assert_eq!(count("/adserver.js"), 1);
             print_memory("before there are lists");
-            let blocker = browser.blocker.get().expect("this build of WebKit has content rule lists switched off").clone();
             until_within(300, "the lists are downloaded and compiled", || blocker.lists() > 0).await;
             println!("the lists of a new profile are at work after {:?}", start.elapsed());
             for file in std::fs::read_dir(data.path().join("filters")).unwrap().flatten() {
@@ -1326,6 +1340,7 @@ mod tests {
             let start = Instant::now();
             let lists = Lists::of(&browser.settings.borrow());
             let again = Blocker::start(browser.engine(), data.path().join("filters"), true, lists, |why| panic!("{why}")).unwrap();
+            assert!(!at_once(&again), "a page waits for the lists there are");
             while again.lists() < blocker.lists() {
                 assert!(start.elapsed() < Duration::from_secs(20), "timed out: the compiled lists are found again");
                 glib::timeout_future(Duration::from_millis(2)).await;
@@ -1335,6 +1350,11 @@ mod tests {
             assert_eq!(stamp(), compiled, "nothing was compiled again");
             go("/fifth", "without the ad").await;
             assert_eq!(count("/adserver.js"), 2);
+
+            // Switched off, no page waits for lists it will not use. Last: this takes the lists out of the pages.
+            let lists = Lists::of(&browser.settings.borrow());
+            let off = Blocker::start(browser.engine(), data.path().join("filters"), false, lists, |why| panic!("{why}")).unwrap();
+            assert!(at_once(&off), "switched off, a page waits for nothing");
         });
 
         // A real next start: another process, with a profile that has these lists and nothing else.
