@@ -1,9 +1,27 @@
 Content rule lists (ENABLE_CONTENT_EXTENSIONS) on Windows, which no builder of WebKit compiles.
+Both are worth offering upstream.
 
 APIContentRuleListStore.cpp: with curl, NetworkCache::Data has one more constructor, and a span
 of Latin-1 characters converts to two of them equally well. As bytes it is the first one, as for
-the 16-bit case on the next lines. Worth offering upstream.
+the 16-bit case on the next lines.
 
+APIContentRuleListStoreWin.cpp: every port says where the store is when nobody names a place,
+and Windows did not, so WebKit2.dll did not link. As for GLib, nobody asks: the C interface
+always names one.
+
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index d4aa911f9..6f268f965 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -36,6 +36,8 @@ list(APPEND WebKit_SOURCES
+ 
+     UIProcess/API/C/win/WKView.cpp
+ 
++    UIProcess/API/win/APIContentRuleListStoreWin.cpp
++
+     UIProcess/Automation/win/WebAutomationSessionWin.cpp
+ 
+     UIProcess/DefaultUndoController.cpp
 diff --git a/Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp b/Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp
 index 0fd4ee8c7..09ee1d005 100644
 --- a/Source/WebKit/UIProcess/API/APIContentRuleListStore.cpp
@@ -17,3 +35,50 @@ index 0fd4ee8c7..09ee1d005 100644
                  m_sourceWritten += sourceJSON.length();
              } else {
                  writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span16())));
+diff --git a/Source/WebKit/UIProcess/API/win/APIContentRuleListStoreWin.cpp b/Source/WebKit/UIProcess/API/win/APIContentRuleListStoreWin.cpp
+new file mode 100644
+index 000000000..295e1866b
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/win/APIContentRuleListStoreWin.cpp
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (C) 2026 R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++
++#include "config.h"
++#include "APIContentRuleListStore.h"
++
++namespace API {
++
++#if ENABLE(CONTENT_EXTENSIONS)
++// As for GLib: the C interface always says where the store is.
++WTF::String ContentRuleListStore::defaultStorePath()
++{
++    ASSERT_NOT_REACHED();
++    return { };
++}
++#endif
++
++}; // namespace API
