@@ -1,0 +1,622 @@
+Video and sound through GStreamer on Windows, in place of Media Foundation, when configured with
+-DUSE_GSTREAMER=ON. WebKit's GStreamer backend is the one GTK and WPE use, which has Media Source;
+nobody compiled it for Windows before. docs/WINDOWS-WEBKIT.md, "Video through GStreamer", has
+the plan this follows. The parts:
+
+Build. OptionsWin.cmake gets the option, finds GLib and GStreamer through pkg-config and switches
+Media Foundation off. The Windows WTF compiles the three GLib helpers the backend needs
+(GRefPtr, GMallocString, GSpanExtras) and their headers lose the condition "the port is GTK or
+WPE": USE(GLIB) stays off, so the event loop, files and sockets remain the Windows ones.
+GStreamer.cmake does not ask for GLib's Unix part on Windows.
+
+No GLib main loop. GStreamer's messages (errors, the end, state changes) are handed out by a
+GLib main loop, and a Windows page process has none. connectSimpleBusMessageCallback takes each
+message as it is posted and emits its signal from WebKit's main run loop. Nothing can pop
+messages from such a bus, which webkitGstSetElementStateSynchronously does: Web Audio and
+speech use it, and Windows builds neither yet.
+
+Picture. Only the coordinated compositor takes frames from the player, and Windows has another
+one, so frames are painted: the player says it cannot draw through a compositor, and the remote
+graphics context, which did nothing with a video frame outside Apple's systems, draws it as an
+image. Pages are painted in the GPU process on Windows, so without this a video had no picture.
+
+Small things. fnmatch() is not on Windows, and GLib's patterns do for what it is used for.
+The name of the program for gst_init, and the download buffer that keeps its file in /var/tmp
+and removes it while open, are set aside there. A few includes and calls that only GTK and WPE
+have get their condition.
+What the compiler said. Media Source had never met Microsoft's compiler and library either:
+ssize_t in MediaSource.cpp, an export on a member of an exported class in MediaSourcePrivate.h,
+and std::atomic_flag built from a value in AppendPipeline.cpp. One enum of the player was
+declared for the coordinated compositor only and used without it.
+And the linker: DirectWrite, which the fonts need, was linked only as one of Media Foundation's
+libraries. A NULL that ends a list of arguments in AppendPipeline.cpp is nullptr now: Microsoft's
+NULL is a 32-bit zero, which leaves half of a 64-bit argument unset.
+No sound device. On a computer with nothing to play sound on, GStreamer's sink for Windows
+fails when it opens its device, and the error ended the video as well. There the sound now goes
+to a sink that plays to nowhere, in time. GitHub's Windows machines are such computers.
+Elements that are not installed. The player asks playbin for deinterlacing and for colour
+balance in software, and where their elements are missing, as in our GStreamer, playbin's
+"missing plugin" message ended every video. They are asked for only where they exist.
+
+diff --git a/Source/WTF/wtf/Platform.h b/Source/WTF/wtf/Platform.h
+index c72041c29..225346941 100644
+--- a/Source/WTF/wtf/Platform.h
++++ b/Source/WTF/wtf/Platform.h
+@@ -90,7 +90,7 @@
+    belong as part of Platform.h at all. */
+ 
+ 
+-#if USE(GLIB)
++#if USE(GLIB) || USE(GSTREAMER)
+ #define GLIB_VERSION_MIN_REQUIRED GLIB_VERSION_2_56
+ #define GLIB_VERSION_MAX_ALLOWED G_ENCODE_VERSION(2, 74)
+ #endif
+diff --git a/Source/WTF/wtf/PlatformWin.cmake b/Source/WTF/wtf/PlatformWin.cmake
+index bc9cd6453..f42a28491 100644
+--- a/Source/WTF/wtf/PlatformWin.cmake
++++ b/Source/WTF/wtf/PlatformWin.cmake
+@@ -36,6 +36,28 @@ list(APPEND WTF_PUBLIC_HEADERS
+     win/Win32Handle.h
+ )
+ 
++if (USE_GSTREAMER)
++    list(APPEND WTF_SOURCES
++        glib/GMallocString.cpp
++        glib/GRefPtr.cpp
++        glib/GSpanExtras.cpp
++    )
++    list(APPEND WTF_PUBLIC_HEADERS
++        glib/GLibExtras.h
++        glib/GMallocString.h
++        glib/GRefPtr.h
++        glib/GSpanExtras.h
++        glib/GThreadSafeWeakPtr.h
++        glib/GUniquePtr.h
++        glib/GWeakPtr.h
++        glib/RunLoopSourcePriority.h
++        glib/WTFGType.h
++    )
++    list(APPEND WTF_LIBRARIES
++        GLib::Gio
++    )
++endif ()
++
+ list(APPEND WTF_LIBRARIES
+     DbgHelp
+     shlwapi
+diff --git a/Source/WTF/wtf/glib/GRefPtr.cpp b/Source/WTF/wtf/glib/GRefPtr.cpp
+index f009addfb..d8e374cb5 100644
+--- a/Source/WTF/wtf/glib/GRefPtr.cpp
++++ b/Source/WTF/wtf/glib/GRefPtr.cpp
+@@ -19,7 +19,7 @@
+ #include "config.h"
+ #include <wtf/glib/GRefPtr.h>
+ 
+-#if USE(GLIB)
++#if USE(GLIB) || USE(GSTREAMER)
+ #include <gio/gio.h>
+ 
+ namespace WTF {
+@@ -29,4 +29,4 @@ WTF_DEFINE_GREF_TRAITS(GResource, g_resource_ref, g_resource_unref)
+ 
+ } // namespace WTF
+ 
+-#endif // USE(GLIB)
++#endif // USE(GLIB) || USE(GSTREAMER)
+diff --git a/Source/WTF/wtf/glib/GRefPtr.h b/Source/WTF/wtf/glib/GRefPtr.h
+index 7679bfc3f..0fe8f5be2 100644
+--- a/Source/WTF/wtf/glib/GRefPtr.h
++++ b/Source/WTF/wtf/glib/GRefPtr.h
+@@ -23,18 +23,25 @@
+ 
+ #pragma once
+ 
+-#if USE(GLIB)
++#if USE(GLIB) || USE(GSTREAMER)
+ 
+ #include <algorithm>
+ #include <glib-object.h>
+ #include <wtf/HashTraits.h>
+ 
++#if OS(WINDOWS)
++// GIO's functions are imported from a DLL there, and have to be declared the way GIO declares them.
++#include <gio/gio.h>
++#endif
++
+ extern "C" {
++#if !OS(WINDOWS)
+     typedef struct _GDBusConnection GDBusConnection;
+     typedef struct _GDBusNodeInfo GDBusNodeInfo;
+ 
+     GDBusNodeInfo* g_dbus_node_info_ref(GDBusNodeInfo*);
+     void g_dbus_node_info_unref(GDBusNodeInfo*);
++#endif
+ 
+     // Since GLib 2.56 a g_object_ref_sink() macro may be defined which propagates
+     // the type of the parameter to the returned value, but it conflicts with the
+@@ -382,4 +389,4 @@ WTF_DEFINE_GREF_TRAITS_INLINE(GVariant, g_variant_ref_sink, g_variant_unref, g_v
+ using WTF::GRefPtr;
+ using WTF::adoptGRef;
+ 
+-#endif // USE(GLIB)
++#endif // USE(GLIB) || USE(GSTREAMER)
+diff --git a/Source/WTF/wtf/glib/GThreadSafeWeakPtr.h b/Source/WTF/wtf/glib/GThreadSafeWeakPtr.h
+index 06d30538e..21abb8864 100644
+--- a/Source/WTF/wtf/glib/GThreadSafeWeakPtr.h
++++ b/Source/WTF/wtf/glib/GThreadSafeWeakPtr.h
+@@ -20,7 +20,7 @@
+ 
+ #pragma once
+ 
+-#if USE(GLIB)
++#if USE(GLIB) || USE(GSTREAMER)
+ 
+ #include "GRefPtr.h"
+ 
+@@ -80,4 +80,4 @@ private:
+ 
+ using WTF::GThreadSafeWeakPtr;
+ 
+-#endif // USE(GLIB)
++#endif // USE(GLIB) || USE(GSTREAMER)
+diff --git a/Source/WTF/wtf/glib/GUniquePtr.h b/Source/WTF/wtf/glib/GUniquePtr.h
+index e40410969..96bc968e5 100644
+--- a/Source/WTF/wtf/glib/GUniquePtr.h
++++ b/Source/WTF/wtf/glib/GUniquePtr.h
+@@ -20,7 +20,7 @@
+ 
+ #pragma once
+ 
+-#if USE(GLIB)
++#if USE(GLIB) || USE(GSTREAMER)
+ 
+ #include <gio/gio.h>
+ #include <utility>
+@@ -141,4 +141,4 @@ using WTF::GUniquePtr;
+ using WTF::GUniqueOutPtr;
+ using WTF::GFreeDeleter;
+ 
+-#endif // USE(GLIB)
++#endif // USE(GLIB) || USE(GSTREAMER)
+diff --git a/Source/WTF/wtf/glib/GWeakPtr.h b/Source/WTF/wtf/glib/GWeakPtr.h
+index 5e6a56e01..14bb95fc4 100644
+--- a/Source/WTF/wtf/glib/GWeakPtr.h
++++ b/Source/WTF/wtf/glib/GWeakPtr.h
+@@ -20,7 +20,7 @@
+ 
+ #pragma once
+ 
+-#if USE(GLIB)
++#if USE(GLIB) || USE(GSTREAMER)
+ 
+ #include <glib-object.h>
+ #include <wtf/Noncopyable.h>
+@@ -114,4 +114,4 @@ private:
+ 
+ using WTF::GWeakPtr;
+ 
+-#endif // USE(GLIB)
++#endif // USE(GLIB) || USE(GSTREAMER)
+diff --git a/Source/WebCore/Modules/mediasource/MediaSource.cpp b/Source/WebCore/Modules/mediasource/MediaSource.cpp
+index c75620920..5f7b5410c 100644
+--- a/Source/WebCore/Modules/mediasource/MediaSource.cpp
++++ b/Source/WebCore/Modules/mediasource/MediaSource.cpp
+@@ -806,7 +806,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+             bool removedEnabledAudioTrack = false;
+ 
+             // 5.3 For each AudioTrack object in the SourceBuffer audioTracks list, run the following steps:
+-            for (ssize_t index = audioTracks->length() - 1; index >= 0; index--) {
++            for (std::ptrdiff_t index = audioTracks->length() - 1; index >= 0; index--) {
+                 Ref track = audioTracks->item(index);
+ 
+                 if (withDestruction) {
+@@ -861,7 +861,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+             bool removedSelectedVideoTrack = false;
+ 
+             // 7.3 For each VideoTrack object in the SourceBuffer videoTracks list, run the following steps:
+-            for (ssize_t index = videoTracks->length() - 1; index >= 0; index--) {
++            for (std::ptrdiff_t index = videoTracks->length() - 1; index >= 0; index--) {
+                 Ref track = videoTracks->item(index);
+ 
+                 if (withDestruction) {
+@@ -916,7 +916,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+             bool removedEnabledTextTrack = false;
+ 
+             // 9.3 For each TextTrack object in the SourceBuffer textTracks list, run the following steps:
+-            for (ssize_t index = textTracks->length() - 1; index >= 0; index--) {
++            for (std::ptrdiff_t index = textTracks->length() - 1; index >= 0; index--) {
+                 Ref track = *textTracks->item(index);
+ 
+                 if (withDestruction) {
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index e4274a3d4..fdfdf0cc9 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -16,6 +16,19 @@ if (USE_DAWN)
+     include(platform/Dawn.cmake)
+ endif ()
+ 
++if (USE_GSTREAMER)
++    include(platform/GStreamer.cmake)
++
++    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
++        "${WEBCORE_DIR}/platform/audio/gstreamer"
++        "${WEBCORE_DIR}/platform/mediastream/gstreamer"
++    )
++
++    # The fonts need DirectWrite, and only got it with Media Foundation's libraries. The other
++    # is for asking whether there is a sound device.
++    list(APPEND WebCore_PRIVATE_LIBRARIES dwrite winmm)
++endif ()
++
+ list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
+     "${WEBCORE_DIR}/accessibility/win"
+     "${WEBCORE_DIR}/page/win"
+diff --git a/Source/WebCore/platform/GStreamer.cmake b/Source/WebCore/platform/GStreamer.cmake
+index c0fa58899..c610ccbe4 100644
+--- a/Source/WebCore/platform/GStreamer.cmake
++++ b/Source/WebCore/platform/GStreamer.cmake
+@@ -1,9 +1,15 @@
+ include(CheckCXXSymbolExists)
+ 
+ if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
+-    list(APPEND WebCore_LIBRARIES
+-        GLib::GioUnix
+-    )
++    if (WIN32)
++        list(APPEND WebCore_LIBRARIES
++            GLib::Gio
++        )
++    else ()
++        list(APPEND WebCore_LIBRARIES
++            GLib::GioUnix
++        )
++    endif ()
+ 
+     list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
+         "${WEBCORE_DIR}/Modules/mediastream/gstreamer"
+diff --git a/Source/WebCore/platform/graphics/MediaPlayer.cpp b/Source/WebCore/platform/graphics/MediaPlayer.cpp
+index f0ac68576..bb0831fc0 100644
+--- a/Source/WebCore/platform/graphics/MediaPlayer.cpp
++++ b/Source/WebCore/platform/graphics/MediaPlayer.cpp
+@@ -75,7 +75,9 @@
+ #endif
+ 
+ #if USE(GSTREAMER)
++#if USE(COORDINATED_GRAPHICS)
+ #include "CoordinatedPlatformLayerBufferProxy.h"
++#endif
+ #include "MediaPlayerPrivateGStreamer.h"
+ #if ENABLE(MEDIA_SOURCE)
+ #include "MediaPlayerPrivateGStreamerMSE.h"
+diff --git a/Source/WebCore/platform/graphics/MediaSourcePrivate.h b/Source/WebCore/platform/graphics/MediaSourcePrivate.h
+index 46d216769..1ffd9320b 100644
+--- a/Source/WebCore/platform/graphics/MediaSourcePrivate.h
++++ b/Source/WebCore/platform/graphics/MediaSourcePrivate.h
+@@ -108,7 +108,7 @@ public:
+     // MediaSource readyState is "ended". Used by both MediaSource (main) on
+     // readyState/dirty triggers and MediaSourcePrivate (dispatcher) when track
+     // ranges change so a single algorithm produces the value.
+-    WEBCORE_EXPORT static PlatformTimeRanges computeBufferedRanges(const Vector<PlatformTimeRanges>& activeRanges, bool ended);
++    static PlatformTimeRanges computeBufferedRanges(const Vector<PlatformTimeRanges>& activeRanges, bool ended);
+ 
+     NODELETE MediaPlayer::ReadyState mediaPlayerReadyState() const;
+     void setMediaPlayerReadyState(MediaPlayer::ReadyState);
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+index cff0f3e06..3158ae4ed 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+@@ -24,7 +24,9 @@
+ 
+ #if USE(GSTREAMER)
+ 
++#if USE(GLIB)
+ #include "ApplicationGLib.h"
++#endif
+ #include "FloatSize.h"
+ #include "GLVideoSinkGStreamer.h"
+ #include "GStreamerAudioMixer.h"
+@@ -39,7 +41,6 @@
+ #include "SharedBuffer.h"
+ #include "VideoSinkGStreamer.h"
+ #include "WebKitAudioSinkGStreamer.h"
+-#include <fnmatch.h>
+ #include <mutex>
+ #include <wtf/FileSystem.h>
+ #include <wtf/HashMap.h>
+@@ -47,6 +48,7 @@
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/PrintStream.h>
+ #include <wtf/RecursiveLockAdapter.h>
++#include <wtf/RunLoop.h>
+ #include <wtf/RuntimeApplicationChecks.h>
+ #include <wtf/Scope.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -105,6 +107,11 @@
+ #include <drm_fourcc.h>
+ #endif
+ 
++#if OS(WINDOWS)
++// From <mmsystem.h>, without the rest of Windows' headers and their macros.
++extern "C" __declspec(dllimport) unsigned __stdcall waveOutGetNumDevs(void);
++#endif
++
+ GST_DEBUG_CATEGORY(webkit_gst_common_debug);
+ #define GST_CAT_DEFAULT webkit_gst_common_debug
+ 
+@@ -476,7 +483,11 @@ bool ensureGStreamerInitialized()
+         int argc = parameters.size() + 1;
+         char** argv = g_new0(char*, argc + 1);
+         auto argvSpan = unsafeMakeSpan(argv, argc);
++#if USE(GLIB)
+         argvSpan[0] = gStrdup(FileSystem::currentExecutableName());
++#else
++        argvSpan[0] = g_strdup("WebKitWebProcess");
++#endif
+         for (auto [arg, parameter] : zippedRange(argvSpan.subspan(1), parameters))
+             arg = gStrdup(makeUTF8CString(parameter));
+ 
+@@ -1103,7 +1114,11 @@ void disconnectSimpleBusMessageCallback(GstElement* pipeline)
+ 
+     GRefPtr bus = adoptGRef(gst_pipeline_get_bus(GST_PIPELINE(pipeline)));
+     g_signal_handler_disconnect(bus.get(), handler);
++#if USE(GLIB_EVENT_LOOP)
+     gst_bus_remove_signal_watch(bus.get());
++#else
++    gst_bus_set_sync_handler(bus.get(), nullptr, nullptr, nullptr);
++#endif
+     g_object_set_qdata(G_OBJECT(pipeline), customMessageHandlerQuark(), nullptr);
+ }
+ 
+@@ -1137,7 +1152,23 @@ static void dumpPipeline(const GRefPtr<GstElement>& pipeline, String&& dotFileNa
+ void connectSimpleBusMessageCallback(GstElement* pipeline, Function<void(GstMessage*)>&& customHandler, AsynchronousPipelineDumping asynchronousPipelineDumping)
+ {
+     GRefPtr bus = adoptGRef(gst_pipeline_get_bus(GST_PIPELINE(pipeline)));
++#if USE(GLIB_EVENT_LOOP)
+     gst_bus_add_signal_watch_full(bus.get(), RunLoopSourcePriority::RunLoopDispatcher);
++#else
++    // A signal watch hands the bus's messages out from a GLib main loop, and none runs here. So each
++    // message is taken as it is posted, on the thread that posts it, and its "message" signal is
++    // emitted from the main run loop, in the order of posting. The messages never enter the bus's
++    // queue: nothing can pop them from a bus connected this way, as
++    // webkitGstSetElementStateSynchronously() does.
++    gst_bus_set_sync_handler(bus.get(), [](GstBus* bus, GstMessage* message, gpointer) -> GstBusSyncReply {
++        // The bus does not emit "sync-message" for a message that its handler drops.
++        gst_bus_sync_signal_handler(bus, message, nullptr);
++        RunLoop::mainSingleton().dispatch([bus = GRefPtr<GstBus>(bus), message = adoptGRef(message)] {
++            gst_bus_async_signal_func(bus.get(), message.get(), nullptr);
++        });
++        return GST_BUS_DROP;
++    }, nullptr, nullptr);
++#endif
+ 
+     auto data = createMessageBusData();
+     data->pipeline.reset(pipeline);
+@@ -1219,6 +1250,17 @@ bool gstElementFactoryEquals(GstElement* element, ASCIILiteral name)
+ 
+ GstElement* /* (transfer floating) */ createAutoAudioSink(const String& role)
+ {
++#if OS(WINDOWS)
++    // A computer with nothing to play sound on has no device for the sink to open, and that error
++    // would end the video with it. The sound is then played to nowhere, in time with the picture.
++    if (!waveOutGetNumDevs()) {
++        if (auto* silentSink = makeGStreamerElement("fakesink"_s)) {
++            GST_INFO("No sound device, the sound goes to a fakesink");
++            g_object_set(silentSink, "sync", TRUE, nullptr);
++            return silentSink;
++        }
++    }
++#endif
+     auto* audioSink = makeGStreamerElement("autoaudiosink"_s);
+     g_signal_connect_data(audioSink, "child-added", G_CALLBACK(+[](GstChildProxy*, GObject* object, gchar*, gpointer userData) {
+         auto* role = reinterpret_cast<StringImpl*>(userData);
+@@ -1230,10 +1272,12 @@ IGNORE_WARNINGS_BEGIN("cast-align")
+             GST_DEBUG("Set media.role as %s on %" GST_PTR_FORMAT, *role, GST_ELEMENT_CAST(object));
+ IGNORE_WARNINGS_END
+         }
++#if USE(GLIB)
+         if (g_object_class_find_property(objectClass, "client-name")) {
+             auto& clientName = getApplicationName();
+             g_object_set(object, "client-name", makeUTF8CString(clientName).legacyCStringPointer(), nullptr);
+         }
++#endif
+     }), role.isolatedCopy().releaseImpl().leakRef(), static_cast<GClosureNotify>([](gpointer userData, GClosure*) {
+         if (auto* roleImpl = reinterpret_cast<StringImpl*>(userData))
+             roleImpl->deref();
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h
+index 78a8d6304..b3102ff01 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h
+@@ -36,6 +36,16 @@
+ #include <wtf/glib/GLibExtras.h>
+ #include <wtf/text/UTF8CStringView.h>
+ 
++#if OS(WINDOWS)
++// There is no fnmatch() there. Its callers only use the wildcards that GLib's patterns have too.
++inline int fnmatch(const char* pattern, const char* string, int)
++{
++    return g_pattern_match_simple(pattern, string) ? 0 : 1;
++}
++#else
++#include <fnmatch.h>
++#endif
++
+ // Same as gstinfo.h, but with the arguments converted by WTF_LOG_PRINTF_ARGS() so that call sites can pass a string or a CString
+ // directly. The identifier of GST_CAT_LEVEL_LOG_ID() is converted the same way.
+ #ifndef GST_DISABLE_GST_DEBUG
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+index 6e63e89c1..2e3c256de 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+@@ -27,7 +27,6 @@
+ #include "MIMEType.h"
+ #include "PlatformScreen.h"
+ #include "ScreenProperties.h"
+-#include <fnmatch.h>
+ #include <gst/pbutils/codec-utils.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/PrintStream.h>
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
+index 65c52787a..e7feb343e 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
+@@ -193,7 +193,9 @@ void GStreamerVideoFrameConverter::scheduleReleaseUnusedPipelinesTimer()
+     RunLoop::mainSingleton().dispatch([this] {
+         if (!m_releaseUnusedPipelinesTimer) {
+             m_releaseUnusedPipelinesTimer = makeUnique<RunLoop::Timer>(RunLoop::mainSingleton(), "GStreamerVideoFrameConverter::ReleaseUnusedPipelinesTimer"_s, this, &GStreamerVideoFrameConverter::releaseUnusedPipelinesTimerFired);
++#if USE(GLIB_EVENT_LOOP)
+             m_releaseUnusedPipelinesTimer->setPriority(RunLoopSourcePriority::ReleaseUnusedResourcesTimer);
++#endif
+         }
+         m_releaseUnusedPipelinesTimer->startRepeating(s_releaseUnusedPipelinesTimerInterval);
+     });
+diff --git a/Source/WebCore/platform/graphics/gstreamer/ImageDecoderGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/ImageDecoderGStreamer.cpp
+index 0d4485db2..e40eac6af 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/ImageDecoderGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/ImageDecoderGStreamer.cpp
+@@ -291,8 +291,16 @@ void ImageDecoderGStreamer::storeDecodedSample(GRefPtr<GstSample>&& sample)
+ void ImageDecoderGStreamer::pushEncodedData(const FragmentedSharedBuffer& sharedBuffer)
+ {
+     auto data = sharedBuffer.makeContiguous();
++#if USE(GLIB)
+     auto bytes = data->createGBytes();
+     GRefPtr buffer = adoptGRef(gst_buffer_new_wrapped_bytes(bytes.get()));
++#else
++    // The buffer keeps the data alive, as the GBytes would.
++    auto bytes = data->span();
++    GRefPtr buffer = adoptGRef(gst_buffer_new_wrapped_full(GST_MEMORY_FLAG_READONLY, const_cast<uint8_t*>(bytes.data()), bytes.size(), 0, bytes.size(), &data.leakRef(), [](gpointer data) {
++        static_cast<SharedBuffer*>(data)->deref();
++    }));
++#endif
+     m_eos = false;
+     m_error = false;
+ 
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index 5b0d3d110..c7ea1eb0b 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -3612,7 +3612,12 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamer::supportsType(const MediaE
+ 
+ bool isMediaDiskCacheDisabled()
+ {
++#if OS(WINDOWS)
++    // The download buffer's file is put in /var/tmp and removed while it is open.
++    static bool result = true;
++#else
+     static bool result = false;
++#endif
+ #if PLATFORM(WPE)
+     static std::once_flag once;
+     std::call_once(once, []() {
+@@ -3716,6 +3721,17 @@ void MediaPlayerPrivateGStreamer::setPlaybackFlags(bool isMediaStream)
+         hasDeinterlace = 0;
+     }
+ 
++    // Asked for an element that is not installed, playbin reports a missing plugin, which ends the
++    // playback. A video plays without these two.
++    auto isInstalled = [](const char* name) {
++        GRefPtr factory = adoptGRef(gst_element_factory_find(name));
++        return !!factory;
++    };
++    if (!isInstalled("deinterlace"))
++        hasDeinterlace = 0;
++    if (!isInstalled("videobalance"))
++        hasSoftwareColorBalance = 0;
++
+     GST_INFO_OBJECT(pipeline(), "text %s, audio %s (native %s), video %s (native %s, software color balance %s, deinterlace: %s)", boolForPrinting(hasText),
+         boolForPrinting(hasAudio), boolForPrinting(hasNativeAudio), boolForPrinting(hasVideo), boolForPrinting(hasNativeVideo),
+         boolForPrinting(hasSoftwareColorBalance), boolForPrinting(hasDeinterlace));
+@@ -3990,8 +4006,13 @@ void MediaPlayerPrivateGStreamer::eosTimerFired()
+ 
+ void MediaPlayerPrivateGStreamer::acceleratedRenderingStateChanged()
+ {
++#if USE(COORDINATED_GRAPHICS)
+     RefPtr player = m_player.get();
+     m_canRenderingBeAccelerated = player && player->acceleratedCompositingEnabled();
++#else
++    // Only the coordinated compositor takes frames from here. Elsewhere they are painted.
++    m_canRenderingBeAccelerated = false;
++#endif
+ }
+ 
+ bool MediaPlayerPrivateGStreamer::performTaskAtTime(Function<void(const MediaTime&)>&& task, const MediaTime& time)
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+index 912cbb657..0bad1fd30 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+@@ -346,8 +346,8 @@ protected:
+     GstElement* createVideoSinkGL();
+ #endif
+ 
+-#if USE(COORDINATED_GRAPHICS)
+     enum class IsDuplicateSample : bool { No, Yes };
++#if USE(COORDINATED_GRAPHICS)
+     void pushTextureToCompositor(IsDuplicateSample, IsInitialBuffer = IsInitialBuffer::No);
+ #endif
+ 
+diff --git a/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp b/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp
+index 38bd9b474..35014cd7e 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp
+@@ -125,7 +125,7 @@ void AppendPipeline::setupDemuxing()
+     if (type.endsWith("mp4"_s) || type.endsWith("aac"_s)) {
+         m_demux = makeGStreamerElement("qtdemux"_s);
+         m_typefind = makeGStreamerElement("identity"_s);
+-        GRefPtr<GstCaps> caps = adoptGRef(gst_caps_new_simple("video/quicktime", "variant", G_TYPE_STRING, "mse-bytestream", NULL));
++        GRefPtr<GstCaps> caps = adoptGRef(gst_caps_new_simple("video/quicktime", "variant", G_TYPE_STRING, "mse-bytestream", nullptr));
+         gst_app_src_set_caps(GST_APP_SRC(m_appsrc.get()), caps.get());
+     } else if (type.endsWith("webm"_s)) {
+         m_demux = makeGStreamerElement("matroskademux"_s);
+@@ -258,7 +258,6 @@ void AppendPipeline::configureOptionalDemuxerFromAnyThread()
+ 
+ AppendPipeline::AppendPipeline(SourceBufferPrivateGStreamer& sourceBufferPrivate)
+     : m_sourceBufferPrivate(sourceBufferPrivate)
+-    , m_wasBusAlreadyNotifiedOfAvailableSamples(false)
+ {
+     ASSERT(isMainThread());
+     std::call_once(s_staticInitializationFlag, AppendPipeline::staticInitialization);
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/RemoteGraphicsContextProxy.cpp b/Source/WebKit/WebProcess/GPU/graphics/RemoteGraphicsContextProxy.cpp
+index f4ace2dee..d1a71e3b5 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/RemoteGraphicsContextProxy.cpp
++++ b/Source/WebKit/WebProcess/GPU/graphics/RemoteGraphicsContextProxy.cpp
+@@ -663,6 +663,9 @@ void RemoteGraphicsContextProxy::drawVideoFrame(const VideoFrame& frame, const F
+     if (!sharedVideoFrame)
+         return;
+     send(Messages::RemoteGraphicsContext::DrawVideoFrame(WTF::move(*sharedVideoFrame), destination, shouldDiscardAlpha, options));
++#else
++    // No frame can be handed to the GPU process here, so it is drawn as an image.
++    GraphicsContext::drawVideoFrame(frame, destination, shouldDiscardAlpha, options);
+ #endif
+ }
+ #endif
+diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
+index 87c02caf1..26f2a0d96 100644
+--- a/Source/cmake/OptionsWin.cmake
++++ b/Source/cmake/OptionsWin.cmake
+@@ -61,6 +61,7 @@ endif ()
+ WEBKIT_OPTION_BEGIN()
+ 
+ WEBKIT_OPTION_DEFINE(USE_SKIA_OPENTYPE_SVG "Whether to use the Skia built-in support for OpenType SVG fonts." PUBLIC ON)
++WEBKIT_OPTION_DEFINE(USE_GSTREAMER "Whether to play media with GStreamer in place of Media Foundation." PRIVATE OFF)
+ WEBKIT_OPTION_DEPEND(USE_SKIA_OPENTYPE_SVG USE_SKIA)
+ 
+ # FIXME: Most of these options should not be public.
+@@ -130,7 +131,17 @@ SET_AND_EXPOSE_TO_BUILD(USE_HARFBUZZ ON)
+ SET_AND_EXPOSE_TO_BUILD(USE_OPENSSL ON)
+ SET_AND_EXPOSE_TO_BUILD(USE_TEXTURE_MAPPER ON)
+ SET_AND_EXPOSE_TO_BUILD(USE_THEME_ADWAITA ON)
+-SET_AND_EXPOSE_TO_BUILD(USE_MEDIA_FOUNDATION ${ENABLE_VIDEO})
++if (USE_GSTREAMER)
++    # GLib as a library only: the event loop, files and sockets stay the Windows ones.
++    find_package(GLib 2.70.0 REQUIRED COMPONENTS Object Gio Module)
++    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS app audio pbutils tag video)
++    # For every target: headers that all of them include (SharedBuffer.h, wtf/glib/GRefPtr.h)
++    # include GLib's and GStreamer's.
++    include_directories(SYSTEM ${GLib_INCLUDE_DIRS} ${GSTREAMER_INCLUDE_DIRS})
++    SET_AND_EXPOSE_TO_BUILD(USE_MEDIA_FOUNDATION OFF)
++else ()
++    SET_AND_EXPOSE_TO_BUILD(USE_MEDIA_FOUNDATION ${ENABLE_VIDEO})
++endif ()
+ SET_AND_EXPOSE_TO_BUILD(USE_INSPECTOR_SOCKET_SERVER ${ENABLE_REMOTE_INSPECTOR})
+ SET_AND_EXPOSE_TO_BUILD(HAVE_GL_FENCE ON)
+ SET_AND_EXPOSE_TO_BUILD(ENABLE_DEVELOPER_MODE ${DEVELOPER_MODE})

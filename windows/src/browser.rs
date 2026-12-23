@@ -1353,6 +1353,107 @@ mod tests {
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 
+    /// A page with a video two seconds long, 320 by 180, VP9 and Opus in WebM: its left half is
+    /// red, its right half blue. The page plays it, draws it into a canvas halfway through, and
+    /// says in its title what happens. Made once with ffmpeg; `video_plays` says how.
+    fn serve_video() -> String {
+        const PAGE: &str = "<title>Loading</title><body style='margin:0;background:teal'>\
+            <video id='v' muted playsinline width='320' height='180' src='/video.webm'></video><canvas id='c' width='320' height='180'></canvas>\
+            <script>\
+            const v = document.getElementById('v'), c = document.getElementById('c').getContext('2d');\
+            let picture = 'none', most = 0;\
+            const at = (x, y) => Array.from(c.getImageData(x, y, 1, 1).data).join(',');\
+            const can = type => { try { return typeof MediaSource === 'function' && MediaSource.isTypeSupported(type) ? 'yes' : 'no' } catch (e) { return 'threw' } };\
+            const say = what => document.title = `${what} time=${most.toFixed(2)} of=${v.duration} size=${v.videoWidth}x${v.videoHeight} picture=${picture} \
+            source=${typeof MediaSource},${can('video/webm; codecs=\"vp9\"')},${can('audio/webm; codecs=\"opus\"')},${can('video/mp4; codecs=\"av01.0.05M.08\"')},${can('video/mp4; codecs=\"avc1.42E01E\"')} \
+            plain=${v.canPlayType('video/webm; codecs=\"vp9, opus\"')},${v.canPlayType('video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"')}`;\
+            v.ontimeupdate = () => {\
+                most = Math.max(most, v.currentTime);\
+                if (picture === 'none' && v.currentTime > 0.5) { c.drawImage(v, 0, 0, 320, 180); picture = at(40, 90) + '/' + at(280, 90) }\
+                if (!v.ended) say('playing');\
+            };\
+            v.onloadedmetadata = () => say('known');\
+            v.onended = () => say('ended');\
+            v.onerror = () => say(`failed ${v.error && v.error.code} ${v.error && v.error.message}`);\
+            v.play().catch(why => say(`refused ${why}`));\
+            </script>";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..length]).split(' ').nth(1).unwrap_or_default().to_string();
+                let (kind, body): (&str, &[u8]) = match path.as_str() {
+                    "/video.webm" => ("video/webm", &include_bytes!("../video-test-vp9-opus.webm")[..]),
+                    _ => ("text/html", PAGE.as_bytes()),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
+            }
+        });
+        site
+    }
+
+    /// A plain `<video>` plays to its end, and its picture is really there. Needs our own build of
+    /// WebKit with GStreamer, and GStreamer where `env.ps1` says; opens a window for some seconds.
+    /// usage: cargo test -- --ignored video_plays
+    /// The video: ffmpeg -f lavfi -i color=c=0xE04020:s=160x180:r=25:d=2 -f lavfi -i color=c=0x2040E0:s=160x180:r=25:d=2
+    /// -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -filter_complex "[0:v][1:v]hstack=inputs=2,format=yuv420p[v]"
+    /// -map "[v]" -map 2:a -c:v libvpx-vp9 -b:v 0 -crf 40 -g 25 -c:a libopus -b:a 24k -ac 2 -shortest video-test-vp9-opus.webm
+    #[test]
+    #[ignore]
+    fn video_plays() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        let data = tempfile::tempdir().unwrap();
+        crate::find_gstreamer(data.path());
+        crate::webkit::load(&PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"))).unwrap();
+        adw::init().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        // Without filter lists: this test is about video, and stays off the internet.
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve_video();
+        glib::MainContext::default().block_on(async {
+            browser.bar.entry.set_text(&format!("{site}/"));
+            browser.bar.entry.emit_activate();
+            // The first video of a new profile also waits for GStreamer to look through its plugins.
+            let (start, mut said) = (Instant::now(), String::new());
+            while !said.starts_with("ended ") {
+                assert!(!browser.current().unwrap().failed(), "the page stopped working after: {said}");
+                assert!(!said.starts_with("failed ") && !said.starts_with("refused "), "{said}");
+                assert!(start.elapsed() < Duration::from_secs(90), "timed out: the video plays to its end. The page last said: {said}");
+                glib::timeout_future(Duration::from_millis(50)).await;
+                let now = title(&browser);
+                if now != said {
+                    println!("{:>5.1} s: {now}", start.elapsed().as_secs_f32());
+                    said = now;
+                }
+            }
+            let word = |name: &str| said.split(' ').find_map(|word| word.strip_prefix(name)).unwrap_or_default().to_string();
+            let time: f32 = word("time=").parse().unwrap();
+            assert!((1.5..=2.2).contains(&time), "the time went on to the video's end: {said}");
+            assert_eq!(word("size="), "320x180", "{said}");
+            // What the canvas got: red on the left and blue on the right, as near as a video keeps colours.
+            let picture: Vec<Vec<i32>> = word("picture=").split('/').map(|pixel| pixel.split(',').map(|part| part.parse().unwrap_or(-1)).collect()).collect();
+            let near = |pixel: &[i32], colour: [i32; 3]| pixel.len() == 4 && pixel[3] == 255 && (0..3).all(|part| (pixel[part] - colour[part]).abs() < 48);
+            assert!(picture.len() == 2 && near(&picture[0], [0xE0, 0x40, 0x20]) && near(&picture[1], [0x20, 0x40, 0xE0]), "the picture is the video's: {said}");
+            // The page process is still there, and still answers.
+            glib::timeout_future(Duration::from_secs(1)).await;
+            assert!(!browser.current().unwrap().failed(), "the page stopped working after the video");
+            assert!(title(&browser).starts_with("ended "));
+        });
+        println!("video_plays passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
     /// Names the profile for the test below.
     const PROFILE: &str = "R3DBROWSER_TEST_PROFILE";
 

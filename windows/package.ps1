@@ -56,6 +56,22 @@ Copy-Item -Recurse "$gtk\etc\fonts" "$stage\etc"
 $programs = 'WebKit2.dll', 'WebKitWebProcess.exe', 'WebKitNetworkProcess.exe', 'WebKitGPUProcess.exe', 'libEGL.dll', 'libGLESv2.dll'
 Copy-WithLibraries $programs $webkit "$stage\webkit"
 Copy-Item -Recurse "$webkit\WebKit.resources" "$stage\webkit"
+# GStreamer, which our WebKit plays video and sound with. Its libraries go beside GLib, which
+# they are built against, and its plugins where it looks for them from there. The plugins are
+# opened by name while running, as is the program that lists them.
+$media = & $dumpbin /nologo /dependents "$webkit\WebKit2.dll" | Where-Object { $_ -match '^\s+(gst\S+\.dll)\s*$' } | ForEach-Object { $_.Trim() }
+Copy-WithLibraries $media "$gtk\bin" $stage
+$plugins = 'lib\gstreamer-1.0'
+if (Test-Path "$gtk\$plugins") {
+    New-Item -ItemType Directory -Force "$stage\$plugins", "$stage\libexec\gstreamer-1.0" | Out-Null
+    Copy-Item "$gtk\$plugins\*.dll" "$stage\$plugins"
+    Copy-Item "$gtk\libexec\gstreamer-1.0\gst-plugin-scanner.exe" "$stage\libexec\gstreamer-1.0"
+    $theirs = Get-ChildItem "$stage\$plugins\*.dll", "$stage\libexec\gstreamer-1.0\*.exe" | ForEach-Object { & $dumpbin /nologo /dependents $_.FullName } |
+        Where-Object { $_ -match '^\s+(\S+\.dll)\s*$' } | ForEach-Object { $_.Trim() } | Sort-Object -Unique
+    Copy-WithLibraries $theirs "$gtk\bin" $stage
+    $size = (Get-ChildItem "$stage\gst*.dll", "$stage\$plugins\*", "$stage\libexec\gstreamer-1.0\*" | Measure-Object Length -Sum).Sum
+    Write-Host "GStreamer: $([math]::Round($size / 1MB, 1)) MB, with $((Get-ChildItem "$stage\$plugins").Count) plugins, before the installer compresses it"
+}
 # For GTK's libraries, on a computer without Microsoft's C++ runtime.
 Copy-Item "$webkit\vcruntime140.dll", "$webkit\vcruntime140_1.dll", "$webkit\msvcp140.dll" $stage
 

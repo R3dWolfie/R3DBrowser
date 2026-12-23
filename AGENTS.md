@@ -111,7 +111,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
-| `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK and WebKit; setting up a build; building the installer with Inno Setup |
+| `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK, GStreamer and WebKit; setting up a build; building the installer with Inno Setup |
 | `.github/workflows/windows.yml` | Builds the installer on GitHub. Release calls it and signs the result |
 | `.github/workflows/webkit-windows.yml`, `windows/renew-webkit.sh` | Monthly, for WebKit's security fixes: finds a newer commit of WebKit, has the workflow below build ours at it, test, publish and propose it in a pull request. Opens an issue when that fails |
 | `packaging/aur/` | The AUR packages `r3dbrowser-bin` and `r3dbrowser`, and `update.sh`, which points them at a release |
@@ -119,7 +119,8 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/gstreamer-check.ps1`, `gstreamer-test-av1.mp4` | Tries that GStreamer: the elements WebKit needs, no GPL plugin, VP9, Opus and AV1 decoded. Runs on any Windows PC |
 | `docs/WINDOWS-WEBKIT.md` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how it is built and how it is renewed |
 | `.github/workflows/webkit-build-windows.yml`, `windows/build-webkit.py` | Builds that WebKit on GitHub, in parts that hand the build tree on through the cache, and tests the Windows version with it. Called by the monthly workflow or run by hand on master, it then keeps the build as a pre-release and proposes `webkit-build.txt` with it in a pull request |
-| `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names |
+| `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names. `0003` is video through GStreamer |
+| `windows/video-test-vp9-opus.webm` | Two seconds of video, red on the left and blue on the right, that `video_plays` in `windows/src/browser.rs` plays |
 | `scripts/build-webkit-windows.sh` | The other way to build it, cross-compiled on Linux. Never run, and not used |
 
 The sync server is a crate of its own in `server/`: accounts and encrypted records over HTTP, in
@@ -184,7 +185,9 @@ dev-dependencies: cargo gives a project outside the workspace only the crates th
 opens a real window for half a minute, with a throwaway profile. `content_rules_block_a_request` and
 `ads_are_blocked`, run the same way, need our own build of WebKit, which `webkit-build.txt` names:
 WebKit's own build has content rule lists switched off. `ads_are_blocked` downloads the real
-filter lists and compiles them, which takes a minute or two.
+filter lists and compiles them, which takes a minute or two. `video_plays` needs our build too,
+and GStreamer, which `fetch.ps1` unpacks into GTK's folder: a page plays a short video to its end
+and reads its picture back from a canvas.
 `windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs all three, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

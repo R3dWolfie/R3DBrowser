@@ -17,7 +17,7 @@ says so.
 
 | Question | Answer |
 |---|---|
-| YouTube video | **Not from a build option, but within reach.** The Windows port has no Media Source code; switching it on does not compile. WebKit's GStreamer backend, which plays YouTube on Linux, can be brought to Windows with a patch of a few hundred lines and about 10 MB of GStreamer libraries: 6 to 10 weeks. A new Media Foundation backend would be 3 to 6 months. See "Video through GStreamer". |
+| YouTube video | **Not yet, and nearer than planned.** The Windows port has no Media Source code of its own. WebKit's GStreamer backend, which plays YouTube on Linux, now builds for Windows with a patch of ours of about 170 lines, and a plain video plays with it in a test on GitHub; its Media Source code compiles and is not yet tried. See "Video through GStreamer" and, in it, "What is built: a plain video plays". |
 | Ad blocking, by switching content extensions on | **Very likely yes.** The code is shared with Linux and has its Windows pieces. The C functions are there. Nobody upstream builds it on Windows, so expect small fixes. |
 | Building on GitHub's Windows machines | **This is how it is built.** Nothing to install and no licence to accept here. From nothing it takes about 1 hour 20 minutes; after a small change, 5 minutes, because the build tree is kept. Section 3. |
 | Building on this Linux machine | Supported upstream since March 2026 (bug 282276) and faster, but it needs packages installed and Microsoft's licence for the Windows SDK accepted by the owner. Not used. |
@@ -311,6 +311,58 @@ say, push to `win/gstreamer` to see it build, and after merging run the workflow
 master. That keeps the zip as the pre-release `gstreamer-<version>`; put its address and checksum
 into `gstreamer-build.txt`. WebKit must then be built again against it.
 
+### What is built: a plain video plays
+
+23 December 2026. Steps 3 and 4 of the order below are done for a plain `<video>`: our WebKit is
+built with GStreamer and without Media Foundation, and on GitHub's Windows machine a page plays a
+two-second VP9 and Opus WebM to its end. `video_plays` in `windows/src/browser.rs` is the test:
+`currentTime` goes from 0 to 2.01, `videoWidth` is right, `ended` fires, and the video drawn into
+a canvas reads back as its own red and blue, so frames are decoded and painted. The page process
+stays alive. With WebKit's own build the same test times out.
+
+**What it took** is `windows/webkit-patches/0003-gstreamer-on-windows.patch`: about 170 added
+lines in 22 files, and its first lines say what each part is for. Against the list above:
+
+| Item | How it went |
+|---|---|
+| 1, GLib's helpers in WTF | As planned: four guards widened, three files compiled, GLib linked. `USE(GLIB)` stays off |
+| 2, messages without a GLib main loop | 15 lines, and it works: a handler on the bus takes each message as it is posted and emits its signal from WebKit's own run loop, in order. The price: nothing can pop messages from such a bus, which one function does, for Web Audio and speech only. That function needs its own answer when Web Audio is switched on |
+| 3 to 6 | As planned, a few lines each |
+| 7, the build | 30 lines of CMake. GLib and GStreamer are found through pkg-config, from a folder that holds only those two (`media` in `build-webkit.py`): the GTK bundle also has zlib, libpng and HarfBuzz, in other versions than WebKit's |
+| 8, where the plugins are | `find_gstreamer` in `windows/src/main.rs` sets it before WebKit starts, with the list of plugins kept in the profile, and puts the program's folder on the path of the page processes, whose own folder is WebKit's |
+| 9, what the compiler rejects | Guessed at 20 to 60 fixes; it was 5, and 3 of them in Media Source code that had never met Microsoft's compiler. The backend itself compiled almost as it is |
+
+**Not foreseen**, each found by a run that failed:
+
+- *DirectWrite* was linked only as one of Media Foundation's libraries, and the fonts need it.
+- *No sound device.* GStreamer's sink for Windows fails when it opens its device, and the error
+  ended the video too. With no device, the sound now goes to a sink that plays to nowhere, in
+  time. GitHub's Windows machines are such computers, and so is a PC with nothing plugged in.
+- *Elements we do not build.* WebKit asks playbin for deinterlacing and software colour balance.
+  Our GStreamer has neither element, and playbin's "missing plugin" message ended every video.
+  The patch asks only for what is installed. Still missing and only warned about: `subenc`,
+  which turns subtitle tracks inside a file into WebVTT. Adding `deinterlace`, `videofilter` and
+  `subenc` to `gstreamer-windows.yml` is the better cure.
+- *The download buffer* keeps its file in `/var/tmp` and removes it while open. Off on Windows,
+  so a video is buffered in memory.
+
+**Measured there:** `MediaSource.isTypeSupported` says yes to VP9 and Opus in WebM, and no to AV1
+and H.264 in MP4; `canPlayType` says "probably" for the WebM and nothing for H.264 with AAC.
+H.264 is expected, with no graphics card. AV1 is not: the decoder is there, so the cause is
+still to be found. GStreamer's libraries, its 24 plugins and the program that lists them are
+14.7 MB before the installer compresses them, and the installer grew from 59.1 to 65.3 MB.
+`package.ps1` takes all of them for now; choosing only the needed ones, and measuring memory, is
+still to do.
+
+**Not shown by this:** sound that is heard, H.264 and AAC, seeking, anything on a real graphics
+card, and whether the picture is smooth. The installed program was only started with
+`--version`, which loads no WebKit. All of that needs a real PC.
+
+**Media Source, next.** It is switched on in this build and its 5,600 lines compile; nothing in
+them is specific to Linux, and they reach the main thread through WebKit's own queues, not GLib's.
+A test that appends WebM segments should take days, not weeks. What YouTube then needs beyond
+that (quality changes, seeking, its checks of the browser) is the open part.
+
 ### Upstream
 
 - **Nobody.** WebKit's bug tracker has five bugs for GStreamer on Windows, all from November 2013
@@ -403,8 +455,8 @@ own. Do it in this order, stopping if a step fails:
 1. Build our own WebKit as planned in section 3, without video changes, and ship ad blocking.
 2. Build GStreamer with gvsbuild on GitHub (a new workflow), with only the plugins above. Done:
    see "What is built" above.
-3. Write the patch (items 1 to 7), compile, and fix what the compiler finds.
-4. Get the canvas test above passing on GitHub.
+3. Write the patch (items 1 to 7), compile, and fix what the compiler finds. Done.
+4. Get the canvas test above passing on GitHub. Done for a plain video; Media Source is next.
 5. Kodas tries YouTube.
 
 ## 2. Ad blocking
@@ -492,6 +544,7 @@ Studio 2026, whose C++ library refuses any Clang older than 22.
 | | Official | Ours | Why |
 |---|---|---|---|
 | Content rule lists (`ENABLE_CONTENT_EXTENSIONS`) | off | **on** | The ad blocker's engine. Section 2 |
+| Video and sound (`USE_GSTREAMER`, `ENABLE_MEDIA_SOURCE`) | Media Foundation, no Media Source | **GStreamer, with Media Source** | Section 1a. `0003-gstreamer-on-windows.patch` makes it possible. WebKit then needs GLib's and our GStreamer's libraries beside the browser, which the archive does not carry |
 | Debugging information | in every object file, and `.pdb` files | none (`NO_DEBUG_INFORMATION`, which `0001-no-debug-information.patch` adds) | It multiplies the size of the build tree, which has to fit in the cache, and we ship none of it |
 | API and layout tests | built | not built | Programs that test WebKit. A large part of the build, used by no one here |
 | The back-forward list written in Swift (`ENABLE_BACK_FORWARD_LIST_SWIFT`, `ENABLE_IPC_TESTING_SWIFT`) | on | off | It needs a Swift toolchain on the machine and 30 MB of Swift libraries beside WebKit. Off, WebKit uses its C++ one, as it does wherever Swift is missing |
@@ -595,9 +648,11 @@ that takes two minutes and 2 GB), apply the patches before it, change the files,
 `git diff`. A patch that no longer applies after the pin moves fails the build in its first
 minutes.
 
-Video through GStreamer has its place marked in `OPTIONS`: its CMake options, and the folder with
-GLib and GStreamer that `.github/workflows/gstreamer-windows.yml` builds, which the workflow will
-have to download and hand to the script. The script notices changed options and configures again.
+Video through GStreamer is `0003`. For it the step `media` of the script downloads the GTK bundle
+and our GStreamer, as `webkit-build.txt` and `gstreamer-build.txt` name them, and puts the headers,
+import libraries and pkg-config files of GLib and GStreamer, and nothing else of the bundle, into
+`build\media`, which is kept with the tree. When either download changes, WebKit is built again
+against it. The script notices changed options and configures again.
 
 ### The other way: cross-compiled on Linux
 

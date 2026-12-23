@@ -34,6 +34,28 @@ fn webkit_dir() -> PathBuf {
     })
 }
 
+/// Our WebKit plays video and sound with GStreamer, inside its page processes, which inherit what
+/// is set here: where GStreamer's plugins are, where it keeps its list of them, and where its
+/// libraries are, which is beside the program and not in WebKit's folder. Only our plugins are
+/// loaded, also on a computer with a GStreamer of its own. The variable is for running from source.
+fn find_gstreamer(data: &std::path::Path) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let beside = exe.parent().map(PathBuf::from).unwrap_or_default();
+    let plugins = std::env::var_os("R3DBROWSER_GSTREAMER").map_or_else(|| beside.join("lib").join("gstreamer-1.0"), PathBuf::from);
+    let mut path = beside.into_os_string();
+    path.push(";");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    // SAFETY: Windows keeps the environment behind a lock of its own.
+    unsafe {
+        std::env::set_var("PATH", path);
+        std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", plugins);
+        std::env::set_var("GST_REGISTRY_1_0", data.join("gstreamer-plugins.bin"));
+        for other in ["GST_PLUGIN_PATH_1_0", "GST_PLUGIN_PATH"] {
+            std::env::remove_var(other);
+        }
+    }
+}
+
 fn main() -> glib::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("R3DBrowser {}", env!("CARGO_PKG_VERSION"));
@@ -53,6 +75,7 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         }
     }
+    find_gstreamer(&data);
     if let Err(why) = webkit::load(&webkit_dir()) {
         dialogs::fatal(&why);
         return glib::ExitCode::FAILURE;

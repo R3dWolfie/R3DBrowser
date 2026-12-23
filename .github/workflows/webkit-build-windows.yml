@@ -146,6 +146,11 @@ jobs:
       - name: Get WebKit and apply our patches
         if: steps.state.outputs.built != 'true'
         run: python windows\build-webkit.py source $env:WK
+      - name: Get GLib and GStreamer to build against
+        # The GLib of the GTK bundle the browser ships, and our GStreamer, which was built against
+        # it. Kept with the build tree, so this downloads only when one of the two has changed.
+        if: steps.state.outputs.built != 'true'
+        run: python windows\build-webkit.py media $env:WK
       - name: Configure
         # The first time, this also has vcpkg build the libraries WebKit needs.
         id: configure

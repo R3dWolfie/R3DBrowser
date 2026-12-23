@@ -19,6 +19,10 @@ release whose number is higher than its own.
   prepared in the background: the first page of a new profile never waits for them, and a start
   after that only looks them up, in milliseconds, before any page loads. Hiding the ads a site
   serves itself, HTTPS-only mode and exceptions for single sites are not on Windows yet.
+- Windows: videos in pages play, with GStreamer, which our build of WebKit now uses and the
+  installer brings (about 6 MB more). This is the plain `<video>` of most sites; YouTube's way of
+  streaming (Media Source) is built in but not yet tried, and neither is H.264 without a graphics
+  card.
 
 ## 0.2.0 (22 December 2026)
 

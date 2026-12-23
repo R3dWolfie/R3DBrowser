@@ -43,14 +43,15 @@ jobs:
           $version = (Select-String '^version = "(.+)"' windows\Cargo.toml).Matches[0].Groups[1].Value
           if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "windows/Cargo.toml says $version, the tag is $env:GITHUB_REF_NAME" }
 
-      # GTK and WebKit as downloaded. fetch.ps1 checks them against webkit-build.txt on every run,
-      # so nothing a cache was made to hold instead gets into an installer.
+      # GTK, GStreamer and WebKit as downloaded. fetch.ps1 checks them against webkit-build.txt and
+      # gstreamer-build.txt on every run, so nothing a cache was made to hold instead gets into an
+      # installer.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: downloads
         with:
           path: ${{ runner.temp }}\downloads
-          key: windows-downloads-${{ hashFiles('windows/webkit-build.txt') }}
-      - name: Fetch GTK and WebKit
+          key: windows-downloads-${{ hashFiles('windows/webkit-build.txt', 'windows/gstreamer-build.txt') }}
+      - name: Fetch GTK, GStreamer and WebKit
         run: windows\fetch.ps1 -Deps "$env:RUNNER_TEMP\deps" -Downloads "$env:RUNNER_TEMP\downloads"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # Straight away, so a build that fails later does not download them again.
@@ -124,6 +125,30 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture ads_are_blocked
+      - name: Test that a video plays
+        # A short VP9 and Opus video in a page, played to its end by our WebKit through GStreamer,
+        # and drawn into a canvas to see that its picture is there. Fails with a WebKit built
+        # without GStreamer. Its output says what the page saw, and what Media Source would take.
+        working-directory: windows
+        timeout-minutes: 10
+        env:
+          # GStreamer runs in the page processes, whose output is not seen: warnings, and what
+          # WebKit's own elements say, go to a file for each process.
+          GST_DEBUG: "2,webkit*:4"
+          GST_DEBUG_NO_COLOR: "1"
+          GST_DEBUG_FILE: ${{ runner.temp }}\gstreamer-%p.log
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture video_plays
+      - name: Show what GStreamer said
+        # The only clue when the video did not play.
+        if: ${{ !cancelled() }}
+        run: |
+          Get-ChildItem "$env:RUNNER_TEMP\gstreamer-*.log" -ErrorAction SilentlyContinue | ForEach-Object {
+              "::group::$($_.Name), $($_.Length) bytes"
+              Get-Content $_ -Tail 400
+              '::endgroup::'
+          }
       - name: Build the installer
         run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
       - name: Install it, start it, remove it

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds WebKit's Windows port, with our patches, on one of GitHub's Windows machines.
 
-usage: python windows\\build-webkit.py tools | source ROOT | configure ROOT
+usage: python windows\\build-webkit.py tools | source ROOT | media ROOT | configure ROOT
                                       | build ROOT MINUTES | package ROOT FOLDER | keep ROOT
 
 .github/workflows/webkit-build-windows.yml runs these in order, and docs/WINDOWS-WEBKIT.md says
@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -41,10 +42,10 @@ OPTIONS = [
     "-DENABLE_LAYOUT_TESTS=OFF",
     "-DENABLE_BACK_FORWARD_LIST_SWIFT=OFF",
     "-DENABLE_IPC_TESTING_SWIFT=OFF",
-    # Video through GStreamer goes here, once its patch is in webkit-patches/ and the workflow
-    # hands this script the GLib and GStreamer that gstreamer-windows.yml builds:
-    # -DUSE_GSTREAMER=ON -DUSE_GSTREAMER_GL=OFF -DUSE_MEDIA_FOUNDATION=OFF -DENABLE_MEDIA_SOURCE=ON
-    # and -DCMAKE_PREFIX_PATH=<that folder>. "Video through GStreamer" in the document has the rest.
+    # Video and sound through GStreamer and not Media Foundation, which 0003-gstreamer-on-windows.patch
+    # makes possible, and with it Media Source. `media` gets the GLib and GStreamer to build against.
+    "-DUSE_GSTREAMER=ON",
+    "-DENABLE_MEDIA_SOURCE=ON",
 ]
 # What Tools/Scripts/build-webkit asks vcpkg for when no feature is switched off.
 VCPKG_FEATURES = "web;jpeg-xl;lcms;skia;woff2"
@@ -77,6 +78,76 @@ def clang():
     return Path(os.environ["ProgramFiles"], "LLVM", "bin", "clang-cl.exe")
 
 
+def named(file, name):
+    """The address and the checksum that follow `name` in one of the files that name our downloads."""
+    lines = (HERE / file).read_text(encoding="utf-8").splitlines()
+    at = next(index for index, line in enumerate(lines) if line.split()[:1] == [name])
+    return lines[at].split()[1], lines[at + 1].split()[1]
+
+
+def media(root):
+    """GLib and GStreamer to compile and link against, in build\\media: headers, import libraries
+    and pkg-config files, and pkg-config itself. GLib is the one in the GTK bundle the browser
+    ships, GStreamer the one gstreamer-windows.yml built against it. Only these two are taken out
+    of the bundle: it also has zlib, libpng, HarfBuzz and more, in other versions than the ones
+    WebKit gets from vcpkg, and their headers must not get in WebKit's way."""
+    downloads = [named("webkit-build.txt", "GTK"), named("gstreamer-build.txt", "address")]
+    folder = root / "build" / "media"
+    stamp = folder / "made-from.txt"
+    made_from = "".join(f"{address} {checksum}\n" for address, checksum in downloads)
+    if stamp.exists() and stamp.read_text(encoding="utf-8") == made_from:
+        print("GLib and GStreamer are there already.")
+        return
+    if folder.exists():
+        shutil.rmtree(folder)
+    wanted = (
+        "include/glib-2.0/", "lib/glib-2.0/include/", "include/gstreamer-1.0/",
+        "bin/pkg-config.exe", "bin/pkgconf-",
+    )
+    libraries = ("glib-2.0", "gobject-2.0", "gio-2.0", "gmodule-2.0", "gthread-2.0", "gmodule-no-export-2.0", "intl")
+    for address, checksum in downloads:
+        archive = root / "downloads" / address.rsplit("/", 1)[1]
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        if not address.startswith("https://"):
+            sys.exit(f"{address} is not an https address")
+        print(f"Downloading {address}", flush=True)
+        with urllib.request.urlopen(address) as response, open(archive, "wb") as file:
+            shutil.copyfileobj(response, file)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != checksum:
+            sys.exit(f"{address} is not the file that is named with it")
+        with zipfile.ZipFile(archive) as zip:
+            for entry in zip.infolist():
+                name = entry.filename
+                stem = name.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                ours = stem in libraries or stem.startswith(("gst", "gstreamer-"))
+                if entry.is_dir() or name.endswith(".pdb") or not (
+                    name.startswith(wanted)
+                    or (name.startswith("lib/") and name.count("/") == 1 and name.endswith(".lib") and ours)
+                    or (name.startswith("lib/pkgconfig/") and ours)
+                ):
+                    continue
+                file = folder / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                content = zip.read(entry)
+                if name.endswith(".pc"):
+                    # They name the folder they were built in, and libraries that only matter to
+                    # whoever links GLib or GStreamer statically, which are not here to be found.
+                    lines = content.decode("utf-8").splitlines()
+                    lines = [f"prefix={folder.as_posix()}" if line.startswith("prefix=") else line for line in lines]
+                    content = "\n".join(line for line in lines if not line.startswith(("Requires.private:", "Libs.private:"))).encode() + b"\n"
+                file.write_bytes(content)
+                # As old as in the archive, so that nothing looks changed when this is made again.
+                seconds = time.mktime(entry.date_time + (0, 0, -1))
+                os.utime(file, (seconds, seconds))
+        archive.unlink()
+    for name in ("include/glib-2.0/glib.h", "lib/glib-2.0/include/glibconfig.h", "include/gstreamer-1.0/gst/gst.h", "lib/glib-2.0.lib",
+                 "lib/gstreamer-1.0.lib", "lib/gstvideo-1.0.lib", "lib/pkgconfig/gstreamer-1.0.pc", "lib/pkgconfig/glib-2.0.pc", "bin/pkg-config.exe"):
+        if not (folder / name).exists():
+            sys.exit(f"the downloads had no {name}")
+    stamp.write_text(made_from, encoding="utf-8")
+    print(f"GLib and GStreamer are in {folder}: {sum(1 for file in folder.rglob('*') if file.is_file())} files")
+
+
 def environment():
     """The environment of a Visual Studio command prompt, as WebKit's instructions ask for."""
     vswhere = Path(os.environ["ProgramFiles(x86)"], "Microsoft Visual Studio", "Installer", "vswhere.exe")
@@ -90,6 +161,14 @@ def environment():
     env["VCPKG_ROOT"] = os.environ["VCPKG_INSTALLATION_ROOT"]
     env["VCPKG_DISABLE_METRICS"] = "1"
     env["WK_USE_CCACHE"] = "NO"
+    return env
+
+
+def building(root):
+    """The environment CMake and Ninja run in: with gperf, and with pkg-config looking in `media`."""
+    env = environment()
+    env["PATH"] = f"{root / 'gperf' / 'bin'};{env['PATH']}"
+    env["PKG_CONFIG_PATH"] = (root / "build" / "media" / "lib" / "pkgconfig").as_posix()
     return env
 
 
@@ -202,8 +281,7 @@ def source(root):
 def configure(root):
     """As Tools/Scripts/build-webkit --win --release does it, which also only does it once."""
     build = root / "build"
-    env = environment()
-    env["PATH"] = f"{root / 'gperf' / 'bin'};{env['PATH']}"
+    env = building(root)
     compiler = clang().as_posix()
     options = [
         "-DPORT=Win", "-DCMAKE_BUILD_TYPE=Release", "-DDEVELOPER_MODE=ON",
@@ -212,6 +290,10 @@ def configure(root):
         "-DVCPKG_TARGET_TRIPLET=x64-windows-webkit", f"-DVCPKG_MANIFEST_FEATURES={VCPKG_FEATURES}",
         # vcpkg builds the libraries on its own drive, which on these machines is nearly full.
         f"-DVCPKG_INSTALL_OPTIONS=--x-buildtrees-root={(root / 'vcpkg').as_posix()}",
+        # GLib and GStreamer are found through pkg-config, and nothing else is: WebKit asks it for
+        # vcpkg's libraries too, has always got no answer on these machines, and finds them itself.
+        f"-DPKG_CONFIG_EXECUTABLE={(build / 'media' / 'bin' / 'pkg-config.exe').as_posix()}",
+        "-DPKG_CONFIG_USE_CMAKE_PREFIX_PATH=OFF",
         *OPTIONS,
     ]
     # Ninja runs CMake again by itself when a CMake file has changed, but not when these have.
@@ -226,8 +308,7 @@ def configure(root):
 def build(root, minutes):
     """Runs ninja for at most so many minutes. Exits with 75 when there is more to build."""
     folder = root / "build"
-    env = environment()
-    env["PATH"] = f"{root / 'gperf' / 'bin'};{env['PATH']}"
+    env = building(root)
     # Ninja can only be asked to stop through a console, and a job may have none.
     ctypes.windll.kernel32.AllocConsole()
     jobs = (os.cpu_count() or 4) + 1
@@ -294,6 +375,9 @@ def package(root, folder):
         f"Patches, from windows/webkit-patches/ of https://github.com/R3dWolfie/R3DBrowser, in this order:\n"
         + "".join(f"  {patch.name}  sha256 {hashlib.sha256(patch.read_bytes()).hexdigest()}\n" for patch in patches())
         + f"Options: {' '.join(OPTIONS)}\nLibraries from vcpkg: {VCPKG_FEATURES}, at the versions vcpkg-configuration.json of that commit names.\n"
+        f"GLib, from {' sha256 '.join(named('webkit-build.txt', 'GTK'))}\n"
+        f"GStreamer, from {' sha256 '.join(named('gstreamer-build.txt', 'address'))}\n"
+        "Neither is in this archive: it needs their libraries beside it, of these very builds.\n"
         f"Built with:\n{tools()}\nMicrosoft's C++ runtime: {runtime}\n"
     )
     folder.mkdir(parents=True, exist_ok=True)
@@ -314,8 +398,8 @@ if __name__ == "__main__":
     step, arguments = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
     if step == "tools" and not arguments:
         print(tools())
-    elif step in ("source", "configure", "keep") and len(arguments) == 1:
-        {"source": source, "configure": configure, "keep": keep}[step](Path(arguments[0]))
+    elif step in ("source", "media", "configure", "keep") and len(arguments) == 1:
+        {"source": source, "media": media, "configure": configure, "keep": keep}[step](Path(arguments[0]))
     elif step == "build" and len(arguments) == 2:
         build(Path(arguments[0]), int(arguments[1]))
     elif step == "package" and len(arguments) == 2:
