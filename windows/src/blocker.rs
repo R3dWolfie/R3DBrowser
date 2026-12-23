@@ -15,7 +15,7 @@ use r3dbrowser_core::filters::{Kept, Lists, MAX_LIST, VERSION, convert};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 
 pub struct Blocker {
@@ -51,7 +51,11 @@ impl Blocker {
             #[strong]
             this,
             async move {
-                this.load().await;
+                // WebKit always answers, but should it ever not, pages must still load: without
+                // the lists rather than never. They are then compiled again below.
+                if glib::future_with_timeout(Duration::from_secs(2), this.load()).await.is_err() {
+                    eprintln!("the ad blocker's lists were not found in time; pages load without them for now");
+                }
                 this.read.set(true);
                 // Taken out first: what waited may load a page, which can come back here.
                 let waiting = this.waiting.take();

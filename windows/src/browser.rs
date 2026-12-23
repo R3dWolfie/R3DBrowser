@@ -935,7 +935,8 @@ mod tests {
                     "/opened" => ("", format!("<title>Opened</title><button {big} onclick='window.close()'>close</button>")),
                     // It asks once, however often it is clicked.
                     "/ask" => ("", format!("<title>Ask</title><button {big} onclick='if (!this.name) {{ this.name = 1; document.title = confirm(\"Sure?\") }}'>ask</button>")),
-                    "/save" => ("", format!("<title>Save</title><a {big} href='/two' download='saved.html'>save</a>")),
+                    // It saves once, however often it is clicked.
+                    "/save" => ("", format!("<title>Save</title><a {big} href='/two' download='saved.html' onclick='if (this.name) return false; this.name = 1'>save</a>")),
                     "/popup" => ("", "<title>Popup</title><script>open('/opened')</script>".into()),
                     "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "the report".into()),
                     "/tall" => ("", "<title>Tall</title><div style='height:5000px'></div><script>let n = 0; onscroll = () => document.title = `moves ${++n}`</script>".into()),
