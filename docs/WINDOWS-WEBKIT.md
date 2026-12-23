@@ -8,8 +8,10 @@ Everything was read from WebKit's source at the commit the Windows version is pi
 330696@main (`a37536415be76536016ddacf4fd16a02b289367c`, `windows/webkit-build.txt`), and from
 WebKit's bug tracker. Paths below are in WebKit at that commit:
 `https://github.com/WebKit/WebKit/blob/a37536415be76536016ddacf4fd16a02b289367c/<path>`.
-**Nothing was built or run.** This computer has no clang, lld, ninja, ruby or gperf. Where a
-statement could not be settled from source, it says so.
+When it was written nothing had been built or run. Since then the build exists: section 3 says
+how it is made, on GitHub's Windows machines, and what was measured, and section 2 what a test
+showed. The rest is still from reading. Where a statement could not be settled from source, it
+says so.
 
 ## Summary
 
@@ -17,8 +19,8 @@ statement could not be settled from source, it says so.
 |---|---|
 | YouTube video | **Not from a build option, but within reach.** The Windows port has no Media Source code; switching it on does not compile. WebKit's GStreamer backend, which plays YouTube on Linux, can be brought to Windows with a patch of a few hundred lines and about 10 MB of GStreamer libraries: 6 to 10 weeks. A new Media Foundation backend would be 3 to 6 months. See "Video through GStreamer". |
 | Ad blocking, by switching content extensions on | **Very likely yes.** The code is shared with Linux and has its Windows pieces. The C functions are there. Nobody upstream builds it on Windows, so expect small fixes. |
-| Building on this Linux machine | **Yes, supported upstream** since March 2026 (bug 282276). Needs one `pacman` command and Microsoft's licence for the Windows SDK. Roughly 2 to 4 hours the first time. |
-| Building on GitHub's Windows machines | Possible but poor: a cold build does not fit in 6 hours on 4 cores, so it needs several jobs and a compiler cache. Keep as a fallback. |
+| Building on GitHub's Windows machines | **This is how it is built.** Nothing to install and no licence to accept here. From nothing it takes about 1 hour 20 minutes; after a small change, 5 minutes, because the build tree is kept. Section 3. |
+| Building on this Linux machine | Supported upstream since March 2026 (bug 282276) and faster, but it needs packages installed and Microsoft's licence for the Windows SDK accepted by the owner. Not used. |
 | Sandbox | Nothing upstream, no bug open. The way processes pass handles to each other must change first. A first useful step is about 1 to 2 months. |
 | Missing C functions | All four gaps are still missing. Two can be done with an injected bundle and no patch; cookies and URL schemes need small patches. |
 | Keeping it current | Monthly, at the commit WebKit's own Windows builder last passed, plus an early rebuild when a WebKit security advisory names a bug used in attacks. |
@@ -206,12 +208,13 @@ too slow on real PCs.
 |---|---|
 | **gvsbuild** 2026.10.0, the release our GTK already comes from | **Use this.** It has recipes for GStreamer 1.28.8, the base, good and bad plugin sets, libvpx, opus and dav1d 1.5.4 (`gvsbuild/projects/gstreamer.py`, `dav1d.py`), each from the official tarball with a checksum. It builds them with Microsoft's compiler against the very GLib we ship. Its released GTK bundle contains no GStreamer (checked: no `gst*` library in it), so we run it ourselves on a GitHub Windows machine and keep the result as a release, as we do for WebKit. Not confirmed: that its bad-plugins recipe picks up dav1d when dav1d is built first. |
 | Official installer, `gstreamer-1.0-msvc-x86_64-1.28.10.exe` from gstreamer.freedesktop.org (532 MB, SHA-256 `7c43ad88…d3df11`) | Fallback. It is an Inno Setup program, so it cannot be unpacked on Linux without running it, and it brings its own `glib-2.0-0.dll` beside ours. One process can load only one library of that name; GStreamer would then run on our newer GLib, which should work and is not something to discover in the field. |
-| vcpkg, where WebKit's other libraries come from | No. Its GStreamer port would build a third GLib, and cross-compiling GStreamer's build system from Linux is one more unknown. |
+| vcpkg, where WebKit's other libraries come from | No. Its GStreamer port would build a third GLib. |
 
-The Linux cross-build of WebKit then needs only headers, `.lib` files and pkg-config files for
-GLib (in the GTK bundle already) and GStreamer (from our gvsbuild run). It runs nothing from them.
-`Source/cmake/FindGStreamer.cmake` and `FindGLib.cmake` look through pkg-config; pointing them at
-unpacked Windows files in a cross-build is not confirmed.
+The build of WebKit (section 3) then needs only headers, `.lib` files and pkg-config files for
+GLib (in the GTK bundle already) and GStreamer (from our gvsbuild run), unpacked on the machine
+that builds. `Source/cmake/FindGStreamer.cmake` and `FindGLib.cmake` look through pkg-config,
+which the GTK bundle brings as `pkg-config.exe`; that they find the unpacked files beside vcpkg's
+toolchain file is not confirmed.
 
 **What YouTube needs, and the least to ship.** From the elements WebKit asks for by name
 (`mse/AppendPipeline.cpp`, `MediaPlayerPrivateGStreamer.cpp`, `GStreamerCommon.cpp`) and the
@@ -335,8 +338,8 @@ section 4 wants to lock down. That is where a decoder bug should land, but it sh
 
 **Biggest risks**
 
-1. **Nobody can debug it.** There is no Windows PC on this side. Every try is: build WebKit here,
-   upload, run on GitHub, read logs. A deadlock between GStreamer's threads and the main thread
+1. **Nobody can debug it.** There is no Windows PC on this side. Every try is: push a patch,
+   wait for GitHub to build and run it, read logs. A deadlock between GStreamer's threads and the main thread
    (the paint path waits on the main thread on purpose, `triggerRepaint`) is the likeliest bug and
    the hardest to find that way. This risk is the same or worse for route 1.
 2. **Item 2**, messages without a GLib loop. Small, but everything depends on it and it changes
@@ -371,7 +374,16 @@ own. Do it in this order, stopping if a step fails:
 
 ## 2. Ad blocking
 
-It should work. This is the strongest reason to make our own build now.
+**It works**, as far as a test can show. Our build (section 3) has it switched on, and
+`content_rules_block_a_request` in `windows/src/webkit.rs` passes on GitHub's Windows machine: a
+page that loads a script loads it; a rule list that blocks the script is compiled under a new
+name, found in the store again and added to the page's content controller; the same page then
+loads without the script, and the server never sees the request. The browser does not use any of
+this yet: `windows/src/webkit.rs` declares these functions for the test only. To block ads it
+still needs what Linux has in `src/blocker.rs`: the filter lists turned into rule lists,
+compiled once and looked up at the next start, a content controller on the page configuration
+(`Engine::new` makes none today), and the switch in the settings. No further patch to WebKit is
+known to be needed for that. What follows was written before the build existed.
 
 - `ENABLE_CONTENT_EXTENSIONS` is off by default and switched on only by the Apple, GTK and WPE
   ports (`Source/cmake/WebKitFeatures.cmake`, `OptionsGTK.cmake`, `OptionsWPE.cmake`). Windows
@@ -397,110 +409,145 @@ It should work. This is the strongest reason to make our own build now.
 Not confirmed, because no WebKit builder compiles this on Windows and no bug mentions it:
 
 - That it compiles with clang for Windows without touching anything. Expect at most small fixes.
+  (Settled since: two were needed, see section 3.)
 - **Replacing a list that is in use.** The store deletes the old file and moves the new one into
   place (`APIContentRuleListStore.cpp`, around line 455). Windows refuses to delete or replace a
   file that is mapped. Give every compiled list a new name (for example, with a hash of its rules)
-  and remove old names at the next start. That avoids the question.
+  and remove old names at the next start. That avoids the question. (Still not tried: the test
+  takes a new name each time.)
 
 ## 3. Building
 
-### On this machine, cross-compiled (recommended)
+### On GitHub's Windows machines: how it is built
 
-Upstream supports this: bug 282276, landed as 309008@main on 10 March 2026. The compiler is
-`clang-cl` and the linker `lld-link`, both from LLVM; no Microsoft compiler is involved.
-`Tools/Scripts/build-webkit --win --release` on Linux does the following
-(`Tools/Scripts/build-webkit`, `Tools/Scripts/webkitdirs.pm`,
-`Tools/Scripts/check-win-cross-build-deps`, `Source/cmake/OptionsMSVC.cmake`,
-`WebKitLibraries/triplets/x64-windows-webkit.cmake`, `WebKitLibraries/toolchains/windows-cross.cmake`):
+`.github/workflows/webkit-build-windows.yml` builds it, and `windows/build-webkit.py` holds the
+steps. GitHub's Windows machines come with Visual Studio, the Windows SDK, LLVM, CMake, Ninja, Perl,
+Ruby, Python and vcpkg under GitHub's own terms, so nothing is installed on the owner's computer
+and nobody here accepts a licence. The first plan was to cross-compile on the owner's Linux
+computer ("The other way" below); it was dropped because it needs both. The fear that went with
+it, that a build would not fit the six hours a job may run, was wrong by a wide margin: without
+tests and debugging information it takes a little over an hour.
 
-1. Checks for the tools, and offers to download what is missing into `WebKitLibraries/windows/`.
-2. **Windows SDK and Microsoft's C runtime: through xwin** 0.7.0
-   (<https://github.com/Jake-Shadle/xwin>, MIT or Apache-2.0), which downloads them from
-   Microsoft's servers. WebKit's script passes `--accept-license` for you without showing the
-   licence. That licence is Microsoft's, for the Visual Studio Build Tools
-   (<https://go.microsoft.com/fwlink/?LinkId=2086102>). Accepting it is the owner's decision; our
-   script refuses to download until told to.
-3. One library of clang's for Windows (`clang_rt.builtins-x86_64.lib`), taken out of LLVM's Windows
-   release (Apache-2.0 with the LLVM exception).
-4. **vcpkg** (MIT) builds the libraries WebKit needs, for Windows, with the same compiler: ICU,
-   curl with HTTP/3, LibreSSL, libxml2, libxslt, SQLite, libjpeg-turbo, libpng, libwebp, HarfBuzz,
-   brotli, woff2, libjxl, lcms, zlib (`vcpkg.json`, `vcpkg-configuration.json`). These are the
-   libraries already inside the official build we ship.
-5. Configures with CMake and builds with ninja.
+It is a native build, done the way WebKit's own Windows builder does it
+(`Tools/Scripts/build-webkit --win --release`, read in `Tools/Scripts/webkitdirs.pm`): the
+environment of a Visual Studio command prompt, `clang-cl` from LLVM as the compiler, vcpkg for
+the libraries (`vcpkg.json` and `vcpkg-configuration.json` in WebKit, which fix their versions),
+CMake with `-DPORT=Win -DCMAKE_BUILD_TYPE=Release -DDEVELOPER_MODE=ON`, and Ninja. The script
+calls CMake and Ninja itself, with the arguments `build-webkit` would give, because it has to
+stop Ninja when a job's time is nearly up. It runs on the image `windows-2022`: Visual Studio
+2022 and LLVM 20, as WebKit's builder has. On `windows-2025` the same LLVM stands beside Visual
+Studio 2026, whose C++ library refuses any Clang older than 22.
 
-**Arch packages:** `clang lld llvm ninja cmake ruby gperf ccache zstd`. cmake, perl, python and git
-are here already. ccache is optional and makes the monthly rebuild much cheaper; WebKit uses it by
-itself when it is installed (`Source/cmake/WebKitCCache.cmake`).
+**What differs from the official build**, all in `OPTIONS` at the top of the script:
 
-**The one known snag on Arch.** WebKit's scripts name the tools as Debian's LLVM 20 packages do:
-`clang-cl-20`, `lld-link-20`, `/usr/bin/llvm-lib-20` and so on, in three files. Arch has LLVM
-23.1.7 under plain names. Our script rewrites those names in its own copy of the source; no links
-in `/usr/bin` are needed. Whether LLVM 23 compiles a WebKit that upstream builds with LLVM 20 is
-**not confirmed**. Warnings are not errors on Windows (`Source/cmake/WebKitCompilerFlags.cmake`,
-line 166), which helps, but a newer compiler can still reject code. If it does, the fallback is
-LLVM 20 from LLVM's own Linux release in a folder of its own, not a system package.
+| | Official | Ours | Why |
+|---|---|---|---|
+| Content rule lists (`ENABLE_CONTENT_EXTENSIONS`) | off | **on** | The ad blocker's engine. Section 2 |
+| Debugging information | in every object file, and `.pdb` files | none (`NO_DEBUG_INFORMATION`, which `0001-no-debug-information.patch` adds) | It multiplies the size of the build tree, which has to fit in the cache, and we ship none of it |
+| API and layout tests | built | not built | Programs that test WebKit. A large part of the build, used by no one here |
+| The back-forward list written in Swift (`ENABLE_BACK_FORWARD_LIST_SWIFT`, `ENABLE_IPC_TESTING_SWIFT`) | on | off | It needs a Swift toolchain on the machine and 30 MB of Swift libraries beside WebKit. Off, WebKit uses its C++ one, as it does wherever Swift is missing |
+| Microsoft's C++ runtime in the archive | from the builder's compiler | from the redistributable folder of the Visual Studio that compiled ours | Code needs a runtime at least as new as the compiler's headers. The official archive's is older than this compiler |
 
-**CMake options** (given through `--cmakeargs`):
+One tool is downloaded: **gperf**, which WebKit needs and the machine lacks. It is GnuWin32's
+3.0.1, the one WebKit's instructions for Windows name, from
+<https://downloads.sourceforge.net/project/gnuwin32/gperf/3.0.1/gperf-3.0.1-bin.zip> (SHA-256
+`413d9f55…962dcc`, checked on every run). It is GPL software. It runs on GitHub's machine to write
+lookup tables and none of it is shipped.
 
-- `-DENABLE_CONTENT_EXTENSIONS=ON`
-- `-DENABLE_API_TESTS=OFF -DENABLE_LAYOUT_TESTS=OFF`: both are on by default on Windows and are
-  large.
-- Not `-DENABLE_MEDIA_SOURCE=ON`, until a backend exists (section 1; with GStreamer, section 1a).
-- Release flags without `/Z7`. WebKit's toolchain file puts debug information into every object
-  file of a release build, which multiplies disk and memory. We do not ship debug files.
+**The kept tree.** The workflow keeps `build\` whole in GitHub's cache: object files, generated
+sources, vcpkg's installed libraries. The next run restores it and compiles only what a changed
+file reaches. That makes a compiler cache and vcpkg's own binary cache unnecessary. Three things
+make it work, all in the script:
 
-`build-webkit` itself adds `-DPORT=Win`, the vcpkg toolchain file, the triplet, the SDK paths and
-`-DDEVELOPER_MODE=ON`.
+- *Source times.* Ninja rebuilds whatever is older than its source, and every job checks WebKit
+  out afresh, which would make every file new. So `build\source-times.txt` keeps the content
+  and the time of every source file as first seen, and a file whose content is the same gets
+  its old time back. A file changed by a new patch or a new commit keeps its new time and is
+  rebuilt, with all that includes it.
+- *Links.* The build reaches WebKit's headers through 4,500 links. The archive the cache makes
+  brings a link back as something Windows can neither open nor remove. So the links are taken
+  out before the tree is kept, listed in `build\links.txt` with their age, and made again, as
+  old as they were: Ninja on Windows looks at the age of the link, not of what it points to.
+- *Its name* holds the versions of clang, Visual Studio's compiler, the Windows SDK, CMake, Ninja
+  and vcpkg. When GitHub updates one of them the tree is not continued, because its files would
+  look up to date and not be. A build from nothing follows.
 
-**Estimates**, from the size of the Linux build and not measured:
+A repository gets 10 GB of cache for everything, and an entry cannot be replaced, so each job
+removes the trees kept before it once its own is saved: 0.87 GB, and twice that for a moment.
+GitHub drops an entry that nothing has read for seven days, so the monthly build is always from
+nothing. A cache also belongs to its branch: the first run on master builds from nothing even
+when a branch has just built the same. To throw the tree away on purpose, raise `STATE` at the
+top of the workflow.
 
-| | First build | Monthly rebuild with ccache |
-|---|---|---|
-| Time, 8 jobs at low priority | 2 to 4 hours, plus 20 to 40 minutes for vcpkg's libraries | 30 to 90 minutes, depending on how much of WebKit changed |
-| Memory | up to 2 GB a job, and 6 to 10 GB for the final link: 16 GB free is comfortable with 8 jobs | the same |
-| Disk | 25 to 40 GB without debug information (source 3 GB, SDK 1 to 2 GB, vcpkg 5 GB, build 15 to 30 GB), more than double with it | plus the cache, 10 to 20 GB |
+**In parts.** Should a build ever take longer than a job may run, it still ends. The `build`
+job runs up to three times, one after the other. Each part builds until `BUDGET` minutes after
+its start (285), then asks Ninja to stop as Ctrl+C would, which stops the compilers and removes
+what they left half made, and keeps the tree; the next part goes on from there. The part that
+finishes packs the result, and the parts after it find that done and end in a minute. If three
+are not enough, the third fails with the tree kept: run the workflow again and it goes on. This
+was tried with parts of 40 and 50 minutes.
 
-This machine has 20 threads, 31 GB of memory and 330 GB free. All 20 threads would be faster but
-can exhaust memory while the owner is using the computer; 8 is the safe default.
+**Measured**, on 22 and 23 December 2026, at 330696@main, on GitHub's standard Windows machines
+(4 cores, 16 GB):
 
-**Does it run Windows programs during the build?** It must not, on this machine. Upstream's support
-exists precisely so that it does not, and the scripts contain no call to Wine. Not confirmed for
-every library vcpkg builds; if one tries to run a tool it has just built, that step fails and is
-visible.
+| | |
+|---|---|
+| From nothing | About 1 hour 20 minutes of one job: 2 minutes to fetch WebKit, 12 for vcpkg's libraries and CMake, a little over an hour for Ninja (8,760 steps). Measured in two parts cut short at 50 minutes, to try the hand-over: 51 and 33 minutes |
+| After a change to two files of WebKit, from the kept tree | 4 minutes 40 seconds, linking and packing included |
+| With nothing changed, from the kept tree | WARM |
+| The whole run, with the three `build` parts, the Windows version's tests and its installer | 12 minutes after that change |
+| Kept tree in the cache | 0.87 GB; 1.7 GB for the moment two exist |
+| The archive | 70.1 MB, 207 MB unpacked. The installer made with it is 59.1 MB; with the official build, 61.4 MB |
 
-**What the build does not produce:** `vcruntime140.dll`, `vcruntime140_1.dll` and `msvcp140.dll`,
-which the installer copies beside WebKit (`windows/package.ps1`). xwin fetches what is needed to
-link, not the files to ship. Keep taking them from the official build or from Microsoft's
-redistributable.
+What the compiler had to be told, in `0002-content-rule-lists-on-windows.patch`: one ambiguous
+constructor call, and one function that every port defines and Windows did not. Section 2's
+"expect small fixes" held.
 
-### On GitHub's Windows machines
+### Running it
 
-Possible, not recommended.
+- **To try a change** (a patch, an option, a newer commit): push it to the branch
+  `win/webkit-build`. The workflow builds, then calls `windows.yml` with the result, which builds
+  the Windows version with it, runs its tests (`real_pages`, and `content_rules_block_a_request`,
+  which compiles a rule list and sees a request blocked), builds the installer and installs it.
+  The archive stays with the run for a week as the artifact `webkit-own`, the installer for three
+  days as `unsigned-windows`. Nothing is published.
+- **To publish**: Actions > "WebKit for Windows, our build" > Run workflow, on master. The same,
+  and then the archive is kept as a pre-release named `webkit-own-<revision>` (a second build of
+  one revision gets `-2`, since a release here cannot be changed). The run's summary gives the two
+  lines, `address` and `sha256`, to put into `windows/webkit-build.txt`; from then on `fetch.ps1`
+  and `package.ps1` use our build. The archive has the layout of the official one, everything
+  under `bin\`, and a `source.txt` that names the commit, the patches with their checksums, the
+  options and the compiler.
+- **When a part fails**, its log shows what failed and nothing else; everything Ninja and vcpkg
+  said is in the artifact `logs-part-<n>`. Ninja is told to build all it still can after a
+  failure, so one run shows every error, and the tree is kept, so the fix, once pushed, compiles
+  only what was missing.
 
-- A native build needs Visual Studio's SDK (on the runner), LLVM, ninja, Perl, Python, Ruby, gperf
-  and vcpkg with `VCPKG_ROOT` set (`Tools/Scripts/build-webkit`, line 281;
-  <https://docs.webkit.org/Ports/WindowsPort.html>, which still describes the older way of getting
-  libraries).
-- **Time.** No figure for 4 cores was found. From the estimate above (20 to 30 hours of one core),
-  a cold build is 5 to 8 hours on 4 cores: at or over the 6-hour limit. It would have to stop
-  itself before the limit, save the compiler cache, and continue in a second and third job.
-- **Cache.** A repository gets 10 GB of cache. A full WebKit compiler cache is about that size
-  compressed, so it fits barely and pushes everything else out.
-- **Disk.** Tight on a standard runner unless debug information is dropped.
-- Its one advantage: the runner already has Microsoft's SDK installed, so the owner downloads
-  and accepts nothing.
+### Our patches
 
-### Recommendation
+`windows/webkit-patches/*.patch`, applied with `git apply` in the order of their names, so number
+them. Text above the first `diff --git` line is ignored and says what the patch is for. To write
+one: check WebKit out at the pinned commit (the first lines of `source` in the script show a way
+that takes two minutes and 2 GB), apply the patches before it, change the files, and save
+`git diff`. A patch that no longer applies after the pin moves fails the build in its first
+minutes.
 
-**Cross-compile here.** It is the route upstream wrote and keeps working; it is several times
-faster; an incremental rebuild is cheap; and failures can be looked at directly. GitHub then only
-tests the result: the build is uploaded to a release, as the official one is today, and
-`windows.yml` downloads it. Keep the GitHub build in mind only if this machine cannot be used.
+Video through GStreamer has its place marked in `OPTIONS`: its CMake options, and the folder with
+GLib and GStreamer that `.github/workflows/gstreamer-windows.yml` builds, which the workflow will
+have to download and hand to the script. The script notices changed options and configures again.
 
-`scripts/build-webkit-windows.sh` runs the recommended build. **It has not been run**; every step
-that could not be checked is marked in it. With `R3D_GSTREAMER` set to a folder of GLib and GStreamer
-for Windows it asks for the GStreamer backend; that stops at once until the patch described in
-"Video through GStreamer" exists.
+### The other way: cross-compiled on Linux
+
+Not used. Upstream supports it since March 2026 (bug 282276, 309008@main), with `clang-cl` and
+`lld-link` and no Microsoft compiler, and it would be several times faster on the owner's
+20-thread computer than on GitHub's four cores. But it needs `sudo pacman -S clang lld llvm ninja
+cmake ruby gperf zstd`, and it downloads Microsoft's Windows SDK and C runtime through xwin,
+which means accepting Microsoft's licence for the Visual Studio Build Tools
+(<https://go.microsoft.com/fwlink/?LinkId=2086102>): both are the owner's to do, and the build is
+meant to run without him. Two more things were never settled: WebKit's scripts name the tools as
+Debian's LLVM 20 packages do, and whether Arch's newer LLVM compiles this WebKit.
+`scripts/build-webkit-windows.sh` is that route, written from source and **never run**. It can go
+if nobody takes it up.
 
 ## 4. Sandbox
 
@@ -575,17 +622,33 @@ same fix is in WebKit's main branch, usually weeks earlier.
   what `renew-webkit.sh` already finds. Keep that script: it picks the commit, and its download is
   the reference to compare our build's files against. Never take the newest commit blindly; main
   is where new bugs arrive too.
-- **Each time:** move the pin, apply our patches, build, run `windows.yml` against the new build,
-  and ask for a test on a real PC before a release. An incremental build with ccache should be
-  under two hours. Allow half a day when something breaks.
+- **Each time:**
+  1. `.github/workflows/webkit-windows.yml` runs on the 3rd of the month. If WebKit's builder has
+     a newer build, it proposes it in a pull request whose check builds and tests the Windows
+     version with that official build. That shows first, and cheaply, whether WebKit's C
+     interface still fits `windows/src/webkit.rs`.
+  2. Push the proposal's change to `windows/webkit-build.txt` to the branch `win/webkit-build`.
+     Our build of the new commit starts by itself; fix what no longer applies or compiles there.
+  3. Merge both, then run "WebKit for Windows, our build" by hand on master. It builds once
+     more from nothing, tests, and publishes `webkit-own-<revision>`.
+  4. Put the two lines its summary gives into `windows/webkit-build.txt`, and ask for a test on
+     a real PC before a release.
+
+  Step 1 needs nobody. Steps 2 to 4 are a few minutes of somebody's time each, around builds
+  that take hours by themselves. Allow half a day when something breaks. Between steps 3 and 4
+  master names the official build again, which blocks no ads: do not release from there.
 - **What breaks between commits:**
   - The C interface. It is not stable: callback tables gain and lose slots
     (`windows/src/webkit.rs` must match the headers slot by slot). Diff
     `Source/WebKit/UIProcess/API/C` between the two commits every time.
   - Our patches, when the code under them moves. Small additive patches break least; a sandbox or
     a media backend will need attention almost every month until it is upstream.
-  - The build recipe: the tool names, the versions in `vcpkg-configuration.json` (a change there
-    rebuilds every library), the xwin version, and the LLVM version WebKit expects.
+  - The build recipe: the versions in `vcpkg-configuration.json` (a change there rebuilds every
+    library), and the LLVM version WebKit expects.
+  - GitHub's machines. The build runs on the image `windows-2022` because it has Visual Studio
+    2022 beside LLVM 20, as WebKit's own builder has. `windows-2025` has the same LLVM beside
+    Visual Studio 2026, whose C++ library refuses any Clang older than 22. When `windows-2022`
+    goes, the build needs an image whose LLVM and Visual Studio fit each other and WebKit.
   - Options nobody upstream builds on Windows, content extensions first. A change that breaks
     them on Windows will not be noticed upstream. Offering our fixes upstream, and asking for the
     option to be on by default for Windows, is the lasting cure.
@@ -599,20 +662,15 @@ same fix is in WebKit's main branch, usually weeks earlier.
    - make video the next project, through GStreamer ("Video through GStreamer": 6 to 10 weeks,
      about 10 MB more in the installer), not through a new Media Foundation backend (3 to 6 months).
    Route 3's one-hour test on a Windows PC is still worth doing first: it costs nothing.
-2. **Install the tools**, once:
-
-       sudo pacman -S --needed clang lld llvm ninja cmake ruby gperf ccache zstd
-
-3. **Read Microsoft's licence for the Windows SDK and C runtime, and accept it or not:**
-   <https://go.microsoft.com/fwlink/?LinkId=2086102>. It is the licence of the Visual Studio Build
-   Tools. Whether its terms cover this use is for the owner to judge. If accepted, the build is
-   started with:
-
-       scripts/build-webkit-windows.sh --accept-microsoft-licence
-
-   Without that flag the script stops before downloading anything of Microsoft's.
-4. **Leave the computer on** for the first build: 2 to 4 hours at low priority, and 25 to 40 GB
-   under `~/.cache/r3dbrowser-webkit-build`.
+2. **Nothing for the build.** It runs on GitHub's machines (section 3): no tools to install, no
+   licence of Microsoft's to accept, no computer to leave on.
+3. **Publish a build when one is wanted:** on GitHub, Actions > "WebKit for Windows, our build" >
+   Run workflow, on master. Hours later its summary gives two lines for
+   `windows/webkit-build.txt`.
+4. **Know what the archive carries of Microsoft's:** the C++ runtime (`vcruntime140.dll`,
+   `msvcp140.dll` and their relatives), as the official archive does, now taken from the
+   redistributable folder of the Visual Studio on GitHub's machine. Microsoft allows these files
+   to be shipped with a program; the installer already ships three of them.
 5. **Say whether shipping GStreamer is acceptable.** Its licence is LGPL, like GTK, GLib and
    WebKit, which are shipped already. It means: we publish what we built it from, name it in the
    About page, and keep its DLLs as separate files. We would ship free decoders only (VP9, AV1,

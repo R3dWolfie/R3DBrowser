@@ -99,7 +99,10 @@ WebKitGTK. It shares `src/address.rs`, `src/settings.rs` and `src/style.css`.
 | `.github/workflows/windows.yml` | Builds the installer on GitHub. Release calls it and signs the result |
 | `windows/renew-webkit.sh`, `.github/workflows/webkit-windows.yml` | Monthly: a newer WebKit for Windows, kept as a pre-release and proposed in a pull request |
 | `packaging/aur/` | The AUR packages `r3dbrowser-bin` and `r3dbrowser`, and `update.sh`, which points them at a release |
-| `docs/WINDOWS-WEBKIT.md`, `scripts/build-webkit-windows.sh` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how to build it, and the script that will. Not yet run |
+| `docs/WINDOWS-WEBKIT.md` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how it is built and how it is renewed |
+| `.github/workflows/webkit-build-windows.yml`, `windows/build-webkit.py` | Builds that WebKit on GitHub, in parts that hand the build tree on through the cache; tests the Windows version with it; run by hand on master, keeps it as a pre-release |
+| `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names |
+| `scripts/build-webkit-windows.sh` | The other way to build it, cross-compiled on Linux. Never run, and not used |
 
 The sync server is a crate of its own in `server/`: accounts and encrypted records over HTTP, in
 one SQLite file. `docs/SYNC.md` is its protocol; change both together.
@@ -154,6 +157,8 @@ without a graphics card. With `-g` it measures on the graphics
 card instead, through `scripts/gpu.sh`: for benchmarks only, never tests, and not while the card is busy.
 
 On Windows: `. windows\env.ps1`, then `cargo test` in `windows/`. `cargo test -- --ignored real_pages`
-opens a real window for half a minute, with a throwaway profile. `windows\fetch.ps1` downloads the
+opens a real window for half a minute, with a throwaway profile. `content_rules_block_a_request`, run
+the same way, needs our own build of WebKit: the official one has content rule lists switched off.
+`windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs both, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

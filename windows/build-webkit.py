@@ -29,7 +29,7 @@ HERE = Path(__file__).resolve().parent
 OUT_OF_TIME = 75
 
 # The official build has these two on, and they are all it tests.
-# - API and layout tests: programs that test WebKit, a third of the build, shipped by no one.
+# - API and layout tests: programs that test WebKit, a large part of the build, shipped by no one.
 # - The two Swift features: a second back-forward list, written in Swift, which the official build
 #   uses in place of the C++ one. It needs a Swift toolchain to build and 30 MB of Swift libraries
 #   beside WebKit. GTK's releases use the C++ one, and so do we.
