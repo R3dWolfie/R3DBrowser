@@ -13,10 +13,12 @@ path = "src/main.rs"
 
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
+anyhow = "1.0.105"
+futures-channel = "0.3"
 gdk4-win32 = "0.11"
 gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
 libloading = "0.9.1"
-r3dbrowser-core = { path = "../core" }
+r3dbrowser-core = { path = "../core", features = ["filters"] }
 r3dbrowser-widgets = { path = "../widgets" }
 # SQLite is compiled into the program: Windows has none to link to.
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -28,6 +30,7 @@ version = "0.61"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",

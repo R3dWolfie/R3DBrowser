@@ -1,4 +1,5 @@
 //! The window: tabs, toolbar, commands, and what is remembered between starts.
+use crate::blocker::Blocker;
 use crate::history::{self, Places};
 use crate::settings::{ACCENTS, SEARCH_ENGINES, Scheme, Settings};
 use crate::store::Store;
@@ -9,6 +10,7 @@ use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
+use r3dbrowser_core::filters::Lists;
 use r3dbrowser_widgets::icons;
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
 use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
@@ -101,6 +103,8 @@ pub struct Browser {
     /// Addresses of closed tabs, the last one at the end.
     closed: RefCell<Vec<String>>,
     engine: OnceCell<Engine>,
+    /// Starts with WebKit. Absent with a WebKit that cannot block, as its own build for Windows.
+    blocker: OnceCell<Rc<Blocker>>,
     settings: RefCell<Settings>,
     css: gtk::CssProvider,
     logo: gdk::Texture,
@@ -237,6 +241,7 @@ impl Browser {
             notes: Cell::default(),
             closed: RefCell::default(),
             engine: OnceCell::new(),
+            blocker: OnceCell::new(),
             settings: RefCell::new(settings),
             css,
             logo,
@@ -289,6 +294,21 @@ impl Browser {
                 _ => Scheme::Dark,
             }
         });
+        let block_ads = gio::SimpleAction::new_stateful("block-ads", None, &self.settings.borrow().block_ads.to_variant());
+        block_ads.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |action, _| {
+                let on = !this.settings.borrow().block_ads;
+                action.set_state(&on.to_variant());
+                this.settings.borrow_mut().block_ads = on;
+                this.save_settings();
+                if let Some(blocker) = this.blocker.get() {
+                    blocker.set_on(on);
+                }
+            }
+        ));
+        self.window.add_action(&block_ads);
         adw::StyleManager::default().connect_dark_notify(clone!(
             #[weak(rename_to = this)]
             self,
@@ -458,9 +478,23 @@ impl Browser {
         surface.handle().0 as HWND
     }
 
-    /// WebKit starts with the first web page, so that a blank window opens at once.
-    pub fn engine(&self) -> &Engine {
-        self.engine.get_or_init(|| Engine::new(&self.data.join("webkit")))
+    /// WebKit starts with the first web page, so that a blank window opens at once. The ad
+    /// blocker starts with it and holds nothing up: its lists go to work when they have been read.
+    pub fn engine(self: &Rc<Self>) -> &Engine {
+        self.engine.get_or_init(|| {
+            let engine = Engine::new(&self.data.join("webkit"));
+            let settings = self.settings.borrow();
+            let this = Rc::downgrade(self);
+            let failed = move |why: &str| {
+                if let Some(this) = this.upgrade() {
+                    this.notify(&format!("Could not set up the ad blocker: {why}"), None);
+                }
+            };
+            if let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed) {
+                let _ = self.blocker.set(blocker);
+            }
+            engine
+        })
     }
 
     pub fn tab_of(&self, page: &adw::TabPage) -> Option<Rc<Tab>> {
@@ -847,6 +881,7 @@ fn main_menu() -> gio::Menu {
         choices
     };
     let settings = gio::Menu::new();
+    settings.append(Some("Block Ads and Trackers"), Some("win.block-ads"));
     settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
     settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
     settings.append_submenu(Some("Theme"), &choices("scheme", ["Dark", "Light", "System"].map(|s| (s, s.to_string())).to_vec()));
@@ -858,9 +893,11 @@ fn main_menu() -> gio::Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use r3dbrowser_core::filters::LISTS;
     use r3dbrowser_widgets::urlbar::Item;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel, ReleaseDC, SelectObject};
@@ -903,9 +940,13 @@ mod tests {
     }
 
     async fn until(what: &str, done: impl Fn() -> bool) {
+        until_within(20, what, done).await;
+    }
+
+    async fn until_within(seconds: u64, what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
         while !done() {
-            assert!(start.elapsed() < Duration::from_secs(20), "timed out: {what}");
+            assert!(start.elapsed() < Duration::from_secs(seconds), "timed out: {what}");
             glib::timeout_future(Duration::from_millis(50)).await;
         }
         println!("ok: {what}"); // The last one printed tells where a crash happened.
@@ -1001,6 +1042,8 @@ mod tests {
         app.register(gio::Cancellable::NONE).unwrap();
         let browser = Browser::new(&app, data.path());
         browser.settings.borrow_mut().download_dir = data.path().join("got").to_string_lossy().into();
+        // Without filter lists: this test is about pages, and stays off the internet.
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
         browser.present();
         let site = serve();
         glib::MainContext::default().block_on(async {
@@ -1172,6 +1215,118 @@ mod tests {
             assert!(restored.view().is_none(), "a restored tab waits until it is looked at");
         });
         println!("real_pages passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// A site on this machine whose pages ask for two scripts: one that EasyList knows as an ad by
+    /// its name ("/adserver."), and one of the site's own. And the paths that were asked for.
+    fn serve_ads() -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..length]).split(' ').nth(1).unwrap_or_default().to_string();
+                let (kind, body) = match path.as_str() {
+                    "/adserver.js" => ("text/javascript", "window.ad = true"),
+                    "/own.js" => ("text/javascript", "window.own = true"),
+                    _ => ("text/html", "<title>Loading</title><script src='/adserver.js'></script><script src='/own.js'></script>\
+                        <script>document.title = location.pathname + (window.own ? '' : ' broken') + (window.ad ? ' with the ad' : ' without the ad')</script>"),
+                };
+                seen.lock().unwrap().push(path);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all((head + body).as_bytes());
+            }
+        });
+        (site, asked)
+    }
+
+    /// What Windows says the processes of WebKit and of this test weigh.
+    fn print_memory(when: &str) {
+        let listed = std::process::Command::new("tasklist").output().map(|list| String::from_utf8_lossy(&list.stdout).into_owned());
+        println!("memory {when}:");
+        for line in listed.unwrap_or_default().lines().filter(|line| line.starts_with("WebKit") || line.to_lowercase().starts_with("r3dbrowser")) {
+            println!("  {line}");
+        }
+    }
+
+    /// The real lists, downloaded and compiled, keep an ad from being asked for, and the switch in
+    /// the menu lets it through again. Needs the internet, and opens a window for a minute or two.
+    /// usage: cargo test -- --ignored ads_are_blocked
+    #[test]
+    #[ignore]
+    fn ads_are_blocked() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"))).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.present();
+        let (site, asked) = serve_ads();
+        let count = |script: &str| asked.lock().unwrap().iter().filter(|path| *path == script).count();
+        glib::MainContext::default().block_on(async {
+            let go = async |path: &str, ad: &str| {
+                browser.bar.entry.set_text(&format!("{site}{path}"));
+                browser.bar.entry.emit_activate();
+                until(&format!("{path} loads {ad}"), || title(&browser) == format!("{path} {ad}")).await;
+                until("it is complete", || !browser.loading.get()).await;
+            };
+            let switch = || gio::prelude::ActionGroupExt::activate_action(&browser.window, "block-ads", None);
+
+            // A new profile has no lists yet, and its first page does not wait for them.
+            let start = Instant::now();
+            go("/first", "with the ad").await;
+            println!("the first page of a new profile is there after {:?}", start.elapsed());
+            assert_eq!(count("/adserver.js"), 1);
+            print_memory("before there are lists");
+            let blocker = browser.blocker.get().expect("this build of WebKit has content rule lists switched off").clone();
+            until_within(300, "the lists are downloaded and compiled", || blocker.lists() > 0).await;
+            println!("the lists of a new profile are at work after {:?}", start.elapsed());
+            for file in std::fs::read_dir(data.path().join("filters")).unwrap().flatten() {
+                println!("  {} bytes in {}", file.metadata().unwrap().len(), file.file_name().to_string_lossy());
+            }
+
+            go("/second", "without the ad").await;
+            assert_eq!((count("/adserver.js"), count("/own.js")), (1, 2), "the ad is not asked for, the site's own script is");
+            print_memory("with the lists at work");
+
+            switch();
+            assert!(!browser.settings.borrow().block_ads);
+            assert!(!Settings::load(&data.path().join("settings.json")).block_ads, "the switch is kept");
+            go("/third", "with the ad").await;
+            assert_eq!(count("/adserver.js"), 2, "switched off, the ad is asked for");
+            switch();
+            assert!(Settings::load(&data.path().join("settings.json")).block_ads);
+            go("/fourth", "without the ad").await;
+            assert_eq!(count("/adserver.js"), 2, "and switched on again it is not, without a restart");
+
+            // The next start finds the compiled lists and compiles nothing.
+            let stamp = || std::fs::metadata(data.path().join("filters/updated")).unwrap().modified().unwrap();
+            let compiled = stamp();
+            let start = Instant::now();
+            let lists = Lists::of(&browser.settings.borrow());
+            let again = Blocker::start(browser.engine(), data.path().join("filters"), true, lists, |why| panic!("{why}")).unwrap();
+            while again.lists() < blocker.lists() {
+                assert!(start.elapsed() < Duration::from_secs(20), "timed out: the compiled lists are found again");
+                glib::timeout_future(Duration::from_millis(2)).await;
+            }
+            println!("a start with compiled lists has them at work after {:?}", start.elapsed());
+            glib::timeout_future(Duration::from_secs(2)).await;
+            assert_eq!(stamp(), compiled, "nothing was compiled again");
+            go("/fifth", "without the ad").await;
+            assert_eq!(count("/adserver.js"), 2);
+        });
+        println!("ads_are_blocked passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 }

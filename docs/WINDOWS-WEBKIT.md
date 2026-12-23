@@ -413,12 +413,24 @@ own. Do it in this order, stopping if a step fails:
 `content_rules_block_a_request` in `windows/src/webkit.rs` passes on GitHub's Windows machine: a
 page that loads a script loads it; a rule list that blocks the script is compiled under a new
 name, found in the store again and added to the page's content controller; the same page then
-loads without the script, and the server never sees the request. The browser does not use any of
-this yet: `windows/src/webkit.rs` declares these functions for the test only. To block ads it
-still needs what Linux has in `src/blocker.rs`: the filter lists turned into rule lists,
-compiled once and looked up at the next start, a content controller on the page configuration
-(`Engine::new` makes none today), and the switch in the settings. No further patch to WebKit is
-known to be needed for that. What follows was written before the build existed.
+loads without the script, and the server never sees the request.
+
+The browser uses it (`windows/src/blocker.rs`): the lists of the Linux version, chosen, aged and
+converted by the code both share (`core/src/filters.rs`), downloaded through Windows' own HTTP
+client, compiled into the folder `filters` of the profile and looked up there at the next start.
+All pages share one content controller, so lists go to work, and the switch in the menu takes
+effect, in the pages that are open. It starts with WebKit, at the first web page, and no page
+waits for it: a new profile's first pages load unfiltered until the lists are compiled, and a
+later start's first page can in principle win the race against the lookup. `ads_are_blocked` in
+`windows/src/browser.rs` goes through all of it with the real lists. Two things differ from Linux:
+
+- Every update compiles under new names, and the lists before it are deleted at the next start
+  (see "Replacing a list that is in use" below).
+- The hiding rules for single sites are not applied. On Linux they are a style sheet added to the
+  page; the C interface has user scripts only, and those run in the page's own world (section 5).
+  The hiding rules for all sites are a rule list like the others and do work.
+
+What follows was written before the build existed.
 
 - `ENABLE_CONTENT_EXTENSIONS` is off by default and switched on only by the Apple, GTK and WPE
   ports (`Source/cmake/WebKitFeatures.cmake`, `OptionsGTK.cmake`, `OptionsWPE.cmake`). Windows
@@ -661,7 +673,9 @@ same fix is in WebKit's main branch, usually weeks earlier.
   1. `.github/workflows/webkit-windows.yml` runs on the 3rd of the month. If WebKit's builder has
      a newer build, it proposes it in a pull request whose check builds and tests the Windows
      version with that official build. That shows first, and cheaply, whether WebKit's C
-     interface still fits `windows/src/webkit.rs`.
+     interface still fits `windows/src/webkit.rs`: `real_pages` has to pass. The two tests of the
+     ad blocker after it fail there, as the official build blocks nothing, so this check is
+     never green and the pull request is not for merging as it is.
   2. Push the proposal's change to `windows/webkit-build.txt` to the branch `win/webkit-build`.
      Our build of the new commit starts by itself; fix what no longer applies or compiles there.
   3. Merge both, then run "WebKit for Windows, our build" by hand on master. It builds once
