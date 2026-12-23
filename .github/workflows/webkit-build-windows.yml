@@ -1,0 +1,233 @@
+name: WebKit for Windows, our build
+# Builds WebKit's Windows port ourselves, at the commit windows/webkit-build.txt names, with the
+# patches in windows/webkit-patches/ and with content rule lists (the ad blocker's engine)
+# switched on, which WebKit's own build leaves off. docs/WINDOWS-WEBKIT.md has the reasons.
+#
+# The build tree is kept in the cache, so the next build compiles only what has changed. A build
+# from nothing takes a little over an hour. Should one ever take more than the six hours a job
+# may run, it still ends: the build job runs in parts, each of which stops when its time is
+# nearly up and hands the tree on to the next.
+#
+# Run by hand on master, it publishes the result as a pre-release named webkit-own-<revision>.
+# On the branch below it only builds and tests, and leaves the archive with the run.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["win/webkit-build"]
+
+permissions: {}
+
+# One at a time for each branch: two would both go on from the same kept tree.
+concurrency:
+  group: webkit-build-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Raise this to throw the kept build tree away and build from nothing.
+  STATE: 4
+  # Minutes after its start at which a part stops building, to keep what it has.
+  BUDGET: 285
+
+jobs:
+  build:
+    name: Build, part ${{ matrix.part }}
+    # The image with Visual Studio 2022 and LLVM 20, which is what WebKit's own builder uses. The
+    # newer image has the same LLVM beside Visual Studio 2026, whose C++ library refuses it.
+    runs-on: windows-2022
+    timeout-minutes: 350
+    strategy:
+      # One after the other. A part that finds the build finished has nothing to do.
+      max-parallel: 1
+      matrix:
+        part: [1, 2, 3]
+    permissions:
+      contents: read
+      # To see whether an earlier part finished, and to remove the tree the last part kept.
+      actions: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Keep line ends as they are
+        # Or the patches arrive with Windows line ends and no longer apply.
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: See what is left to do
+        id: state
+        run: |
+          "STARTED=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_ENV
+          $made = gh api "repos/$env:GH_REPO/actions/runs/$env:GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name'
+          if ($LASTEXITCODE) { throw 'could not list what this run has made' }
+          if ($made -contains 'webkit-own') {
+              'An earlier part finished the build.'
+              'built=true' >> $env:GITHUB_OUTPUT
+              exit 0
+          }
+          # On the drive of the checkout, which the cache needs, and short: WebKit's paths are long.
+          "WK=$(Split-Path -Qualifier $env:GITHUB_WORKSPACE)\wk" >> $env:GITHUB_ENV
+          # A tree made by another compiler or SDK is not continued: its files would look up to date.
+          $tools = (python windows\build-webkit.py tools) -join "`n"
+          if ($LASTEXITCODE) { throw 'could not ask the tools for their versions' }
+          $tools
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($tools))).Substring(0, 16).ToLower()
+          "KEY=webkit-build-$env:STATE-$hash-" >> $env:GITHUB_ENV
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{ n = 'Free GB'; e = { [math]::Round($_.Free / 1GB) } }
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.state.outputs.built != 'true'
+        with:
+          path: |
+            ${{ env.WK }}\build
+            ${{ env.WK }}\gperf
+          key: ${{ env.KEY }}${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}
+          restore-keys: ${{ env.KEY }}
+      - name: Fetch gperf
+        # The one tool WebKit needs that this machine lacks. GnuWin32's 3.0.1 is what WebKit's
+        # instructions for Windows name. It only runs here, to write tables; none of it is shipped.
+        if: steps.state.outputs.built != 'true'
+        run: |
+          $gperf = "$env:WK\gperf\bin\gperf.exe"
+          if (-not (Test-Path $gperf)) {
+              $zip = "$env:RUNNER_TEMP\gperf.zip"
+              curl.exe -fL --proto '=https' --retry 5 -o $zip https://downloads.sourceforge.net/project/gnuwin32/gperf/3.0.1/gperf-3.0.1-bin.zip
+              if ($LASTEXITCODE) { throw 'could not download gperf' }
+              if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '413d9f5562c39c2fcac1e48b3e2155838680a0aec1ddcb95b23cb2f092962dcc') { throw 'that is not gperf 3.0.1' }
+              New-Item -ItemType Directory -Force "$env:WK\gperf" | Out-Null
+              tar.exe -xf $zip -C "$env:WK\gperf" bin/gperf.exe
+          }
+          # Also when it came out of the cache.
+          if ((Get-FileHash $gperf -Algorithm SHA256).Hash -ne '3f9266ea2d2bd19a503b5d2ec613e983c6ed9ea45ff6b5820b0681fd1b778d12') { throw 'that is not gperf 3.0.1' }
+
+      - name: Get WebKit and apply our patches
+        if: steps.state.outputs.built != 'true'
+        run: python windows\build-webkit.py source $env:WK
+      - name: Configure
+        # The first time, this also has vcpkg build the libraries WebKit needs.
+        id: configure
+        if: steps.state.outputs.built != 'true'
+        run: python windows\build-webkit.py configure $env:WK
+      - name: Build
+        id: build
+        if: steps.state.outputs.built != 'true'
+        run: |
+          $left = [int]$env:BUDGET - [int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$env:STARTED) / 60)
+          python windows\build-webkit.py build $env:WK ([math]::Max($left, 1))
+          if ($LASTEXITCODE -eq 75) {
+              # The tree is kept all the same, so a second run starts where this one stopped.
+              if (${{ matrix.part }} -eq 3) { throw 'Three parts were not enough. Run the workflow again: it goes on from here.' }
+              "::notice::Part ${{ matrix.part }} ran out of time; the next one goes on from here."
+              exit 0
+          }
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'finished=true' >> $env:GITHUB_OUTPUT
+      - name: Package
+        if: steps.build.outputs.finished
+        run: |
+          python windows\build-webkit.py package $env:WK "$env:RUNNER_TEMP\webkit-own" | Tee-Object -Variable said
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $said[-1] >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outputs.finished
+        with:
+          name: webkit-own
+          path: ${{ runner.temp }}\webkit-own\
+          if-no-files-found: error
+          # A zip already.
+          compression-level: 0
+          retention-days: 7
+
+      # Also after a failure, so that a fix goes on from here. Not before the tree was restored.
+      - name: Ready the build tree for keeping
+        id: ready
+        if: ${{ !cancelled() && (steps.configure.outcome == 'success' || steps.configure.outcome == 'failure') }}
+        run: python windows\build-webkit.py keep $env:WK
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: keep
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        with:
+          path: |
+            ${{ env.WK }}\build
+            ${{ env.WK }}\gperf
+          key: ${{ env.KEY }}${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}
+      - name: Remove the trees kept before
+        # A repository has 10 GB of cache for everything, and a kept tree cannot be replaced.
+        if: ${{ !cancelled() && steps.keep.outcome == 'success' }}
+        env:
+          MINE: ${{ env.KEY }}${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}
+        run: |
+          $kept = gh cache list --ref $env:GITHUB_REF --key webkit-build- --limit 100 --json id,key,sizeInBytes | ConvertFrom-Json
+          $kept | Format-Table key, @{ n = 'MB'; e = { [math]::Round($_.sizeInBytes / 1MB) } }
+          $kept | Where-Object key -ne $env:MINE | ForEach-Object { gh cache delete $_.id }
+      - name: Gather the logs
+        # Everything ninja and vcpkg said; the job's own log has only the failures.
+        if: failure()
+        run: |
+          $logs = New-Item -ItemType Directory "$env:RUNNER_TEMP\logs"
+          Copy-Item "$env:WK\ninja.log", "$env:WK\build\vcpkg-manifest-install.log" $logs -ErrorAction SilentlyContinue
+          Get-ChildItem "$env:WK\vcpkg\*\*.log" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_ "$logs\$($_.Directory.Name)-$($_.Name)" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: logs-part-${{ matrix.part }}
+          path: ${{ runner.temp }}\logs\
+          retention-days: 3
+
+  # The Windows version, built and tested with that WebKit, down to the installer.
+  test:
+    name: Test
+    needs: build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows.yml
+    with:
+      webkit: webkit-own
+
+  publish:
+    name: Publish
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: webkit-own
+          path: dist
+      - name: Keep it as a pre-release
+        # A pre-release is never GitHub's "latest", which installed copies update from. Made with
+        # its file in one step: this repository's releases cannot be changed once published. For
+        # the same reason a second build of one revision, with other patches, gets a name of its own.
+        run: |
+          revision=$(sed -n 's/^revision  *\([0-9]*\)@main.*/\1/p' windows/webkit-build.txt)
+          commit=$(sed -n 's/^revision .*(\([0-9a-f]\{40\}\)).*/\1/p' windows/webkit-build.txt)
+          zip=dist/webkit-own-win-x86_64-$revision.zip
+          sum=$(sha256sum "$zip" | cut -d' ' -f1)
+          tag=webkit-own-$revision
+          n=1
+          while gh release view "$tag" > /dev/null 2>&1; do
+            n=$((n + 1))
+            tag=webkit-own-$revision-$n
+          done
+          gh release create "$tag" "$zip" --prerelease --target "$GITHUB_SHA" \
+            --title "WebKit for Windows $revision@main, our build" \
+            --notes "WebKit's Windows port at https://github.com/WebKit/WebKit/commit/$commit, built by this repository's workflow webkit-build-windows.yml at $GITHUB_SHA with the patches in windows/webkit-patches/ and with content rule lists switched on. source.txt inside the archive lists the patches, the options and the compiler. SHA-256: $sum. Not a release of R3DBrowser."
+          {
+            echo "Published as the pre-release $tag. To build the Windows version with it, put these two lines in windows/webkit-build.txt in place of the ones for WebKit:"
+            echo '```'
+            echo "address   $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/$(basename "$zip")"
+            echo "sha256    $sum (our build of it, by webkit-build-windows.yml)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

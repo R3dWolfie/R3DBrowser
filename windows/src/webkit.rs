@@ -18,10 +18,10 @@ pub type Ref = *const c_void;
 type Info = *const c_void;
 
 macro_rules! api {
-    ($($name:ident($($arg:ty),*) $(-> $result:ty)?;)*) => {
+    (struct $api:ident; $($name:ident($($arg:ty),*) $(-> $result:ty)?;)*) => {
         #[allow(non_snake_case)]
-        pub struct Api { $($name: unsafe extern "C" fn($($arg),*) $(-> $result)?,)* }
-        impl Api {
+        pub struct $api { $($name: unsafe extern "C" fn($($arg),*) $(-> $result)?,)* }
+        impl $api {
             /// Fails with the name of the first function this build of WebKit does not have.
             unsafe fn find(library: &Library) -> Result<Self, String> {
                 Ok(Self { $($name: *unsafe { library.get(concat!(stringify!($name), "\0").as_bytes()) }
@@ -32,6 +32,7 @@ macro_rules! api {
 }
 
 api! {
+    struct Api;
     WKRelease(Ref);
     WKRetain(Ref) -> Ref;
     WKStringCreateWithUTF8CString(*const c_char) -> Ref;
@@ -650,7 +651,15 @@ impl Drop for View {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::mem::{offset_of, size_of};
+    use std::net::TcpListener;
+    use std::ptr::null_mut;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, PM_REMOVE, PeekMessageW, TranslateMessage, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    };
 
     /// The places of the callbacks in WebKit's headers, counted in pointers. Count the `void*` fields
     /// named "unused" too: one left out makes WebKit call the wrong function.
@@ -667,5 +676,139 @@ mod tests {
         assert_eq!(size_of::<NavigationClient>(), (2 + 27) * word);
         assert_eq!(size_of::<StateClient>(), (2 + 21) * word);
         assert_eq!(size_of::<DownloadClient>(), (2 + 6) * word);
+    }
+
+    // Content rule lists, the ad blocker's engine. The browser does not use them yet, and only a
+    // WebKit built with them switched on does anything here (docs/WINDOWS-WEBKIT.md).
+    api! {
+        struct Rules;
+        WKUserContentControllerCreate() -> Ref;
+        WKUserContentControllerAddUserContentFilter(Ref, Ref);
+        WKPageConfigurationSetUserContentController(Ref, Ref);
+        WKUserContentExtensionStoreCreate(Ref) -> Ref;
+        WKUserContentExtensionStoreCompile(Ref, Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
+        WKUserContentExtensionStoreLookup(Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
+    }
+
+    /// A site on this machine whose page asks for a script, and the paths that were asked for.
+    fn serve() -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..length]).split(' ').nth(1).unwrap_or_default().to_string();
+                let (kind, body) = match path.as_str() {
+                    "/ad.js" => ("text/javascript", "window.ad = true"),
+                    _ => ("text/html", "<title>Loading</title><script src='/ad.js'></script><script>document.title = window.ad ? 'With the ad' : 'Without the ad'</script>"),
+                };
+                seen.lock().unwrap().push(path);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all((head + body).as_bytes());
+            }
+        });
+        (site, asked)
+    }
+
+    /// Lets WebKit work, which it does in messages to this thread, until something is so.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(30), "timed out: {what}");
+            // SAFETY: the usual message loop.
+            unsafe {
+                let mut message = std::mem::zeroed();
+                while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("ok: {what}"); // The last one printed tells where a crash happened.
+    }
+
+    /// Where the store's answer is put: the rule list and the store's result, 0 for success.
+    type Reply = Cell<Option<(Ref, u32)>>;
+
+    extern "C" fn answered(list: Ref, result: u32, answer: *const c_void) {
+        // SAFETY: the pointer is to the `Reply` that the test below keeps until this is called.
+        unsafe { &*answer.cast::<Reply>() }.set(Some((list, result)));
+    }
+
+    /// Compiles a rule list, reads it back from the store, and sees it keep a script from being
+    /// asked for. Opens a window for some seconds.
+    /// usage: cargo test -- --ignored content_rules_block_a_request
+    #[test]
+    #[ignore]
+    fn content_rules_block_a_request() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        let folder = PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"));
+        load(&folder).unwrap();
+        // SAFETY: the same library as `load` opened, and the signatures of this build's headers.
+        let rules = unsafe {
+            let library = Library::load_with_flags(folder.join("WebKit2.dll"), LOAD_WITH_ALTERED_SEARCH_PATH).unwrap();
+            let rules = Rules::find(&library).unwrap();
+            std::mem::forget(library);
+            rules
+        };
+        let data = tempfile::tempdir().unwrap();
+        let engine = Engine::new(data.path());
+        // SAFETY: here and below, every `Ref` passed is alive, as for `wk!`.
+        let controller = Owned(unsafe { (rules.WKUserContentControllerCreate)() });
+        unsafe { (rules.WKPageConfigurationSetUserContentController)(engine.configuration.0, controller.0) };
+
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: a window of a class that Windows has ready, with a zero-terminated name.
+        let window = unsafe {
+            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
+            CreateWindowExW(0, class.as_ptr(), class.as_ptr(), style, 80, 80, 900, 700, null_mut(), null_mut(), null_mut(), null())
+        };
+        let size = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let view = Owned(wk!(WKViewCreate(size, engine.configuration.0, window)));
+        let page = wk!(WKViewGetPage(view.0));
+        wk!(WKViewSetIsInWindow(view.0, true));
+        let (site, asked) = serve();
+        let ads = || asked.lock().unwrap().iter().filter(|path| *path == "/ad.js").count();
+        let go = |path: &str, title: &str| {
+            let url = Owned(wk!(WKURLCreateWithUTF8CString(c_text(&format!("{site}{path}")).as_ptr())));
+            wk!(WKPageLoadURL(page, url.0));
+            until(&format!("{path} shows \"{title}\""), || text_of(Owned(wk!(WKPageCopyTitle(page))).0) == title);
+        };
+
+        go("/before", "With the ad");
+        assert_eq!(ads(), 1, "without rules the script is asked for");
+
+        let store = Owned(unsafe { (rules.WKUserContentExtensionStoreCreate)(string(&data.path().join("rules").to_string_lossy()).0) });
+        assert!(!store.0.is_null(), "this build of WebKit has content rule lists switched off");
+        // A new name every time: Windows does not let a list that is in use be replaced.
+        let name = string(&format!("test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let source = string(r#"[{"trigger":{"url-filter":"/ad\\.js"},"action":{"type":"block"}}]"#);
+        let answer = Reply::default();
+        let context: *const c_void = (&raw const answer).cast();
+        unsafe { (rules.WKUserContentExtensionStoreCompile)(store.0, name.0, source.0, context, answered) };
+        until("the rules are compiled", || answer.get().is_some());
+        let (compiled, result) = answer.take().unwrap();
+        assert_eq!(result, 0, "compiling failed");
+        drop(Owned(compiled));
+        unsafe { (rules.WKUserContentExtensionStoreLookup)(store.0, name.0, context, answered) };
+        until("they are found in the store again", || answer.get().is_some());
+        let (found, result) = answer.take().unwrap();
+        assert_eq!(result, 0, "the store does not find what it compiled");
+        let found = Owned(found);
+        unsafe { (rules.WKUserContentControllerAddUserContentFilter)(controller.0, found.0) };
+
+        go("/after", "Without the ad");
+        assert_eq!(ads(), 1, "with rules the script is not asked for");
+        println!("content_rules_block_a_request passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 }

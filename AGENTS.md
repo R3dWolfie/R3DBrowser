@@ -115,7 +115,10 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `packaging/aur/` | The AUR packages `r3dbrowser-bin` and `r3dbrowser`, and `update.sh`, which points them at a release |
 | `.github/workflows/gstreamer-windows.yml`, `windows/gstreamer-build.txt` | GStreamer for Windows, for video in our own WebKit: built on GitHub with gvsbuild against the GLib we ship, kept as a pre-release. `gstreamer-requirements.txt` is the Python gvsbuild runs on |
 | `windows/gstreamer-check.ps1`, `gstreamer-test-av1.mp4` | Tries that GStreamer: the elements WebKit needs, no GPL plugin, VP9, Opus and AV1 decoded. Runs on any Windows PC |
-| `docs/WINDOWS-WEBKIT.md`, `scripts/build-webkit-windows.sh` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how to build it, and the script that will. Not yet run |
+| `docs/WINDOWS-WEBKIT.md` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how it is built and how it is renewed |
+| `.github/workflows/webkit-build-windows.yml`, `windows/build-webkit.py` | Builds that WebKit on GitHub, in parts that hand the build tree on through the cache; tests the Windows version with it; run by hand on master, keeps it as a pre-release |
+| `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names |
+| `scripts/build-webkit-windows.sh` | The other way to build it, cross-compiled on Linux. Never run, and not used |
 
 The sync server is a crate of its own in `server/`: accounts and encrypted records over HTTP, in
 one SQLite file. `docs/SYNC.md` is its protocol; change both together.
@@ -176,6 +179,8 @@ On Windows: `. windows\env.ps1`, then `cargo test -p r3dbrowser-windows -p r3dbr
 in `windows/`, which runs the shared tests too. That is why `core/` and `widgets/` have no
 dev-dependencies: cargo gives a project outside the workspace only the crates the code itself needs.
 `cargo test -- --ignored real_pages`
-opens a real window for half a minute, with a throwaway profile. `windows\fetch.ps1` downloads the
+opens a real window for half a minute, with a throwaway profile. `content_rules_block_a_request`, run
+the same way, needs our own build of WebKit: the official one has content rule lists switched off.
+`windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs both, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.
