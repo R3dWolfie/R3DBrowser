@@ -66,6 +66,12 @@ key as the Linux files. To try a change without releasing, run the Windows workf
   which most often means WebKit's C interface changed and `windows/src/webkit.rs` has to follow.
   It also gives the command that starts the fix. `docs/WINDOWS-WEBKIT.md`, section 6, has the
   steps. Or close the issue and wait: next month's run takes a newer commit.
+- **Push no change to workflow files onto master while a build of WebKit runs there.** On
+  23 December 2026 such a run passed every test and then could not publish: GitHub refused its
+  token the pre-release (HTTP 403, "Resource not accessible by integration"), twice, after a
+  push to master had changed `windows.yml` under it. The same job published straight away when
+  run again on master's newest commit. Nothing is published in that case; run the build on master
+  again, which the kept tree makes a matter of minutes.
 - The workflow opens pull requests only if Settings > Actions > General > "Allow GitHub Actions
   to create and approve pull requests" is on. Without it the build is published and its branch
   pushed and checked, the run fails at the last step, and the issue gives the link that opens
