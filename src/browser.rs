@@ -1892,7 +1892,8 @@ mod tests {
             app.free_spare_processes();
             until("the old process to end", || page_processes() <= 2).await;
             view.go_back();
-            until("going back", || !view.is_loading() && view.uri().unwrap().ends_with("/two")).await;
+            // The title comes back a moment after the page.
+            until("going back", || !view.is_loading() && view.uri().unwrap().ends_with("/two") && view.title().as_deref() == Some("Shop")).await;
 
             // The session and history are on disk.
             app.save_session();

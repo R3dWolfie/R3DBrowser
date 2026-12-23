@@ -1,9 +1,149 @@
 //! Filter lists as WebKit's content blockers take them: the half of ad blocking that needs no
-//! WebKit. Each shell compiles and installs what `convert` returns.
+//! WebKit. Each shell downloads the lists its own way, compiles what `convert` returns into its
+//! WebKit's store, and keeps beside them what `Kept` holds.
+use crate::settings::Settings;
 use adblock::content_blocking::{CbAction, CbRule, CbTrigger, CbType};
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// The lists the user can switch off: name, what it does, address.
+pub const LISTS: &[(&str, &str, &str)] = &[
+    ("EasyList", "Ads", "https://easylist.to/easylist/easylist.txt"),
+    ("EasyPrivacy", "Trackers", "https://easylist.to/easylist/easyprivacy.txt"),
+    ("uBlock filters", "Ads that slip through, pop-ups, cookie tricks", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt"),
+    ("uBlock privacy", "More trackers", "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt"),
+];
+/// Fixes for pages the lists above break. Used whenever one of them is.
+const UNBREAK: &str = "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt";
+const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);
+/// The most a list may weigh: several times the size of the largest in use.
+pub const MAX_LIST: usize = 32 << 20;
+
+/// Which lists to use, by address.
+#[derive(Default, PartialEq)]
+pub struct Lists {
+    pub builtin: Vec<String>,
+    /// Added by the user. One that cannot be used is left out; the rest still work.
+    pub custom: Vec<String>,
+}
+
+impl Lists {
+    pub fn of(settings: &Settings) -> Self {
+        let on = LISTS.iter().map(|l| l.2).filter(|url| !settings.disabled_lists.contains(*url));
+        Self { builtin: on.map(Into::into).collect(), custom: settings.custom_lists.clone() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.builtin.is_empty() && self.custom.is_empty()
+    }
+
+    fn names(&self) -> String {
+        self.builtin.iter().chain(&self.custom).map(|url| format!("{url}\n")).collect()
+    }
+
+    /// Downloads the lists with `fetch` and hands their texts to `install`. If a built-in list
+    /// fails, nothing is installed. A list the user added that fails is left out: those are
+    /// returned, each with the reason.
+    pub async fn update(
+        &self,
+        fetch: impl AsyncFn(&str) -> Result<Vec<u8>>,
+        install: impl AsyncFn(Vec<String>) -> Result<()>,
+    ) -> Result<Vec<(String, String)>> {
+        let fetch = async |url: &str| -> Result<String> {
+            let text = String::from_utf8_lossy(&fetch(url).await?).into_owned();
+            ensure!(!text.trim_start().starts_with('<'), "this is a web page, not a filter list");
+            Ok(text)
+        };
+        let mut texts = Vec::new();
+        let unbreak = (!self.builtin.is_empty()).then_some(UNBREAK.to_string());
+        for url in self.builtin.iter().chain(&unbreak) {
+            texts.push(fetch(url).await.with_context(|| url.clone())?);
+        }
+        let mut failed = Vec::new();
+        let builtin = texts.len();
+        for url in &self.custom {
+            match fetch(url).await {
+                Ok(text) => texts.push(text),
+                Err(e) => failed.push((url.clone(), format!("{e:#}"))),
+            }
+        }
+        if let Err(e) = install(texts.clone()).await {
+            // One of the user's lists may be too large or malformed: go on without them.
+            if texts.len() == builtin {
+                return Err(e);
+            }
+            texts.truncate(builtin);
+            install(texts).await?;
+            failed = self.custom.iter().map(|url| (url.clone(), format!("{e:#}"))).collect();
+        }
+        Ok(failed)
+    }
+}
+
+/// What a shell keeps in the folder of its compiled filters, to know them at the next start.
+#[derive(Clone)]
+pub struct Kept {
+    /// Names of the installed filters; its modification time is the last update.
+    stamp: PathBuf,
+    /// The addresses of the lists the installed filters were made from.
+    chosen: PathBuf,
+}
+
+impl Kept {
+    pub fn new(dir: &Path) -> Self {
+        Self { stamp: dir.join("updated"), chosen: dir.join("lists") }
+    }
+
+    pub fn installed(&self) -> Vec<String> {
+        let names = std::fs::read_to_string(&self.stamp).unwrap_or_default();
+        names.lines().map(Into::into).collect()
+    }
+
+    pub fn set_installed(&self, names: &[String]) -> std::io::Result<()> {
+        std::fs::write(&self.stamp, names.join("\n"))
+    }
+
+    /// Notes which lists the installed filters were made from.
+    pub fn set_chosen(&self, lists: &Lists) -> std::io::Result<()> {
+        std::fs::write(&self.chosen, lists.names())
+    }
+
+    /// When the filters were last updated.
+    pub fn updated(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.stamp).and_then(|m| m.modified()).ok()
+    }
+
+    /// `none` says that no filter of an earlier run could be read.
+    pub fn is_stale(&self, lists: &Lists, none: bool) -> bool {
+        let age = self.updated().and_then(|t| t.elapsed().ok());
+        let changed = std::fs::read_to_string(&self.chosen).ok().is_some_and(|names| names != lists.names());
+        (none && !lists.is_empty()) || age.is_none_or(|a| a > MAX_AGE) || changed
+    }
+
+    fn hiding_path(&self) -> PathBuf {
+        self.stamp.with_file_name("hiding.json")
+    }
+
+    /// Reads a file of a megabyte: not for the main thread.
+    pub fn hiding(&self) -> SiteHiding {
+        serde_json::from_slice(&std::fs::read(self.hiding_path()).unwrap_or_default()).unwrap_or_default()
+    }
+
+    pub fn set_hiding(&self, hiding: &SiteHiding) -> Result<()> {
+        Ok(std::fs::write(self.hiding_path(), serde_json::to_vec(hiding)?)?)
+    }
+}
+
+/// The stylesheet that hides a site's own ads. Often empty.
+pub fn hiding_css(hiding: &SiteHiding, host: &str) -> String {
+    let parents = std::iter::successors(Some(host), |h| h.split_once('.').map(|(_, parent)| parent));
+    // One rule per selector: an invalid selector would void a whole list of them.
+    let selectors = parents.filter_map(|domain| hiding.get(domain)).flatten();
+    selectors.map(|s| format!("{s}{{display:none!important}}\n")).collect()
+}
 
 /// Part of every compiled filter's name. Change it when `convert` changes, so that filters made by
 /// an older version are replaced at the next start.
@@ -153,5 +293,64 @@ mod tests {
 
         let hostile = "a.test##.x{} input[value^=a]{background:url(//evil.test/a)} .y\na.test##.fine\n";
         assert_eq!(hiding_rules(&[hostile.into()]).1, HashMap::from([("a.test".to_string(), vec![".fine".to_string()])]));
+    }
+
+    #[test]
+    fn hiding_css_covers_subdomains() {
+        let hiding = HashMap::from([("a.test".to_string(), vec![".ad".to_string()]), ("b.a.test".to_string(), vec!["#x".to_string()])]);
+        assert_eq!(hiding_css(&hiding, "b.a.test"), "#x{display:none!important}\n.ad{display:none!important}\n");
+        assert_eq!(hiding_css(&hiding, "nota.test"), "");
+    }
+
+    /// Runs a future that never has to wait.
+    fn now<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        match future.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+            std::task::Poll::Ready(value) => value,
+            std::task::Poll::Pending => panic!("nothing here waits"),
+        }
+    }
+
+    #[test]
+    fn a_failing_list_of_the_user_is_left_out() {
+        let lists = Lists { builtin: vec!["https://a.test/list".into()], custom: vec!["https://b.test/page".into(), "https://c.test/big".into()] };
+        let fetch = async |url: &str| -> Result<Vec<u8>> {
+            ensure!(!url.contains("gone"), "HTTP 404");
+            Ok(if url.contains("page") { " <html>".into() } else { format!("||{url}^").into_bytes() })
+        };
+        let installed = std::cell::RefCell::new(Vec::new());
+        let install = async |texts: Vec<String>| -> Result<()> {
+            ensure!(!texts.iter().any(|text| text.contains("big")), "too many rules");
+            installed.replace(texts);
+            Ok(())
+        };
+        let failed = now(lists.update(fetch, install)).unwrap();
+        // The built-in list and the fixes that go with it; the user's lists are both named.
+        assert_eq!(*installed.borrow(), ["||https://a.test/list^".to_string(), format!("||{UNBREAK}^")]);
+        assert_eq!(failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["https://b.test/page", "https://c.test/big"]);
+        assert_eq!(failed[1].1, "too many rules");
+
+        let gone = Lists { builtin: vec!["https://a.test/gone".into()], custom: Vec::new() };
+        installed.take();
+        assert!(now(gone.update(fetch, install)).is_err());
+        assert!(installed.borrow().is_empty(), "nothing is installed when a built-in list fails");
+    }
+
+    #[test]
+    fn filters_are_stale_when_old_missing_or_made_from_other_lists() {
+        let dir = crate::testing::tempdir().unwrap();
+        let kept = Kept::new(dir.path());
+        let lists = Lists { builtin: vec!["https://a.test/list".into()], custom: Vec::new() };
+        assert!(kept.is_stale(&lists, false), "never updated");
+        kept.set_installed(&["v3-network-0".into(), "v3-hiding".into()]).unwrap();
+        kept.set_chosen(&lists).unwrap();
+        assert_eq!(kept.installed(), ["v3-network-0", "v3-hiding"]);
+        assert!(!kept.is_stale(&lists, false));
+        assert!(kept.is_stale(&lists, true), "the filters could not be read");
+        assert!(kept.is_stale(&Lists::default(), false), "other lists were chosen");
+        kept.set_chosen(&Lists::default()).unwrap();
+        assert!(!kept.is_stale(&Lists::default(), true), "no lists make no filters");
+        kept.set_hiding(&HashMap::from([("a.test".to_string(), vec![".ad".to_string()])])).unwrap();
+        assert_eq!(kept.hiding()["a.test"], [".ad"]);
     }
 }

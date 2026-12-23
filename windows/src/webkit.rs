@@ -64,6 +64,13 @@ api! {
     WKPageConfigurationSetWebsiteDataStore(Ref, Ref);
     WKPageConfigurationSetContext(Ref, Ref);
     WKPageConfigurationSetPreferences(Ref, Ref);
+    WKPageConfigurationSetUserContentController(Ref, Ref);
+    WKUserContentControllerCreate() -> Ref;
+    WKUserContentControllerAddUserContentFilter(Ref, Ref);
+    WKUserContentControllerRemoveAllUserContentFilters(Ref);
+    WKUserContentExtensionStoreCreate(Ref) -> Ref;
+    WKUserContentExtensionStoreCompile(Ref, Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
+    WKUserContentExtensionStoreLookup(Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
     WKViewCreate(RECT, Ref, HWND) -> Ref;
     WKViewGetWindow(Ref) -> HWND;
     WKViewGetPage(Ref) -> Ref;
@@ -432,6 +439,8 @@ extern "C" fn run_prompt(_: Ref, message: Ref, default: Ref, _: Ref, origin: Ref
 /// What all pages share: cookies, caches and the pool of page processes.
 pub struct Engine {
     configuration: Owned,
+    /// What is added to every page. A page that another one opens gets the same one.
+    content: Owned,
 }
 
 impl Engine {
@@ -461,7 +470,62 @@ impl Engine {
         wk!(WKPageConfigurationSetWebsiteDataStore(configuration.0, store.0));
         wk!(WKPageConfigurationSetContext(configuration.0, context.0));
         wk!(WKPageConfigurationSetPreferences(configuration.0, preferences.0));
-        Self { configuration }
+        let content = Owned(wk!(WKUserContentControllerCreate()));
+        wk!(WKPageConfigurationSetUserContentController(configuration.0, content.0));
+        Self { configuration, content }
+    }
+
+    /// The rule lists compiled into `folder`, to put to work in every page. Nothing with a build
+    /// of WebKit that has content rule lists switched off, as WebKit's own for Windows has.
+    pub fn rules(&self, folder: &Path) -> Option<Rules> {
+        let store = Owned(wk!(WKUserContentExtensionStoreCreate(string(&folder.to_string_lossy()).0)));
+        (!store.0.is_null()).then(|| Rules { store, content: Owned(wk!(WKRetain(self.content.0))) })
+    }
+}
+
+/// A compiled rule list. WebKit maps its file into memory and shares it with every page process.
+pub struct RuleList(Owned);
+
+/// Content rule lists, the engine of the ad blocker: what pages may not load or show, compiled by
+/// WebKit into a format of its own, one file a list.
+pub struct Rules {
+    store: Owned,
+    content: Owned,
+}
+
+type Found = Box<dyn FnOnce(Option<RuleList>)>;
+
+extern "C" fn found(list: Ref, _: u32, done: *const c_void) {
+    // SAFETY: the pointer `Rules::asked` made, which WebKit hands back exactly once.
+    let done = unsafe { Box::from_raw(done.cast_mut().cast::<Found>()) };
+    done((!list.is_null()).then(|| RuleList(Owned(list)))); // The reference is handed over.
+}
+
+impl Rules {
+    fn asked(done: impl FnOnce(Option<RuleList>) + 'static) -> *const c_void {
+        Box::into_raw(Box::new(Box::new(done) as Found)).cast()
+    }
+
+    /// Compiles rules, written as JSON, on a thread of WebKit's: seconds for a long list. A name
+    /// that is taken is not for use again: Windows lets no file be replaced while it is mapped.
+    pub fn compile(&self, name: &str, json: String, done: impl FnOnce(Option<RuleList>) + 'static) {
+        // Without `string`, which copies. JSON has no zero bytes; if this does, nothing compiles.
+        let json = CString::new(json).unwrap_or_default();
+        let json = Owned(wk!(WKStringCreateWithUTF8CString(json.as_ptr())));
+        wk!(WKUserContentExtensionStoreCompile(self.store.0, string(name).0, json.0, Self::asked(done), found));
+    }
+
+    /// Finds a list an earlier run compiled, without reading more of it than its first bytes.
+    pub fn lookup(&self, name: &str, done: impl FnOnce(Option<RuleList>) + 'static) {
+        wk!(WKUserContentExtensionStoreLookup(self.store.0, string(name).0, Self::asked(done), found));
+    }
+
+    /// Puts these lists and no others to work, in the pages that are open too.
+    pub fn set(&self, lists: &[RuleList]) {
+        wk!(WKUserContentControllerRemoveAllUserContentFilters(self.content.0));
+        for list in lists {
+            wk!(WKUserContentControllerAddUserContentFilter(self.content.0, list.0.0));
+        }
     }
 }
 
@@ -678,18 +742,6 @@ mod tests {
         assert_eq!(size_of::<DownloadClient>(), (2 + 6) * word);
     }
 
-    // Content rule lists, the ad blocker's engine. The browser does not use them yet, and only a
-    // WebKit built with them switched on does anything here (docs/WINDOWS-WEBKIT.md).
-    api! {
-        struct Rules;
-        WKUserContentControllerCreate() -> Ref;
-        WKUserContentControllerAddUserContentFilter(Ref, Ref);
-        WKPageConfigurationSetUserContentController(Ref, Ref);
-        WKUserContentExtensionStoreCreate(Ref) -> Ref;
-        WKUserContentExtensionStoreCompile(Ref, Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
-        WKUserContentExtensionStoreLookup(Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
-    }
-
     /// A site on this machine whose page asks for a script, and the paths that were asked for.
     fn serve() -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -732,14 +784,6 @@ mod tests {
         println!("ok: {what}"); // The last one printed tells where a crash happened.
     }
 
-    /// Where the store's answer is put: the rule list and the store's result, 0 for success.
-    type Reply = Cell<Option<(Ref, u32)>>;
-
-    extern "C" fn answered(list: Ref, result: u32, answer: *const c_void) {
-        // SAFETY: the pointer is to the `Reply` that the test below keeps until this is called.
-        unsafe { &*answer.cast::<Reply>() }.set(Some((list, result)));
-    }
-
     /// Compiles a rule list, reads it back from the store, and sees it keep a script from being
     /// asked for. Opens a window for some seconds.
     /// usage: cargo test -- --ignored content_rules_block_a_request
@@ -753,18 +797,8 @@ mod tests {
         }));
         let folder = PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"));
         load(&folder).unwrap();
-        // SAFETY: the same library as `load` opened, and the signatures of this build's headers.
-        let rules = unsafe {
-            let library = Library::load_with_flags(folder.join("WebKit2.dll"), LOAD_WITH_ALTERED_SEARCH_PATH).unwrap();
-            let rules = Rules::find(&library).unwrap();
-            std::mem::forget(library);
-            rules
-        };
         let data = tempfile::tempdir().unwrap();
         let engine = Engine::new(data.path());
-        // SAFETY: here and below, every `Ref` passed is alive, as for `wk!`.
-        let controller = Owned(unsafe { (rules.WKUserContentControllerCreate)() });
-        unsafe { (rules.WKPageConfigurationSetUserContentController)(engine.configuration.0, controller.0) };
 
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         // SAFETY: a window of a class that Windows has ready, with a zero-terminated name.
@@ -787,27 +821,32 @@ mod tests {
         go("/before", "With the ad");
         assert_eq!(ads(), 1, "without rules the script is asked for");
 
-        let store = Owned(unsafe { (rules.WKUserContentExtensionStoreCreate)(string(&data.path().join("rules").to_string_lossy()).0) });
-        assert!(!store.0.is_null(), "this build of WebKit has content rule lists switched off");
+        let rules = engine.rules(&data.path().join("rules")).expect("this build of WebKit has content rule lists switched off");
         // A new name every time: Windows does not let a list that is in use be replaced.
-        let name = string(&format!("test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        let source = string(r#"[{"trigger":{"url-filter":"/ad\\.js"},"action":{"type":"block"}}]"#);
-        let answer = Reply::default();
-        let context: *const c_void = (&raw const answer).cast();
-        unsafe { (rules.WKUserContentExtensionStoreCompile)(store.0, name.0, source.0, context, answered) };
-        until("the rules are compiled", || answer.get().is_some());
-        let (compiled, result) = answer.take().unwrap();
-        assert_eq!(result, 0, "compiling failed");
-        drop(Owned(compiled));
-        unsafe { (rules.WKUserContentExtensionStoreLookup)(store.0, name.0, context, answered) };
-        until("they are found in the store again", || answer.get().is_some());
-        let (found, result) = answer.take().unwrap();
-        assert_eq!(result, 0, "the store does not find what it compiled");
-        let found = Owned(found);
-        unsafe { (rules.WKUserContentControllerAddUserContentFilter)(controller.0, found.0) };
+        let name = format!("test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        let source = r#"[{"trigger":{"url-filter":"/ad\\.js"},"action":{"type":"block"}}]"#;
+        // WebKit's answer: nothing yet, or the list if there is one.
+        let answer = Rc::new(RefCell::new(None));
+        let answered = || {
+            let answer = answer.clone();
+            move |list| drop(answer.replace(Some(list)))
+        };
+        rules.compile(&name, source.into(), answered());
+        until("the rules are compiled", || answer.borrow().is_some());
+        assert!(answer.take().unwrap().is_some(), "compiling failed");
+        rules.lookup(&name, answered());
+        until("they are found in the store again", || answer.borrow().is_some());
+        let found = answer.take().unwrap().expect("the store does not find what it compiled");
+        rules.lookup("no-such-list", answered());
+        until("a list that is not there is not found", || answer.borrow().is_some());
+        assert!(answer.take().unwrap().is_none());
+        rules.set(&[found]);
 
         go("/after", "Without the ad");
         assert_eq!(ads(), 1, "with rules the script is not asked for");
+        rules.set(&[]);
+        go("/again", "With the ad");
+        assert_eq!(ads(), 2, "nor are the rules in the way once they are taken out");
         println!("content_rules_block_a_request passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }

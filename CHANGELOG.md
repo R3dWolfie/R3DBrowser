@@ -10,6 +10,15 @@ release whose number is higher than its own.
   bookmarks, open tabs and past searches as you type. The star in the bar or Ctrl+D bookmarks a
   page, and the menu lists the bookmarks. Both versions now run the same code for this, from
   `core/` and `widgets/`; nothing changes on Linux.
+- Windows: the mouse wheel scrolls smoothly, as on Linux, and the menu is built the first time it
+  opens rather than at every start, which makes starting faster.
+- Windows: ads and trackers are blocked, with the same lists as on Linux, kept up to date the same
+  way and switched in the menu's settings ("Block Ads and Trackers"). This needs content rule
+  lists, which WebKit's own Windows build leaves out, so the Windows version now comes with our
+  own build of WebKit, made on GitHub from the same WebKit commit with them switched on. Lists are
+  prepared in the background: the first page of a new profile never waits for them, and a start
+  after that only looks them up, in milliseconds, before any page loads. Hiding the ads a site
+  serves itself, HTTPS-only mode and exceptions for single sites are not on Windows yet.
 
 ## 0.2.0 (22 December 2026)
 

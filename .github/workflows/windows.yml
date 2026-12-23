@@ -108,13 +108,21 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages
       - name: Test that content rules block a request
-        # WebKit's own build has content rule lists switched off, so only with ours for now.
-        if: inputs.webkit
+        # Fails with WebKit's own build, which has content rule lists switched off: the ad blocker
+        # needs the build of ours that webkit-build.txt names.
         working-directory: windows
         timeout-minutes: 10
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture content_rules_block_a_request
+      - name: Test that ads are blocked
+        # As a new profile does at its first page: downloads the filter lists from their own sites,
+        # compiles them, and then sees an ad kept from loading. Its output says how long that took.
+        working-directory: windows
+        timeout-minutes: 15
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture ads_are_blocked
       - name: Build the installer
         run: windows\package.ps1 -Deps "$env:RUNNER_TEMP\deps"
       - name: Install it, start it, remove it

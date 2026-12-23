@@ -49,7 +49,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/browser/summarize.rs` | Summarize with Kagi: the summary beside its page, in a split view or the next tab |
 | `src/browser/send.rs` | Sending a tab or link to another device: the commands and menu entries. The QR code of a page |
 | `src/translate.rs` | Which language a page is in, from its `lang` and a sample of its text. No GTK widgets here |
-| `src/blocker.rs` | Filter lists, converted by `core/src/filters.rs`, compiled to WebKit's own format |
+| `src/blocker.rs` | Filter lists, downloaded, converted by `core/src/filters.rs`, and compiled to WebKit's own format |
 | `src/consent.rs` | Rejecting cookie pop-ups: the rules autoconsent gets for a frame. `src/consent.js` watches a page for a pop-up and only then starts autoconsent |
 | `src/autoconsent/` | DuckDuckGo's autoconsent, its rules and how often each was seen at work, unchanged (MPL 2.0). `consent.rs` names the version |
 | `src/import.rs` | Reading other browsers' profiles. No GTK widgets here |
@@ -92,7 +92,7 @@ each version hands its data directory in. Code that only one version can use sta
 | `core/src/settings.rs` | `Settings` (settings.json) and the theme palette. On Linux, change only through `App::change` |
 | `core/src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
 | `core/src/history.rs` | Searching and ranking history, past searches, most used sites. `Places` reads off the main thread |
-| `core/src/filters.rs` | Filter lists turned into WebKit's content blockers. Behind the feature `filters`, as it brings in the adblock crate |
+| `core/src/filters.rs` | Which filter lists there are, how they are turned into WebKit's content blockers, and what a shell keeps on disk about the compiled ones. Behind the feature `filters`, as it brings in the adblock crate |
 | `core/src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 | `widgets/src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star. The window around it is its `Host`. Its list lies over the page (`attach`) or is a window of its own (`attach_window`) |
 | `widgets/src/icons.rs` | The letter that stands in for a site's icon |
@@ -104,6 +104,8 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | File | Holds |
 |---|---|
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
+| `windows/src/blocker.rs` | Ad blocking: the lists of the Linux version, compiled into WebKit's store in the profile, found again at the next start. Needs our own build of WebKit |
+| `windows/src/net.rs` | Downloads the browser makes for itself, through Windows' own HTTP client |
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks |
@@ -179,8 +181,10 @@ On Windows: `. windows\env.ps1`, then `cargo test -p r3dbrowser-windows -p r3dbr
 in `windows/`, which runs the shared tests too. That is why `core/` and `widgets/` have no
 dev-dependencies: cargo gives a project outside the workspace only the crates the code itself needs.
 `cargo test -- --ignored real_pages`
-opens a real window for half a minute, with a throwaway profile. `content_rules_block_a_request`, run
-the same way, needs our own build of WebKit: the official one has content rule lists switched off.
+opens a real window for half a minute, with a throwaway profile. `content_rules_block_a_request` and
+`ads_are_blocked`, run the same way, need our own build of WebKit, which `webkit-build.txt` names:
+WebKit's official one has content rule lists switched off. `ads_are_blocked` downloads the real
+filter lists and compiles them, which takes a minute or two.
 `windows\fetch.ps1` downloads the
-GTK and WebKit that `env.ps1` points at. GitHub runs both, but cannot see whether a page is painted.
+GTK and WebKit that `env.ps1` points at. GitHub runs all three, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

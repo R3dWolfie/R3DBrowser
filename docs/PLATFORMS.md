@@ -294,7 +294,7 @@ it serves Linux and Windows and not a macOS shell in AppKit. Neither decides whe
 | The SQLite store: history, bookmarks, exceptions, archived tabs (`store.rs`) | `core` | history and bookmarks |
 | History search and ranking, completion, most used sites (`history.rs`) | `core` | yes |
 | Address parsing and download names (`address.rs`) | `core` | yes |
-| Filter lists to content blockers: `convert`, `hiding_rules`, `sites_of` (`filters.rs`, feature `filters`) | `core` | not yet: it has no ad blocker |
+| Filter lists: which there are, when they are old, and their conversion to content blockers (`filters.rs`, feature `filters`) | `core` | yes, but for the hiding rules of single sites: its WebKit has no style sheets to add to a page |
 | The address bar and its list (`urlbar.rs`); a window is its `Host` | `widgets` | yes |
 | The letter for a site without an icon (`icons.rs`) | `widgets` | yes |
 

@@ -48,8 +48,11 @@ key as the Linux files. To try a change without releasing, run the Windows workf
   asks WebKit's build server for its newest Windows build. If it is newer than the one in
   `webkit-build.txt`, the workflow keeps a copy as a pre-release, puts the new address and
   checksum on a branch `webkit/<revision>`, opens a pull request and starts the Windows workflow
-  on it. It never changes master: merge the pull request when its Windows check is green, then
-  make a release.
+  on it. It never changes master. Since the Windows version blocks ads it is built with our own
+  build of WebKit (`docs/WINDOWS-WEBKIT.md`, sections 3 and 6), which this workflow does not make:
+  the pull request's check passes `real_pages` and then fails at the tests of the ad blocker, as
+  WebKit's own build blocks nothing. Build ours at the proposed revision and put its address and
+  checksum on the branch before merging.
 - **A red check on such a pull request means `windows/src/webkit.rs` needs work.** WebKit's C
   interface for Windows changes between builds without notice, and the test that opens pages is
   what notices. Fix it on the same branch (a push there runs the check again), or close the pull

@@ -1,9 +1,10 @@
-R3DBrowser for Windows contains these programs by others, unchanged:
+R3DBrowser for Windows contains these programs by others, unchanged unless it says otherwise:
 
-WebKit 330696@main, from its build server. LGPL 2.1 and BSD licences.
+WebKit 330696@main, built by this project with small changes. LGPL 2.1 and BSD licences.
   Source: https://github.com/WebKit/WebKit/tree/a37536415be76536016ddacf4fd16a02b289367c
-  It brings ANGLE, ICU, libcurl, LibreSSL, SQLite, HarfBuzz, libxml2, the Swift runtime and others,
-  each under its own licence: https://github.com/WebKitForWindows/WebKitRequirements
+  Changes: https://github.com/R3dWolfie/R3DBrowser/tree/master/windows/webkit-patches
+  It brings ANGLE, ICU, libcurl, LibreSSL, SQLite, HarfBuzz, libxml2 and others, built by vcpkg as
+  vcpkg.json in WebKit's source names them, each under its own licence.
 
 GTK 4.24.1, libadwaita 1.10.0, GLib, Pango, cairo, GdkPixbuf and what they need, built by gvsbuild.
   LGPL 2.1 or later, and for some libraries MIT or similar licences.
