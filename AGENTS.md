@@ -113,12 +113,12 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK and WebKit; setting up a build; building the installer with Inno Setup |
 | `.github/workflows/windows.yml` | Builds the installer on GitHub. Release calls it and signs the result |
-| `windows/renew-webkit.sh`, `.github/workflows/webkit-windows.yml` | Monthly: a newer WebKit for Windows, kept as a pre-release and proposed in a pull request |
+| `.github/workflows/webkit-windows.yml`, `windows/renew-webkit.sh` | Monthly, for WebKit's security fixes: finds a newer commit of WebKit, has the workflow below build ours at it, test, publish and propose it in a pull request. Opens an issue when that fails |
 | `packaging/aur/` | The AUR packages `r3dbrowser-bin` and `r3dbrowser`, and `update.sh`, which points them at a release |
 | `.github/workflows/gstreamer-windows.yml`, `windows/gstreamer-build.txt` | GStreamer for Windows, for video in our own WebKit: built on GitHub with gvsbuild against the GLib we ship, kept as a pre-release. `gstreamer-requirements.txt` is the Python gvsbuild runs on |
 | `windows/gstreamer-check.ps1`, `gstreamer-test-av1.mp4` | Tries that GStreamer: the elements WebKit needs, no GPL plugin, VP9, Opus and AV1 decoded. Runs on any Windows PC |
 | `docs/WINDOWS-WEBKIT.md` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how it is built and how it is renewed |
-| `.github/workflows/webkit-build-windows.yml`, `windows/build-webkit.py` | Builds that WebKit on GitHub, in parts that hand the build tree on through the cache; tests the Windows version with it; run by hand on master, keeps it as a pre-release |
+| `.github/workflows/webkit-build-windows.yml`, `windows/build-webkit.py` | Builds that WebKit on GitHub, in parts that hand the build tree on through the cache, and tests the Windows version with it. Called by the monthly workflow or run by hand on master, it then keeps the build as a pre-release and proposes `webkit-build.txt` with it in a pull request |
 | `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names |
 | `scripts/build-webkit-windows.sh` | The other way to build it, cross-compiled on Linux. Never run, and not used |
 
@@ -183,7 +183,7 @@ dev-dependencies: cargo gives a project outside the workspace only the crates th
 `cargo test -- --ignored real_pages`
 opens a real window for half a minute, with a throwaway profile. `content_rules_block_a_request` and
 `ads_are_blocked`, run the same way, need our own build of WebKit, which `webkit-build.txt` names:
-WebKit's official one has content rule lists switched off. `ads_are_blocked` downloads the real
+WebKit's own build has content rule lists switched off. `ads_are_blocked` downloads the real
 filter lists and compiles them, which takes a minute or two.
 `windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs all three, but cannot see whether a page is painted.

@@ -8,12 +8,43 @@ name: WebKit for Windows, our build
 # may run, it still ends: the build job runs in parts, each of which stops when its time is
 # nearly up and hands the tree on to the next.
 #
-# Run by hand on master, it publishes the result as a pre-release named webkit-own-<revision>.
-# On the branch below it only builds and tests, and leaves the archive with the run.
+# Three ways in:
+# - webkit-windows.yml calls it once a month with a newer commit of WebKit. That is the renewal:
+#   it builds that commit and tests the Windows version with it. If all of that passed, it keeps
+#   the result as a pre-release named webkit-own-<revision> and proposes it in a pull request.
+# - Run by hand on master, it does the same with the commit webkit-build.txt names already, for
+#   when our patches or options have changed.
+# - On the branch below, and by hand on any other, it only builds and tests, and leaves the
+#   archive with the run.
+# Only a run on master uses the name webkit-own. The monthly workflow run by hand on another
+# branch is a rehearsal: the same steps, as webkit-trial-<revision>-<run>, and no pull request.
 on:
   workflow_dispatch:
   push:
     branches: ["win/webkit-build"]
+  workflow_call:
+    inputs:
+      # All three as "renew-webkit.sh newest" prints them. Nobody types these: a run by hand
+      # builds what webkit-build.txt names.
+      revision:
+        description: The revision of WebKit's main branch to build in place of the one webkit-build.txt names
+        type: string
+        default: ""
+      commit:
+        description: The commit that revision is
+        type: string
+        default: ""
+      date:
+        description: The day WebKit's builder built it
+        type: string
+        default: ""
+    outputs:
+      tag:
+        description: The pre-release that holds the build, if it got that far
+        value: ${{ jobs.publish.outputs.tag }}
+      branch:
+        description: The branch that proposes it, if it got that far
+        value: ${{ jobs.propose.outputs.branch }}
 
 permissions: {}
 
@@ -57,6 +88,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Name the commit asked for
+        # Only in this checkout. It reaches a branch when the build is proposed, at the end.
+        if: inputs.revision
+        shell: bash
+        env:
+          REVISION: ${{ inputs.revision }}
+          COMMIT: ${{ inputs.commit }}
+          DATE: ${{ inputs.date }}
+        run: sh windows/renew-webkit.sh pin "$REVISION" "$COMMIT" "$DATE"
       - name: See what is left to do
         id: state
         run: |
@@ -177,7 +217,8 @@ jobs:
           path: ${{ runner.temp }}\logs\
           retention-days: 3
 
-  # The Windows version, built and tested with that WebKit, down to the installer.
+  # The Windows version, built and tested with that WebKit, down to the installer: every test
+  # windows.yml has, the ad blocker's included.
   test:
     name: Test
     needs: build
@@ -187,10 +228,12 @@ jobs:
     with:
       webkit: webkit-own
 
+  # Only ever after the tests, and only what they tested: the archive goes from job to job as
+  # an artifact of this run.
   publish:
     name: Publish
     needs: test
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    if: (github.event_name != 'push' && github.ref == 'refs/heads/master') || inputs.revision
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -198,15 +241,27 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+    outputs:
+      tag: ${{ steps.keep.outputs.tag }}
+      address: ${{ steps.keep.outputs.address }}
+      sha256: ${{ steps.keep.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Name the commit asked for
+        if: inputs.revision
+        env:
+          REVISION: ${{ inputs.revision }}
+          COMMIT: ${{ inputs.commit }}
+          DATE: ${{ inputs.date }}
+        run: windows/renew-webkit.sh pin "$REVISION" "$COMMIT" "$DATE"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: webkit-own
           path: dist
       - name: Keep it as a pre-release
+        id: keep
         # A pre-release is never GitHub's "latest", which installed copies update from. Made with
         # its file in one step: this repository's releases cannot be changed once published. For
         # the same reason a second build of one revision, with other patches, gets a name of its own.
@@ -215,19 +270,90 @@ jobs:
           commit=$(sed -n 's/^revision .*(\([0-9a-f]\{40\}\)).*/\1/p' windows/webkit-build.txt)
           zip=dist/webkit-own-win-x86_64-$revision.zip
           sum=$(sha256sum "$zip" | cut -d' ' -f1)
-          tag=webkit-own-$revision
-          n=1
-          while gh release view "$tag" > /dev/null 2>&1; do
-            n=$((n + 1))
-            tag=webkit-own-$revision-$n
-          done
-          gh release create "$tag" "$zip" --prerelease --target "$GITHUB_SHA" \
-            --title "WebKit for Windows $revision@main, our build" \
-            --notes "WebKit's Windows port at https://github.com/WebKit/WebKit/commit/$commit, built by this repository's workflow webkit-build-windows.yml at $GITHUB_SHA with the patches in windows/webkit-patches/ and with content rule lists switched on. source.txt inside the archive lists the patches, the options and the compiler. SHA-256: $sum. Not a release of R3DBrowser."
-          {
-            echo "Published as the pre-release $tag. To build the Windows version with it, put these two lines in windows/webkit-build.txt in place of the ones for WebKit:"
-            echo '```'
-            echo "address   $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/$(basename "$zip")"
-            echo "sha256    $sum (our build of it, by webkit-build-windows.yml)"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          if [ "$GITHUB_REF" = refs/heads/master ]; then
+            title="WebKit for Windows $revision@main, our build"
+            tag=webkit-own-$revision
+            n=1
+            while gh release view "$tag" > /dev/null 2>&1; do
+              n=$((n + 1))
+              tag=webkit-own-$revision-$n
+            done
+          else
+            # A rehearsal. Named after its run, as the name of a deleted release cannot be used again.
+            title="Trial, to be deleted: WebKit for Windows $revision@main"
+            tag=webkit-trial-$revision-$GITHUB_RUN_ID
+          fi
+          gh release create "$tag" "$zip" --prerelease --target "$GITHUB_SHA" --title "$title" \
+            --notes "WebKit's Windows port at https://github.com/WebKit/WebKit/commit/$commit, built by this repository's workflow webkit-build-windows.yml at $GITHUB_SHA ($GITHUB_REF_NAME) with the patches in windows/webkit-patches/ and with content rule lists switched on, in the run $run, after the Windows version passed its tests with it. source.txt inside the archive lists the patches, the options and the compiler. SHA-256: $sum. Not a release of R3DBrowser."
+          address=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/$(basename "$zip")
+          printf 'tag=%s\naddress=%s\nsha256=%s\n' "$tag" "$address" "$sum" >> "$GITHUB_OUTPUT"
+          echo "Published as the pre-release $tag, SHA-256 $sum. The next job proposes it." >> "$GITHUB_STEP_SUMMARY"
+
+  # webkit-build.txt with the new build in it, on a branch of its own, and the pull request.
+  # Nothing reaches master until the owner merges that.
+  propose:
+    name: Propose
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # A branch, a pull request, and starting the Windows workflow on the branch.
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.publish.outputs.tag }}
+    outputs:
+      branch: ${{ steps.push.outputs.branch }}
+    steps:
+      # With the credentials left in place: this job pushes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Name the commit asked for
+        if: inputs.revision
+        env:
+          REVISION: ${{ inputs.revision }}
+          COMMIT: ${{ inputs.commit }}
+          DATE: ${{ inputs.date }}
+        run: windows/renew-webkit.sh pin "$REVISION" "$COMMIT" "$DATE"
+      - name: Push the branch and start its check
+        id: push
+        env:
+          ADDRESS: ${{ needs.publish.outputs.address }}
+          SUM: ${{ needs.publish.outputs.sha256 }}
+        run: |
+          windows/renew-webkit.sh built "$ADDRESS" "$SUM"
+          revision=$(sed -n 's/^revision  *\([0-9]*\)@main.*/\1/p' windows/webkit-build.txt)
+          # webkit/331434, or webkit/331434-2 for a second build of one revision.
+          if [ "$GITHUB_REF" = refs/heads/master ]; then branch=webkit/${TAG#webkit-*-}; else branch=webkit-trial/${TAG#webkit-*-}; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -m "Windows: WebKit $revision@main, as $TAG" windows/webkit-build.txt windows/installer/THIRD-PARTY.txt
+          git push origin "$branch"
+          printf 'branch=%s\nrevision=%s\n' "$branch" "$revision" >> "$GITHUB_OUTPUT"
+          # A push made by a workflow starts no other workflow, so the check is started by name.
+          # It downloads the pre-release as any build will, and runs every test once more.
+          gh workflow run windows.yml --ref "$branch"
+          echo "Proposed on the branch $branch, where the Windows workflow has been started." >> "$GITHUB_STEP_SUMMARY"
+      - name: Open the pull request
+        if: github.ref == 'refs/heads/master'
+        env:
+          BRANCH: ${{ steps.push.outputs.branch }}
+          REVISION: ${{ steps.push.outputs.revision }}
+        run: |
+          commit=$(sed -n 's/^revision .*(\([0-9a-f]\{40\}\)).*/\1/p' windows/webkit-build.txt)
+          run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          body="Our build of WebKit for Windows at https://github.com/WebKit/WebKit/commit/$commit, kept as the pre-release $TAG. Merging this makes the Windows version use it, which is how Windows gets WebKit's security fixes.
+
+          [This run]($run) built it at $GITHUB_SHA with the patches in windows/webkit-patches/, tested the Windows version with it (the pages and the ad blocker included), and only then published it. The Windows check on this pull request does the same tests again with the pre-release as downloaded, and builds the installer. It was started by that run and needs nobody.
+
+          Before merging:
+          - See that [the run]($run) is one of master, and that this pull request is the one it opened. Only such a run makes the build this project ships.
+          - GitHub's computers have no graphics card, so nothing here shows that pages are painted. Run \`cargo test -- --ignored real_pages\` in \`windows/\` on a real Windows computer on this branch, or install the check's installer and look. docs/RELEASING.md has the details."
+          if ! gh pr create --head "$BRANCH" --title "Windows: WebKit $REVISION@main" --body "$body"; then
+            echo "::error::The branch $BRANCH is pushed and its check has started, but this workflow may not open pull requests. Open it at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BRANCH?expand=1 and, to have it opened by itself next time, allow it under Settings > Actions > General > Allow GitHub Actions to create and approve pull requests."
+            exit 1
+          fi

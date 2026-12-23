@@ -2,7 +2,7 @@ name: GStreamer for Windows
 # Builds GStreamer for the Windows version as windows/gstreamer-build.txt names it: gvsbuild's
 # recipes, against the GLib of the GTK bundle we ship, with only the plugins video on the web
 # needs and nothing GPL. Tries the result on that machine. Run by hand on master, it keeps the
-# zip as a pre-release named gstreamer-<version>, the way webkit-windows.yml keeps WebKit builds.
+# zip as a pre-release named gstreamer-<version>, the way webkit-build-windows.yml keeps WebKit builds.
 on:
   workflow_dispatch:
   # The branch this workflow is worked on. Builds and tries; publishes nothing.

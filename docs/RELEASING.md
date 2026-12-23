@@ -39,38 +39,50 @@ see that the program starts, and hands it to the Release workflow, which signs i
 key as the Linux files. To try a change without releasing, run the Windows workflow by hand
 (Actions > Windows > Run workflow); the installer is then an artifact of the run, unsigned.
 
-- **WebKit's build server deletes its builds after about two weeks**, so each one the project
-  uses is kept as a pre-release here, named `webkit-<revision>`, and `windows/webkit-build.txt`
-  gives that address and the file's checksum. A pre-release is never GitHub's "latest", so
-  installed copies do not see it.
+- **The Windows version is built with our own build of WebKit** (`docs/WINDOWS-WEBKIT.md`,
+  section 3). Each one is kept as a pre-release here, named `webkit-own-<revision>`, and
+  `windows/webkit-build.txt` gives that address and the file's checksum. A pre-release is never
+  GitHub's "latest", so installed copies do not see it.
 - **A newer WebKit is how Windows gets WebKit's security fixes.** On the 3rd of every month, and
-  when run by hand, the "WebKit for Windows" workflow (`.github/workflows/webkit-windows.yml`)
-  asks WebKit's build server for its newest Windows build. If it is newer than the one in
-  `webkit-build.txt`, the workflow keeps a copy as a pre-release, puts the new address and
-  checksum on a branch `webkit/<revision>`, opens a pull request and starts the Windows workflow
-  on it. It never changes master. Since the Windows version blocks ads it is built with our own
-  build of WebKit (`docs/WINDOWS-WEBKIT.md`, sections 3 and 6), which this workflow does not make:
-  the pull request's check passes `real_pages` and then fails at the tests of the ad blocker, as
-  WebKit's own build blocks nothing. Build ours at the proposed revision and put its address and
-  checksum on the branch before merging.
-- **A red check on such a pull request means `windows/src/webkit.rs` needs work.** WebKit's C
-  interface for Windows changes between builds without notice, and the test that opens pages is
-  what notices. Fix it on the same branch (a push there runs the check again), or close the pull
-  request and delete its branch and pre-release; next month's run proposes a newer build.
+  when run by hand on master, the "WebKit for Windows" workflow
+  (`.github/workflows/webkit-windows.yml`) asks WebKit's build server for the newest commit its
+  Windows builder built. If it is newer than the one in `webkit-build.txt`, the workflow builds
+  ours at that commit with the patches in `windows/webkit-patches/`, tests the Windows version
+  with it (everything `windows.yml` runs, the ad blocker included), and only when all of that
+  passed keeps it as a pre-release, puts the new revision, address and checksum on a branch
+  `webkit/<revision>`, opens a pull request and starts the Windows workflow on it. That check runs
+  the same tests with the pre-release as downloaded, so it is green without anyone doing
+  anything. The whole run takes about two hours and never changes master.
+- **Before merging such a pull request**, see that the run it links to is one of master: only a
+  run there publishes under the name `webkit-own`, and master's `webkit-build.txt` is what decides
+  which build is shipped. Then see the next point.
 - **A green check does not show that pages are painted.** GitHub's computers have no graphics
   card, so there the test does everything but look at the screen. Before merging, run
   `cargo test -- --ignored real_pages` in `windows/` on a real Windows computer with the new build
   (`windows\fetch.ps1`, then `. windows\env.ps1`), or install the check's installer and look.
-- **Old `webkit-*` pre-releases** are deleted by hand, never by a workflow. Keep the one master's
-  `webkit-build.txt` names, any that the `webkit-build.txt` of a `v*` tag names (that release's
-  installer can only be built again with it), and beyond those the newest three. Delete with
-  `gh release delete webkit-<revision> --cleanup-tag`. To see which a tag uses:
-  `git grep -h '^address' v0.2.0 -- windows/webkit-build.txt`. GitHub does not let the name of a
-  deleted release be used again here, so a deleted build cannot be kept a second time, and the
-  workflow fails if WebKit's newest build is still that one. A later build has another name.
+- **When the renewal fails, it opens an issue**, "Windows: the renewal of WebKit failed", or adds
+  to the open one. Nothing is published then. The issue names the step: a patch that no longer
+  applies, WebKit not compiling with our options, or the Windows version failing its tests,
+  which most often means WebKit's C interface changed and `windows/src/webkit.rs` has to follow.
+  It also gives the command that starts the fix. `docs/WINDOWS-WEBKIT.md`, section 6, has the
+  steps. Or close the issue and wait: next month's run takes a newer commit.
 - The workflow opens pull requests only if Settings > Actions > General > "Allow GitHub Actions
-  to create and approve pull requests" is on. Without it the run fails after pushing the branch
-  and starting the check, and its message gives the link that opens the pull request by hand.
+  to create and approve pull requests" is on. Without it the build is published and its branch
+  pushed and checked, the run fails at the last step, and the issue gives the link that opens
+  the pull request by hand.
+- **Old `webkit-own-*` pre-releases** are deleted by hand, never by a workflow. Keep the one
+  master's `webkit-build.txt` names, any that the `webkit-build.txt` of a `v*` tag names (that
+  release's installer can only be built again with it), and beyond those the newest three. Delete
+  with `gh release delete webkit-own-<revision> --cleanup-tag`. To see which a tag uses:
+  `git grep -h '^address' v0.2.0 -- windows/webkit-build.txt`. (0.2.0 names `webkit-330696`, a
+  copy of WebKit's own build from before we built ours: keep it for as long as that tag matters.)
+  GitHub does not let the name of a deleted release be used again here, so a deleted build
+  cannot be published a second time. To turn a proposal down, close its pull request; its branch
+  can go once WebKit's builder has a newer commit, which takes an hour or so.
+- `webkit-trial-*` pre-releases and `webkit-trial/*` branches are left by rehearsals: the monthly
+  workflow run by hand on a branch other than master, to try a change to the workflows. It goes
+  all the way under those names, opens no pull request and no issue, and its leftovers can be
+  deleted at any time.
 - The Windows version does not update itself. Each release's installer is signed the way an updater
   would need (`version:1.2.3 file:R3DBrowser-windows-x86_64-setup.exe`), so one can be written later
   without changing releases.

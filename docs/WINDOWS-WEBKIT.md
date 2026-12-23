@@ -23,7 +23,7 @@ says so.
 | Building on this Linux machine | Supported upstream since March 2026 (bug 282276) and faster, but it needs packages installed and Microsoft's licence for the Windows SDK accepted by the owner. Not used. |
 | Sandbox | Nothing upstream, no bug open. The way processes pass handles to each other must change first. A first useful step is about 1 to 2 months. |
 | Missing C functions | All four gaps are still missing. Two can be done with an injected bundle and no patch; cookies and URL schemes need small patches. |
-| Keeping it current | Monthly, at the commit WebKit's own Windows builder last passed, plus an early rebuild when a WebKit security advisory names a bug used in attacks. |
+| Keeping it current | Monthly, at the commit WebKit's own Windows builder last passed, plus an early rebuild when a WebKit security advisory names a bug used in attacks. A workflow does all of it, down to a pull request with a green check; a person is needed when a patch, the build or a test breaks. Section 6. |
 
 **The main finding is about video.** The decision to build our own WebKit was taken partly so that
 YouTube plays. A build alone does not do that. It does give ad blocking, the missing C functions,
@@ -523,10 +523,21 @@ make it work, all in the script:
 
 A repository gets 10 GB of cache for everything, and an entry cannot be replaced, so each job
 removes the trees kept before it once its own is saved: 0.87 GB, and twice that for a moment.
-GitHub drops an entry that nothing has read for seven days, so the monthly build is always from
-nothing. A cache also belongs to its branch: the first run on master builds from nothing even
-when a branch has just built the same. To throw the tree away on purpose, raise `STATE` at the
-top of the workflow.
+GitHub drops an entry that nothing has read for seven days, so the monthly build is nearly always
+from nothing. A cache also belongs to its branch: a run on master goes on only from a tree that
+a run on master kept, never from one a branch made, while a branch without a tree of its own
+starts from master's. To throw the tree away on purpose, raise `STATE` at the top of the
+workflow.
+
+A newer commit of WebKit can be built on the tree of an older one, and the renewal does so when
+master's tree is still there. The source times see to it that whatever changed is compiled
+again. One thing they cannot see: a file that the older commit put into `bin\` and the newer
+one no longer makes would stay there and be packed. Compare the archive's list of files with
+that of WebKit's own build of the same commit (the line `from` in `webkit-build.txt`) when in
+doubt, and raise `STATE` if it has more. Tried on 23 December 2026, from 330696 to 331434@main,
+738 commits on: 4,436 of 77,573 source files had changed, the build took 1 hour 16 minutes, hardly
+less than from nothing, and the archive held exactly the files of WebKit's own build of that
+commit, the one new file among them, plus `source.txt`.
 
 **In parts.** Should a build ever take longer than a job may run, it still ends. The `build`
 job runs up to three times, one after the other. Each part builds until `BUDGET` minutes after
@@ -560,13 +571,16 @@ constructor call, and one function that every port defines and Windows did not. 
   which compiles a rule list and sees a request blocked), builds the installer and installs it.
   The archive stays with the run for a week as the artifact `webkit-own`, the installer for three
   days as `unsigned-windows`. Nothing is published.
-- **To publish**: Actions > "WebKit for Windows, our build" > Run workflow, on master. The same,
-  and then the archive is kept as a pre-release named `webkit-own-<revision>` (a second build of
-  one revision gets `-2`, since a release here cannot be changed). The run's summary gives the two
-  lines, `address` and `sha256`, to put into `windows/webkit-build.txt`; from then on `fetch.ps1`
-  and `package.ps1` use our build. The archive has the layout of the official one, everything
-  under `bin\`, and a `source.txt` that names the commit, the patches with their checksums, the
-  options and the compiler.
+- **To publish** what master's `webkit-build.txt` names, after a patch or an option changed:
+  Actions > "WebKit for Windows, our build" > Run workflow, on master. The same, and when the
+  tests passed the archive is kept as a pre-release named `webkit-own-<revision>` (a second build
+  of one revision gets `-2`, since a release here cannot be changed). Then the job `Propose` puts
+  the two lines `address` and `sha256` into `windows/webkit-build.txt` on a branch
+  `webkit/<revision>` (`webkit/<revision>-2`), starts `windows.yml` there and opens a pull
+  request. Once that is merged, `fetch.ps1` and `package.ps1` use the build. The archive has the
+  layout of WebKit's own, everything under `bin\`, and a `source.txt` that names the commit, the
+  patches with their checksums, the options and the compiler.
+- **A newer commit of WebKit** is the monthly workflow's work, which calls this one: section 6.
 - **When a part fails**, its log shows what failed and nothing else; everything Ninja and vcpkg
   said is in the artifact `logs-part-<n>`. Ninja is told to build all it still can after a
   failure, so one run shows every error, and the tree is kept, so the fix, once pushed, compiles
@@ -664,30 +678,68 @@ There are no releases of the Windows port and no security advisories for it. Web
 (<https://webkitgtk.org/security.html>) are the nearest thing: they name each fixed bug, and the
 same fix is in WebKit's main branch, usually weeks earlier.
 
-- **How often.** Monthly, as `windows/renew-webkit.sh` already proposes. Sooner when an advisory
-  says a bug is being used in attacks: check that the fix is in the commit we would move to, and
-  rebuild that week.
-- **Which commit.** One that WebKit's own Windows builder built and tested successfully, which is
-  what `renew-webkit.sh` already finds. Keep that script: it picks the commit, and its download is
-  the reference to compare our build's files against. Never take the newest commit blindly; main
-  is where new bugs arrive too.
-- **Each time:**
-  1. `.github/workflows/webkit-windows.yml` runs on the 3rd of the month. If WebKit's builder has
-     a newer build, it proposes it in a pull request whose check builds and tests the Windows
-     version with that official build. That shows first, and cheaply, whether WebKit's C
-     interface still fits `windows/src/webkit.rs`: `real_pages` has to pass. The two tests of the
-     ad blocker after it fail there, as the official build blocks nothing, so this check is
-     never green and the pull request is not for merging as it is.
-  2. Push the proposal's change to `windows/webkit-build.txt` to the branch `win/webkit-build`.
-     Our build of the new commit starts by itself; fix what no longer applies or compiles there.
-  3. Merge both, then run "WebKit for Windows, our build" by hand on master. It builds once
-     more from nothing, tests, and publishes `webkit-own-<revision>`.
-  4. Put the two lines its summary gives into `windows/webkit-build.txt`, and ask for a test on
-     a real PC before a release.
+- **How often.** Monthly, by itself. Sooner when an advisory says a bug is being used in
+  attacks: check that the fix is in WebKit's main branch, and run the workflow by hand that week
+  (Actions > WebKit for Windows > Run workflow, on master).
+- **Which commit.** The newest that WebKit's own Windows builder built successfully and
+  uploaded, which `windows/renew-webkit.sh newest` asks its build server for. Never the newest
+  commit blindly; main is where new bugs arrive too. WebKit's build of it stays on its server
+  for about two weeks (the line `from` in `webkit-build.txt`), as something to compare ours with.
+- **Each time**, with nobody involved, `.github/workflows/webkit-windows.yml` on the 3rd of the
+  month:
+  1. *Look for a newer commit.* Nothing newer, or a branch `webkit/<revision>` that proposes it
+     already: the run ends there.
+  2. *Build.* It calls `webkit-build-windows.yml` with the revision, which builds ours at that
+     commit with our patches (section 3), on master's kept tree if GitHub still has it and from
+     nothing if not. `webkit-build.txt` is moved to the commit only inside each job
+     (`renew-webkit.sh pin`).
+  3. *Test.* `windows.yml` with that archive: the Windows version's own tests, `real_pages`,
+     `content_rules_block_a_request`, `ads_are_blocked`, the installer built, installed, started
+     and removed.
+  4. *Publish*, only if all of that passed, as the pre-release `webkit-own-<revision>`: the very
+     archive that was tested.
+  5. *Propose.* `webkit-build.txt` and the installer's `THIRD-PARTY.txt` with the new revision,
+     address and checksum, on a branch `webkit/<revision>`; `windows.yml` started on it; a pull
+     request opened. That check downloads the pre-release as every later build will and runs
+     the tests of step 3 again, so it is green by itself.
 
-  Step 1 needs nobody. Steps 2 to 4 are a few minutes of somebody's time each, around builds
-  that take hours by themselves. Allow half a day when something breaks. Between steps 3 and 4
-  master names the official build again, which blocks no ads: do not release from there.
+  What is left for a person: look at the pull request, have the build tried on a real PC
+  (GitHub's machines cannot see whether a page is painted), and merge. About two hours of
+  GitHub's time and a few minutes of somebody's.
+- **When it fails**, the run opens an issue, "Windows: the renewal of WebKit failed", or adds a
+  comment to the one still open. It names the commit and the steps that failed, and nothing is
+  published. What to do depends on the step:
+  - *Ask WebKit's build server.* Its builder or storage did not answer. Run the workflow again.
+  - *Get WebKit and apply our patches.* A patch no longer fits. *Configure* or *Build*: it no
+    longer compiles. *Test*: the Windows version fails with the new WebKit, most often because
+    the C interface moved under `windows/src/webkit.rs`. For all three:
+    1. On a branch named `win/webkit-build`, run the command the issue gives,
+       `windows/renew-webkit.sh pin <revision> <commit> "<date>"`, and commit the result. That
+       moves the revision and leaves the address and checksum of the build before.
+    2. Fix, and push. Every push there builds on the branch's kept tree and runs all the tests,
+       and publishes nothing. Repeat until it is green.
+    3. Merge the branch into master, then run "WebKit for Windows, our build" by hand on
+       master. It builds, tests, publishes `webkit-own-<revision>` and opens the pull request
+       with the address and checksum. Between the two merges master names a revision and the
+       build of another: do not release from there.
+  - *Publish* or *Propose.* The build is good. If only the pull request could not be opened,
+    the issue has the link that opens it. Otherwise run the workflow again; it builds on the
+    kept tree in minutes.
+  - Waiting is an answer too, when the fault looks like WebKit's: next month's run takes a newer
+    commit. Not for long: every month skipped is a month of fixes Windows users lack.
+- **Who can publish.** A run of these workflows on master, and nothing else they do: on any
+  other branch the name `webkit-own` is never used, and the commit to build cannot be typed in,
+  only found by `renew-webkit.sh newest` or read from `webkit-build.txt`. A master run goes on
+  only from a kept tree that a master run made. That is all a workflow can promise. Whoever has
+  write access to the repository can make a release by hand, or push a branch with a workflow
+  of their own, and no file here can stop that. What decides which WebKit is shipped is
+  `webkit-build.txt` on master, with its checksum, and master changes only through a pull
+  request the owner approves. So the check that counts is the owner's, before merging: that the
+  pull request's run is one of master (`docs/RELEASING.md`).
+- **To try a change to these workflows**, run "WebKit for Windows" by hand on the branch with
+  the change. That is a rehearsal: every step, under the names `webkit-trial-<revision>-<run>`
+  and `webkit-trial/<revision>-<run>`, with no pull request, and with the text of the issue in
+  the run's summary and no issue. Delete what it leaves.
 - **What breaks between commits:**
   - The C interface. It is not stable: callback tables gain and lose slots
     (`windows/src/webkit.rs` must match the headers slot by slot). Diff
@@ -703,8 +755,9 @@ same fix is in WebKit's main branch, usually weeks earlier.
   - Options nobody upstream builds on Windows, content extensions first. A change that breaks
     them on Windows will not be noticed upstream. Offering our fixes upstream, and asking for the
     option to be on by default for Windows, is the lasting cure.
-- **The cost, plainly:** half a day to two days a month for as long as there is a Windows version,
-  more while large patches are ours alone.
+- **The cost, plainly:** minutes in a month where nothing breaks, half a day to two days in one
+  where something does, for as long as there is a Windows version. More while large patches are
+  ours alone.
 
 ## What the owner has to do
 
@@ -715,9 +768,12 @@ same fix is in WebKit's main branch, usually weeks earlier.
    Route 3's one-hour test on a Windows PC is still worth doing first: it costs nothing.
 2. **Nothing for the build.** It runs on GitHub's machines (section 3): no tools to install, no
    licence of Microsoft's to accept, no computer to leave on.
-3. **Publish a build when one is wanted:** on GitHub, Actions > "WebKit for Windows, our build" >
-   Run workflow, on master. Hours later its summary gives two lines for
-   `windows/webkit-build.txt`.
+3. **Merge the monthly pull request**, "Windows: WebKit <revision>@main", after a look at it and
+   a try on a real PC (section 6). For it to be opened by itself, switch on Settings > Actions >
+   General > "Allow GitHub Actions to create and approve pull requests"; without that the build
+   is still made and an issue gives the link. When an issue says the renewal failed, somebody
+   has to fix it. To publish a build outside the monthly round, after a change to our patches:
+   Actions > "WebKit for Windows, our build" > Run workflow, on master.
 4. **Know what the archive carries of Microsoft's:** the C++ runtime (`vcruntime140.dll`,
    `msvcp140.dll` and their relatives), as the official archive does, now taken from the
    redistributable folder of the Visual Studio on GitHub's machine. Microsoft allows these files

@@ -10,7 +10,8 @@ on:
         description: An artifact of the calling run that holds another build of WebKit, zipped, to use in place of the one webkit-build.txt names
         type: string
         default: ""
-  # A branch that proposes another build of WebKit (see webkit-windows.yml), and fixes pushed to it.
+  # A branch that proposes another build of WebKit (see webkit-build-windows.yml, which starts
+  # this by name the first time), for fixes pushed to it.
   push:
     branches: ["webkit/**"]
 

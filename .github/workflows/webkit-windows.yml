@@ -1,7 +1,14 @@
 name: WebKit for Windows
-# Once a month, looks for a newer build of WebKit for Windows. If there is one, keeps a copy of
-# it as a pre-release named webkit-<revision>, and proposes it in a pull request whose checks
-# build and test the Windows version with it. Nothing reaches master until that is merged.
+# The renewal: how the Windows version gets WebKit's security fixes. Once a month, asks WebKit's
+# build server for the newest commit its Windows builder built. If that is newer than the one
+# windows/webkit-build.txt names, webkit-build-windows.yml builds ours at that commit, tests the
+# Windows version with it, keeps it as the pre-release webkit-own-<revision>, and opens a pull
+# request for webkit-build.txt whose check runs by itself. Nothing reaches master until the owner
+# merges that. If anything on the way fails, nothing is published and an issue says what failed.
+#
+# Run by hand on master it does the same at once. Run by hand on another branch it is a
+# rehearsal: all of it under the name webkit-trial, with no pull request and no issue.
+# docs/WINDOWS-WEBKIT.md, section 6, has the rest.
 on:
   schedule:
     - cron: "17 5 3 * *"
@@ -14,69 +21,130 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  renew:
-    name: Look for a newer build
+  find:
+    name: Look for a newer commit
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
-      # A pre-release and a branch, a pull request, and starting the Windows workflow on it.
-      contents: write
-      pull-requests: write
-      actions: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      contents: read
+    outputs:
+      revision: ${{ steps.new.outputs.revision }}
+      commit: ${{ steps.new.outputs.commit }}
+      date: ${{ steps.new.outputs.date }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Find and download
+        with:
+          persist-credentials: false
+      - name: Ask WebKit's build server
         id: found
-        run: windows/renew-webkit.sh "$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
-      - name: Stop if it is proposed already
-        id: proposed
+        run: windows/renew-webkit.sh newest >> "$GITHUB_OUTPUT"
+      - name: Leave out what is proposed already
+        # Its branch is still there: an open pull request, or one closed whose branch was kept
+        # to say "not this one". Next month's commit is another.
+        id: new
         if: steps.found.outputs.revision
         env:
           REVISION: ${{ steps.found.outputs.revision }}
+          COMMIT: ${{ steps.found.outputs.commit }}
+          DATE: ${{ steps.found.outputs.date }}
         run: |
-          if git ls-remote --exit-code --heads origin "webkit/$REVISION" > /dev/null; then
+          if [ "$GITHUB_REF" = refs/heads/master ] && git ls-remote --exit-code --heads origin "webkit/$REVISION" > /dev/null; then
             echo "::notice::WebKit $REVISION@main is proposed already, on the branch webkit/$REVISION."
-            echo "already=yes" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Keep a copy as a pre-release
-        if: steps.found.outputs.revision && !steps.proposed.outputs.already
-        env:
-          REVISION: ${{ steps.found.outputs.revision }}
-          COMMIT: ${{ steps.found.outputs.commit }}
-          ZIP: ${{ steps.found.outputs.zip }}
-        # A pre-release is never GitHub's "latest", which installed copies update from. Made with
-        # its file in one step: this repository's releases cannot be changed once published.
-        run: |
-          if gh release view "webkit-$REVISION" --json assets --jq '.assets[].name' 2> /dev/null | grep -qxF "$(basename "$ZIP")"; then
-            echo "The pre-release webkit-$REVISION holds this build already."
           else
-            gh release create "webkit-$REVISION" "$ZIP" --prerelease --target "$GITHUB_SHA" \
-              --title "WebKit for Windows $REVISION@main" \
-              --notes "A copy of WebKit's own Windows build of https://github.com/WebKit/WebKit/commit/$COMMIT, unchanged, as its build server published it. The Windows version of R3DBrowser is built with it; windows/webkit-build.txt has its checksum. Not a release of R3DBrowser."
+            printf 'revision=%s\ncommit=%s\ndate=%s\n' "$REVISION" "$COMMIT" "$DATE" >> "$GITHUB_OUTPUT"
+            echo "Renewing to WebKit $REVISION@main ($COMMIT), built on $DATE." >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Propose it
-        if: steps.found.outputs.revision && !steps.proposed.outputs.already
-        env:
-          REVISION: ${{ steps.found.outputs.revision }}
-          COMMIT: ${{ steps.found.outputs.commit }}
+
+  renew:
+    name: Renew
+    needs: find
+    if: needs.find.outputs.revision
+    permissions:
+      # What the jobs of that workflow ask for, each for itself: the kept build tree, the
+      # pre-release, the branch and its pull request, and starting the Windows workflow there.
+      contents: write
+      pull-requests: write
+      actions: write
+    uses: ./.github/workflows/webkit-build-windows.yml
+    with:
+      revision: ${{ needs.find.outputs.revision }}
+      commit: ${{ needs.find.outputs.commit }}
+      date: ${{ needs.find.outputs.date }}
+
+  # Windows users go without WebKit's fixes for as long as this fails, and a failed run that
+  # nobody opens says nothing.
+  report:
+    name: Say what failed
+    needs: [find, renew]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REVISION: ${{ needs.find.outputs.revision }}
+      COMMIT: ${{ needs.find.outputs.commit }}
+      DATE: ${{ needs.find.outputs.date }}
+      TAG: ${{ needs.renew.outputs.tag }}
+      BRANCH: ${{ needs.renew.outputs.branch }}
+    steps:
+      - name: Open an issue, or add to the open one
         run: |
-          branch=webkit/$REVISION
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
-          git commit -m "Windows: WebKit $REVISION@main" windows/webkit-build.txt windows/installer/THIRD-PARTY.txt
-          git push origin "$branch"
-          # A push made by a workflow starts no other workflow, so the build is started by name.
-          gh workflow run windows.yml --ref "$branch"
-          body="The newest build of WebKit for Windows, https://github.com/WebKit/WebKit/commit/$COMMIT, with its copy in the pre-release webkit-$REVISION.
-
-          The Windows check on this branch builds the installer with it and runs the tests, the one that opens pages included. WebKit's C interface changes without notice: if the check is red, windows/src/webkit.rs needs work before this can be merged. Push fixes to this branch, or close this and wait for next month's.
-
-          The checksum is of the file as WebKit's build server sent it; WebKit publishes none to compare with."
-          if ! gh pr create --head "$branch" --title "Windows: WebKit $REVISION@main" --body "$body"; then
-            echo "::error::The branch $branch is pushed and its build has started, but this workflow may not open pull requests. Open it at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1 and, to have it opened by itself next time, allow it under Settings > Actions > General > Allow GitHub Actions to create and approve pull requests."
-            exit 1
+          run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure") | "- \(.name): " + ([.steps[]? | select(.conclusion == "failure") | .name] | join(", ") | if . == "" then "see its log" else . end)')
+          {
+            echo "The monthly renewal of WebKit for Windows stopped in [this run]($run). Until it passes, the Windows version does not get WebKit's newer security fixes."
+            echo
+            if [ -n "$REVISION" ]; then
+              echo "It was moving to WebKit $REVISION@main, https://github.com/WebKit/WebKit/commit/$COMMIT, built on $DATE."
+            else
+              echo "It did not get as far as choosing a commit."
+            fi
+            case "$failed" in
+              *"Open the pull request"*)
+                branch=${BRANCH:-webkit/$REVISION}
+                echo "The build passed its tests and is published as a pre-release${TAG:+, $TAG}, and the branch $branch proposes it, with its check started. Only the pull request is missing: open it at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$branch?expand=1. To have it opened by itself next time, allow it under Settings > Actions > General > Allow GitHub Actions to create and approve pull requests." ;;
+              *"/ Propose"*)
+                echo "The build passed its tests and is published as a pre-release${TAG:+, $TAG}, but proposing it failed. Master is unchanged." ;;
+              *"/ Publish"*)
+                echo "The build passed its tests, and publishing it failed. Master is unchanged." ;;
+              *)
+                echo "Nothing was published and master is unchanged." ;;
+            esac
+            echo
+            echo "What failed:"
+            echo "${failed:-"- nothing the run lists; see its log"}"
+            echo
+            echo "What to do, by the step that failed (docs/WINDOWS-WEBKIT.md, section 6, has it in full):"
+            echo "- **Ask WebKit's build server**: its builder or its storage did not answer, or lists nothing that passed. Run the workflow again later: Actions > WebKit for Windows > Run workflow, on master."
+            echo "- **Get WebKit and apply our patches**: a patch in \`windows/webkit-patches/\` no longer fits WebKit's source. The step's log names it."
+            echo "- **Configure** or **Build**: WebKit with our patches and options no longer compiles. The log shows the errors, and the artifact \`logs-part-<n>\` everything else."
+            echo "- **Test** and the steps of **Installer**: the Windows version fails with the new WebKit. Most often WebKit's C interface changed and \`windows/src/webkit.rs\` has to follow."
+            echo "- **Publish** or **Propose**: the build is good. Read the step's log; running the workflow again builds from the kept tree in minutes."
+            echo
+            echo "For the three in the middle, the fix needs trying against the new commit. On a branch named \`win/webkit-build\`, run"
+            echo
+            if [ -n "$REVISION" ]; then
+              echo "    windows/renew-webkit.sh pin $REVISION $COMMIT \"$DATE\""
+            else
+              echo "    windows/renew-webkit.sh pin REVISION COMMIT \"DATE\""
+            fi
+            echo
+            echo "commit that with the fix and push: every push there builds and tests without publishing anything. When it is green, merge the branch into master and run Actions > WebKit for Windows, our build > Run workflow, on master. That publishes the build and opens the pull request this run could not. If the failure looks like WebKit's own mistake, waiting works too: next month's run takes a newer commit."
+          } > issue.md
+          tee -a "$GITHUB_STEP_SUMMARY" < issue.md
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::notice::A rehearsal: on master this would have been an issue. The run's summary has its text."
+            exit 0
+          fi
+          title="Windows: the renewal of WebKit failed"
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file issue.md
+          else
+            gh issue create --title "$title" --body-file issue.md
           fi

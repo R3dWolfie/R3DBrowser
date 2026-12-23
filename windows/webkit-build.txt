@@ -2,9 +2,10 @@ WebKit for Windows as this project builds it (docs/WINDOWS-WEBKIT.md, section 3)
 at the revision below with the changes in windows/webkit-patches/, and with content rule lists,
 the engine of the ad blocker, switched on. .github/workflows/webkit-build-windows.yml builds it and
 keeps it among this repository's releases, and that copy is what a build downloads.
-The line "from" names WebKit's own build of the same revision, which its build server deletes
-after about two weeks. windows/renew-webkit.sh moves these lines to a newer one of those, which
-blocks no ads: build ours at its revision before releasing with it.
+The line "from" names WebKit's own build of the same revision, to compare ours with; its build
+server deletes it after about two weeks. Once a month .github/workflows/webkit-windows.yml moves
+all four lines to a newer revision, built and tested, in a pull request (windows/renew-webkit.sh
+writes them). Move "revision" by hand only together with "address" and "sha256".
 
 revision  330696@main (a37536415be76536016ddacf4fd16a02b289367c), 17 December 2026
 from      https://s3-us-west-2.amazonaws.com/archives.webkit.org/win-x86_64-release/330696@main.zip
