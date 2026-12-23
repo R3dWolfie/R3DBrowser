@@ -912,11 +912,11 @@ same fix is in WebKit's main branch, usually weeks earlier.
 2. **Nothing for the build.** It runs on GitHub's machines (section 3): no tools to install, no
    licence of Microsoft's to accept, no computer to leave on.
 3. **Merge the monthly pull request**, "Windows: WebKit <revision>@main", after a look at it and
-   a try on a real PC (section 6). For it to be opened by itself, switch on Settings > Actions >
-   General > "Allow GitHub Actions to create and approve pull requests"; without that the build
-   is still made and an issue gives the link. When an issue says the renewal failed, somebody
-   has to fix it. To publish a build outside the monthly round, after a change to our patches:
-   Actions > "WebKit for Windows, our build" > Run workflow, on master.
+   a try on a real PC (section 6). It is opened by itself (Settings > Actions > General > "Allow
+   GitHub Actions to create and approve pull requests" is on), and as for every pull request into
+   master only the owner's approval counts (`.github/CODEOWNERS`). When an issue says the
+   renewal failed, somebody has to fix it. To publish a build outside the monthly round, after a
+   change to our patches: Actions > "WebKit for Windows, our build" > Run workflow, on master.
 4. **Know what the archive carries of Microsoft's:** the C++ runtime (`vcruntime140.dll`,
    `msvcp140.dll` and their relatives), as the official archive does, now taken from the
    redistributable folder of the Visual Studio on GitHub's machine. Microsoft allows these files

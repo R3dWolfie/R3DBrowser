@@ -72,10 +72,12 @@ key as the Linux files. To try a change without releasing, run the Windows workf
   push to master had changed `windows.yml` under it. The same job published straight away when
   run again on master's newest commit. Nothing is published in that case; run the build on master
   again, which the kept tree makes a matter of minutes.
-- The workflow opens pull requests only if Settings > Actions > General > "Allow GitHub Actions
-  to create and approve pull requests" is on. Without it the build is published and its branch
-  pushed and checked, the run fails at the last step, and the issue gives the link that opens
-  the pull request by hand.
+- The workflow opens its pull request itself: Settings > Actions > General > "Allow GitHub
+  Actions to create and approve pull requests" is on, since 23 December 2026. The same setting
+  would let a workflow approve, so master takes only the approval of a code owner, and
+  `.github/CODEOWNERS` names the owner alone: a workflow's approval does not count. Were the
+  setting off again, the build is still published and its branch pushed and checked, the run
+  fails at the last step, and the issue gives the link that opens the pull request by hand.
 - **Old `webkit-own-*` pre-releases** are deleted by hand, never by a workflow. Keep the one
   master's `webkit-build.txt` names, any that the `webkit-build.txt` of a `v*` tag names (that
   release's installer can only be built again with it), and beyond those the newest three. Delete

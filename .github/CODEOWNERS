@@ -1,0 +1,3 @@
+# Every change to master needs the owner's approval as code owner. GitHub Actions may open pull
+# requests (the monthly renewal of WebKit does) and so may also approve one: that does not count.
+* @R3dWolfie
