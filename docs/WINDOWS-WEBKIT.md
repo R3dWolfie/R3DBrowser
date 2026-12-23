@@ -494,7 +494,7 @@ was tried with parts of 40 and 50 minutes.
 |---|---|
 | From nothing | About 1 hour 20 minutes of one job: 2 minutes to fetch WebKit, 12 for vcpkg's libraries and CMake, a little over an hour for Ninja (8,760 steps). Measured in two parts cut short at 50 minutes, to try the hand-over: 51 and 33 minutes |
 | After a change to two files of WebKit, from the kept tree | 4 minutes 40 seconds, linking and packing included |
-| With nothing changed, from the kept tree | WARM |
+| With nothing changed, from the kept tree | 3 minutes: 20 seconds to restore the tree, 2 minutes to fetch WebKit, the rest to see that nothing is to do and pack. The whole run, tests and installer included: 7 minutes |
 | The whole run, with the three `build` parts, the Windows version's tests and its installer | 12 minutes after that change |
 | Kept tree in the cache | 0.87 GB; 1.7 GB for the moment two exist |
 | The archive | 70.1 MB, 207 MB unpacked. The installer made with it is 59.1 MB; with the official build, 61.4 MB |

@@ -28,11 +28,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OUT_OF_TIME = 75
 
-# The official build has these two on, and they are all it tests.
-# - API and layout tests: programs that test WebKit, a large part of the build, shipped by no one.
-# - The two Swift features: a second back-forward list, written in Swift, which the official build
-#   uses in place of the C++ one. It needs a Swift toolchain to build and 30 MB of Swift libraries
-#   beside WebKit. GTK's releases use the C++ one, and so do we.
+# What differs from WebKit's official build, besides content rule lists:
+# - No debugging information, which our first patch makes possible.
+# - No API and layout tests: programs that test WebKit, a large part of the build, shipped by no one.
+# - Not the two Swift features: a second back-forward list, written in Swift, which the official
+#   build uses in place of the C++ one. It needs a Swift toolchain to build and 30 MB of Swift
+#   libraries beside WebKit. Off, WebKit uses the C++ one, as it does wherever Swift is missing.
 OPTIONS = [
     "-DENABLE_CONTENT_EXTENSIONS=ON",
     "-DNO_DEBUG_INFORMATION=ON",
@@ -297,13 +298,14 @@ def package(root, folder):
     )
     folder.mkdir(parents=True, exist_ok=True)
     archive = folder / f"webkit-own-win-x86_64-{revision}.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zip:
-        zip.writestr("source.txt", about)
-        for file in sorted(built.rglob("*")):
-            if file.is_file() and file.suffix not in (".ilk", ".pdb", ".lib", ".exp"):
-                zip.write(file, Path("bin", file.relative_to(built)).as_posix())
-        for file in sorted(runtime.glob("*.dll")):
-            zip.write(file, f"bin/{file.name}")
+    # Every file dated 1980, so that the same files give the same archive and the same checksum.
+    files = [("source.txt", about.encode())]
+    files += [(Path("bin", file.relative_to(built)).as_posix(), file.read_bytes()) for file in sorted(built.rglob("*"))
+              if file.is_file() and file.suffix not in (".ilk", ".pdb", ".lib", ".exp")]
+    files += [(f"bin/{file.name}", file.read_bytes()) for file in sorted(runtime.glob("*.dll"))]
+    with zipfile.ZipFile(archive, "w") as zip:
+        for name, content in files:
+            zip.writestr(zipfile.ZipInfo(name), content, zipfile.ZIP_DEFLATED, 9)
     print(about)
     print(f"{archive.name}: {archive.stat().st_size / 2**20:.1f} MB, sha256 {hashlib.sha256(archive.read_bytes()).hexdigest()}")
 
