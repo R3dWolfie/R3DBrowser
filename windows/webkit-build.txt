@@ -9,8 +9,8 @@ writes them). Move "revision" by hand only together with "address" and "sha256".
 
 revision  331445@main (d47cc18a0bd83c40b3c7b418a581bed8128b91d4), 23 December 2026
 from      https://s3-us-west-2.amazonaws.com/archives.webkit.org/win-x86_64-release/331445@main.zip
-address   https://github.com/R3dWolfie/R3DBrowser/releases/download/webkit-own-331445/webkit-own-win-x86_64-331445.zip
-sha256    854fbec8c4ece57757a75ae16719a3eb673c118134d080b3b99b4dbf0807f011 (our build, as published)
+address   https://github.com/R3dWolfie/R3DBrowser/releases/download/webkit-own-331445-2/webkit-own-win-x86_64-331445.zip
+sha256    048268e0bf5bc5790532fa2eda9505736f2e2e776531478fcf33ed4d130ef95c (our build, as published)
 
 GTK       https://github.com/wingtk/gvsbuild/releases/download/2026.10.0/GTK4_Gvsbuild_2026.10.0_x64.zip
 sha256    8005b860447e73b10c7f508b1f348e2b6390e01dd61fd5c617b8190a046022fe
