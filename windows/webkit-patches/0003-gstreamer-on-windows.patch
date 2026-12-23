@@ -22,8 +22,9 @@ image. Pages are painted in the GPU process on Windows, so without this a video 
 
 Small things. fnmatch() is not on Windows, and GLib's patterns do for what it is used for.
 The name of the program for gst_init, and the download buffer that keeps its file in /var/tmp
-and removes it while open, are set aside there. A few includes and calls that only GTK and WPE
-have get their condition.
+and removes it while open, are set aside there. WebKit asks for that buffer in two places
+and only one looked at the setting, so an MP4 outside Media Source did not play; now both do.
+A few includes and calls that only GTK and WPE have get their condition.
 What the compiler said. Media Source had never met Microsoft's compiler and library either:
 ssize_t in MediaSource.cpp, an export on a member of an exported class in MediaSourcePrivate.h,
 and std::atomic_flag built from a value in AppendPipeline.cpp. One enum of the player was
@@ -514,9 +515,18 @@ index 0d4485db2..e40eac6af 100644
      m_error = false;
  
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-index 25c574481..30341a526 100644
+index 25c574481..fdb90e4c8 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -3056,7 +3056,7 @@ void MediaPlayerPrivateGStreamer::configureElement(GstElement* element)
+         m_urisourceBin = element;
+         if (isBlob || isDataUri)
+             g_object_set(element, "ring-buffer-max-size", static_cast<guint64>(2 * MB), nullptr);
+-        else if (!isMediaSource() && !isMediaStreamPlayer())
++        else if (!isMediaSource() && !isMediaStreamPlayer() && !isMediaDiskCacheDisabled())
+             g_object_set(element, "download", TRUE, nullptr);
+ 
+         // Disable download buffering for WebM because often the needed duration is stored at the
 @@ -3748,7 +3748,12 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamer::supportsType(const MediaE
  
  bool isMediaDiskCacheDisabled()
