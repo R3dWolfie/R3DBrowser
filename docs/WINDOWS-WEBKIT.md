@@ -532,7 +532,7 @@ was tried with parts of 40 and 50 minutes.
 | With nothing changed, from the kept tree | 3 minutes: 20 seconds to restore the tree, 2 minutes to fetch WebKit, the rest to see that nothing is to do and pack. The whole run, tests and installer included: 7 minutes |
 | The whole run, with the three `build` parts, the Windows version's tests and its installer | 12 minutes after that change |
 | Kept tree in the cache | 0.87 GB; 1.7 GB for the moment two exist |
-| The archive | 70.1 MB, 207 MB unpacked. Its files are all dated 1980, so the same build gives the same archive: two runs at one commit both gave SHA-256 `b915a43e…8d9a29b5`. The installer made with it is 59.1 MB; with the official build, 61.4 MB |
+| The archive | 70.1 MB, 207 MB unpacked. Its files are all dated 1980, so the same build gives the same archive: two runs at one commit that reused the kept tree both gave SHA-256 `b915a43e…8d9a29b5`. A build from nothing does not: Microsoft's linker stamps each DLL with the time it was made, so the first build on master (published as `webkit-own-330696`, SHA-256 `54822d97…e2bd96ae`) has the same files at the same sizes with other bytes. The checksum names one build, not the source. The installer made with it is 59.1 MB; with the official build, 61.4 MB |
 
 What the compiler had to be told, in `0002-content-rule-lists-on-windows.patch`: one ambiguous
 constructor call, and one function that every port defines and Windows did not. Section 2's
