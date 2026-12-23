@@ -1,6 +1,8 @@
 //! Ad blocking inside WebKit, as on Linux: the same filter lists, converted by the same code and
 //! compiled once to WebKit's own format, which it maps into memory and shares between pages.
-//! No window and no page waits for any of it: the lists go to work when they are there.
+//! As there, pages wait until the lists an earlier run compiled have been found again, which
+//! takes milliseconds. Nothing waits for a download or for compiling: those lists go to work
+//! when they are there.
 //!
 //! Hiding rules for particular sites are left out. On Linux they are a style sheet added to the
 //! page, and WebKit's C interface has none to add.
@@ -14,6 +16,8 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 
 pub struct Blocker {
     rules: Rules,
@@ -22,6 +26,10 @@ pub struct Blocker {
     /// The compiled lists, at work in every page while `on`.
     lists: RefCell<Vec<RuleList>>,
     on: Cell<bool>,
+    /// Whether the lists of an earlier run have been looked for.
+    read: Cell<bool>,
+    /// What waits for that.
+    waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
 
 impl Blocker {
@@ -31,12 +39,24 @@ impl Blocker {
     pub fn start(engine: &Engine, folder: PathBuf, on: bool, lists: Lists, failed: impl Fn(&str) + 'static) -> Option<Rc<Self>> {
         let rules = engine.rules(&folder)?;
         let kept = Kept::new(&folder);
-        let this = Rc::new(Self { rules, folder, kept, lists: RefCell::default(), on: Cell::new(on) });
+        let this = Rc::new(Self {
+            rules,
+            folder,
+            kept,
+            lists: RefCell::default(),
+            on: Cell::new(on),
+            read: Cell::default(),
+            waiting: RefCell::default(),
+        });
         glib::spawn_future_local(glib::clone!(
             #[strong]
             this,
             async move {
                 this.load().await;
+                this.read.set(true);
+                // Taken out first: what waited may load a page, which can come back here.
+                let waiting = this.waiting.take();
+                waiting.into_iter().for_each(|act| act());
                 if !this.kept.is_stale(&lists, this.lists.borrow().is_empty()) {
                     return;
                 }
@@ -50,6 +70,12 @@ impl Blocker {
             }
         ));
         Some(this)
+    }
+
+    /// Runs `act` once the lists of an earlier run are at work or are known not to exist: at
+    /// once but for the first milliseconds. A page that loads before would load unfiltered.
+    pub fn once_read(&self, act: impl FnOnce() + 'static) {
+        if self.read.get() { act() } else { self.waiting.borrow_mut().push(Box::new(act)) }
     }
 
     /// Whether ads are blocked, in the pages that are open too.
@@ -119,6 +145,11 @@ impl Blocker {
         self.kept.set_installed(&names)?;
         self.lists.replace(lists);
         self.apply();
+        #[cfg(test)]
+        println!("this process after compiling: {}", tests::memory());
+        let _ = gio::spawn_blocking(give_back).await;
+        #[cfg(test)]
+        println!("and after giving memory back: {}", tests::memory());
         Ok(())
     }
 
@@ -126,6 +157,16 @@ impl Blocker {
     #[cfg(test)]
     pub fn lists(&self) -> usize {
         self.lists.borrow().len()
+    }
+}
+
+/// Compiling leaves well over 100 MB behind in this process, most of it free. Hands the free part
+/// of the heap back to Windows, and lets Windows take the pages that are no longer touched.
+fn give_back() {
+    // SAFETY: the heap and the process are this program's own; both calls only ask.
+    unsafe {
+        HeapCompact(GetProcessHeap(), 0);
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 
@@ -144,6 +185,18 @@ fn sweep(folder: &Path, keep: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+
+    /// What this process has in memory now, and what it has asked Windows for in all.
+    pub fn memory() -> String {
+        // SAFETY: the structure is as large as Windows is told.
+        let counters = unsafe {
+            let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+            counters
+        };
+        format!("working set {} MB, committed {} MB", counters.WorkingSetSize >> 20, counters.PagefileUsage >> 20)
+    }
 
     #[test]
     fn only_lists_out_of_use_are_deleted() {

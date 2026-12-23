@@ -479,7 +479,7 @@ impl Browser {
     }
 
     /// WebKit starts with the first web page, so that a blank window opens at once. The ad
-    /// blocker starts with it and holds nothing up: its lists go to work when they have been read.
+    /// blocker starts with it, and pages wait only until it has found the lists it compiled before.
     pub fn engine(self: &Rc<Self>) -> &Engine {
         self.engine.get_or_init(|| {
             let engine = Engine::new(&self.data.join("webkit"));
@@ -495,6 +495,15 @@ impl Browser {
             }
             engine
         })
+    }
+
+    /// Runs `act` when a page may load: at once, but for the first milliseconds after WebKit has
+    /// started, while the ad blocker finds its compiled lists.
+    pub fn once_filters_are_read(&self, act: impl FnOnce() + 'static) {
+        match self.blocker.get() {
+            Some(blocker) => blocker.once_read(act),
+            None => act(),
+        }
     }
 
     pub fn tab_of(&self, page: &adw::TabPage) -> Option<Rc<Tab>> {
@@ -1326,7 +1335,60 @@ mod tests {
             go("/fifth", "without the ad").await;
             assert_eq!(count("/adserver.js"), 2);
         });
+
+        // A real next start: another process, with a profile that has these lists and nothing else.
+        let next = tempfile::tempdir().unwrap();
+        std::fs::create_dir(next.path().join("filters")).unwrap();
+        for file in std::fs::read_dir(data.path().join("filters")).unwrap().flatten() {
+            std::fs::copy(file.path(), next.path().join("filters").join(file.file_name())).unwrap();
+        }
+        let started = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture", "browser::tests::a_start_with_compiled_lists_filters_its_first_page"])
+            .env(PROFILE, next.path())
+            .status()
+            .unwrap();
+        assert!(started.success(), "the start with compiled lists failed");
         println!("ads_are_blocked passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// Names the profile for the test below.
+    const PROFILE: &str = "R3DBROWSER_TEST_PROFILE";
+
+    /// The second half of `ads_are_blocked`, which starts it in a process of its own with a
+    /// profile that holds compiled lists: the tab restored from the last run waits the moment it
+    /// takes to find them, so its very first request is filtered. Does nothing run by itself.
+    #[test]
+    #[ignore]
+    fn a_start_with_compiled_lists_filters_its_first_page() {
+        let Some(data) = std::env::var_os(PROFILE).map(PathBuf::from) else { return };
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"))).unwrap();
+        adw::init().unwrap();
+        let (site, asked) = serve_ads();
+        let count = |script: &str| asked.lock().unwrap().iter().filter(|path| *path == script).count();
+        std::fs::write(data.join("tabs.json"), format!("[[[\"{site}/restored\",\"Restored\"]],0]")).unwrap();
+        let stamp = || std::fs::metadata(data.join("filters/updated")).unwrap().modified().unwrap();
+        let compiled = stamp();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let start = Instant::now();
+        let browser = Browser::new(&app, &data);
+        browser.present();
+        glib::MainContext::default().block_on(async {
+            while title(&browser) != "/restored without the ad" {
+                assert!(start.elapsed() < Duration::from_secs(20), "timed out: the restored tab loads without the ad, but shows {}", title(&browser));
+                glib::timeout_future(Duration::from_millis(2)).await;
+            }
+            println!("a start with compiled lists shows its restored page after {:?}", start.elapsed());
+            assert_eq!((count("/adserver.js"), count("/own.js")), (0, 1), "the first request for an ad is already kept back");
+            glib::timeout_future(Duration::from_secs(2)).await;
+            assert_eq!(stamp(), compiled, "nothing was compiled again");
+        });
+        println!("a_start_with_compiled_lists_filters_its_first_page passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 }

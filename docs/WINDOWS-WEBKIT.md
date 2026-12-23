@@ -419,10 +419,12 @@ The browser uses it (`windows/src/blocker.rs`): the lists of the Linux version, 
 converted by the code both share (`core/src/filters.rs`), downloaded through Windows' own HTTP
 client, compiled into the folder `filters` of the profile and looked up there at the next start.
 All pages share one content controller, so lists go to work, and the switch in the menu takes
-effect, in the pages that are open. It starts with WebKit, at the first web page, and no page
-waits for it: a new profile's first pages load unfiltered until the lists are compiled, and a
-later start's first page can in principle win the race against the lookup. `ads_are_blocked` in
-`windows/src/browser.rs` goes through all of it with the real lists. Two things differ from Linux:
+effect, in the pages that are open. It starts with WebKit, at the first web page. As on Linux,
+pages wait the milliseconds it takes to find the lists compiled before, so a start's first
+request is filtered; nothing waits for a download or for compiling, so a new profile's first
+pages load unfiltered until its lists are compiled. `ads_are_blocked` in
+`windows/src/browser.rs` goes through all of it with the real lists, a second start in a process
+of its own included. Two things differ from Linux:
 
 - Every update compiles under new names, and the lists before it are deleted at the next start
   (see "Replacing a list that is in use" below).

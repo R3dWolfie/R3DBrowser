@@ -121,7 +121,13 @@ impl Tab {
             view
         });
         self.stack.set_visible_child_name("web");
-        view.load(uri);
+        // As on Linux, no page loads before the filters of an earlier run are at work.
+        let (view, uri) = (Rc::downgrade(&view), uri.to_string());
+        browser.once_filters_are_read(move || {
+            if let Some(view) = view.upgrade() {
+                view.load(&uri);
+            }
+        });
         self.changed();
     }
 
