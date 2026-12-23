@@ -16,7 +16,6 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 
 pub struct Blocker {
@@ -147,7 +146,7 @@ impl Blocker {
         self.apply();
         #[cfg(test)]
         println!("this process after compiling: {}", tests::memory());
-        let _ = gio::spawn_blocking(give_back).await;
+        give_back();
         #[cfg(test)]
         println!("and after giving memory back: {}", tests::memory());
         Ok(())
@@ -160,14 +159,13 @@ impl Blocker {
     }
 }
 
-/// Compiling leaves well over 100 MB behind in this process, most of it free. Hands the free part
-/// of the heap back to Windows, and lets Windows take the pages that are no longer touched.
+/// Compiling leaves nearly 300 MB in this process's memory that it will not touch again. Windows
+/// is asked to take those pages now and not only when memory runs short; the ones still in use
+/// come back as they are touched. What the process has reserved stays as it is: compacting the
+/// heap was tried and gave nothing back.
 fn give_back() {
-    // SAFETY: the heap and the process are this program's own; both calls only ask.
-    unsafe {
-        HeapCompact(GetProcessHeap(), 0);
-        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-    }
+    // SAFETY: the process is this one, and the call only asks.
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
 }
 
 /// Deletes the compiled lists that are no longer in use. At the start only, see `install`.
