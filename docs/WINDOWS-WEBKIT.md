@@ -354,6 +354,22 @@ still to be found. GStreamer's libraries, its 24 plugins and the program that li
 `package.ps1` takes all of them for now; choosing only the needed ones, and measuring memory, is
 still to do.
 
+**What it weighs at rest**, on GitHub's machine, with WebKit 331445@main (run 51278417754).
+WebKit2.dll now names GStreamer's libraries, so all three of WebKit's processes load them and
+GLib at their start, whether or not a video ever plays. As the list of tasks has it, with one
+simple page and before any filter list, against the build without GStreamer (run 51248521801):
+network process 28.7 to 31.7 MB, graphics process 21.5 to 25.1 MB, page process 53.0 to 56.2 MB.
+About 10 MB of working set in all, the same in three runs; most of it is the libraries' own
+pages, which Windows shares between processes. Private working set, which `video_plays` now
+prints and for which there is no figure from before: page process 19.9 MB with a page and no
+video, 26.1 MB while the video plays, 24.7 MB five seconds after its end; network process 8.8 MB
+and graphics process 8.3 MB throughout. So a video leaves about 5 MB behind in its page process:
+GStreamer, its list of plugins, and the plugins it loaded. The first page of a new profile was
+there after 346, 802 and 914 ms in three runs with GStreamer and after 365 ms in the one
+without: too far apart to say what the start costs, and worth measuring on a real PC. Loading
+GStreamer's libraries only when a page first needs them (`/DELAYLOAD`) would take them out of
+the network and graphics processes, and out of pages without video. Not tried.
+
 **Not shown by this:** sound that is heard, H.264 and AAC, seeking, anything on a real graphics
 card, and whether the picture is smooth. The installed program was only started with
 `--version`, which loads no WebKit. All of that needs a real PC.

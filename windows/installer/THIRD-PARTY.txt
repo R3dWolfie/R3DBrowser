@@ -1,7 +1,7 @@
 R3DBrowser for Windows contains these programs by others, unchanged unless it says otherwise:
 
-WebKit 330696@main, built by this project with small changes. LGPL 2.1 and BSD licences.
-  Source: https://github.com/WebKit/WebKit/tree/a37536415be76536016ddacf4fd16a02b289367c
+WebKit 331445@main, built by this project with small changes. LGPL 2.1 and BSD licences.
+  Source: https://github.com/WebKit/WebKit/tree/d47cc18a0bd83c40b3c7b418a581bed8128b91d4
   Changes: https://github.com/R3dWolfie/R3DBrowser/tree/master/windows/webkit-patches
   It brings ANGLE, ICU, libcurl, LibreSSL, SQLite, HarfBuzz, libxml2 and others, built by vcpkg as
   vcpkg.json in WebKit's source names them, each under its own licence.

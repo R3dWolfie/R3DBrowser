@@ -198,10 +198,10 @@ index 5e6a56e01..14bb95fc4 100644
 -#endif // USE(GLIB)
 +#endif // USE(GLIB) || USE(GSTREAMER)
 diff --git a/Source/WebCore/Modules/mediasource/MediaSource.cpp b/Source/WebCore/Modules/mediasource/MediaSource.cpp
-index c75620920..5f7b5410c 100644
+index 1b1e4195e..38b71a872 100644
 --- a/Source/WebCore/Modules/mediasource/MediaSource.cpp
 +++ b/Source/WebCore/Modules/mediasource/MediaSource.cpp
-@@ -806,7 +806,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+@@ -807,7 +807,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
              bool removedEnabledAudioTrack = false;
  
              // 5.3 For each AudioTrack object in the SourceBuffer audioTracks list, run the following steps:
@@ -210,7 +210,7 @@ index c75620920..5f7b5410c 100644
                  Ref track = audioTracks->item(index);
  
                  if (withDestruction) {
-@@ -861,7 +861,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+@@ -862,7 +862,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
              bool removedSelectedVideoTrack = false;
  
              // 7.3 For each VideoTrack object in the SourceBuffer videoTracks list, run the following steps:
@@ -219,7 +219,7 @@ index c75620920..5f7b5410c 100644
                  Ref track = videoTracks->item(index);
  
                  if (withDestruction) {
-@@ -916,7 +916,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
+@@ -917,7 +917,7 @@ void MediaSource::removeSourceBufferWithOptionalDestruction(SourceBuffer& buffer
              bool removedEnabledTextTrack = false;
  
              // 9.3 For each TextTrack object in the SourceBuffer textTracks list, run the following steps:
@@ -229,7 +229,7 @@ index c75620920..5f7b5410c 100644
  
                  if (withDestruction) {
 diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
-index e4274a3d4..fdfdf0cc9 100644
+index bdcb5da7c..fb30e4c61 100644
 --- a/Source/WebCore/PlatformWin.cmake
 +++ b/Source/WebCore/PlatformWin.cmake
 @@ -16,6 +16,19 @@ if (USE_DAWN)
@@ -276,7 +276,7 @@ index c0fa58899..c610ccbe4 100644
      list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
          "${WEBCORE_DIR}/Modules/mediastream/gstreamer"
 diff --git a/Source/WebCore/platform/graphics/MediaPlayer.cpp b/Source/WebCore/platform/graphics/MediaPlayer.cpp
-index f0ac68576..bb0831fc0 100644
+index d9db5399a..78b4c3b06 100644
 --- a/Source/WebCore/platform/graphics/MediaPlayer.cpp
 +++ b/Source/WebCore/platform/graphics/MediaPlayer.cpp
 @@ -75,7 +75,9 @@
@@ -303,7 +303,7 @@ index 46d216769..1ffd9320b 100644
      NODELETE MediaPlayer::ReadyState mediaPlayerReadyState() const;
      void setMediaPlayerReadyState(MediaPlayer::ReadyState);
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
-index cff0f3e06..3158ae4ed 100644
+index 15d143eb9..6b18c69d9 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
 @@ -24,7 +24,9 @@
@@ -420,7 +420,7 @@ index cff0f3e06..3158ae4ed 100644
              g_object_set(object, "client-name", makeUTF8CString(clientName).legacyCStringPointer(), nullptr);
          }
 +#endif
-     }), role.isolatedCopy().releaseImpl().leakRef(), static_cast<GClosureNotify>([](gpointer userData, GClosure*) {
+     }), String { role }.releaseImpl().leakRef(), static_cast<GClosureNotify>([](gpointer userData, GClosure*) {
          if (auto* roleImpl = reinterpret_cast<StringImpl*>(userData))
              roleImpl->deref();
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.h
@@ -492,10 +492,10 @@ index 0d4485db2..e40eac6af 100644
      m_error = false;
  
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-index 5b0d3d110..c7ea1eb0b 100644
+index 25c574481..30341a526 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-@@ -3612,7 +3612,12 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamer::supportsType(const MediaE
+@@ -3748,7 +3748,12 @@ MediaPlayer::SupportsType MediaPlayerPrivateGStreamer::supportsType(const MediaE
  
  bool isMediaDiskCacheDisabled()
  {
@@ -508,7 +508,7 @@ index 5b0d3d110..c7ea1eb0b 100644
  #if PLATFORM(WPE)
      static std::once_flag once;
      std::call_once(once, []() {
-@@ -3716,6 +3721,17 @@ void MediaPlayerPrivateGStreamer::setPlaybackFlags(bool isMediaStream)
+@@ -3852,6 +3857,17 @@ void MediaPlayerPrivateGStreamer::setPlaybackFlags(bool isMediaStream)
          hasDeinterlace = 0;
      }
  
@@ -526,7 +526,7 @@ index 5b0d3d110..c7ea1eb0b 100644
      GST_INFO_OBJECT(pipeline(), "text %s, audio %s (native %s), video %s (native %s, software color balance %s, deinterlace: %s)", boolForPrinting(hasText),
          boolForPrinting(hasAudio), boolForPrinting(hasNativeAudio), boolForPrinting(hasVideo), boolForPrinting(hasNativeVideo),
          boolForPrinting(hasSoftwareColorBalance), boolForPrinting(hasDeinterlace));
-@@ -3990,8 +4006,13 @@ void MediaPlayerPrivateGStreamer::eosTimerFired()
+@@ -4117,8 +4133,13 @@ void MediaPlayerPrivateGStreamer::eosTimerFired()
  
  void MediaPlayerPrivateGStreamer::acceleratedRenderingStateChanged()
  {
@@ -541,10 +541,10 @@ index 5b0d3d110..c7ea1eb0b 100644
  
  bool MediaPlayerPrivateGStreamer::performTaskAtTime(Function<void(const MediaTime&)>&& task, const MediaTime& time)
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
-index 912cbb657..0bad1fd30 100644
+index 9d820fdaf..151400862 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
-@@ -346,8 +346,8 @@ protected:
+@@ -347,8 +347,8 @@ protected:
      GstElement* createVideoSinkGL();
  #endif
  

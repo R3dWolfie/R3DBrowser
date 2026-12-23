@@ -1387,6 +1387,7 @@ mod tests {
                 let path = String::from_utf8_lossy(&request[..length]).split(' ').nth(1).unwrap_or_default().to_string();
                 let (kind, body): (&str, &[u8]) = match path.as_str() {
                     "/video.webm" => ("video/webm", &include_bytes!("../video-test-vp9-opus.webm")[..]),
+                    "/plain" => ("text/html", &b"<title>Plain</title>no video here"[..]),
                     _ => ("text/html", PAGE.as_bytes()),
                 };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -1394,6 +1395,19 @@ mod tests {
             }
         });
         site
+    }
+
+    /// Asks Windows what the browser's and WebKit's processes weigh, without waiting for the answer:
+    /// the private working set is what a process alone costs, and takes a second to ask for.
+    fn weigh() -> std::process::Child {
+        let ask = "Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'Name like ''WebKit%'' or Name like ''R3DBrowser%''' | ForEach-Object { \
+            '  {0} {1}: private working set {2:N0} K, working set {3:N0} K, committed {4:N0} K' -f $_.Name, $_.IDProcess, ($_.WorkingSetPrivate / 1KB), ($_.WorkingSet / 1KB), ($_.PrivateBytes / 1KB) }";
+        std::process::Command::new("powershell").args(["-NoProfile", "-Command", ask]).stdout(std::process::Stdio::piped()).spawn().unwrap()
+    }
+
+    fn print_weight(when: &str, asked: std::process::Child) {
+        let answer = asked.wait_with_output().map(|answer| String::from_utf8_lossy(&answer.stdout).into_owned());
+        println!("memory {when}:\n{}", answer.unwrap_or_default().trim_end());
     }
 
     /// A plain `<video>` plays to its end, and its picture is really there. Needs our own build of
@@ -1421,12 +1435,26 @@ mod tests {
         browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
         browser.present();
         let site = serve_video();
+        let begun = Instant::now();
         glib::MainContext::default().block_on(async {
+            // First a page without a video: what GStreamer costs while nothing plays.
+            browser.bar.entry.set_text(&format!("{site}/plain"));
+            browser.bar.entry.emit_activate();
+            until("a page without a video loads", || title(&browser) == "Plain").await;
+            println!("the first page is there {:?} after the window was asked for", begun.elapsed());
+            glib::timeout_future(Duration::from_secs(3)).await;
+            print_weight("with one page and no video yet", weigh());
+            print_memory("the same, as the list of tasks has it");
+
             browser.bar.entry.set_text(&format!("{site}/"));
             browser.bar.entry.emit_activate();
             // The first video of a new profile also waits for GStreamer to look through its plugins.
             let (start, mut said) = (Instant::now(), String::new());
+            let mut playing = None;
             while !said.starts_with("ended ") {
+                if playing.is_none() && said.starts_with("playing ") {
+                    playing = Some(weigh());
+                }
                 assert!(!browser.current().unwrap().failed(), "the page stopped working after: {said}");
                 assert!(!said.starts_with("failed ") && !said.starts_with("refused "), "{said}");
                 assert!(start.elapsed() < Duration::from_secs(90), "timed out: the video plays to its end. The page last said: {said}");
@@ -1445,8 +1473,10 @@ mod tests {
             let picture: Vec<Vec<i32>> = word("picture=").split('/').map(|pixel| pixel.split(',').map(|part| part.parse().unwrap_or(-1)).collect()).collect();
             let near = |pixel: &[i32], colour: [i32; 3]| pixel.len() == 4 && pixel[3] == 255 && (0..3).all(|part| (pixel[part] - colour[part]).abs() < 48);
             assert!(picture.len() == 2 && near(&picture[0], [0xE0, 0x40, 0x20]) && near(&picture[1], [0x20, 0x40, 0xE0]), "the picture is the video's: {said}");
+            print_weight("while the video played", playing.expect("it said it was playing"));
             // The page process is still there, and still answers.
-            glib::timeout_future(Duration::from_secs(1)).await;
+            glib::timeout_future(Duration::from_secs(5)).await;
+            print_weight("five seconds after the video ended", weigh());
             assert!(!browser.current().unwrap().failed(), "the page stopped working after the video");
             assert!(title(&browser).starts_with("ended "));
         });
