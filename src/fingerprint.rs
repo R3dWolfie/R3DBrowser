@@ -597,6 +597,9 @@ mod tests {
                     eprintln!("{mode:?} {uri}: works {ok}, title {:?}, at {:?}, canvas {before}, mistakes {mistakes}", view.title().unwrap_or_default(), view.uri().unwrap_or_default());
                     testing::shot(&format!("site-{}-{mode:?}", crate::address::host(uri))).await;
                     works.push(ok);
+                    // Kept past its tab, a page that adds to its history, as Google Maps does, crashes
+                    // WebKitGTK 2.54: it takes a picture for the swipe back in a window that is gone.
+                    drop(view);
                     browser.close_page(browser.current().unwrap().page());
                     pause(500).await;
                 }
