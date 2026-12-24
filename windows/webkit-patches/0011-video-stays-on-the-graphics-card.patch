@@ -15,7 +15,7 @@ Where that does not work the frames go through memory as before: without those t
 R3D_VIDEO_IN_MEMORY set, which also serves to compare the two.
 
 diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
-index a9304d53..f05c45ad 100644
+index a9304d53..c53a554d 100644
 --- a/Source/WebCore/PlatformWin.cmake
 +++ b/Source/WebCore/PlatformWin.cmake
 @@ -24,6 +24,11 @@ if (USE_GSTREAMER)
@@ -24,7 +24,7 @@ index a9304d53..f05c45ad 100644
  
 +    # Not in a unified source: its headers define what Direct3D's only declare.
 +    list(APPEND WebCore_SOURCES platform/graphics/gstreamer/VideoTexturesGStreamer.cpp)
-+    list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES ${GSTREAMER_D3D11_INCLUDE_DIRS})
++    set_source_files_properties(platform/graphics/gstreamer/VideoTexturesGStreamer.cpp PROPERTIES INCLUDE_DIRECTORIES "${GSTREAMER_D3D11_INCLUDE_DIRS}")
 +    list(APPEND WebCore_LIBRARIES ${GSTREAMER_D3D11_LIBRARIES})
 +
      # The fonts need DirectWrite, and only got it with Media Foundation's libraries. The other
