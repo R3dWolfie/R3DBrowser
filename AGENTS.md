@@ -110,6 +110,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
 | `windows/src/backdrop.rs` | The colour a page's window has while there is nothing of the page to show, where WebKit paints transparent pixels |
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks |
+| `windows/src/youtube.js` | Hides the blurred picture behind YouTube's player, which was drawn again with every frame |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK, GStreamer and WebKit; setting up a build; building the installer with Inno Setup |
