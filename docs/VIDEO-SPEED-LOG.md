@@ -54,6 +54,9 @@ sink, 17 skipped by the decoder.
 | 5. Two seconds of frames ready (0013) | 0.00 % | 15.8 / 23.6 ms | page 20, GPU process 9 | yes |
 | 5, the same build again | 0.00 % | 15.8 / 23.8 ms | page 18, GPU process 9 | |
 | 5, and again | 0.00 % | 15.8 / 23.7 ms | page 16, GPU process 8 | |
+| *The screen is at 60 Hz* | | | | |
+| 5, the same build at 60 Hz | 0.03 % | 16.7 / 18.5 ms | page 16, GPU process 10 | |
+| 5, the same build again | 0.39 % | 16.7 / 18.6 ms | page 17, GPU process 9 | |
 
 **After change 1**: 246 of 3600 frames lost. 147 late on the way to the sink and 29 skipped by the decoder,
 as one thread converts and copies for 14.8 ms of each 16.7; 70 overwritten, all in one stretch of 1.28 s in
@@ -116,13 +119,16 @@ Changing the quality while the video plays costs no more than before: 6.1 s of s
 | Present | 1.12 | 12.24 | waits for the screen when one before it still does |
 
 For what runs on the graphics card this is the time to give it the work. Before a frame is handed on, its
-thread waits until the card has drawn it: 0.03 ms at p99. All the work for one frame, from the decoder to the composite: 1.7 ms at the
-median, 4.4 to 4.9 at p99, 14.3 at most. A frame is on the screen 2.6 ms from its time in the video at the
-median, 9.4 at p99.
+thread waits until the card has drawn it: 0.03 ms at p99. All the work for one frame, from the decoder to the
+composite: 1.7 ms at the median, 4.4 to 4.9 at p99, 14.3 at most (1.9, 4.8 and 23.5 at 60 Hz). A frame is on the
+screen 2.6 ms from its time in the video at the median, 9.4 at p99.
 
-What this does not say: the screen was at 65 Hz in the runs of changes 4 and 5, where the p99 between frames
-cannot be under 30.8 ms on the screen. Of 3600 frames 91.7 % stayed for one refresh, 8.3 % for two and at
-most three frames for longer; a browser without any fault would have 91.7 and 8.3.
+**On the screen.** The time between two swaps cannot have a p99 under 16.7 ms: that is its average at 60
+frames a second. What counts is for how many refreshes a frame stays. At 60 Hz it was one for all 3597 frames of
+the first run and for 99.75 % of the second, so the p99 on the screen is one refresh, 16.67 ms. The second run lost
+14 frames, 12 of them between 41.5 and 41.9 seconds in, when the next piece of the video comes and the source
+was silent for up to 91 ms. At 65 Hz 91.7 % of the frames stayed for one refresh, 8.3 % for two and at most three
+frames for longer; a browser without any fault would have 91.7 and 8.3 there.
 
 ## Left open
 
