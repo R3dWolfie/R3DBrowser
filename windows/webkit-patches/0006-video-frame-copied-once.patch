@@ -1,0 +1,145 @@
+A video frame is copied once for each update of the page and not once for each tile. For Windows,
+where nothing takes frames from the player and they are painted (see 0003).
+
+A page is painted in tiles of 512 pixels, each by itself, and each asked the player for the whole
+frame: ImageGStreamer copied it, and the drawing copied that into new shared memory for the GPU
+process. YouTube's player lies on six tiles in a large window. Measured with a 720p video, the
+page process spent 9 ms on a frame with one tile and 42 to 51 ms with six, so that about 20 of 60
+frames a second were shown.
+
+The player now keeps the image it made. WebKit remembers which images the GPU process already
+has, by the image, so with the same image the other tiles copy nothing. repaint(), which the main
+thread runs for each new frame, says when the image is out of date. The number of the frame would
+not do: frames come from another thread, also between two tiles, which then would show different
+ones. cancelRepaint() says it too, because it drops a repaint() that was to come.
+
+The image goes when the page is hidden. While a video is paused in sight one frame stays in
+memory: 3.5 MB at 720p and 8 MB at 1080p.
+
+Not compiled yet, and so not measured.
+
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index 30341a526..a152fa050 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -47,6 +47,7 @@
+ #include "Logging.h"
+ #include "MIMETypeRegistry.h"
+ #include "MediaPlayer.h"
++#include "NativeImage.h"
+ #include "NotImplemented.h"
+ #include "OriginAccessPatterns.h"
+ #include "SecurityOrigin.h"
+@@ -4236,6 +4237,7 @@ void MediaPlayerPrivateGStreamer::repaint()
+     }
+     ASSERT(isMainThread());
+ 
++    m_isPaintedImageOutdated.store(true);
+     if (RefPtr player = m_player.get())
+         player->repaint();
+ 
+@@ -4512,6 +4514,8 @@ void MediaPlayerPrivateGStreamer::cancelRepaint(bool destroying)
+     if (m_isUsingFallbackVideoSink) {
+         Locker locker { m_drawLock };
+         m_drawTimer.stop();
++        // The frame that was waiting for the timer is the current one already.
++        m_isPaintedImageOutdated.store(true);
+         m_isBeingDestroyed = destroying;
+         m_drawCondition.notifyOne();
+     }
+@@ -4636,6 +4640,13 @@ void MediaPlayerPrivateGStreamer::setPresentationSize(const IntSize& size)
+     m_size = size;
+ }
+ 
++void MediaPlayerPrivateGStreamer::setPageIsVisible(bool visible)
++{
++    m_pageIsVisible = visible;
++    if (!visible)
++        m_paintedImage = nullptr;
++}
++
+ void MediaPlayerPrivateGStreamer::paint(GraphicsContext& context, const FloatRect& rect)
+ {
+     if (context.paintingDisabled())
+@@ -4644,6 +4655,27 @@ void MediaPlayerPrivateGStreamer::paint(GraphicsContext& context, const FloatRec
+     if (!m_pageIsVisible || isSuspended())
+         return;
+ 
++    auto drawPaintedImage = [&] {
++        // As GraphicsContext::drawVideoFrame() does with the image it makes for each call.
++        Ref image = *m_paintedImage;
++        RasterDrawingOptions options { m_videoSourceOrientation };
++        IntSize size = image->size();
++        if (options.orientation().usesWidthAsHeight())
++            size = size.transposedSize();
++        auto compositeOperator = m_paintedImageHasAlpha ? CompositeOperator::SourceOver : CompositeOperator::Copy;
++        context.drawNativeImage(image, rect, { { }, size }, { options, compositeOperator });
++    };
++
++    // Asked before the sample is read, so that a frame that comes in between is not missed. It is
++    // not compared with the sample: that one can change between two tiles, and they would show
++    // different frames.
++    if (m_isPaintedImageOutdated.exchange(false) || m_canRenderingBeAccelerated)
++        m_paintedImage = nullptr;
++    if (m_paintedImage) {
++        drawPaintedImage();
++        return;
++    }
++
+     // Keep a reference to the sample to avoid keeping the sampleMutex locked, which would be prone
+     // to deadlocks if triggerRepaint is called while the video frame converter is blocked on its
+     // state change.
+@@ -4669,7 +4701,18 @@ void MediaPlayerPrivateGStreamer::paint(GraphicsContext& context, const FloatRec
+         return;
+ 
+     Ref frame = VideoFrameGStreamer::create(WTF::move(sample), { IntSize(*presentationSize), WTF::move(videoInfo) });
+-    context.drawVideoFrame(frame, rect, ShouldDiscardAlpha::No, { m_videoSourceOrientation });
++    if (m_canRenderingBeAccelerated) {
++        // Frames go to the compositor, and repaint() does not announce them.
++        context.drawVideoFrame(frame, rect, ShouldDiscardAlpha::No, { m_videoSourceOrientation });
++        return;
++    }
++
++    m_paintedImage = frame->copyNativeImage();
++    if (!m_paintedImage)
++        return;
++    // Asked now: the first tile moves the pixels to shared memory, where no image counts as opaque.
++    m_paintedImageHasAlpha = m_paintedImage->hasAlpha();
++    drawPaintedImage();
+ }
+ 
+ ColorSpace MediaPlayerPrivateGStreamer::colorSpace()
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+index 151400862..9cf7c6b97 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+@@ -91,6 +91,7 @@ class GraphicsContext;
+ class GraphicsContextGL;
+ class IntSize;
+ class IntRect;
++class NativeImage;
+ 
+ #if USE(COORDINATED_GRAPHICS)
+ class CoordinatedPlatformLayerBufferProxy;
+@@ -160,7 +161,7 @@ public:
+     void setMuted(bool) final;
+     MediaPlayer::NetworkState networkState() const final;
+     MediaPlayer::ReadyState readyState() const final;
+-    void setPageIsVisible(bool visible) final { m_pageIsVisible = visible; }
++    void setPageIsVisible(bool) final;
+     void setViewportVisibility(ViewportVisibility) final;
+     void setPresentationSize(const IntSize&) final;
+     MediaTime duration() const override;
+@@ -666,6 +667,12 @@ private:
+     mutable MediaTime m_maxTimeLoadedAtLastDidLoadingProgress;
+     bool m_hasVideo { false };
+     bool m_hasAudio { false };
++    // The frame as an image, kept while it is painted: a page is painted in tiles, and each of them
++    // asks for the whole frame. Only the main thread uses the image. Unused with a compositor that
++    // takes frames.
++    RefPtr<NativeImage> m_paintedImage;
++    bool m_paintedImageHasAlpha { false };
++    Atomic<bool> m_isPaintedImageOutdated { false };
+     Condition m_drawCondition;
+     Lock m_drawLock;
+     RunLoop::Timer m_drawTimer WTF_GUARDED_BY_LOCK(m_drawLock);
