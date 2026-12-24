@@ -521,6 +521,8 @@ mod tests {
             }
             "/icon.png" => message.set_response(Some("image/png"), soup::MemoryUse::Copy, &png(300, [200, 30, 30])),
             "/small.png" => message.set_response(Some("image/png"), soup::MemoryUse::Copy, &png(48, [30, 30, 200])),
+            // No links here: a click meant for the app that lands in the browser must do nothing.
+            "/out" | "/blank" => testing::page(message, &format!("<!doctype html><title>{path}</title>")),
             _ => testing::page(
                 message,
                 &format!(
@@ -673,6 +675,9 @@ mod tests {
             click(&mouse, &window, &page, 1);
             until("the link to open in the browser", || browser.pages().len() == 2).await;
             assert_eq!(browser.current().unwrap().uri(), format!("{other}/out"));
+            // The browser's window came to the front with the link, over the app's.
+            window.window.present();
+            pause(500).await;
             click(&mouse, &window, &page, 2);
             until("the link for a new window to open in the browser", || browser.pages().len() == 3).await;
             assert_eq!(browser.current().unwrap().uri(), format!("{other}/blank"));

@@ -5,6 +5,10 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- A page that keeps rebuilding itself is no longer slowed down by the watch for cookie pop-ups.
+  One that rebuilt a long list over and over took about a third longer while it was watched.
+- Rejecting a cookie pop-up never counts as a click of yours any more. Now and then it did, and the
+  page could then do for a few seconds what only a click allows, such as opening a window.
 - Windows: history, bookmarks and the address bar of the Linux version. Visits are kept in the
   same database as on Linux. The address bar completes the sites you use most and lists history,
   bookmarks, open tabs and past searches as you type. The star in the bar or Ctrl+D bookmarks a
