@@ -603,33 +603,44 @@ mod tests {
         glib::MainContext::default().block_on(async {
             let app = app(data.path()).await;
             let browser = app.front();
-            // The quickest of a few goes at the same work, in ms, on a page that has come to rest.
-            let quickest = async |path: &str| {
+            // How long the same work takes each time, in ms, on a page that has come to rest.
+            let times = async |path: &str| {
                 browser.navigate(&format!("{base}{path}"));
                 let view = browser.current_view().unwrap();
                 until("the page", || !view.is_loading() && view.uri().is_some_and(|uri| uri.ends_with(path))).await;
                 pause(1500).await;
-                let mut best = f64::MAX;
+                let mut times: Vec<f64> = Vec::new();
                 for _ in 0..6 {
-                    best = best.min(js(&view, "work()").await.parse().unwrap());
+                    times.push(js(&view, "work()").await.parse().unwrap());
                 }
-                (view, best)
+                (view, times)
             };
-            let (view, watched) = quickest("/watched").await;
-            // A notice that comes in the middle of it all is still refused.
-            js(&view, "work(); notice(); work()").await;
-            for _ in 0..60 {
-                if js(&view, "pressed.join()").await == "reject" {
-                    break;
+            // In turns: GitHub's machines are faster at one moment than at the next, and the page
+            // that comes second has a web process that is warm already.
+            let (mut watched, mut alone): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+            for turn in 0..4 {
+                app.change(|s| s.reject_cookies = true);
+                app.reapply_filters();
+                let (view, times_watched) = times("/watched").await;
+                watched.extend(times_watched);
+                if turn == 0 {
+                    // A notice that comes in the middle of it all is still refused.
+                    js(&view, "work(); notice(); work()").await;
+                    for _ in 0..60 {
+                        if js(&view, "pressed.join()").await == "reject" {
+                            break;
+                        }
+                        pause(50).await;
+                    }
+                    assert_eq!(js(&view, "pressed.join()").await, "reject");
                 }
-                pause(50).await;
+                app.change(|s| s.reject_cookies = false);
+                app.reapply_filters();
+                alone.extend(times("/alone").await.1);
             }
-            assert_eq!(js(&view, "pressed.join()").await, "reject");
-            app.change(|s| s.reject_cookies = false);
-            app.reapply_filters();
-            let (_, alone) = quickest("/alone").await;
-            println!("BENCH a busy page: {watched:.0} ms watched, {alone:.0} ms alone");
-            assert!(watched < alone * 1.15, "the watch held the page up: {watched:.0} ms, {alone:.0} ms without");
+            let quickest = |times: &[f64]| times.iter().copied().fold(f64::MAX, f64::min);
+            println!("BENCH a busy page: {:.0} ms watched, {:.0} ms alone", quickest(&watched), quickest(&alone));
+            assert!(quickest(&watched) < quickest(&alone) * 1.15, "the watch held the page up, in ms: {watched:.0?}, without it {alone:.0?}");
         });
     }
 
