@@ -550,6 +550,41 @@ mod tests {
             let view = load(&browser, "/klaro").await;
             assert_eq!(pressed(&view, "window").await, "all false false,saved");
 
+            // Not even when a script of the browser's own, which does count as a click, comes right
+            // behind the rules, as the look for an article can. A view without a tab, so that the
+            // answer to the watch is given here, with such a script after it.
+            let content = UserContentManager::new();
+            inject(&content, true);
+            content.register_script_message_handler_with_reply(HANDLER, Some(WORLD));
+            let view = webkit6::WebView::builder()
+                .web_context(&app.context)
+                .network_session(&app.session)
+                .user_content_manager(&content)
+                .settings(&app.web_settings)
+                .build();
+            content.connect_script_message_with_reply_received(
+                Some(HANDLER),
+                clone!(
+                    #[weak]
+                    view,
+                    #[upgrade_or]
+                    false,
+                    move |_, message, reply| {
+                        let Some(context) = message.context() else { return false };
+                        let answer = json!({"config": config(), "rules": RULES.for_address("http://127.0.0.1/", true)});
+                        reply.return_value(&jsc::Value::new_string(&context, Some(&answer.to_string())));
+                        view.evaluate_javascript("0", None, None, gtk::gio::Cancellable::NONE, |_| {});
+                        true
+                    }
+                ),
+            );
+            let window = gtk::Window::builder().child(&view).default_width(800).default_height(600).build();
+            window.present();
+            view.load_uri(&format!("{base}/klaro"));
+            until("the page without a tab", || !view.is_loading() && view.uri().is_some_and(|uri| uri.ends_with("/klaro"))).await;
+            assert_eq!(pressed(&view, "window").await, "all false false,saved", "autoconsent ran as if the user had clicked");
+            window.destroy();
+
             // Not on a site where the shield is off, and not with the setting off.
             browser.toggle_blocking();
             let view = load(&browser, "/onetrust").await;

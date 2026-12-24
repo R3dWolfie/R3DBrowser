@@ -107,6 +107,14 @@ function inPage(code) {
 async function load() {
   stop();
   let { config, rules } = JSON.parse(await ask({ url: location.href }));
+  // The answer alone does not make this go on: the next script to end in the page does, and that
+  // can be one the browser sent in, which counts as a click of the user. Autoconsent started there
+  // would press its buttons as the user. A message, unlike a timer, does not pass the click on.
+  await new Promise(go => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); go(); };
+    port2.postMessage(null);
+  });
   // Without an answer the user wants no pop-ups rejected on this site.
   if (!rules) return;
   window.autoconsentSendMessage = async message => {
