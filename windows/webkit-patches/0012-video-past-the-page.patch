@@ -6,9 +6,14 @@ still lost with 0011, 125 of 3599, were lost there.
 
 Now the page's first update with a video names the layer it is shown in, and from then on the thread
 that plays the video sends the texture of each frame to the compositor itself. It draws the page again
-with the new frame, once for each refresh of the screen; up to two frames wait for theirs. An update
-of the page that comes beside a video joins that drawing, and the page does not wait for it. A texture goes back to the page process once
-the compositor has had two newer frames, on a thread of its own, or a busy page would hold them back.
+with the new frame, once for each refresh of the screen; up to two frames wait for theirs. It draws a
+moment after the refresh, when the drawing before is on the screen: swapping would wait for that, and
+the page's updates with it. An update of the page that comes beside a video joins that drawing, and the
+page does not wait for it. A texture goes back to the page process once the compositor has had two
+newer frames, on a thread of its own, or a busy page would hold them back.
+
+A video without a layer, as while a page moves it, no longer waits for the main thread to paint it. The
+main thread waits for the video's thread when it seeks, and both could wait for good.
 
 The clock of the screen's refreshes, which 0010 has for the page's updates, is now in a file for both
 processes. Frames in memory still come with the page's updates.
@@ -34,7 +39,7 @@ index c53a554d..63eeb240 100644
  
      platform/win/BString.h
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-index b7609d95..639e33f3 100644
+index b7609d95..fcce7e42 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 @@ -4521,7 +4521,10 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
@@ -49,7 +54,23 @@ index b7609d95..639e33f3 100644
          if (!m_isVideoLayerUpdateScheduled.exchange(true)) {
              RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, asked = WCFrameTimes::nowIfEnabled()] {
                  WCFrameTimes::addSince("wait-main-thread", WCFrameTimes::noFrame, asked);
-@@ -4769,7 +4772,7 @@ private:
+@@ -4537,8 +4540,15 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
+         Locker locker { m_drawLock };
+         if (m_isBeingDestroyed)
+             return;
++#if USE(GRAPHICS_LAYER_WC)
++        // While the video has no layer. Not waiting for the main thread here either: when it seeks or
++        // pauses it waits for this thread, and what cancels a wait can come just before the wait.
++        if (!m_drawTimer.isActive())
++            m_drawTimer.startOneShot(0_s);
++#else
+         m_drawTimer.startOneShot(0_s);
+         m_drawCondition.wait(m_drawLock);
++#endif
+         return;
+     }
+ 
+@@ -4769,7 +4779,7 @@ private:
  };
  #endif
  
@@ -58,7 +79,7 @@ index b7609d95..639e33f3 100644
  {
      Locker copyLocker { m_videoLayerCopyLock };
  
-@@ -4778,45 +4781,45 @@ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+@@ -4778,45 +4788,45 @@ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
      {
          Locker sampleLocker { m_sampleMutex };
          if (!GST_IS_SAMPLE(m_sample.get()))
@@ -511,7 +532,7 @@ index db09235b..b329ef8f 100644
  
  #endif // USE(GRAPHICS_LAYER_WC)
 diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
-index 4c9a24f6..ecf0d443 100644
+index 4c9a24f6..205ef4e9 100644
 --- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
 +++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
 @@ -34,9 +34,12 @@
@@ -552,7 +573,7 @@ index 4c9a24f6..ecf0d443 100644
      std::unique_ptr<WebCore::TextureMapperLayer> backdropLayer;
      WCContentBuffer* contentBuffer { nullptr };
      std::unique_ptr<WCSceneVideoLayer> videoLayer;
-@@ -156,23 +168,165 @@ WCScene::WCScene(WebCore::ProcessIdentifier webProcessIdentifier, bool usesOffsc
+@@ -156,23 +168,173 @@ WCScene::WCScene(WebCore::ProcessIdentifier webProcessIdentifier, bool usesOffsc
      : m_webProcessIdentifier(webProcessIdentifier)
      , m_usesOffscreenRendering(usesOffscreenRendering)
  {
@@ -660,15 +681,22 @@ index 4c9a24f6..ecf0d443 100644
 +    if (m_isCompositeScheduled)
 +        return;
 +
-+    auto refresh = WebCore::screenRefresh(WebCore::counterNow());
-+    if (m_lastCompositeTime < refresh.last) {
++    // A swap waits here until the one before is on the screen, and so do the page's updates behind it.
++    // That one is, a moment after the refresh.
++    constexpr auto untilSwapped = 1_ms;
++    auto now = WebCore::counterNow();
++    auto refresh = WebCore::screenRefresh(now);
++    auto time = refresh.last + untilSwapped;
++    if (m_lastCompositeTime >= refresh.last)
++        time += refresh.interval;
++    if (time <= now) {
 +        composite();
 +        return;
 +    }
 +
 +    static NeverDestroyed<Ref<WorkQueue>> screenQueue { WorkQueue::create("Screen refreshes"_s, WorkQueue::QOS::UserInteractive) };
 +    m_isCompositeScheduled = true;
-+    screenQueue.get()->dispatch([handle = m_handle, time = refresh.last + refresh.interval] {
++    screenQueue.get()->dispatch([handle = m_handle, time] {
 +        WebCore::sleepUntil(time);
 +        remoteGraphicsStreamWorkQueue().dispatch([handle] {
 +            auto* scene = handle->scene;
@@ -682,7 +710,6 @@ index 4c9a24f6..ecf0d443 100644
 +
 +void WCScene::composite()
 +{
-+    m_lastCompositeTime = WebCore::counterNow();
 +    bool isWaiting = false;
 +    auto* rootLayer = m_rootLayer ? m_layers.get(*m_rootLayer) : nullptr;
 +    if (rootLayer && m_context->scene() == this && m_context->makeContextCurrent()) {
@@ -704,6 +731,8 @@ index 4c9a24f6..ecf0d443 100644
 +        }
 +        WebCore::WCFrameTimes::addScreenRefresh(frameTime);
 +    }
++    // One that had to wait took the next refresh.
++    m_lastCompositeTime = WebCore::counterNow();
 +
 +    if (isWaiting)
 +        scheduleComposite();
@@ -720,7 +749,7 @@ index 4c9a24f6..ecf0d443 100644
      WebCore::WCFrameTimes::Step updateStep("scene-update");
      if (WebCore::WCFrameTimes::isEnabled()) {
          static std::once_flag onceFlag;
-@@ -303,6 +457,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+@@ -303,6 +465,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                      layer->contentBuffer = nullptr;
                  }
                  layer->texmapLayer->setContentsLayer(nullptr);
@@ -728,7 +757,7 @@ index 4c9a24f6..ecf0d443 100644
                  layer->videoLayer = nullptr;
              } else if (layerUpdate.platformLayer.isVideo) {
                  if (layer->contentBuffer) {
-@@ -311,18 +466,22 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+@@ -311,18 +474,22 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                  }
                  if (!layer->videoLayer)
                      layer->videoLayer = makeUnique<WCSceneVideoLayer>();
@@ -759,7 +788,7 @@ index 4c9a24f6..ecf0d443 100644
                  }
                  layer->texmapLayer->setContentsLayer(layer->videoLayer.get());
              } else {
-@@ -335,6 +494,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+@@ -335,6 +502,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                      contentBuffer->setClient(layer);
                      layer->contentBuffer = contentBuffer;
                      layer->texmapLayer->setContentsLayer(contentBuffer->platformLayer());
@@ -767,7 +796,7 @@ index 4c9a24f6..ecf0d443 100644
                      layer->videoLayer = nullptr;
                  }
              }
-@@ -351,35 +511,37 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+@@ -351,35 +519,37 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
          }
      }
  
@@ -825,7 +854,7 @@ index 4c9a24f6..ecf0d443 100644
          bitmap = WebCore::ShareableBitmap::create({ update.viewport });
          glReadPixels(0, 0, update.viewport.width(), update.viewport.height(), GL_BGRA, GL_UNSIGNED_BYTE, bitmap->mutableSpan().data());
      }
-@@ -390,23 +552,15 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+@@ -390,23 +560,15 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
      std::optional<UpdateInfo> result;
      if (update.remoteContextHostedIdentifier)
          WCRemoteFrameHostLayerManager::singleton().updateTexture(*update.remoteContextHostedIdentifier, m_webProcessIdentifier, WTF::move(texture));
