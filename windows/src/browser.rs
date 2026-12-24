@@ -939,6 +939,10 @@ mod tests {
                         ("", "<title>Slow</title><body style='background:teal'>".into())
                     }
                     "/two" => ("", "<title>Two</title>needle needle".into()),
+                    "/card" => {
+                        let turn = "setTimeout(() => { card.style.willChange = 'transform'; setTimeout(() => document.title = 'Card', 300) }, 300)";
+                        ("", format!("<body style='margin:0'><div id='card' style='height:100vh;background:teal'></div><script>{turn}</script>"))
+                    }
                     "/link" => ("", format!("<title>Link</title><a {big} href='/opened' target='_blank'>open</a>")),
                     "/opened" => ("", format!("<title>Opened</title><button {big} onclick='window.close()'>close</button>")),
                     // It asks once, however often it is clicked.
@@ -1220,6 +1224,15 @@ mod tests {
             browser.window.unminimize();
             browser.window.present();
             until("so can a window that was minimized", || is_teal(&browser)).await;
+            // The graphics card takes this page over after WebKit has painted it once.
+            go("/card", "Card").await;
+            until("a page the graphics card draws can be seen", || is_teal(&browser)).await;
+            browser.window.minimize();
+            glib::timeout_future(Duration::from_secs(1)).await;
+            browser.window.unminimize();
+            browser.window.present();
+            until("one does not see through it once it was minimized", || painted(&browser) >> 24 == 0xff).await;
+            until("and it is drawn again", || is_teal(&browser)).await;
 
             // One notch of the wheel moves the page in several small steps, not in one jump.
             go("/tall", "Tall").await;

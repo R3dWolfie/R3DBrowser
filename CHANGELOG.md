@@ -30,7 +30,8 @@ release whose number is higher than its own.
   GStreamer is loaded only when a page first plays something: until then it costs no memory,
   and WebKit's network and graphics processes never load it (about 10 MB less in all).
 - Windows: opening a page in a new tab no longer shows the desktop through the browser until the
-  page appears. The tab keeps the colour of the browser's theme until then.
+  page appears. The tab keeps the colour of the browser's theme until then. The same goes for a page
+  the graphics card draws, when a minimized window is opened again.
 
 ## 0.2.0 (22 December 2026)
 

@@ -5,19 +5,20 @@ use gtk::gdk;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::null_mut;
+use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint,
-    GdiFlush, HDC, PAINTSTRUCT, SelectObject, SetDIBitsToDevice,
+    GdiFlush, HDC, PAINTSTRUCT, SRCCOPY, SelectObject, StretchDIBits,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetClientRect, SetWindowLongPtrW, WM_NCDESTROY, WM_PAINT, WM_PRINTCLIENT, WM_SHOWWINDOW,
-    WM_SIZE, WNDPROC,
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetClientRect, SetWindowLongPtrW, WM_NCDESTROY, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT,
+    WM_SHOWWINDOW, WM_SIZE, WNDPROC,
 };
 
 const OPAQUE: u32 = 0xff << 24;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct State {
     /// The window procedure there was before.
     inner: WNDPROC,
@@ -28,8 +29,13 @@ struct State {
     /// The first page has arrived: the next time WebKit asks to paint, it has something of it.
     arrived: bool,
     /// WebKit has a picture of the page. It drops it when the size changes, and has none of a page
-    /// the graphics card draws: that one is only on the screen, and gone once the window was hidden.
+    /// the graphics card draws: that one is only on the screen, and gone once the window was hidden
+    /// or minimized.
     pictured: bool,
+    /// Windows wants all of the window again, not only what WebKit has changed.
+    lost: bool,
+    /// Has the page drawn again.
+    redraw: Rc<dyn Fn()>,
 }
 
 thread_local! {
@@ -37,13 +43,15 @@ thread_local! {
 }
 
 /// Puts a colour, which `tint` gives, behind the page in a window. With `empty` it also hides what
-/// WebKit paints until a page has `arrived`.
-pub fn lay(window: HWND, empty: bool) {
+/// WebKit paints until a page has `arrived`. `redraw` has the page drawn again, for when Windows has
+/// lost what the graphics card drew: WebKit does not do so when it is asked to paint.
+pub fn lay(window: HWND, empty: bool, redraw: impl Fn() + 'static) {
     // SAFETY: the window was just made, on this thread.
     let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     // SAFETY: what Windows gave as the window procedure is one.
     let inner = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
-    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { inner, color: OPAQUE, empty, arrived: false, pictured: false }));
+    let state = State { inner, color: OPAQUE, empty, arrived: false, pictured: false, lost: false, redraw: Rc::new(redraw) };
+    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), state));
 }
 
 pub fn tint(window: HWND, color: gdk::RGBA) {
@@ -61,12 +69,13 @@ fn change(window: HWND, act: impl FnOnce(&mut State)) {
     WINDOWS.with_borrow_mut(|all| all.get_mut(&window.addr()).map(act));
 }
 
-fn bitmap(width: i32, height: i32) -> BITMAPINFO {
+/// Describes a picture of one pixel.
+fn one_pixel() -> BITMAPINFO {
     let size = size_of::<BITMAPINFOHEADER>() as u32;
     // SAFETY: plain numbers, for which zero is valid.
     let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
     info.bmiHeader =
-        BITMAPINFOHEADER { biSize: size, biWidth: width, biHeight: height, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..info.bmiHeader };
+        BITMAPINFOHEADER { biSize: size, biWidth: 1, biHeight: 1, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..info.bmiHeader };
     info
 }
 
@@ -76,7 +85,7 @@ pub fn corner(paint: impl FnOnce(HDC) -> LRESULT) -> u32 {
     unsafe {
         let picture = CreateCompatibleDC(null_mut());
         let mut pixel = null_mut();
-        let pixels = CreateDIBSection(picture, &bitmap(1, 1), DIB_RGB_COLORS, &mut pixel, null_mut(), 0);
+        let pixels = CreateDIBSection(picture, &one_pixel(), DIB_RGB_COLORS, &mut pixel, null_mut(), 0);
         let before = SelectObject(picture, pixels);
         paint(picture);
         GdiFlush();
@@ -88,24 +97,19 @@ pub fn corner(paint: impl FnOnce(HDC) -> LRESULT) -> u32 {
     }
 }
 
-/// Fills a part of the window, the way WebKit paints: GDI's brushes leave pixels transparent.
+/// Fills a part of the window by stretching one pixel over it. Its alpha is copied with it, where
+/// GDI's brushes leave what they paint transparent.
 fn fill(to: HDC, area: RECT, color: u32) {
     let (width, height) = (area.right - area.left, area.bottom - area.top);
-    if width > 0 && height > 0 {
-        let pixels = vec![color; width as usize * height as usize];
-        // SAFETY: there are as many pixels as the bitmap says.
-        unsafe {
-            SetDIBitsToDevice(
-                to, area.left, area.top, width as u32, height as u32, 0, 0, 0, height as u32, pixels.as_ptr().cast(), &bitmap(width, height),
-                DIB_RGB_COLORS,
-            )
-        };
-    }
+    // SAFETY: the bitmap is the one pixel it says it is.
+    unsafe {
+        StretchDIBits(to, area.left, area.top, width, height, 0, 0, 1, 1, (&raw const color).cast(), &one_pixel(), DIB_RGB_COLORS, SRCCOPY)
+    };
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // A copy, as nothing may be borrowed while WebKit runs.
-    let Some(state) = WINDOWS.with_borrow(|all| all.get(&window.addr()).copied()) else {
+    let Some(state) = WINDOWS.with_borrow(|all| all.get(&window.addr()).cloned()) else {
         // SAFETY: passed through as received.
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
     };
@@ -118,7 +122,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             let empty = state.empty && !(state.arrived && message == WM_PAINT);
             let nothing = empty || corner(|picture| pass(WM_PRINTCLIENT, picture.addr(), 0)) >> 24 == 0;
             if !nothing {
-                change(window, |state| (state.empty, state.pictured) = (false, true));
+                change(window, |state| (state.empty, state.pictured, state.lost) = (false, true, false));
                 return pass(message, wparam, lparam);
             }
             // SAFETY: the window exists, and whoever sends WM_PRINTCLIENT gives what to paint on.
@@ -133,10 +137,20 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                     fill(std::ptr::with_exposed_provenance_mut(wparam), area, state.color);
                 }
             }
+            if state.lost && !empty && message == WM_PAINT {
+                change(window, |state| state.lost = false);
+                (state.redraw)();
+            }
             0
         }
         WM_SIZE | WM_SHOWWINDOW => {
             change(window, |state| state.pictured = false);
+            pass(message, wparam, lparam)
+        }
+        // Before Windows asks for a window it shows again, but not before WebKit's own changes. The
+        // graphics card may have taken the page over since WebKit last had a picture.
+        WM_NCPAINT => {
+            change(window, |state| (state.pictured, state.lost) = (false, true));
             pass(message, wparam, lparam)
         }
         WM_NCDESTROY => {

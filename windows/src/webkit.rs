@@ -631,9 +631,13 @@ impl View {
             UpdateWindow(self.window()); // As in `place`, and before WebKit draws the page again.
         }
         if visible {
-            extern "C" fn done(_: Ref, _: *const c_void) {}
-            wk!(WKPageForceRepaint(self.page, null(), done)); // Or a page that was hidden stays black.
+            self.redraw(); // Or a page that was hidden stays black.
         }
+    }
+
+    pub fn redraw(&self) {
+        extern "C" fn done(_: Ref, _: *const c_void) {}
+        wk!(WKPageForceRepaint(self.page, null(), done));
     }
 
     /// WebKit draws badly at fractional scales on Windows, so its own sample browser rounds too.

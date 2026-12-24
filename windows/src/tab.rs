@@ -138,7 +138,12 @@ impl Tab {
     }
 
     fn put(&self, view: Rc<View>, empty: bool) {
-        backdrop::lay(view.window(), empty);
+        let page = Rc::downgrade(&view);
+        backdrop::lay(view.window(), empty, move || {
+            if let Some(page) = page.upgrade() {
+                page.redraw();
+            }
+        });
         crate::wheel::smooth(view.window());
         view.set_visible(self.area.is_mapped());
         self.view.replace(Some(view));
