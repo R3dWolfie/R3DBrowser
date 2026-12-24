@@ -1,0 +1,1142 @@
+On Windows a video's frames go straight to the compositor, past the page's main thread.
+
+Every frame waited for an update of the page, and a page can be busy: YouTube's own scripts kept its
+main thread from the next update for up to a second, and the video stood still with it. All the frames
+still lost with 0011, 125 of 3599, were lost there.
+
+Now the page's first update with a video names the layer it is shown in, and from then on the thread
+that plays the video sends the texture of each frame to the compositor itself. It draws the page again
+with the new frame, once for each refresh of the screen; up to three frames wait for theirs. An update
+of the page that comes beside a video joins that drawing. A texture goes back to the page process once
+the compositor has had two newer frames, on a thread of its own, or a busy page would hold them back.
+
+The clock of the screen's refreshes, which 0010 has for the page's updates, is now in a file for both
+processes. Frames in memory still come with the page's updates.
+
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index c53a554d..63eeb240 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -120,6 +120,7 @@ list(APPEND WebCore_SOURCES
+     platform/graphics/win/MediaPlayerPrivateMediaFoundation.cpp
+     platform/graphics/win/NativeImageWin.cpp
+     platform/graphics/win/PlatformDisplayWin.cpp
++    platform/graphics/win/ScreenRefreshWin.cpp
+     platform/graphics/win/SystemFontDatabaseWin.cpp
+     platform/graphics/win/TransformationMatrixWin.cpp
+ 
+@@ -168,6 +169,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     platform/graphics/win/FullScreenControllerClient.h
+     platform/graphics/win/FullScreenWindow.h
+     platform/graphics/win/LocalWindowsContext.h
++    platform/graphics/win/ScreenRefreshWin.h
+     platform/graphics/win/SharedGDIObject.h
+ 
+     platform/win/BString.h
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index b7609d95..639e33f3 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -4521,7 +4521,10 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
+ #if USE(GRAPHICS_LAYER_WC)
+     if (m_videoLayer->wantsFrames()) {
+         // Nothing to wait for: a frame the page has no time for is replaced by the next one.
+-        copySampleToVideoLayer();
++        if (!copySampleToVideoLayer()) {
++            m_isPaintedImageOutdated.store(true);
++            return;
++        }
+         if (!m_isVideoLayerUpdateScheduled.exchange(true)) {
+             RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, asked = WCFrameTimes::nowIfEnabled()] {
+                 WCFrameTimes::addSince("wait-main-thread", WCFrameTimes::noFrame, asked);
+@@ -4769,7 +4772,7 @@ private:
+ };
+ #endif
+ 
+-void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
++bool MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+ {
+     Locker copyLocker { m_videoLayerCopyLock };
+ 
+@@ -4778,45 +4781,45 @@ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+     {
+         Locker sampleLocker { m_sampleMutex };
+         if (!GST_IS_SAMPLE(m_sample.get()))
+-            return;
++            return false;
+ 
+         sample = m_sample;
+         videoInfo = m_videoInfo;
+     }
+ 
+     if (!GST_IS_BUFFER(gst_sample_get_buffer(sample.get())))
+-        return;
++        return false;
+ 
+     auto presentationSize = getVideoResolutionFromCaps(gst_sample_get_caps(sample.get()));
+     if (!presentationSize)
+-        return;
++        return false;
+ 
+     auto* buffer = gst_sample_get_buffer(sample.get());
+     int64_t frameTime = GST_BUFFER_PTS_IS_VALID(buffer) ? static_cast<int64_t>(GST_BUFFER_PTS(buffer)) : WCFrameTimes::noFrame;
+     auto start = WCFrameTimes::nowIfEnabled();
+ #if OS(WINDOWS)
+     if (auto texture = WCVideoLayer::canShareTextures() ? VideoTexturesGStreamer::sharedTexture(buffer) : std::nullopt) {
+-        m_videoLayer->setFrame({ .texture = WTF::move(texture), .textureOwner = adoptRef(*new SampleOwner(WTF::move(sample))), .time = frameTime });
++        bool needsUpdate = m_videoLayer->setFrame({ .texture = WTF::move(texture), .textureOwner = adoptRef(*new SampleOwner(WTF::move(sample))), .time = frameTime });
+         WCFrameTimes::addSince("share", frameTime, start);
+-        return;
++        return needsUpdate;
+     }
+ #endif
+     Ref frame = VideoFrameGStreamer::create(WTF::move(sample), { IntSize(*presentationSize), WTF::move(videoInfo) });
+     RefPtr image = frame->copyNativeImage();
+     WCFrameTimes::addSince("copy-image", frameTime, start);
+     if (!image)
+-        return;
++        return false;
+ 
+     SkPixmap pixmap;
+     if (!image->platformImage()->peekPixels(&pixmap))
+-        return;
++        return false;
+ 
+     start = WCFrameTimes::nowIfEnabled();
+     RefPtr bitmap = m_videoLayer->bitmapForFrame({ pixmap.width(), pixmap.height() });
+     if (!bitmap || !copyVideoFrame(pixmap, *bitmap))
+-        return;
++        return false;
+     WCFrameTimes::addSince("copy-shared", frameTime, start);
+-    m_videoLayer->setFrame({ .bitmap = WTF::move(bitmap), .hasAlpha = !pixmap.isOpaque(), .time = frameTime });
++    return m_videoLayer->setFrame({ .bitmap = WTF::move(bitmap), .hasAlpha = !pixmap.isOpaque(), .time = frameTime });
+ }
+ #endif // USE(GRAPHICS_LAYER_WC)
+ 
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+index 93fe3b10..71aa32d8 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+@@ -685,7 +685,7 @@ private:
+     Atomic<bool> m_isPaintedImageOutdated { false };
+ 
+ #if USE(GRAPHICS_LAYER_WC)
+-    void copySampleToVideoLayer();
++    bool copySampleToVideoLayer();
+     void videoLayerFrameChanged();
+     void updateVideoLayerVisibility();
+ 
+diff --git a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+index 4aecad04..d1983ad8 100644
+--- a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
++++ b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+@@ -75,6 +75,15 @@ public:
+         RefPtr<TextureOwner> textureOwner;
+         bool hasAlpha { false };
+         int64_t time { WCFrameTimes::noFrame };
++        // Counts up, so that the compositor can tell an older frame that arrives later.
++        uint64_t number { 0 };
++    };
++
++    // Takes frames straight to the compositor, however busy the page is. For any thread.
++    class FrameSender : public ThreadSafeRefCounted<FrameSender> {
++    public:
++        virtual ~FrameSender() = default;
++        virtual void send(Frame&&) = 0;
+     };
+ 
+     // requestFrame has to call setFrame() with the video's current frame, if there is one, and
+@@ -104,6 +113,7 @@ public:
+             return;
+         if (auto* previousClient = std::exchange(m_client, &client))
+             previousClient->videoLayerWasDetached();
++        setFrameSender(nullptr);
+         m_needsCurrentFrame = true;
+         updateWantsFrames();
+     }
+@@ -113,6 +123,7 @@ public:
+         if (m_client != &client)
+             return;
+         m_client = nullptr;
++        setFrameSender(nullptr);
+         updateWantsFrames();
+     }
+ 
+@@ -130,6 +141,13 @@ public:
+             setNeedsCurrentFrame();
+     }
+ 
++    // For the frames after the one that takeFrame() gives.
++    void setFrameSender(RefPtr<FrameSender>&& sender)
++    {
++        Locker locker { m_lock };
++        m_frameSender = WTF::move(sender);
++    }
++
+     void setNeedsCurrentFrame()
+     {
+         m_needsCurrentFrame = true;
+@@ -161,11 +179,13 @@ public:
+                 Locker locker { m_lock };
+                 while (!m_waitingFrames.isEmpty())
+                     recycle(m_waitingFrames.takeFirst().bitmap);
++                m_isTakingFrame = true;
+             }
+             m_requestFrame();
+         }
+ 
+         Locker locker { m_lock };
++        m_isTakingFrame = false;
+         if (!m_waitingFrames.isEmpty()) {
+             // The compositor gets one update at a time, so it is done with the frame before this one.
+             if (m_shownFrame)
+@@ -197,15 +217,22 @@ public:
+         return ShareableBitmap::create({ size });
+     }
+ 
+-    void setFrame(Frame&& frame)
++    // Whether the page has to take the frame to the compositor.
++    bool setFrame(Frame&& frame)
+     {
+         Locker locker { m_lock };
++        frame.number = s_lastFrameNumber.exchangeAdd(1) + 1;
++        if (frame.texture && m_frameSender && !m_isTakingFrame) {
++            m_frameSender->send(WTF::move(frame));
++            return false;
++        }
+         if (m_waitingFrames.size() == maximumWaitingFrames) {
+             auto oldest = m_waitingFrames.takeFirst();
+             WCFrameTimes::addSince("replaced", oldest.time, WCFrameTimes::nowIfEnabled());
+             recycle(WTF::move(oldest.bitmap));
+         }
+         m_waitingFrames.append(WTF::move(frame));
++        return true;
+     }
+ 
+ private:
+@@ -231,6 +258,8 @@ private:
+     }
+ 
+     static inline Atomic<bool> s_canShareTextures { true };
++    // Of all videos: a layer can get another one.
++    static inline Atomic<uint64_t> s_lastFrameNumber { 0 };
+ 
+     Client* m_client { nullptr };
+     const Function<void()> m_requestFrame;
+@@ -242,6 +271,8 @@ private:
+     Lock m_lock;
+     Deque<Frame> m_waitingFrames WTF_GUARDED_BY_LOCK(m_lock);
+     std::optional<Frame> m_shownFrame WTF_GUARDED_BY_LOCK(m_lock);
++    RefPtr<FrameSender> m_frameSender WTF_GUARDED_BY_LOCK(m_lock);
++    bool m_isTakingFrame WTF_GUARDED_BY_LOCK(m_lock) { false };
+     RefPtr<TextureOwner> m_lastTextureOwner WTF_GUARDED_BY_LOCK(m_lock);
+     Vector<RefPtr<ShareableBitmap>> m_freeBitmaps WTF_GUARDED_BY_LOCK(m_lock);
+ };
+diff --git a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+index 5cf01084..2f1be77f 100644
+--- a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
++++ b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+@@ -26,65 +26,14 @@
+ #include "config.h"
+ #include "DisplayRefreshMonitorWin.h"
+ 
++#include "ScreenRefreshWin.h"
+ #include <algorithm>
+ #include <cmath>
+-#include <windows.h>
+-#include <dwmapi.h>
+-#include <mutex>
+ 
+ namespace WebCore {
+ 
+ constexpr FramesPerSecond DefaultFramesPerSecond = 60;
+ 
+-struct ScreenRefresh {
+-    // On the performance counter, like the time of counterNow().
+-    Seconds last;
+-    Seconds interval;
+-};
+-
+-static Seconds counterTime(uint64_t ticks)
+-{
+-    static double ticksPerSecond;
+-    static std::once_flag onceFlag;
+-    std::call_once(onceFlag, [] {
+-        LARGE_INTEGER frequency;
+-        QueryPerformanceFrequency(&frequency);
+-        ticksPerSecond = static_cast<double>(frequency.QuadPart);
+-    });
+-    return Seconds { ticks / ticksPerSecond };
+-}
+-
+-static Seconds counterNow()
+-{
+-    LARGE_INTEGER counter;
+-    QueryPerformanceCounter(&counter);
+-    return counterTime(counter.QuadPart);
+-}
+-
+-// The screen's last refresh before `time`, and how far apart the refreshes are.
+-static ScreenRefresh screenRefresh(Seconds time)
+-{
+-    using GetTimingInfo = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
+-    static GetTimingInfo getTimingInfo;
+-    static std::once_flag onceFlag;
+-    std::call_once(onceFlag, [] {
+-        if (HMODULE library = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
+-            getTimingInfo = reinterpret_cast<GetTimingInfo>(reinterpret_cast<void*>(GetProcAddress(library, "DwmGetCompositionTimingInfo")));
+-    });
+-
+-    ScreenRefresh refresh { 0_s, 1_s / DefaultFramesPerSecond };
+-    DWM_TIMING_INFO info { };
+-    info.cbSize = sizeof(info);
+-    if (getTimingInfo && SUCCEEDED(getTimingInfo(nullptr, &info))) {
+-        auto interval = counterTime(info.qpcRefreshPeriod);
+-        if (interval > 2_ms && interval < 50_ms)
+-            refresh = { counterTime(info.qpcVBlank), interval };
+-    }
+-    // The compositor's answer can be some refreshes old, or be about the one to come.
+-    refresh.last += refresh.interval * std::floor((time - refresh.last) / refresh.interval);
+-    return refresh;
+-}
+-
+ RefPtr<DisplayRefreshMonitorWin> DisplayRefreshMonitorWin::create(PlatformDisplayID displayID)
+ {
+     return adoptRef(*new DisplayRefreshMonitorWin(displayID));
+diff --git a/Source/WebCore/platform/graphics/win/ScreenRefreshWin.cpp b/Source/WebCore/platform/graphics/win/ScreenRefreshWin.cpp
+new file mode 100644
+index 00000000..cd1ffb05
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/ScreenRefreshWin.cpp
+@@ -0,0 +1,93 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "ScreenRefreshWin.h"
++
++#include <cmath>
++#include <mutex>
++#include <windows.h>
++#include <dwmapi.h>
++
++namespace WebCore {
++
++static Seconds counterTime(uint64_t ticks)
++{
++    static double ticksPerSecond;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        LARGE_INTEGER frequency;
++        QueryPerformanceFrequency(&frequency);
++        ticksPerSecond = static_cast<double>(frequency.QuadPart);
++    });
++    return Seconds { ticks / ticksPerSecond };
++}
++
++Seconds counterNow()
++{
++    LARGE_INTEGER counter;
++    QueryPerformanceCounter(&counter);
++    return counterTime(counter.QuadPart);
++}
++
++ScreenRefresh screenRefresh(Seconds time)
++{
++    using GetTimingInfo = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
++    static GetTimingInfo getTimingInfo;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        if (HMODULE library = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
++            getTimingInfo = reinterpret_cast<GetTimingInfo>(reinterpret_cast<void*>(GetProcAddress(library, "DwmGetCompositionTimingInfo")));
++    });
++
++    ScreenRefresh refresh { 0_s, 1_s / 60 };
++    DWM_TIMING_INFO info { };
++    info.cbSize = sizeof(info);
++    if (getTimingInfo && SUCCEEDED(getTimingInfo(nullptr, &info))) {
++        auto interval = counterTime(info.qpcRefreshPeriod);
++        if (interval > 2_ms && interval < 50_ms)
++            refresh = { counterTime(info.qpcVBlank), interval };
++    }
++    // The compositor's answer can be some refreshes old, or be about the one to come.
++    refresh.last += refresh.interval * std::floor((time - refresh.last) / refresh.interval);
++    return refresh;
++}
++
++void sleepUntil(Seconds time)
++{
++    auto left = time - counterNow();
++    if (left <= 0_s)
++        return;
++    // One for each thread, for as long as the thread runs.
++    static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++    LARGE_INTEGER due;
++    due.QuadPart = -static_cast<LONGLONG>(left.microseconds() * 10);
++    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
++        WaitForSingleObject(timer, 1000);
++    else
++        Sleep(static_cast<DWORD>(left.milliseconds()));
++}
++
++} // namespace WebCore
+diff --git a/Source/WebCore/platform/graphics/win/ScreenRefreshWin.h b/Source/WebCore/platform/graphics/win/ScreenRefreshWin.h
+new file mode 100644
+index 00000000..e92d7531
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/win/ScreenRefreshWin.h
+@@ -0,0 +1,46 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <wtf/Seconds.h>
++
++namespace WebCore {
++
++struct ScreenRefresh {
++    // On the performance counter, like the time of counterNow().
++    Seconds last;
++    Seconds interval;
++};
++
++WEBCORE_EXPORT Seconds counterNow();
++
++// The screen's last refresh before that time, and how far apart the refreshes are.
++WEBCORE_EXPORT ScreenRefresh screenRefresh(Seconds);
++
++// To about half a millisecond, whatever the resolution of the system's timers is at the moment.
++WEBCORE_EXPORT void sleepUntil(Seconds);
++
++} // namespace WebCore
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
+index dcebc2db..89bde0c3 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
+@@ -103,13 +103,26 @@ void RemoteWCLayerTreeHost::update(WCUpdateInfo&& update, CompletionHandler<void
+ {
+     remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get(), update = WTF::move(update), completionHandler = WTF::move(completionHandler), received = WebCore::WCFrameTimes::nowIfEnabled()]() mutable {
+         WebCore::WCFrameTimes::addSince("wait-gpu-thread", WebCore::WCFrameTimes::noFrame, received);
+-        auto updateInfo = scene->update(WTF::move(update));
+-        RunLoop::mainSingleton().dispatch([updateInfo = WTF::move(updateInfo), failedVideoTextures = scene->failedVideoTextures(), completionHandler = WTF::move(completionHandler)]() mutable {
+-            completionHandler(WTF::move(updateInfo), failedVideoTextures);
++        scene->update(WTF::move(update), [scene, completionHandler = WTF::move(completionHandler)](std::optional<UpdateInfo>&& updateInfo) mutable {
++            RunLoop::mainSingleton().dispatch([updateInfo = WTF::move(updateInfo), failedVideoTextures = scene->failedVideoTextures(), completionHandler = WTF::move(completionHandler)]() mutable {
++                completionHandler(WTF::move(updateInfo), failedVideoTextures);
++            });
+         });
+     });
+ }
+ 
++void RemoteWCLayerTreeHost::addVideoFrame(WebCore::PlatformLayerIdentifier layer, uint64_t textureHandle, uint64_t textureNumber, WebCore::IntSize size, uint64_t frameNumber, int64_t frameTime, CompletionHandler<void(uint32_t)>&& completionHandler)
++{
++    WebCore::WCFrameTimes::addSince("received", frameTime, WebCore::WCFrameTimes::nowIfEnabled());
++    remoteGraphicsStreamWorkQueue().dispatch([=, scene = m_scene.get(), completionHandler = WTF::move(completionHandler)]() mutable {
++        scene->addVideoFrame(layer, { textureHandle, textureNumber, size, frameNumber, frameTime, [completionHandler = WTF::move(completionHandler)](uint32_t failedVideoTextures) mutable {
++            RunLoop::mainSingleton().dispatch([failedVideoTextures, completionHandler = WTF::move(completionHandler)]() mutable {
++                completionHandler(failedVideoTextures);
++            });
++        } });
++    });
++}
++
+ } // namespace WebKit
+ 
+ #endif // USE(GRAPHICS_LAYER_WC)
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h
+index a40c0a4b..6abe41f8 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h
++++ b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h
+@@ -32,6 +32,8 @@
+ #include "MessageSender.h"
+ #include "WCLayerTreeHostIdentifier.h"
+ #include "WCSharedSceneContextHolder.h"
++#include <WebCore/IntSize.h>
++#include <WebCore/PlatformLayerIdentifier.h>
+ #include <WebCore/ProcessIdentifier.h>
+ #include <wtf/RefCounted.h>
+ #include <wtf/TZoneMalloc.h>
+@@ -53,6 +55,7 @@ public:
+     ~RemoteWCLayerTreeHost();
+     // message handlers
+     void update(WCUpdateInfo&&, CompletionHandler<void(std::optional<WebKit::UpdateInfo>, uint32_t failedVideoTextures)>&&);
++    void addVideoFrame(WebCore::PlatformLayerIdentifier, uint64_t textureHandle, uint64_t textureNumber, WebCore::IntSize, uint64_t frameNumber, int64_t frameTime, CompletionHandler<void(uint32_t failedVideoTextures)>&&);
+ 
+     void ref() const final { RefCounted::ref(); }
+     void deref() const final { RefCounted::deref(); }
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in
+index db09235b..b329ef8f 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in
++++ b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in
+@@ -29,6 +29,7 @@
+ ]
+ messages -> RemoteWCLayerTreeHost {
+     Update(struct WebKit::WCUpdateInfo updateInfo) -> (std::optional<WebKit::UpdateInfo> updateInfo, uint32_t failedVideoTextures)
++    AddVideoFrame(WebCore::PlatformLayerIdentifier layer, uint64_t textureHandle, uint64_t textureNumber, WebCore::IntSize textureSize, uint64_t frameNumber, int64_t frameTime) -> (uint32_t failedVideoTextures)
+ }
+ 
+ #endif // USE(GRAPHICS_LAYER_WC)
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+index 4c9a24f6..6be52dd6 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+@@ -34,9 +34,12 @@
+ #include "WCRemoteFrameHostLayerManager.h"
+ #include "WCSceneContext.h"
+ #include "WCUpdateInfo.h"
++#include "RemoteWCLayerTreeHost.h"
++#include "StreamConnectionWorkQueue.h"
+ #include <WebCore/BitmapTexture.h>
+ #include <WebCore/BitmapTexturePool.h>
+ #include <WebCore/NativeImage.h>
++#include <WebCore/ScreenRefreshWin.h>
+ #include <WebCore/ShareableBitmap.h>
+ #include <WebCore/TextureMapper.h>
+ #include <WebCore/TextureMapperGLHeaders.h>
+@@ -46,8 +49,10 @@
+ #include <WebCore/WCFrameTimes.h>
+ #include <WebCore/WCSharedVideoTexture.h>
+ #include <mutex>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/UniqueRef.h>
++#include <wtf/WorkQueue.h>
+ 
+ namespace WebKit {
+ 
+@@ -137,6 +142,13 @@ public:
+ 
+     const UniqueRef<WebCore::TextureMapperLayer> texmapLayer { makeUniqueRef<WebCore::TextureMapperLayer>() };
+     std::unique_ptr<WebCore::TextureMapperSparseBackingStore> backingStore;
++
++    // Frames that came past the page. The graphics card may still be drawing the one before the
++    // shown one.
++    Deque<VideoFrame> waitingFrames;
++    std::optional<VideoFrame> shownFrame;
++    std::optional<VideoFrame> previousFrame;
++    uint64_t shownFrameNumber { 0 };
+     std::unique_ptr<WebCore::TextureMapperLayer> backdropLayer;
+     WCContentBuffer* contentBuffer { nullptr };
+     std::unique_ptr<WCSceneVideoLayer> videoLayer;
+@@ -156,23 +168,155 @@ WCScene::WCScene(WebCore::ProcessIdentifier webProcessIdentifier, bool usesOffsc
+     : m_webProcessIdentifier(webProcessIdentifier)
+     , m_usesOffscreenRendering(usesOffscreenRendering)
+ {
++    m_handle->scene = this;
+ }
+ 
+ WCScene::~WCScene()
+ {
++    m_handle->scene = nullptr;
++    for (auto& layer : m_layers.values())
++        releaseVideoFrames(*layer);
++    for (auto& completion : std::exchange(m_updateCompletions, { }))
++        completion(std::nullopt);
++    if (m_context->scene() == this)
++        m_context->setScene(nullptr);
+     if (!m_context->makeContextCurrent())
+         return;
+     m_textureMapper = nullptr;
+ }
+ 
+-std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
++void WCScene::done(std::optional<VideoFrame>&& frame)
+ {
+-    if (!m_context->makeContextCurrent())
+-        return std::nullopt;
++    if (frame)
++        frame->done(m_failedVideoTextures);
++}
++
++void WCScene::releaseVideoFrames(Layer& layer)
++{
++    while (!layer.waitingFrames.isEmpty())
++        done(layer.waitingFrames.takeFirst());
++    done(std::exchange(layer.shownFrame, std::nullopt));
++    done(std::exchange(layer.previousFrame, std::nullopt));
++}
++
++void WCScene::addVideoFrame(WebCore::PlatformLayerIdentifier id, VideoFrame&& frame)
++{
++    auto* layer = m_layers.get(id);
++    if (!layer || !layer->videoLayer || m_context->scene() != this) {
++        done(WTF::move(frame));
++        return;
++    }
++
++    // As many as may wait in the page process.
++    constexpr size_t maximumWaitingFrames = 3;
++    if (layer->waitingFrames.size() == maximumWaitingFrames) {
++        auto oldest = layer->waitingFrames.takeFirst();
++        WebCore::WCFrameTimes::addSince("replaced", oldest.time, WebCore::WCFrameTimes::nowIfEnabled());
++        done(WTF::move(oldest));
++    }
++    layer->waitingFrames.append(WTF::move(frame));
++    if (!m_layersWithVideoFrames.contains(id))
++        m_layersWithVideoFrames.append(id);
++    m_lastVideoFrameTime = WebCore::counterNow();
++    compositeOncePerRefresh();
++}
++
++// Whether more frames wait.
++bool WCScene::showNextVideoFrames()
++{
++    bool isWaiting = false;
++    m_layersWithVideoFrames.removeAllMatching([&](auto id) {
++        auto* layer = m_layers.get(id);
++        if (!layer)
++            return true;
++        while (!layer->waitingFrames.isEmpty()) {
++            auto frame = layer->waitingFrames.takeFirst();
++            // A newer one can have come with an update.
++            if (frame.number <= layer->shownFrameNumber) {
++                done(WTF::move(frame));
++                continue;
++            }
++            m_frameTime = frame.time;
++            {
++                WebCore::WCFrameTimes::Step step("open-texture", frame.time);
++                bool isOpen = layer->videoLayer->setTexture(frame.textureHandle, frame.textureNumber, frame.size);
++                m_failedVideoTextures = isOpen ? 0 : m_failedVideoTextures + 1;
++            }
++            layer->shownFrameNumber = frame.number;
++            done(std::exchange(layer->previousFrame, std::exchange(layer->shownFrame, WTF::move(frame))));
++            break;
++        }
++        isWaiting |= !layer->waitingFrames.isEmpty();
++        return false;
++    });
++    return isWaiting;
++}
++
++// Drawing twice for one refresh of the screen would make the next one wait.
++void WCScene::compositeOncePerRefresh()
++{
++    if (m_isCompositeScheduled)
++        return;
++
++    auto refresh = WebCore::screenRefresh(WebCore::counterNow());
++    if (m_lastCompositeTime < refresh.last) {
++        composite();
++        return;
++    }
++
++    static NeverDestroyed<Ref<WorkQueue>> screenQueue { WorkQueue::create("Screen refreshes"_s, WorkQueue::QOS::UserInteractive) };
++    m_isCompositeScheduled = true;
++    screenQueue.get()->dispatch([handle = m_handle, time = refresh.last + refresh.interval] {
++        WebCore::sleepUntil(time);
++        remoteGraphicsStreamWorkQueue().dispatch([handle] {
++            auto* scene = handle->scene;
++            if (!scene)
++                return;
++            scene->m_isCompositeScheduled = false;
++            scene->compositeOncePerRefresh();
++        });
++    });
++}
++
++void WCScene::composite()
++{
++    m_lastCompositeTime = WebCore::counterNow();
++    bool isWaiting = false;
++    auto* rootLayer = m_rootLayer ? m_layers.get(*m_rootLayer) : nullptr;
++    if (rootLayer && m_context->scene() == this && m_context->makeContextCurrent()) {
++        isWaiting = showNextVideoFrames();
++        auto frameTime = std::exchange(m_frameTime, WebCore::WCFrameTimes::noFrame);
++        rootLayer->texmapLayer->applyAnimationsRecursively(MonotonicTime::now());
++
++        glViewport(0, 0, m_viewport.width(), m_viewport.height());
++        auto start = WebCore::WCFrameTimes::nowIfEnabled();
++        m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, nullptr);
++        rootLayer->texmapLayer->paint(*m_textureMapper);
++        m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
++        m_textureMapper->endPainting();
++        waitForGPUIfMeasuring();
++        WebCore::WCFrameTimes::addSince("composite", frameTime, start);
++        {
++            WebCore::WCFrameTimes::Step step("swap", frameTime);
++            m_context->swapBuffers();
++        }
++        WebCore::WCFrameTimes::addScreenRefresh(frameTime);
++    }
++
++    for (auto& completion : std::exchange(m_updateCompletions, { }))
++        completion(std::nullopt);
++    if (isWaiting)
++        compositeOncePerRefresh();
++}
++
++void WCScene::update(WCUpdateInfo&& update, UpdateCompletion&& completion)
++{
++    if (!m_context->makeContextCurrent()) {
++        completion(std::nullopt);
++        return;
++    }
+     m_textureMapper->releaseUnusedTexturesNow();
+ 
+-    // The video's frame that comes with this update.
+-    int64_t frameTime = WebCore::WCFrameTimes::noFrame;
+     WebCore::WCFrameTimes::Step updateStep("scene-update");
+     if (WebCore::WCFrameTimes::isEnabled()) {
+         static std::once_flag onceFlag;
+@@ -303,6 +447,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                     layer->contentBuffer = nullptr;
+                 }
+                 layer->texmapLayer->setContentsLayer(nullptr);
++                releaseVideoFrames(*layer);
+                 layer->videoLayer = nullptr;
+             } else if (layerUpdate.platformLayer.isVideo) {
+                 if (layer->contentBuffer) {
+@@ -311,18 +456,22 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                 }
+                 if (!layer->videoLayer)
+                     layer->videoLayer = makeUnique<WCSceneVideoLayer>();
+-                if (RefPtr bitmap = layerUpdate.platformLayer.videoFrame.bitmap()) {
+-                    frameTime = layerUpdate.platformLayer.videoFrameTime;
+-                    updateStep.setFrame(frameTime);
+-                    WebCore::WCFrameTimes::Step step("upload", frameTime);
++                // Frames that came past the page can be newer.
++                bool isNewer = layerUpdate.platformLayer.videoFrameNumber >= layer->shownFrameNumber;
++                if (RefPtr bitmap = layerUpdate.platformLayer.videoFrame.bitmap(); bitmap && isNewer) {
++                    m_frameTime = layerUpdate.platformLayer.videoFrameTime;
++                    updateStep.setFrame(m_frameTime);
++                    WebCore::WCFrameTimes::Step step("upload", m_frameTime);
+                     layer->videoLayer->setFrame(*bitmap, layerUpdate.platformLayer.videoFrameHasAlpha);
+                     waitForGPUIfMeasuring();
+-                } else if (layerUpdate.platformLayer.videoTextureHandle) {
+-                    frameTime = layerUpdate.platformLayer.videoFrameTime;
+-                    updateStep.setFrame(frameTime);
+-                    WebCore::WCFrameTimes::Step step("open-texture", frameTime);
++                    layer->shownFrameNumber = layerUpdate.platformLayer.videoFrameNumber;
++                } else if (layerUpdate.platformLayer.videoTextureHandle && isNewer) {
++                    m_frameTime = layerUpdate.platformLayer.videoFrameTime;
++                    updateStep.setFrame(m_frameTime);
++                    WebCore::WCFrameTimes::Step step("open-texture", m_frameTime);
+                     bool isOpen = layer->videoLayer->setTexture(layerUpdate.platformLayer.videoTextureHandle, layerUpdate.platformLayer.videoTextureNumber, layerUpdate.platformLayer.videoTextureSize);
+                     m_failedVideoTextures = isOpen ? 0 : m_failedVideoTextures + 1;
++                    layer->shownFrameNumber = layerUpdate.platformLayer.videoFrameNumber;
+                 }
+                 layer->texmapLayer->setContentsLayer(layer->videoLayer.get());
+             } else {
+@@ -335,6 +484,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                     contentBuffer->setClient(layer);
+                     layer->contentBuffer = contentBuffer;
+                     layer->texmapLayer->setContentsLayer(contentBuffer->platformLayer());
++                    releaseVideoFrames(*layer);
+                     layer->videoLayer = nullptr;
+                 }
+             }
+@@ -351,35 +501,37 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+         }
+     }
+ 
+-    for (auto id : update.removedLayers)
++    for (auto id : update.removedLayers) {
++        if (auto* layer = m_layers.get(id))
++            releaseVideoFrames(*layer);
+         m_layers.remove(id);
++    }
++
++    m_rootLayer = *update.rootLayer;
++    m_viewport = update.viewport;
++
++    if (!update.remoteContextHostedIdentifier && !m_usesOffscreenRendering) {
++        m_context->setScene(this);
++        m_updateCompletions.append(WTF::move(completion));
++        // Without a video the updates themselves come once for each refresh.
++        if (WebCore::counterNow() - m_lastVideoFrameTime < 100_ms)
++            compositeOncePerRefresh();
++        else
++            composite();
++        return;
++    }
+ 
+     auto rootLayer = &m_layers.get(*update.rootLayer)->texmapLayer.get();
+     rootLayer->applyAnimationsRecursively(MonotonicTime::now());
+ 
+-    WebCore::BitmapTexture* surface = nullptr;
+-    RefPtr<WebCore::BitmapTexture> texture;
+-    bool showFPS = true;
+-    bool readPixel = false;
++    auto frameTime = std::exchange(m_frameTime, WebCore::WCFrameTimes::noFrame);
++    RefPtr texture = WebCore::BitmapTexturePool::singleton().acquireTexture(update.viewport, { WebCore::BitmapTexture::Flags::SupportsAlpha });
+     RefPtr<WebCore::ShareableBitmap> bitmap;
+-
+-    if (update.remoteContextHostedIdentifier) {
+-        showFPS = false;
+-        texture = WebCore::BitmapTexturePool::singleton().acquireTexture(update.viewport, { WebCore::BitmapTexture::Flags::SupportsAlpha });
+-        surface = texture.get();
+-    } else if (m_usesOffscreenRendering) {
+-        readPixel = true;
+-        texture = WebCore::BitmapTexturePool::singleton().acquireTexture(update.viewport, { WebCore::BitmapTexture::Flags::SupportsAlpha });
+-        surface = texture.get();
+-    } else
+-        glViewport(0, 0, update.viewport.width(), update.viewport.height());
+-
+     auto compositeStart = WebCore::WCFrameTimes::nowIfEnabled();
+-    m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, surface);
++    m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, texture.get());
+     rootLayer->paint(*m_textureMapper);
+-    if (showFPS)
++    if (!update.remoteContextHostedIdentifier) {
+         m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
+-    if (readPixel) {
+         bitmap = WebCore::ShareableBitmap::create({ update.viewport });
+         glReadPixels(0, 0, update.viewport.width(), update.viewport.height(), GL_BGRA, GL_UNSIGNED_BYTE, bitmap->mutableSpan().data());
+     }
+@@ -390,25 +542,17 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+     std::optional<UpdateInfo> result;
+     if (update.remoteContextHostedIdentifier)
+         WCRemoteFrameHostLayerManager::singleton().updateTexture(*update.remoteContextHostedIdentifier, m_webProcessIdentifier, WTF::move(texture));
+-    else if (m_usesOffscreenRendering) {
+-        if (auto handle = bitmap->createHandle()) {
+-            result.emplace();
+-            result->viewSize = update.viewport;
+-            result->deviceScaleFactor = 1;
+-            result->updateScaleFactor = 1;
+-            WebCore::IntRect viewport = { { }, update.viewport };
+-            result->updateRectBounds = viewport;
+-            result->updateRects.append(viewport);
+-            result->bitmapHandle = WTF::move(*handle);
+-        }
+-    } else {
+-        {
+-            WebCore::WCFrameTimes::Step step("swap", frameTime);
+-            m_context->swapBuffers();
+-        }
+-        WebCore::WCFrameTimes::addScreenRefresh(frameTime);
++    else if (auto handle = bitmap->createHandle()) {
++        result.emplace();
++        result->viewSize = update.viewport;
++        result->deviceScaleFactor = 1;
++        result->updateScaleFactor = 1;
++        WebCore::IntRect viewport = { { }, update.viewport };
++        result->updateRectBounds = viewport;
++        result->updateRects.append(viewport);
++        result->bitmapHandle = WTF::move(*handle);
+     }
+-    return result;
++    completion(WTF::move(result));
+ }
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.h b/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
+index 9784e812..5b8852d8 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
+@@ -29,11 +29,17 @@
+ 
+ #include "UpdateInfo.h"
+ #include <WebCore/GraphicsLayer.h>
++#include <WebCore/IntSize.h>
++#include <WebCore/PlatformLayerIdentifier.h>
+ #include <WebCore/ProcessIdentifier.h>
+ #include <WebCore/TextureMapperFPSCounter.h>
+ #include <wtf/Forward.h>
++#include <wtf/Function.h>
+ #include <wtf/HashMap.h>
++#include <wtf/Seconds.h>
+ #include <wtf/TZoneMalloc.h>
++#include <wtf/ThreadSafeRefCounted.h>
++#include <wtf/Vector.h>
+ 
+ namespace WebCore {
+ class TextureMapper;
+@@ -53,7 +59,23 @@ public:
+     WCScene(WebCore::ProcessIdentifier, bool usesOffscreenRendering);
+     ~WCScene();
+     void initialize(WCSceneContext&);
+-    std::optional<UpdateInfo> update(WCUpdateInfo&&);
++
++    // Beside a video the drawing can wait for the screen's next refresh, and the completion with it.
++    using UpdateCompletion = Function<void(std::optional<UpdateInfo>&&)>;
++    void update(WCUpdateInfo&&, UpdateCompletion&&);
++
++    // A video's frame that did not come with an update, but past the page and whatever it is busy with.
++    struct VideoFrame {
++        uint64_t textureHandle { 0 };
++        uint64_t textureNumber { 0 };
++        WebCore::IntSize size;
++        uint64_t number { 0 };
++        int64_t time { 0 }; // For WCFrameTimes.
++        // The page process can draw in the texture again.
++        Function<void(uint32_t failedVideoTextures)> done;
++    };
++    void addVideoFrame(WebCore::PlatformLayerIdentifier, VideoFrame&&);
++
+     // In a row, up to the last one.
+     uint32_t failedVideoTextures() const { return m_failedVideoTextures; }
+ 
+@@ -61,6 +83,17 @@ private:
+     struct Layer;
+     using LayerMap = HashMap<WebCore::PlatformLayerIdentifier, std::unique_ptr<Layer>>;
+ 
++    // Stays when the scene goes, for the work that waits for the screen. For the work queue only.
++    struct Handle : ThreadSafeRefCounted<Handle> {
++        WCScene* scene { nullptr };
++    };
++
++    void done(std::optional<VideoFrame>&&);
++    void releaseVideoFrames(Layer&);
++    bool showNextVideoFrames();
++    void compositeOncePerRefresh();
++    void composite();
++
+     WebCore::ProcessIdentifier m_webProcessIdentifier;
+     WCSceneContext* m_context { nullptr };
+     std::unique_ptr<WebCore::TextureMapper> m_textureMapper;
+@@ -68,6 +101,16 @@ private:
+     LayerMap m_layers;
+     bool m_usesOffscreenRendering;
+     uint32_t m_failedVideoTextures { 0 };
++
++    const Ref<Handle> m_handle { adoptRef(*new Handle) };
++    std::optional<WebCore::PlatformLayerIdentifier> m_rootLayer;
++    WebCore::IntSize m_viewport;
++    int64_t m_frameTime { -1 };
++    Vector<UpdateCompletion> m_updateCompletions;
++    Vector<WebCore::PlatformLayerIdentifier> m_layersWithVideoFrames;
++    Seconds m_lastVideoFrameTime;
++    Seconds m_lastCompositeTime;
++    bool m_isCompositeScheduled { false };
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h b/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h
+index 4bbcd3de..e1b51566 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h
+@@ -36,6 +36,8 @@ class TextureMapper;
+ 
+ namespace WebKit {
+ 
++class WCScene;
++
+ class WCSceneContext {
+     WTF_MAKE_TZONE_ALLOCATED(WCSceneContext);
+ public:
+@@ -46,8 +48,14 @@ public:
+     std::unique_ptr<WebCore::TextureMapper> createTextureMapper();
+     void swapBuffers();
+ 
++    // The one the page was last drawn from. Another one can still be there for the same window: the
++    // one of the page before.
++    void setScene(const WCScene* scene) { m_scene = scene; }
++    const WCScene* scene() const { return m_scene; }
++
+ private:
+     const std::unique_ptr<WebCore::GLContext> m_glContext;
++    const WCScene* m_scene { nullptr };
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp
+index 6f072985..ae994924 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp
++++ b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp
+@@ -33,7 +33,9 @@
+ #include "WCUpdateInfo.h"
+ #include "WebPage.h"
+ #include "WebProcess.h"
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/WorkQueue.h>
+ 
+ namespace WebKit {
+ 
+@@ -77,6 +79,39 @@ void RemoteWCLayerTreeHostProxy::update(WCUpdateInfo&& updateInfo, CompletionHan
+     ensureConnection()->sendWithAsyncReply(Messages::RemoteWCLayerTreeHost::Update(updateInfo), WTF::move(completionHandler), wcLayerTreeHostIdentifier());
+ }
+ 
++class VideoFrameSender final : public WebCore::WCVideoLayer::FrameSender {
++public:
++    VideoFrameSender(Ref<IPC::Connection>&& connection, WCLayerTreeHostIdentifier host, WebCore::PlatformLayerIdentifier layer)
++        : m_connection(WTF::move(connection))
++        , m_host(host)
++        , m_layer(layer)
++    {
++    }
++
++private:
++    void send(WebCore::WCVideoLayer::Frame&& frame) final
++    {
++        // Textures come back while the main thread is busy, too: the video needs them for its next frames.
++        static NeverDestroyed<Ref<WorkQueue>> queue { WorkQueue::create("Video textures"_s) };
++        auto& texture = *frame.texture;
++        m_connection->sendWithAsyncReplyOnDispatcher(Messages::RemoteWCLayerTreeHost::AddVideoFrame(m_layer, texture.handle, texture.number, texture.size, frame.number, frame.time), queue.get().get(), [owner = WTF::move(frame.textureOwner)](uint32_t failedVideoTextures) {
++            if (failedVideoTextures >= 3)
++                WebCore::WCVideoLayer::stopSharingTextures();
++        }, m_host.toUInt64());
++    }
++
++    const Ref<IPC::Connection> m_connection;
++    const WCLayerTreeHostIdentifier m_host;
++    const WebCore::PlatformLayerIdentifier m_layer;
++};
++
++RefPtr<WebCore::WCVideoLayer::FrameSender> RemoteWCLayerTreeHostProxy::videoFrameSender(WebCore::PlatformLayerIdentifier layer)
++{
++    if (m_usesOffscreenRendering)
++        return nullptr;
++    return adoptRef(*new VideoFrameSender(ensureConnection(), wcLayerTreeHostIdentifier(), layer));
++}
++
+ } // namespace WebKit
+ 
+ #endif // USE(GRAPHICS_LAYER_WC)
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h
+index 322ed8aa..e6354173 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h
++++ b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h
+@@ -31,6 +31,8 @@
+ #include "MessageReceiver.h"
+ #include "UpdateInfo.h"
+ #include "WCLayerTreeHostIdentifier.h"
++#include <WebCore/PlatformLayerIdentifier.h>
++#include <WebCore/WCVideoLayer.h>
+ #include <wtf/TZoneMalloc.h>
+ #include <wtf/WeakRef.h>
+ 
+@@ -48,6 +50,9 @@ public:
+ 
+     void update(WCUpdateInfo&&, CompletionHandler<void(std::optional<WebKit::UpdateInfo>, uint32_t failedVideoTextures)>&&);
+ 
++    // Null when the frames have to come with the updates.
++    RefPtr<WebCore::WCVideoLayer::FrameSender> videoFrameSender(WebCore::PlatformLayerIdentifier);
++
+     WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
+ 
+ private:
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+index 618455e6..dc48205b 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+@@ -416,6 +416,14 @@ void DrawingAreaWC::graphicsLayerRemoved(GraphicsLayerWC& layer)
+     m_updateInfo.removedLayers.append(*layer.primaryLayerID());
+ }
+ 
++RefPtr<WCVideoLayer::FrameSender> DrawingAreaWC::videoFrameSender(PlatformLayerIdentifier layer)
++{
++    // One scene for one page: with several root layers an update has to bring them together.
++    if (!isCompositingMode() || m_rootLayers.size() != 1)
++        return nullptr;
++    return m_remoteWCLayerTreeHostProxy->videoFrameSender(layer);
++}
++
+ void DrawingAreaWC::commitLayerUpdateInfo(WCLayerUpdateInfo&& info)
+ {
+     m_updateInfo.changedLayers.append(WTF::move(info));
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h
+index c8a852c4..25143377 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h
+@@ -74,6 +74,7 @@ private:
+     void graphicsLayerAdded(GraphicsLayerWC&) override;
+     void graphicsLayerRemoved(GraphicsLayerWC&) override;
+     void commitLayerUpdateInfo(WCLayerUpdateInfo&&) override;
++    RefPtr<WebCore::WCVideoLayer::FrameSender> videoFrameSender(WebCore::PlatformLayerIdentifier) override;
+     RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor) override;
+ 
+     bool isCompositingMode();
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+index 54d61b53..c90e0302 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+@@ -665,6 +665,8 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
+         auto* videoLayer = this->videoLayer();
+         update.platformLayer.isVideo = videoLayer;
+         if (videoLayer) {
++            // The compositor knows the layer after this update.
++            videoLayer->setFrameSender(m_observer->videoFrameSender(*primaryLayerID()));
+             if (auto frame = videoLayer->takeFrame()) {
+                 update.platformLayer.videoFrame.setBitmap(WTF::move(frame->bitmap));
+                 if (frame->texture) {
+@@ -674,6 +676,7 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
+                 }
+                 update.platformLayer.videoFrameHasAlpha = frame->hasAlpha;
+                 update.platformLayer.videoFrameTime = frame->time;
++                update.platformLayer.videoFrameNumber = frame->number;
+                 WCFrameTimes::addSince("taken", frame->time, WCFrameTimes::nowIfEnabled());
+             }
+         }
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
+index 7e9a6e2a..005f82bb 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
+@@ -45,6 +45,7 @@ public:
+         virtual void graphicsLayerAdded(GraphicsLayerWC&) = 0;
+         virtual void graphicsLayerRemoved(GraphicsLayerWC&) = 0;
+         virtual void commitLayerUpdateInfo(WCLayerUpdateInfo&&) = 0;
++        virtual RefPtr<WebCore::WCVideoLayer::FrameSender> videoFrameSender(WebCore::PlatformLayerIdentifier) = 0;
+         virtual RefPtr<WebCore::ImageBuffer> createImageBuffer(WebCore::FloatSize, float deviceScaleFactor) = 0;
+     };
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+index 16e23aa6..2ae102bc 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+@@ -124,6 +124,7 @@ struct WCLayerUpdateInfo {
+         WebCore::IntSize videoTextureSize;
+         bool videoFrameHasAlpha;
+         int64_t videoFrameTime; // For WCFrameTimes.
++        uint64_t videoFrameNumber;
+     } platformLayer { };
+ 
+     Markable<WebCore::LayerHostingContextIdentifier> hostIdentifier { };
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+index 3e3472f8..193d27a4 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+@@ -80,6 +80,7 @@ header: "WCUpdateInfo.h"
+     WebCore::IntSize videoTextureSize;
+     bool videoFrameHasAlpha;
+     int64_t videoFrameTime;
++    uint64_t videoFrameNumber;
+ }
+ 
+ [CustomHeader] struct WebKit::WCLayerUpdateInfo {

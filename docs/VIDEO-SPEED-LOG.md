@@ -42,6 +42,8 @@ sink, 17 skipped by the decoder.
 | *From here on the screen is at 60 Hz* | | | | |
 | 1, the same build at 60 Hz | 7.97 % | 16.7 / 34.3 ms | page 128, GPU process 39 | |
 | 2. Frames stay on the graphics card (0011) | 3.47 % | 16.7 / 24.6 ms | page 27, GPU process 12 | yes |
+| 3. Timers fire while a page is busy | 2.19 % | 16.7 / 24.5 ms | page 24, GPU process 12 | no |
+| 3, the same build again | 4.25 % | 16.7 / 23.0 ms | page 25, GPU process 12 | |
 
 **After change 1**: 246 of 3600 frames lost. 147 late on the way to the sink and 29 skipped by the decoder,
 as one thread converts and copies for 14.8 ms of each 16.7; 70 overwritten, all in one stretch of 1.28 s in
@@ -57,3 +59,8 @@ than 8 ms late, one 0.82 s late. In 149 of those the main thread ran other work 
 and 93 of the 99 frames that were overwritten in late updates fell in them. So the thread was not blocked:
 the timer that starts the update did not go off. WebKit's main loop on Windows looks at its timers only
 once its queue of messages is empty.
+
+**Change 3, taken out again**: WebKit's main loop looked at its timers after every message. On a page made to
+keep its queue full, an animation got 121 frames in two seconds instead of 47, but the video gained nothing
+that can be told from chance: 2.19 and 4.25 % with it, 3.47 % without. The stalls stayed, 0.4 to 1.0 s long.
+It is a fix for another problem and belongs in a change of its own.
