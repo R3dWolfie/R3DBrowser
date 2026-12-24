@@ -113,7 +113,7 @@ never replaces itself; at most it says that a newer version exists.
 
 ## Status and known limits
 
-Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
+Early: version 0.2, made by two people, in daily use by few. Expect rough edges.
 
 - Made for Linux. There is an early, unsandboxed Windows preview in `windows/`, with an installer in each release; it does not update itself. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
 - Extension support is partial ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)). Add them with one click on
@@ -130,7 +130,8 @@ Early: version 0.1, made by one person, in daily use by few. Expect rough edges.
 - Only x86-64 builds are published.
 
 Your data is in `~/.local/share/r3dbrowser`. Nothing is sent anywhere except the pages you
-visit, the filter list downloads, and the update check, which carries no identifier.
+visit, the filter list downloads, the update check, which carries no identifier, and, if you turn
+on sync, your data, encrypted so that the server cannot read it.
 
 ## Licence
 
