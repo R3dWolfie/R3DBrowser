@@ -548,7 +548,8 @@ mod tests {
             ("https://accounts.google.com/", "sign in", "/Couldn.t find/.test(document.body.innerText)"),
             ("https://www.youtube.com/watch?v=aqz-KE-bpKQ", "", "document.querySelector('video')?.readyState >= 2 || document.querySelector('video')?.currentTime > 0"),
             ("https://excalidraw.com/", "draw", "JSON.parse(localStorage.getItem('excalidraw') || '[]').some((e) => e.type === 'rectangle' && !e.isDeleted)"),
-            ("https://www.google.com/maps/@32.08,34.78,14z", "drag", "!!document.querySelector('canvas') && !!document.querySelector('#searchboxinput, input[name=q]')"),
+            // The map is drawn and follows the drag: the address says where its middle is now.
+            ("https://maps.apple.com/?ll=32.08,34.78&z=14", "drag", "!!document.querySelector('canvas') && Number(new URL(location.href).searchParams.get('center')?.split(',')[1]) > 34.785"),
             // A click on "I am human" brings the pictures to pick from, or a tick at once.
             ("https://accounts.hcaptcha.com/demo", "captcha", "[...document.querySelectorAll('iframe')].some((f) => /challenge/i.test(f.title) && f.getBoundingClientRect().top >= 0 && f.getBoundingClientRect().height > 200) || document.querySelector('[name=h-captcha-response]')?.value.length > 0"),
             ("https://discord.com/login", "", "!!document.querySelector('input[name=email]')"),
@@ -597,7 +598,7 @@ mod tests {
                     eprintln!("{mode:?} {uri}: works {ok}, title {:?}, at {:?}, canvas {before}, mistakes {mistakes}", view.title().unwrap_or_default(), view.uri().unwrap_or_default());
                     testing::shot(&format!("site-{}-{mode:?}", crate::address::host(uri))).await;
                     works.push(ok);
-                    // Kept past its tab, a page that adds to its history, as Google Maps does, crashes
+                    // Kept past its tab, a page that adds to its history, as Google Maps (once on this list) does, crashes
                     // WebKitGTK 2.54: it takes a picture for the swipe back in a window that is gone.
                     drop(view);
                     browser.close_page(browser.current().unwrap().page());
