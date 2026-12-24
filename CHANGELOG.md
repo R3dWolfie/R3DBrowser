@@ -29,6 +29,8 @@ release whose number is higher than its own.
   H.264 is decoded by the graphics card only. YouTube itself has not been tried on a real PC yet.
   GStreamer is loaded only when a page first plays something: until then it costs no memory,
   and WebKit's network and graphics processes never load it (about 10 MB less in all).
+- Windows: a page can fill the screen, as a video does. Esc, F11, going to another tab or to the
+  address bar, and closing the tab end it.
 
 ## 0.2.0 (22 December 2026)
 
