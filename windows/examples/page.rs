@@ -32,6 +32,11 @@ impl Events for Log {
     fn ask(&self, _: &str, _: Question, answer: Answer) {
         answer(None)
     }
+    fn enter_full_screen(&self, ready: Box<dyn FnOnce()>) {
+        println!("the page wants to fill the screen");
+        ready()
+    }
+    fn left_full_screen(&self) {}
     fn download_path(&self, _: &str) -> Option<PathBuf> {
         None
     }

@@ -1,0 +1,67 @@
+A page can fill the screen: the browser is asked, and told when it is over.
+
+WebKit's C interface has callbacks for full screen, WKPageSetFullScreenClientForTesting, made for
+its own tests but complete, and WKPageRequestExitFullScreen to end it from outside. The Windows
+port threw the callbacks away and answered every page with no. The browser also has to switch the
+setting on (WKPreferencesSetFullScreenEnabled), which only the GTK and WPE ports have on.
+
+PageClientImpl: keeps the callbacks and uses them, word for word as the GTK port does.
+
+WKPage.cpp: those callbacks heard nothing when WebKit ended full screen by itself, because the
+page's process crashed or was changed for another, or the element is gone. That now calls
+exitFullScreen, also when the page did not fill the screen: the browser has to expect it twice.
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index 5b44e7b..743b99c 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -1204,7 +1204,12 @@ void WKPageSetFullScreenClientForTesting(WKPageRef pageRef, const WKPageFullScre
+         }
+ 
+     private:
+-        void closeFullScreenManager() override { }
++        void closeFullScreenManager() override
++        {
++            if (m_client.exitFullScreen)
++                m_client.exitFullScreen(toAPI(protect(page()).get()), m_client.base.clientInfo);
++        }
++
+         bool isFullScreen() override { return false; }
+ 
+         void enterFullScreen(WebCore::FloatSize, CompletionHandler<void(bool)>&& completionHandler) override
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.cpp b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+index 0ec4f66..04bfe9c 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.cpp
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+@@ -299,11 +299,15 @@ void PageClientImpl::didCommitLoadForMainFrame(const String& /* mimeType */, boo
+ #if ENABLE(FULLSCREEN_API)
+ WebFullScreenManagerProxyClient& PageClientImpl::fullScreenManagerProxyClient()
+ {
++    if (m_fullscreenClientForTesting)
++        return *m_fullscreenClientForTesting;
++
+     return *this;
+ }
+ 
+-void PageClientImpl::setFullScreenClientForTesting(std::unique_ptr<WebFullScreenManagerProxyClient>&&)
++void PageClientImpl::setFullScreenClientForTesting(std::unique_ptr<WebFullScreenManagerProxyClient>&& client)
+ {
++    m_fullscreenClientForTesting = WTF::move(client);
+ }
+ 
+ void PageClientImpl::closeFullScreenManager()
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.h b/Source/WebKit/UIProcess/win/PageClientImpl.h
+index 85b82ed..839bc9b 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.h
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.h
+@@ -166,6 +166,10 @@ private:
+     DefaultUndoController m_undoController;
+ 
+     WebView& m_view;
++
++#if ENABLE(FULLSCREEN_API)
++    std::unique_ptr<WebFullScreenManagerProxyClient> m_fullscreenClientForTesting;
++#endif
+ };
+ 
+ } // namespace WebKit

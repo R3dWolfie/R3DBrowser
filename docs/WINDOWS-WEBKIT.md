@@ -742,6 +742,11 @@ import libraries and pkg-config files of GLib and GStreamer, and nothing else of
 `build\media`, which is kept with the tree. When either download changes, WebKit is built again
 against it. The script notices changed options and configures again.
 
+Full screen for pages is `0005`. The C interface has callbacks for it, called "for testing", and
+the Windows port alone ignored them; the patch has it keep them, as the GTK port does, and has them
+called when WebKit ends full screen by itself too. `windows/src/webkit.rs` switches the setting on.
+With a WebKit without this patch a page is offered full screen and then refused it.
+
 ### The other way: cross-compiled on Linux
 
 Not used. Upstream supports it since March 2026 (bug 282276, 309008@main), with `clang-cl` and
