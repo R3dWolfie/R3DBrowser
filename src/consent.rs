@@ -550,6 +550,41 @@ mod tests {
             let view = load(&browser, "/klaro").await;
             assert_eq!(pressed(&view, "window").await, "all false false,saved");
 
+            // Not even when a script of the browser's own, which does count as a click, comes right
+            // behind the rules, as the look for an article can. A view without a tab, so that the
+            // answer to the watch is given here, with such a script after it.
+            let content = UserContentManager::new();
+            inject(&content, true);
+            content.register_script_message_handler_with_reply(HANDLER, Some(WORLD));
+            let view = webkit6::WebView::builder()
+                .web_context(&app.context)
+                .network_session(&app.session)
+                .user_content_manager(&content)
+                .settings(&app.web_settings)
+                .build();
+            content.connect_script_message_with_reply_received(
+                Some(HANDLER),
+                clone!(
+                    #[weak]
+                    view,
+                    #[upgrade_or]
+                    false,
+                    move |_, message, reply| {
+                        let Some(context) = message.context() else { return false };
+                        let answer = json!({"config": config(), "rules": RULES.for_address("http://127.0.0.1/", true)});
+                        reply.return_value(&jsc::Value::new_string(&context, Some(&answer.to_string())));
+                        view.evaluate_javascript("0", None, None, gtk::gio::Cancellable::NONE, |_| {});
+                        true
+                    }
+                ),
+            );
+            let window = gtk::Window::builder().child(&view).default_width(800).default_height(600).build();
+            window.present();
+            view.load_uri(&format!("{base}/klaro"));
+            until("the page without a tab", || !view.is_loading() && view.uri().is_some_and(|uri| uri.ends_with("/klaro"))).await;
+            assert_eq!(pressed(&view, "window").await, "all false false,saved", "autoconsent ran as if the user had clicked");
+            window.destroy();
+
             // Not on a site where the shield is off, and not with the setting off.
             browser.toggle_blocking();
             let view = load(&browser, "/onetrust").await;
@@ -603,33 +638,46 @@ mod tests {
         glib::MainContext::default().block_on(async {
             let app = app(data.path()).await;
             let browser = app.front();
-            // The quickest of a few goes at the same work, in ms, on a page that has come to rest.
-            let quickest = async |path: &str| {
+            // How long the same work takes each time, in ms, on a page that has come to rest.
+            let times = async |path: &str| {
                 browser.navigate(&format!("{base}{path}"));
                 let view = browser.current_view().unwrap();
                 until("the page", || !view.is_loading() && view.uri().is_some_and(|uri| uri.ends_with(path))).await;
                 pause(1500).await;
-                let mut best = f64::MAX;
+                let mut times: Vec<f64> = Vec::new();
                 for _ in 0..6 {
-                    best = best.min(js(&view, "work()").await.parse().unwrap());
+                    times.push(js(&view, "work()").await.parse().unwrap());
                 }
-                (view, best)
+                (view, times)
             };
-            let (view, watched) = quickest("/watched").await;
-            // A notice that comes in the middle of it all is still refused.
-            js(&view, "work(); notice(); work()").await;
-            for _ in 0..60 {
-                if js(&view, "pressed.join()").await == "reject" {
-                    break;
+            // In turns: GitHub's machines are faster at one moment than at the next, and the page
+            // that comes second has a web process that is warm already.
+            let (mut watched, mut alone): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+            for turn in 0..4 {
+                app.change(|s| s.reject_cookies = true);
+                app.reapply_filters();
+                let (view, times_watched) = times("/watched").await;
+                watched.extend(times_watched);
+                if turn == 0 {
+                    // A notice that comes in the middle of it all is still refused.
+                    js(&view, "work(); notice(); work()").await;
+                    for _ in 0..60 {
+                        if js(&view, "pressed.join()").await == "reject" {
+                            break;
+                        }
+                        pause(50).await;
+                    }
+                    assert_eq!(js(&view, "pressed.join()").await, "reject");
                 }
-                pause(50).await;
+                app.change(|s| s.reject_cookies = false);
+                app.reapply_filters();
+                alone.extend(times("/alone").await.1);
             }
-            assert_eq!(js(&view, "pressed.join()").await, "reject");
-            app.change(|s| s.reject_cookies = false);
-            app.reapply_filters();
-            let (_, alone) = quickest("/alone").await;
-            println!("BENCH a busy page: {watched:.0} ms watched, {alone:.0} ms alone");
-            assert!(watched < alone * 1.15, "the watch held the page up: {watched:.0} ms, {alone:.0} ms without");
+            // In all, not the quickest: a watch that holds a page up makes some of its runs much
+            // slower, and leaves the quickest as they are.
+            let total = |times: &[f64]| times.iter().sum::<f64>();
+            println!("BENCH a busy page: {:.0} ms watched, {:.0} ms alone, in all", total(&watched), total(&alone));
+            assert!(total(&watched) < total(&alone) * 1.15, "the watch held the page up, in ms: {watched:.0?}, without it {alone:.0?}");
         });
     }
 
