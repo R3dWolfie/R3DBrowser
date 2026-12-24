@@ -211,6 +211,22 @@ the way `WCPlatformLayerGCGL` takes a WebGL one, would remove every copy. That i
 sides of the process boundary, perhaps 500 to 1,000 lines. Do it only if the simple path proves
 too slow on real PCs.
 
+It did, and this is now how it works (`0007` to `0013`, December 2026):
+
+1. The decoder's frame is converted to BGRA on the graphics card by GStreamer's `d3d11convert`, into
+   textures that another process can open (`VideoTexturesGStreamer.cpp`).
+2. WebKit's sink waits for the frame's time. The page's first update with the video names its layer
+   to the compositor; every later frame goes there from the video's own thread, as the handle of its
+   texture. The page's main thread has no part in it (`WCVideoLayer.h`, `RemoteWCLayerTreeHostProxy.cpp`).
+3. The compositor in the GPU process opens each texture once and draws the page with it, once for each
+   refresh of the screen. Two frames may wait; more are lost, or the video would stay behind its sound.
+   Updates of the page join that drawing (`WCScene.cpp`).
+
+Frames go through memory, with the page's updates, where that cannot work: without the two elements, or
+when the compositor cannot open the textures three times in a row. `R3D_VIDEO_IN_MEMORY=1` and
+`R3D_VIDEO_TEXTURES_FAIL=1` make either happen. A canvas gets a frame read back from the card.
+`docs/VIDEO-SPEED-LOG.md` has what each step gained and how it was measured.
+
 ### GStreamer for Windows itself
 
 **Version and source: 1.28, built by gvsbuild, not the official installer.**

@@ -121,7 +121,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/gstreamer-check.ps1`, `gstreamer-test-av1.mp4` | Tries that GStreamer: the elements WebKit needs, no GPL plugin, VP9, Opus and AV1 decoded. Runs on any Windows PC |
 | `docs/WINDOWS-WEBKIT.md` | Our own WebKit for Windows: what it gives (ad blocking, the missing C functions; not video by itself), the plan for video through GStreamer, how it is built and how it is renewed |
 | `.github/workflows/webkit-build-windows.yml`, `windows/build-webkit.py` | Builds that WebKit on GitHub, in parts that hand the build tree on through the cache, and tests the Windows version with it. Called by the monthly workflow or run by hand on master, it then keeps the build as a pre-release and proposes `webkit-build.txt` with it in a pull request |
-| `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names. `0003` is video through GStreamer, `0004` loads GStreamer only when a page first plays something, `0006` copies a video's frame once and not for every tile |
+| `windows/webkit-patches/` | Our changes to WebKit, applied in the order of their names. `0003` is video through GStreamer, `0004` loads GStreamer only when a page first plays something, `0006` copies a video's frame once and not for every tile, `0007` gives a video a layer of its own, `0008` and `0010` bring a page's updates on time with the screen, `0009` notes how long each step of a video's frame takes (`R3D_FRAME_TIMES`), `0011` keeps the frames on the graphics card, `0012` sends them past the page's main thread and `0013` keeps two seconds of them ready. What each did to a 1080p60 video is in `docs/VIDEO-SPEED-LOG.md` |
 | `windows/video-test-vp9-opus.webm`, `video-test-media-source.webm` | Two and four seconds of video, red on the left and blue on the right, that `video_plays` and `media_source_plays` in `windows/src/browser.rs` play; the second has a cluster for each second |
 | `scripts/build-webkit-windows.sh` | The other way to build it, cross-compiled on Linux. Never run, and not used |
 
@@ -190,7 +190,7 @@ WebKit's own build has content rule lists switched off. `ads_are_blocked` downlo
 filter lists and compiles them, which takes a minute or two. `video_plays` needs our build too,
 and GStreamer, which `fetch.ps1` unpacks into GTK's folder: a page plays a short video to its end
 and reads its picture back from a canvas. `media_source_plays` does the same through Media
-Source, appending the video in pieces and jumping inside it.
+Source, appending the video in pieces, keeping the page busy while it plays and jumping inside it.
 `windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs all three, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

@@ -1477,23 +1477,30 @@ mod tests {
 
     /// A page that plays four seconds of video through Media Source, as video sites do: it cuts
     /// the file where its clusters begin, appends what is before the first one and then each
-    /// cluster by itself, plays, jumps from the first second to 2.5 seconds, plays to the end, and
-    /// says in its title what happens. The file is like the one of `serve_video`, with a cluster
-    /// for each second: `media_source_plays` says how it was made.
+    /// cluster by itself, plays, is busy for 1.5 seconds and counts the frames that costs, jumps to
+    /// 2.5 seconds, plays to the end, and says in its title what happens. The file is like the one
+    /// of `serve_video`, with a cluster for each second: `media_source_plays` says how it was made.
     const SOURCE_PAGE: &str = r#"<title>Loading</title><body style='margin:0;background:teal'>
         <video id='v' muted playsinline width='320' height='180'></video><canvas id='c' width='320' height='180'></canvas>
         <script>
         const v = document.getElementById('v'), c = document.getElementById('c').getContext('2d');
-        let appended = 0, parts = 0, most = 0, picture = 'none', landed = 'none', after = 'none', jumped = false;
+        let appended = 0, parts = 0, most = 0, picture = 'none', landed = 'none', after = 'none', lost = 'none', busy = false, jumped = false;
         const draw = () => { c.clearRect(0, 0, 320, 180); c.drawImage(v, 0, 0, 320, 180); return [[40, 90], [280, 90]].map(at => Array.from(c.getImageData(at[0], at[1], 1, 1).data).join(',')).join('/') };
         const asked = ['video/webm; codecs="vp09.00.51.08.01.01.01.01.00"', 'audio/webm; codecs="opus"', 'video/mp4; codecs="av01.0.08M.08"', 'audio/mp4; codecs="mp4a.40.2"', 'video/mp4; codecs="avc1.640028"'];
         const can = () => { try { return asked.map(type => MediaSource.isTypeSupported(type) ? 'yes' : 'no').join(',') } catch (why) { return 'threw' } };
         const buffered = () => v.buffered.length ? v.buffered.end(v.buffered.length - 1).toFixed(2) : 'nothing';
-        const say = what => document.title = `${what} time=${most.toFixed(2)} of=${v.duration} size=${v.videoWidth}x${v.videoHeight} appended=${appended}/${parts} buffered=${buffered()} picture=${picture} landed=${landed} after=${after} can=${can()}`;
+        const say = what => document.title = `${what} time=${most.toFixed(2)} of=${v.duration} size=${v.videoWidth}x${v.videoHeight} appended=${appended}/${parts} buffered=${buffered()} picture=${picture} landed=${landed} after=${after} lost=${lost} can=${can()}`;
+        const dropped = () => v.getVideoPlaybackQuality().droppedVideoFrames;
         v.ontimeupdate = () => {
+            if (!busy && v.currentTime > 0) {
+                busy = true;
+                const before = dropped(), end = performance.now() + 1500;
+                while (performance.now() < end);
+                setTimeout(() => lost = dropped() - before, 200);
+            }
             most = Math.max(most, v.currentTime);
             if (picture === 'none' && v.currentTime > 0.5) picture = draw();
-            if (!jumped && v.currentTime >= 1) { jumped = true; v.currentTime = 2.5 }
+            if (!jumped && lost !== 'none' && v.currentTime >= 1) { jumped = true; v.currentTime = 2.5 }
             if (landed !== 'none' && after === 'none' && v.currentTime > 3) after = draw();
             if (!v.ended) say('playing');
         };
@@ -1642,9 +1649,9 @@ mod tests {
         said
     }
 
-    /// A video fed through Media Source in pieces plays to its end, a jump inside what is buffered
-    /// lands where it was asked to, and the picture is there before and after. Needs what
-    /// `video_plays` needs. usage: cargo test -- --ignored media_source_plays
+    /// A video fed through Media Source in pieces plays to its end, also while the page is busy, a
+    /// jump inside what is buffered lands where it was asked to, and the picture is there before and
+    /// after. Needs what `video_plays` needs. usage: cargo test -- --ignored media_source_plays
     /// The video: ffmpeg -f lavfi -i color=c=0xE04020:s=160x180:r=25:d=4 -f lavfi -i color=c=0x2040E0:s=160x180:r=25:d=4
     /// -f lavfi -i sine=frequency=440:sample_rate=48000:duration=4 -filter_complex "[0:v][1:v]hstack=inputs=2,format=yuv420p[v]"
     /// -map "[v]" -map 2:a -c:v libvpx-vp9 -b:v 0 -crf 40 -g 25 -keyint_min 25 -c:a libopus -b:a 24k -ac 2 -shortest
@@ -1703,6 +1710,10 @@ mod tests {
                 let picture: Vec<Vec<i32>> = word(name).split('/').map(|pixel| pixel.split(',').map(|part| part.parse().unwrap_or(-1)).collect()).collect();
                 assert!(picture.len() == 2 && near(&picture[0], [0xE0, 0x40, 0x20]) && near(&picture[1], [0x20, 0x40, 0xE0]), "the picture is the video's ({name}): {said}");
             }
+            // The page kept its main thread busy for 1.5 seconds, 37 frames. The video goes on with what
+            // it has ready (0013 of our patches), as when YouTube takes in the next piece of a video.
+            let lost: u32 = word("lost=").parse().expect("the page counted the lost frames");
+            assert!(lost <= 3, "a busy page does not stop its video: {said}");
             // What YouTube asks about first: VP9 and Opus in WebM. The rest depends on the computer.
             assert!(word("can=").starts_with("yes,yes,"), "VP9 and Opus through Media Source: {said}");
             // The page process is still there.

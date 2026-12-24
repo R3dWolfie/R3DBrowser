@@ -34,8 +34,10 @@ release whose number is higher than its own.
   the graphics card draws, when a minimized window is opened again.
 - Windows: YouTube plays more smoothly. Behind its player it keeps a blurred picture, which was
   drawn again for every frame of the video. That picture is now hidden: on a laptop with two
-  processor cores a 720p video shows 16 to 21 frames a second instead of 7 to 12. 1080p is as
-  slow as before.
+  processor cores a 720p video shows 16 to 21 frames a second instead of 7 to 12.
+- Windows: 1080p videos of 60 frames a second play without losing frames, also on that laptop, and
+  take about a sixth of the processor time they took. The frames stay on the graphics card from the
+  decoder to the screen, and a page that is busy no longer holds its video up.
 
 ## 0.2.0 (22 December 2026)
 
