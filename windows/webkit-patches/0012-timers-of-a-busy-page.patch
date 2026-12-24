@@ -1,0 +1,20 @@
+Fire the main loop's timers while messages keep coming.
+
+RunLoop::run() looked at its timers only once the queue of messages was empty. A page that always has
+a next task, such as YouTube while a video plays, held them back for as long as it was busy: the timer
+that starts the page's updates among them, so that animations and videos stood still although the
+thread had time for other work. Seen for up to 0.8 s.
+
+diff --git a/Source/WTF/wtf/win/RunLoopWin.cpp b/Source/WTF/wtf/win/RunLoopWin.cpp
+index b51e97f8..063929ae 100644
+--- a/Source/WTF/wtf/win/RunLoopWin.cpp
++++ b/Source/WTF/wtf/win/RunLoopWin.cpp
+@@ -86,6 +86,8 @@ void RunLoop::run()
+             if (message.message == WM_QUIT)
+                 return;
+             runLoop.dispatchMessage(message);
++            // A busy page always has a next message, and the timers would wait for the last one.
++            runLoop.fireTimers();
+         }
+ 
+         DWORD timeout = runLoop.msTillNextTimer();
