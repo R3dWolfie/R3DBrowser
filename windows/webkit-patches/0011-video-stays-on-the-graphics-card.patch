@@ -11,8 +11,10 @@ into textures that another process can open. The page process passes on the text
 compositor draws the texture itself. It opens each one once. A texture is drawn in again only after
 the compositor has had two newer frames.
 
-Where that does not work the frames go through memory as before: without those two elements, or with
-R3D_VIDEO_IN_MEMORY set, which also serves to compare the two.
+Where that does not work the frames go through memory as before: without those two elements, after the
+compositor could not open three textures in a row, as when it runs on another graphics card
+(R3D_VIDEO_TEXTURES_FAIL makes it so), or with R3D_VIDEO_IN_MEMORY set, which also serves to compare
+the two. A frame that a page draws into a canvas is read back from the card at that moment.
 
 diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
 index a9304d53..c53a554d 100644
@@ -57,8 +59,99 @@ index 0801df27..e3ef74e0 100644
          platform/graphics/wc/WCVideoLayer.h
      )
  endif ()
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
+index e7feb343..b6978941 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.cpp
+@@ -36,6 +36,10 @@
+ #include <gst/gl/gl.h>
+ #endif
+ 
++#if OS(WINDOWS)
++#include "VideoTexturesGStreamer.h"
++#endif
++
+ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(GStreamerVideoFrameConverter);
+@@ -61,6 +65,17 @@ GStreamerVideoFrameConverter::Pipeline::Pipeline(Type type)
+         gst_element_link_many(m_src.get(), videoConvert.get(), m_sink.get(), nullptr);
+         break;
+     }
++#if OS(WINDOWS)
++    case Type::D3D11Memory: {
++        auto download = makeGStreamerElement("d3d11download"_s);
++        auto videoConvert = createVideoConvertScaleElement();
++        RELEASE_ASSERT(videoConvert);
++        m_pipeline = gst_element_factory_make("pipeline", "video-frame-converter-d3d11");
++        gst_bin_add_many(GST_BIN_CAST(m_pipeline.get()), m_src.get(), download, videoConvert.get(), m_sink.get(), nullptr);
++        gst_element_link_many(m_src.get(), download, videoConvert.get(), m_sink.get(), nullptr);
++        break;
++    }
++#endif
+ #if USE(GSTREAMER_GL)
+     case Type::GLMemory: {
+         auto glcolorconvert = makeGStreamerElement("glcolorconvert"_s);
+@@ -96,6 +111,11 @@ GStreamerVideoFrameConverter::Pipeline::~Pipeline() = default;
+ 
+ GRefPtr<GstSample> GStreamerVideoFrameConverter::Pipeline::run(const GRefPtr<GstSample>& sample, GstCaps* destinationCaps)
+ {
++#if OS(WINDOWS)
++    // Otherwise it would make a device of its own for each frame.
++    if (m_type == Type::D3D11Memory)
++        VideoTexturesGStreamer::shareDevice(m_pipeline.get(), gst_sample_get_buffer(sample.get()));
++#endif
+ #if USE(GSTREAMER_GL)
+     if (m_type == Type::GLMemory || m_type == Type::DMABufMemory) {
+         if (!setGstElementGLContext(m_pipeline.get(), GST_GL_DISPLAY_CONTEXT_TYPE))
+@@ -170,6 +190,11 @@ GStreamerVideoFrameConverter::Pipeline& GStreamerVideoFrameConverter::ensurePipe
+         return *pipeline;
+     };
+ 
++#if OS(WINDOWS)
++    if (auto* inputFeatures = gst_caps_get_features(caps, 0); inputFeatures && gst_caps_features_contains(inputFeatures, "memory:D3D11Memory"))
++        return ensure(m_d3d11MemoryPipeline, Pipeline::Type::D3D11Memory);
++#endif
++
+ #if USE(GSTREAMER_GL)
+     auto* features = gst_caps_get_features(caps, 0);
+     if (features && gst_caps_features_contains(features, GST_CAPS_FEATURE_MEMORY_DMABUF))
+@@ -217,6 +242,9 @@ void GStreamerVideoFrameConverter::releaseUnusedPipelinesTimerFired()
+     };
+ 
+     releaseIfUnused(m_systemMemoryPipeline);
++#if OS(WINDOWS)
++    releaseIfUnused(m_d3d11MemoryPipeline);
++#endif
+ #if USE(GSTREAMER_GL)
+     releaseIfUnused(m_glMemoryPipeline);
+     releaseIfUnused(m_dmabufMemoryPipeline);
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.h b/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.h
+index ac12acb7..0edf0799 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.h
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerVideoFrameConverter.h
+@@ -52,6 +52,9 @@ private:
+     public:
+         enum class Type : uint8_t {
+             SystemMemory,
++#if OS(WINDOWS)
++            D3D11Memory,
++#endif
+ #if USE(GSTREAMER_GL)
+             GLMemory,
+             DMABufMemory
+@@ -82,6 +85,9 @@ private:
+     // share the pipelines, so the whole conversion is serialized by this lock.
+     Lock m_lock;
+     std::unique_ptr<Pipeline> m_systemMemoryPipeline WTF_GUARDED_BY_LOCK(m_lock);
++#if OS(WINDOWS)
++    std::unique_ptr<Pipeline> m_d3d11MemoryPipeline WTF_GUARDED_BY_LOCK(m_lock);
++#endif
+ #if USE(GSTREAMER_GL)
+     std::unique_ptr<Pipeline> m_glMemoryPipeline WTF_GUARDED_BY_LOCK(m_lock);
+     std::unique_ptr<Pipeline> m_dmabufMemoryPipeline WTF_GUARDED_BY_LOCK(m_lock);
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-index 3f114d42..9d97b393 100644
+index 3f114d42..b7609d95 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 @@ -134,6 +134,7 @@
@@ -117,7 +210,7 @@ index 3f114d42..9d97b393 100644
      int64_t frameTime = GST_BUFFER_PTS_IS_VALID(buffer) ? static_cast<int64_t>(GST_BUFFER_PTS(buffer)) : WCFrameTimes::noFrame;
      auto start = WCFrameTimes::nowIfEnabled();
 +#if OS(WINDOWS)
-+    if (auto texture = VideoTexturesGStreamer::sharedTexture(buffer)) {
++    if (auto texture = WCVideoLayer::canShareTextures() ? VideoTexturesGStreamer::sharedTexture(buffer) : std::nullopt) {
 +        m_videoLayer->setFrame({ .texture = WTF::move(texture), .textureOwner = adoptRef(*new SampleOwner(WTF::move(sample))), .time = frameTime });
 +        WCFrameTimes::addSince("share", frameTime, start);
 +        return;
@@ -258,10 +351,10 @@ index 07238927..db0591fe 100644
      baseSinkClass->set_caps = webkitVideoSinkSetCaps;
 diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
 new file mode 100644
-index 00000000..3e60bea7
+index 00000000..58b1284b
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,210 @@
 +/*
 + * Copyright (C) 2026 The R3DBrowser authors.
 + *
@@ -431,6 +524,18 @@ index 00000000..3e60bea7
 +    return WCVideoLayer::Texture { static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle)), number, { static_cast<int>(description.Width), static_cast<int>(description.Height) } };
 +}
 +
++void VideoTexturesGStreamer::shareDevice(GstElement* pipeline, GstBuffer* buffer)
++{
++    if (!buffer || !gst_buffer_n_memory(buffer))
++        return;
++    auto* memory = gst_buffer_peek_memory(buffer, 0);
++    if (!gst_is_d3d11_memory(memory))
++        return;
++    auto* context = gst_d3d11_context_new(GST_D3D11_MEMORY_CAST(memory)->device);
++    gst_element_set_context(pipeline, context);
++    gst_context_unref(context);
++}
++
 +GstElement* VideoTexturesGStreamer::sinkWithConverter(GstElement* sink)
 +{
 +    // To compare the two ways, and for a computer whose graphics driver gets this wrong.
@@ -462,10 +567,10 @@ index 00000000..3e60bea7
 +#endif // ENABLE(VIDEO) && USE(GSTREAMER) && OS(WINDOWS)
 diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.h
 new file mode 100644
-index 00000000..fd16ce34
+index 00000000..1702032a
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.h
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,76 @@
 +/*
 + * Copyright (C) 2026 The R3DBrowser authors.
 + *
@@ -526,6 +631,9 @@ index 00000000..fd16ce34
 +
 +    static std::optional<WCVideoLayer::Texture> sharedTexture(GstBuffer*);
 +
++    // Has the pipeline work on the graphics device that the buffer's texture is on.
++    static void shareDevice(GstElement* pipeline, GstBuffer*);
++
 +    // Puts elements before the sink that convert each frame on the graphics card. Null without them.
 +    static GstElement* sinkWithConverter(GstElement* sink);
 +
@@ -541,10 +649,10 @@ index 00000000..fd16ce34
 +#endif // ENABLE(VIDEO) && USE(GSTREAMER) && OS(WINDOWS)
 diff --git a/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.cpp b/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.cpp
 new file mode 100644
-index 00000000..a7b1ddb3
+index 00000000..5fa509a4
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.cpp
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,89 @@
 +/*
 + * Copyright (C) 2026 The R3DBrowser authors.
 + *
@@ -581,6 +689,7 @@ index 00000000..a7b1ddb3
 +#include <EGL/egl.h>
 +#include <EGL/eglext.h>
 +#include <d3d11.h>
++#include <stdlib.h>
 +#include <wrl/client.h>
 +
 +#ifndef EGL_D3D11_DEVICE_ANGLE
@@ -604,6 +713,10 @@ index 00000000..a7b1ddb3
 +
 +RefPtr<BitmapTexture> openSharedVideoTexture(uint64_t handle, const IntSize& size)
 +{
++    // To see what happens then.
++    if (getenv("R3D_VIDEO_TEXTURES_FAIL"))
++        return nullptr;
++
 +    auto& display = PlatformDisplay::sharedDisplay().glDisplay();
 +    auto* device = compositorDevice(display.eglDisplay());
 +    if (!device)
@@ -679,7 +792,7 @@ index 00000000..51422772
 +
 +#endif // USE(GRAPHICS_LAYER_WC) && OS(WINDOWS)
 diff --git a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
-index 5a80c5d9..759da26a 100644
+index 5a80c5d9..4aecad04 100644
 --- a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
 +++ b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
 @@ -25,6 +25,7 @@
@@ -723,7 +836,19 @@ index 5a80c5d9..759da26a 100644
          bool hasAlpha { false };
          int64_t time { WCFrameTimes::noFrame };
      };
-@@ -124,6 +142,7 @@ public:
+@@ -75,6 +93,11 @@ public:
+ 
+     bool isVideoLayer() const final { return true; }
+ 
++    // Whether the compositor can open this process's textures. It cannot when it runs on another
++    // graphics card. For any thread.
++    static bool canShareTextures() { return s_canShareTextures.load(); }
++    static void stopSharingTextures() { s_canShareTextures.store(false); }
++
+     void attach(Client& client)
+     {
+         if (m_client == &client)
+@@ -124,6 +147,7 @@ public:
          Locker locker { m_lock };
          m_waitingFrames.clear();
          m_shownFrame = std::nullopt;
@@ -731,7 +856,7 @@ index 5a80c5d9..759da26a 100644
          m_freeBitmaps.clear();
      }
  
-@@ -145,7 +164,7 @@ public:
+@@ -145,7 +169,7 @@ public:
          if (!m_waitingFrames.isEmpty()) {
              // The compositor gets one update at a time, so it is done with the frame before this one.
              if (m_shownFrame)
@@ -740,7 +865,7 @@ index 5a80c5d9..759da26a 100644
              m_shownFrame = m_waitingFrames.takeFirst();
              if (!m_waitingFrames.isEmpty())
                  m_requestUpdate();
-@@ -198,6 +217,14 @@ private:
+@@ -198,6 +222,16 @@ private:
              m_freeBitmaps.append(WTF::move(bitmap));
      }
  
@@ -752,10 +877,12 @@ index 5a80c5d9..759da26a 100644
 +        recycle(WTF::move(frame.bitmap));
 +    }
 +
++    static inline Atomic<bool> s_canShareTextures { true };
++
      Client* m_client { nullptr };
      const Function<void()> m_requestFrame;
      const Function<void()> m_requestUpdate;
-@@ -208,6 +235,7 @@ private:
+@@ -208,6 +242,7 @@ private:
      Lock m_lock;
      Deque<Frame> m_waitingFrames WTF_GUARDED_BY_LOCK(m_lock);
      std::optional<Frame> m_shownFrame WTF_GUARDED_BY_LOCK(m_lock);
@@ -763,8 +890,55 @@ index 5a80c5d9..759da26a 100644
      Vector<RefPtr<ShareableBitmap>> m_freeBitmaps WTF_GUARDED_BY_LOCK(m_lock);
  };
  
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
+index a9a58bc3..dcebc2db 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
+@@ -99,13 +99,13 @@ uint64_t RemoteWCLayerTreeHost::messageSenderDestinationID() const
+     return m_identifier.toUInt64();
+ }
+ 
+-void RemoteWCLayerTreeHost::update(WCUpdateInfo&& update, CompletionHandler<void(std::optional<WebKit::UpdateInfo>)>&& completionHandler)
++void RemoteWCLayerTreeHost::update(WCUpdateInfo&& update, CompletionHandler<void(std::optional<WebKit::UpdateInfo>, uint32_t)>&& completionHandler)
+ {
+     remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get(), update = WTF::move(update), completionHandler = WTF::move(completionHandler), received = WebCore::WCFrameTimes::nowIfEnabled()]() mutable {
+         WebCore::WCFrameTimes::addSince("wait-gpu-thread", WebCore::WCFrameTimes::noFrame, received);
+         auto updateInfo = scene->update(WTF::move(update));
+-        RunLoop::mainSingleton().dispatch([updateInfo = WTF::move(updateInfo), completionHandler = WTF::move(completionHandler)]() mutable {
+-            completionHandler(WTF::move(updateInfo));
++        RunLoop::mainSingleton().dispatch([updateInfo = WTF::move(updateInfo), failedVideoTextures = scene->failedVideoTextures(), completionHandler = WTF::move(completionHandler)]() mutable {
++            completionHandler(WTF::move(updateInfo), failedVideoTextures);
+         });
+     });
+ }
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h
+index af83a00a..a40c0a4b 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h
++++ b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.h
+@@ -52,7 +52,7 @@ public:
+     static Ref<RemoteWCLayerTreeHost> create(GPUConnectionToWebProcess&, WebKit::WCLayerTreeHostIdentifier, uint64_t nativeWindow, bool usesOffscreenRendering);
+     ~RemoteWCLayerTreeHost();
+     // message handlers
+-    void update(WCUpdateInfo&&, CompletionHandler<void(std::optional<WebKit::UpdateInfo>)>&&);
++    void update(WCUpdateInfo&&, CompletionHandler<void(std::optional<WebKit::UpdateInfo>, uint32_t failedVideoTextures)>&&);
+ 
+     void ref() const final { RefCounted::ref(); }
+     void deref() const final { RefCounted::deref(); }
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in
+index a804151f..db09235b 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in
++++ b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.messages.in
+@@ -28,7 +28,7 @@
+     ExceptionForEnabledBy
+ ]
+ messages -> RemoteWCLayerTreeHost {
+-    Update(struct WebKit::WCUpdateInfo updateInfo) -> (std::optional<WebKit::UpdateInfo> updateInfo)
++    Update(struct WebKit::WCUpdateInfo updateInfo) -> (std::optional<WebKit::UpdateInfo> updateInfo, uint32_t failedVideoTextures)
+ }
+ 
+ #endif // USE(GRAPHICS_LAYER_WC)
 diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
-index 62efb4a7..c02de7e7 100644
+index 62efb4a7..4c9a24f6 100644
 --- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
 +++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
 @@ -44,6 +44,7 @@
@@ -785,12 +959,12 @@ index 62efb4a7..c02de7e7 100644
              OptionSet<WebCore::BitmapTexture::Flags> flags;
              if (hasAlpha)
                  flags.add(WebCore::BitmapTexture::Flags::SupportsAlpha);
-@@ -76,7 +78,31 @@ public:
+@@ -76,7 +78,32 @@ public:
          m_texture->updateContents(image.get(), bitmap.bounds(), { });
      }
  
 +    // Shows the page process's own texture, which stays as it is until two frames later.
-+    void setTexture(uint64_t handle, uint64_t number, const WebCore::IntSize& size)
++    bool setTexture(uint64_t handle, uint64_t number, const WebCore::IntSize& size)
 +    {
 +        auto index = m_openTextures.findIf([&](auto& open) {
 +            return open.first == number;
@@ -799,7 +973,7 @@ index 62efb4a7..c02de7e7 100644
 +            RefPtr texture = WebCore::openSharedVideoTexture(handle, size);
 +            if (!texture) {
 +                WTFLogAlways("Could not open the texture of a video.");
-+                return;
++                return false;
 +            }
 +            // More than a video has in use, so the oldest is from before a change of quality.
 +            if (m_openTextures.size() == maximumOpenTextures)
@@ -809,6 +983,7 @@ index 62efb4a7..c02de7e7 100644
 +        }
 +        m_texture = m_openTextures[index].second;
 +        m_isTextureShared = true;
++        return true;
 +    }
 +
  private:
@@ -817,7 +992,7 @@ index 62efb4a7..c02de7e7 100644
      // TextureMapperPlatformLayer
      void paintToTextureMapper(WebCore::TextureMapper& textureMapper, const WebCore::FloatRect& targetRect, const WebCore::TransformationMatrix& modelViewMatrix, float opacity) override
      {
-@@ -85,6 +111,8 @@ private:
+@@ -85,6 +112,8 @@ private:
      }
  
      RefPtr<WebCore::BitmapTexture> m_texture;
@@ -826,7 +1001,7 @@ index 62efb4a7..c02de7e7 100644
  };
  
  struct WCScene::Layer final : public WCContentBuffer::Client {
-@@ -288,6 +316,11 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+@@ -288,6 +317,12 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
                      WebCore::WCFrameTimes::Step step("upload", frameTime);
                      layer->videoLayer->setFrame(*bitmap, layerUpdate.platformLayer.videoFrameHasAlpha);
                      waitForGPUIfMeasuring();
@@ -834,15 +1009,99 @@ index 62efb4a7..c02de7e7 100644
 +                    frameTime = layerUpdate.platformLayer.videoFrameTime;
 +                    updateStep.setFrame(frameTime);
 +                    WebCore::WCFrameTimes::Step step("open-texture", frameTime);
-+                    layer->videoLayer->setTexture(layerUpdate.platformLayer.videoTextureHandle, layerUpdate.platformLayer.videoTextureNumber, layerUpdate.platformLayer.videoTextureSize);
++                    bool isOpen = layer->videoLayer->setTexture(layerUpdate.platformLayer.videoTextureHandle, layerUpdate.platformLayer.videoTextureNumber, layerUpdate.platformLayer.videoTextureSize);
++                    m_failedVideoTextures = isOpen ? 0 : m_failedVideoTextures + 1;
                  }
                  layer->texmapLayer->setContentsLayer(layer->videoLayer.get());
              } else {
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.h b/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
+index a54c0da6..9784e812 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
+@@ -54,6 +54,8 @@ public:
+     ~WCScene();
+     void initialize(WCSceneContext&);
+     std::optional<UpdateInfo> update(WCUpdateInfo&&);
++    // In a row, up to the last one.
++    uint32_t failedVideoTextures() const { return m_failedVideoTextures; }
+ 
+ private:
+     struct Layer;
+@@ -65,6 +67,7 @@ private:
+     WebCore::TextureMapperFPSCounter m_fpsCounter;
+     LayerMap m_layers;
+     bool m_usesOffscreenRendering;
++    uint32_t m_failedVideoTextures { 0 };
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp
+index 2230e343..6f072985 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp
++++ b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.cpp
+@@ -72,7 +72,7 @@ void RemoteWCLayerTreeHostProxy::gpuProcessConnectionDidClose(GPUProcessConnecti
+     m_connection = nullptr;
+ }
+ 
+-void RemoteWCLayerTreeHostProxy::update(WCUpdateInfo&& updateInfo, CompletionHandler<void(std::optional<WebKit::UpdateInfo>)>&& completionHandler)
++void RemoteWCLayerTreeHostProxy::update(WCUpdateInfo&& updateInfo, CompletionHandler<void(std::optional<WebKit::UpdateInfo>, uint32_t)>&& completionHandler)
+ {
+     ensureConnection()->sendWithAsyncReply(Messages::RemoteWCLayerTreeHost::Update(updateInfo), WTF::move(completionHandler), wcLayerTreeHostIdentifier());
+ }
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h
+index e3804fae..322ed8aa 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h
++++ b/Source/WebKit/WebProcess/GPU/graphics/wc/RemoteWCLayerTreeHostProxy.h
+@@ -46,7 +46,7 @@ public:
+     RemoteWCLayerTreeHostProxy(WebPage&, bool usesOffscreenRendering);
+     ~RemoteWCLayerTreeHostProxy();
+ 
+-    void update(WCUpdateInfo&&, CompletionHandler<void(std::optional<WebKit::UpdateInfo>)>&&);
++    void update(WCUpdateInfo&&, CompletionHandler<void(std::optional<WebKit::UpdateInfo>, uint32_t failedVideoTextures)>&&);
+ 
+     WTF_ABSTRACT_THREAD_SAFE_REF_COUNTED_AND_CAN_MAKE_WEAK_PTR_IMPL;
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+index e439055f..618455e6 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+@@ -296,10 +296,17 @@ void DrawingAreaWC::sendUpdateAC()
+                     return;
+                 WCFrameTimes::addSince("commit", WCFrameTimes::noFrame, start);
+                 start = WCFrameTimes::nowIfEnabled();
+-                m_remoteWCLayerTreeHostProxy->update(WTF::move(updateInfo), [this, weakThis = WTF::move(weakThis), stateID, willCallDisplayDidRefresh, start](std::optional<UpdateInfo> updateInfo) {
++                m_remoteWCLayerTreeHostProxy->update(WTF::move(updateInfo), [this, weakThis = WTF::move(weakThis), stateID, willCallDisplayDidRefresh, start](std::optional<UpdateInfo> updateInfo, uint32_t failedVideoTextures) {
+                     if (!weakThis)
+                         return;
+                     WCFrameTimes::addSince("round-trip", WCFrameTimes::noFrame, start);
++                    if (failedVideoTextures && WCVideoLayer::canShareTextures()) {
++                        // One can be gone because its video was just closed.
++                        if (failedVideoTextures >= 3)
++                            WCVideoLayer::stopSharingTextures();
++                        for (auto* layer = m_liveGraphicsLayers.head(); layer; layer = layer->next())
++                            layer->sendVideoFrameAgain();
++                    }
+                     if (updateInfo && stateID == m_backingStoreStateID) {
+                         ASSERT(willCallDisplayDidRefresh);
+                         send(Messages::DrawingAreaProxy::Update(m_backingStoreStateID, WTF::move(*updateInfo)));
 diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
-index 32969237..e7b6eddc 100644
+index 32969237..54d61b53 100644
 --- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
-@@ -661,6 +661,11 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
+@@ -451,6 +451,12 @@ WCVideoLayer* GraphicsLayerWC::videoLayer() const
+     return static_cast<WCVideoLayer*>(platformLayer);
+ }
+ 
++void GraphicsLayerWC::sendVideoFrameAgain()
++{
++    if (auto* videoLayer = this->videoLayer())
++        videoLayer->setNeedsCurrentFrame();
++}
++
+ void GraphicsLayerWC::videoLayerNeedsDisplay()
+ {
+     noteLayerPropertyChanged(WCLayerChange::PlatformLayer);
+@@ -661,6 +667,11 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
          if (videoLayer) {
              if (auto frame = videoLayer->takeFrame()) {
                  update.platformLayer.videoFrame.setBitmap(WTF::move(frame->bitmap));
@@ -854,6 +1113,18 @@ index 32969237..e7b6eddc 100644
                  update.platformLayer.videoFrameHasAlpha = frame->hasAlpha;
                  update.platformLayer.videoFrameTime = frame->time;
                  WCFrameTimes::addSince("taken", frame->time, WCFrameTimes::nowIfEnabled());
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
+index 453bdf31..7e9a6e2a 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
+@@ -52,6 +52,7 @@ public:
+     ~GraphicsLayerWC() override;
+ 
+     void clearObserver() { m_observer = nullptr; }
++    void sendVideoFrameAgain();
+ 
+     // GraphicsLayer
+     NODELETE std::optional<WebCore::PlatformLayerIdentifier> primaryLayerID() const override;
 diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
 index dadf9d6e..16e23aa6 100644
 --- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h

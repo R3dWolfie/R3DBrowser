@@ -38,7 +38,22 @@ sink, 17 skipped by the decoder.
 |---|---|---|---|---|
 | Start: 0001 to 0008 | 17.75 % | 17.1 / 43.1 ms | page 120, GPU process 37 | |
 | 1. One update for each screen refresh, three frames may wait (0010) | 6.83 % | 15.9 / 32.9 ms | page 127, GPU process 42 | yes |
+| 1, the same build again | 7.97 % | 15.9 / 34.9 ms | page 126, GPU process 42 | |
+| *From here on the screen is at 60 Hz* | | | | |
+| 1, the same build at 60 Hz | 7.97 % | 16.7 / 34.3 ms | page 128, GPU process 39 | |
+| 2. Frames stay on the graphics card (0011) | 3.47 % | 16.7 / 24.6 ms | page 27, GPU process 12 | yes |
 
 **After change 1**: 246 of 3600 frames lost. 147 late on the way to the sink and 29 skipped by the decoder,
 as one thread converts and copies for 14.8 ms of each 16.7; 70 overwritten, all in one stretch of 1.28 s in
-which YouTube's scripts kept the page's main thread busy.
+which no page update started.
+
+The second run lost 287 of 3601: 171 late on the way to the sink, 10 skipped by the decoder and 106
+overwritten, with one gap of 0.69 s.
+
+**After change 2**: 125 of 3599 frames lost, all of them overwritten before the page took them; the decoder
+skips none and none is late to the sink. The steps from the decoder to the page take about 0.5 ms for a
+frame where they took 22.8 (the medians of the steps, added up). What is left is in the page's updates: 266 of them started more
+than 8 ms late, one 0.82 s late. In 149 of those the main thread ran other work while the update was due,
+and 93 of the 99 frames that were overwritten in late updates fell in them. So the thread was not blocked:
+the timer that starts the update did not go off. WebKit's main loop on Windows looks at its timers only
+once its queue of messages is empty.
