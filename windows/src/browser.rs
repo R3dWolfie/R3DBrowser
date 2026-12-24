@@ -1352,7 +1352,8 @@ mod tests {
                 unsafe { GetWindowRect(tab.view().unwrap().window(), &mut shown) };
                 (shown.left, shown.top, shown.right, shown.bottom) == (0, 0, screen.0, screen.1)
             };
-            let small = || !fills() && bars() && !browser.window.is_fullscreen() && browser.full_screen.borrow().is_none();
+            let restored = || bars() && !browser.window.is_fullscreen() && browser.full_screen.borrow().is_none();
+            let small = || !fills() && restored();
             let press = |key: u16| unsafe { PostMessageW(tab.view().unwrap().window(), WM_KEYDOWN, key.into(), 1) };
             assert!(small());
             let before = title(&browser);
@@ -1376,9 +1377,12 @@ mod tests {
 
             enter().await;
             browser.open(&format!("{site}/two"), true);
-            until("another tab in front ends it, and the page knows", || says("small ") && small()).await;
+            // Its size is only sure once it is in front again.
+            until("another tab in front ends it", restored).await;
+            until("the page behind it knows", || says("small ")).await;
+            println!("the page behind it still has the size of the screen: {}", fills());
             browser.tabs.set_selected_page(tab.page());
-            until("the page is in front again", || browser.current().is_some_and(|front| Rc::ptr_eq(&front, &tab))).await;
+            until("the page is in front again, in its place", || browser.current().is_some_and(|front| Rc::ptr_eq(&front, &tab)) && small()).await;
 
             enter().await;
             browser.focus_address();
@@ -1403,7 +1407,7 @@ mod tests {
             enter().await;
             browser.close_page(tab.page());
             until("closing the tab ends it", || {
-                title(&browser) == "Two" && bars() && !browser.window.is_fullscreen() && browser.full_screen.borrow().is_none()
+                title(&browser) == "Two" && restored()
             })
             .await;
         });
