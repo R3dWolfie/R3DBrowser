@@ -37,3 +37,8 @@ sink, 17 skipped by the decoder.
 | Change | Dropped | Between frames, median / p99 | Processor, one thread = 100 % | Kept |
 |---|---|---|---|---|
 | Start: 0001 to 0008 | 17.75 % | 17.1 / 43.1 ms | page 120, GPU process 37 | |
+| 1. One update for each screen refresh, three frames may wait (0010) | 6.83 % | 15.9 / 32.9 ms | page 127, GPU process 42 | yes |
+
+**After change 1**: 246 of 3600 frames lost. 147 late on the way to the sink and 29 skipped by the decoder,
+as one thread converts and copies for 14.8 ms of each 16.7; 70 overwritten, all in one stretch of 1.28 s in
+which YouTube's scripts kept the page's main thread busy.

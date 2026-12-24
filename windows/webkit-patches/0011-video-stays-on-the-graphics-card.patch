@@ -1,0 +1,912 @@
+On Windows a video's frames stay on the graphics card, from the decoder to the screen.
+
+The decoder works on the graphics card, but every frame came back from there, was converted to BGRx
+by the processor, copied twice and sent to the graphics card again. At 1080p60 one thread needed
+14.8 of the 16.7 ms there are for a frame, beside 8.8 ms for the decoder's and 3.7 ms for the
+compositor's. After a frame that took longer, the next ones came too late to be shown: 176 of 3600
+(measured with 0010).
+
+Now GStreamer's own elements convert the frame on the graphics card (d3d11upload, d3d11convert),
+into textures that another process can open. The page process passes on the texture's handle, and the
+compositor draws the texture itself. It opens each one once. A texture is drawn in again only after
+the compositor has had two newer frames.
+
+Where that does not work the frames go through memory as before: without those two elements, or with
+R3D_VIDEO_IN_MEMORY set, which also serves to compare the two.
+
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index a9304d53..f05c45ad 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -24,6 +24,11 @@ if (USE_GSTREAMER)
+         "${WEBCORE_DIR}/platform/mediastream/gstreamer"
+     )
+ 
++    # Not in a unified source: its headers define what Direct3D's only declare.
++    list(APPEND WebCore_SOURCES platform/graphics/gstreamer/VideoTexturesGStreamer.cpp)
++    list(APPEND WebCore_SYSTEM_INCLUDE_DIRECTORIES ${GSTREAMER_D3D11_INCLUDE_DIRS})
++    list(APPEND WebCore_LIBRARIES ${GSTREAMER_D3D11_LIBRARIES})
++
+     # The fonts need DirectWrite, and only got it with Media Foundation's libraries. The other
+     # is for asking whether there is a sound device.
+     list(APPEND WebCore_PRIVATE_LIBRARIES dwrite winmm)
+@@ -41,6 +46,7 @@ if (USE_GSTREAMER)
+         /DELAYLOAD:gstpbutils-1.0-0.dll
+         /DELAYLOAD:gsttag-1.0-0.dll
+         /DELAYLOAD:gstallocators-1.0-0.dll
++        /DELAYLOAD:gstd3d11-1.0-0.dll
+     )
+     list(APPEND WebCore_PRIVATE_LIBRARIES GStreamerLoadedLate)
+ endif ()
+diff --git a/Source/WebCore/platform/TextureMapper.cmake b/Source/WebCore/platform/TextureMapper.cmake
+index 0801df27..e3ef74e0 100644
+--- a/Source/WebCore/platform/TextureMapper.cmake
++++ b/Source/WebCore/platform/TextureMapper.cmake
+@@ -61,12 +61,14 @@ if (USE_GRAPHICS_LAYER_WC)
+         platform/graphics/texmap/TextureMapperSparseBackingStore.cpp
+ 
+         platform/graphics/wc/WCFrameTimes.cpp
++        platform/graphics/wc/WCSharedVideoTexture.cpp
+     )
+     list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+         platform/graphics/texmap/TextureMapperSparseBackingStore.h
+ 
+         platform/graphics/wc/WCFrameTimes.h
+         platform/graphics/wc/WCPlatformLayer.h
++        platform/graphics/wc/WCSharedVideoTexture.h
+         platform/graphics/wc/WCVideoLayer.h
+     )
+ endif ()
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index 3f114d42..9d97b393 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -134,6 +134,7 @@
+ #if USE(GRAPHICS_LAYER_WC)
+ #include "GStreamerFrameTimes.h"
+ #include "ShareableBitmap.h"
++#include "VideoTexturesGStreamer.h"
+ #include "WCVideoLayer.h"
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkColorSpace.h>
+@@ -274,8 +275,12 @@ void MediaPlayerPrivateGStreamer::tearDown(bool clearMediaPlayer)
+         flushCurrentBuffer();
+ #endif
+ 
+-    if (m_videoSink)
++    if (m_videoSink) {
+         g_signal_handlers_disconnect_matched(m_videoSink.get(), G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, this);
++        auto innermostSink = gstElementFindInnermostSink(m_videoSink.get());
++        if (innermostSink != m_videoSink)
++            g_signal_handlers_disconnect_matched(innermostSink.get(), G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, this);
++    }
+ 
+     // This will release the GStreamer thread from m_drawCondition in non AC mode in case there's an ongoing triggerRepaint call
+     // waiting there, and ensure that any triggerRepaint call reaching the lock won't wait on m_drawCondition.
+@@ -3873,7 +3878,7 @@ void MediaPlayerPrivateGStreamer::setPlaybackFlags(bool isMediaStream)
+     hasNativeVideo &= additionalFlags;
+     hasNativeAudio &= additionalFlags;
+ 
+-    if (!m_isUsingFallbackVideoSink) {
++    if (!m_isUsingFallbackVideoSink || m_doesVideoSinkConvert) {
+         GST_INFO_OBJECT(pipeline(), "Hardware-accelerated video rendering is enabled, so enabling native-video as well");
+         hasNativeVideo = getGstPlayFlag("native-video");
+         hasSoftwareColorBalance = 0;
+@@ -4751,6 +4756,19 @@ static bool copyVideoFrame(const SkPixmap& source, ShareableBitmap& bitmap)
+     return true;
+ }
+ 
++#if OS(WINDOWS)
++class SampleOwner final : public WCVideoLayer::TextureOwner {
++public:
++    explicit SampleOwner(GRefPtr<GstSample>&& sample)
++        : m_sample(WTF::move(sample))
++    {
++    }
++
++private:
++    const GRefPtr<GstSample> m_sample;
++};
++#endif
++
+ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+ {
+     Locker copyLocker { m_videoLayerCopyLock };
+@@ -4776,6 +4794,13 @@ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+     auto* buffer = gst_sample_get_buffer(sample.get());
+     int64_t frameTime = GST_BUFFER_PTS_IS_VALID(buffer) ? static_cast<int64_t>(GST_BUFFER_PTS(buffer)) : WCFrameTimes::noFrame;
+     auto start = WCFrameTimes::nowIfEnabled();
++#if OS(WINDOWS)
++    if (auto texture = VideoTexturesGStreamer::sharedTexture(buffer)) {
++        m_videoLayer->setFrame({ .texture = WTF::move(texture), .textureOwner = adoptRef(*new SampleOwner(WTF::move(sample))), .time = frameTime });
++        WCFrameTimes::addSince("share", frameTime, start);
++        return;
++    }
++#endif
+     Ref frame = VideoFrameGStreamer::create(WTF::move(sample), { IntSize(*presentationSize), WTF::move(videoInfo) });
+     RefPtr image = frame->copyNativeImage();
+     WCFrameTimes::addSince("copy-image", frameTime, start);
+@@ -4791,7 +4816,7 @@ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+     if (!bitmap || !copyVideoFrame(pixmap, *bitmap))
+         return;
+     WCFrameTimes::addSince("copy-shared", frameTime, start);
+-    m_videoLayer->setFrame({ WTF::move(bitmap), !pixmap.isOpaque(), frameTime });
++    m_videoLayer->setFrame({ .bitmap = WTF::move(bitmap), .hasAlpha = !pixmap.isOpaque(), .time = frameTime });
+ }
+ #endif // USE(GRAPHICS_LAYER_WC)
+ 
+@@ -5081,6 +5106,13 @@ GstElement* MediaPlayerPrivateGStreamer::createVideoSink()
+         g_signal_connect(pad.get(), "notify::caps", G_CALLBACK(+[](GstPad* videoSinkPad, GParamSpec*, MediaPlayerPrivateGStreamer* player) {
+             player->videoSinkCapsChanged(videoSinkPad);
+         }), this);
++
++#if OS(WINDOWS)
++        if (auto* sink = VideoTexturesGStreamer::sinkWithConverter(m_videoSink.get())) {
++            m_videoSink = sink;
++            m_doesVideoSinkConvert = true;
++        }
++#endif
+     }
+ 
+     installVideoSinkStatsProbe(m_videoSink);
+@@ -5170,7 +5202,7 @@ bool MediaPlayerPrivateGStreamer::updateVideoSinkStatistics()
+         return false;
+ 
+     GUniqueOutPtr<GstStructure> stats;
+-    g_object_get(m_videoSink.get(), "stats", &stats.outPtr(), nullptr);
++    g_object_get(gstElementFindInnermostSink(m_videoSink.get()).get(), "stats", &stats.outPtr(), nullptr);
+     if (!stats)
+         return false;
+ 
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+index 308a9ead..93fe3b10 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+@@ -500,6 +500,7 @@ protected:
+     mutable IntSize m_videoSizeFromCaps;
+     mutable FloatSize m_videoSize;
+     bool m_isUsingFallbackVideoSink { false };
++    bool m_doesVideoSinkConvert { false };
+     bool m_canRenderingBeAccelerated { false };
+ 
+     bool m_isBeingDestroyed WTF_GUARDED_BY_LOCK(m_drawLock) { false };
+diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoSinkGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/VideoSinkGStreamer.cpp
+index 07238927..db0591fe 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/VideoSinkGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/VideoSinkGStreamer.cpp
+@@ -32,6 +32,7 @@
+ #if ENABLE(VIDEO) && USE(GSTREAMER)
+ #include "GStreamerCommon.h"
+ #include "IntSize.h"
++#include "VideoTexturesGStreamer.h"
+ #include <glib.h>
+ #include <gst/gst.h>
+ #include <gst/video/gstvideometa.h>
+@@ -48,7 +49,14 @@ using namespace WebCore;
+ #define GST_CAPS_FORMAT "{ xRGB, ARGB }"
+ #endif
+ 
+-#define WEBKIT_VIDEO_SINK_PAD_CAPS GST_VIDEO_CAPS_MAKE_WITH_FEATURES(GST_CAPS_FEATURE_META_GST_VIDEO_GL_TEXTURE_UPLOAD_META, GST_CAPS_FORMAT) ";" GST_VIDEO_CAPS_MAKE(GST_CAPS_FORMAT)
++#if OS(WINDOWS)
++// First, so that it is chosen when the element before can do it.
++#define WEBKIT_VIDEO_SINK_TEXTURE_CAPS GST_VIDEO_CAPS_MAKE_WITH_FEATURES("memory:D3D11Memory", "BGRA") ";"
++#else
++#define WEBKIT_VIDEO_SINK_TEXTURE_CAPS
++#endif
++
++#define WEBKIT_VIDEO_SINK_PAD_CAPS WEBKIT_VIDEO_SINK_TEXTURE_CAPS GST_VIDEO_CAPS_MAKE_WITH_FEATURES(GST_CAPS_FEATURE_META_GST_VIDEO_GL_TEXTURE_UPLOAD_META, GST_CAPS_FORMAT) ";" GST_VIDEO_CAPS_MAKE(GST_CAPS_FORMAT)
+ 
+ static GstStaticPadTemplate s_videoSinkTemplate = GST_STATIC_PAD_TEMPLATE("sink", GST_PAD_SINK, GST_PAD_ALWAYS, GST_STATIC_CAPS(WEBKIT_VIDEO_SINK_PAD_CAPS));
+ 
+@@ -128,6 +136,9 @@ struct _WebKitVideoSinkPrivate {
+     VideoRenderRequestScheduler scheduler;
+     GstVideoInfo info;
+     GRefPtr<GstCaps> currentCaps;
++#if OS(WINDOWS)
++    VideoTexturesGStreamer textures;
++#endif
+ };
+ 
+ WEBKIT_DEFINE_TYPE_WITH_CODE(WebKitVideoSink, webkit_video_sink, GST_TYPE_VIDEO_SINK, GST_DEBUG_CATEGORY_INIT(webkitVideoSinkDebug, "webkitvideosink", 0, "webkit video sink"))
+@@ -164,9 +175,26 @@ static GRefPtr<GstSample> webkitVideoSinkRequestRender(WebKitVideoSink* sink, Gs
+ static GstFlowReturn webkitVideoSinkRender(GstBaseSink* baseSink, GstBuffer* buffer)
+ {
+     WebKitVideoSink* sink = WEBKIT_VIDEO_SINK(baseSink);
++#if OS(WINDOWS)
++    sink->priv->textures.waitUntilDrawn();
++#endif
+     return sink->priv->scheduler.requestRender(sink, buffer) ? GST_FLOW_OK : GST_FLOW_ERROR;
+ }
+ 
++#if OS(WINDOWS)
++static GstFlowReturn webkitVideoSinkPrepare(GstBaseSink* baseSink, GstBuffer* buffer)
++{
++    WEBKIT_VIDEO_SINK(baseSink)->priv->textures.flush(buffer);
++    return GST_FLOW_OK;
++}
++
++static void webkitVideoSinkSetContext(GstElement* element, GstContext* context)
++{
++    WEBKIT_VIDEO_SINK(element)->priv->textures.setContext(element, context);
++    GST_ELEMENT_CLASS(webkit_video_sink_parent_class)->set_context(element, context);
++}
++#endif
++
+ static gboolean webkitVideoSinkUnlock(GstBaseSink* baseSink)
+ {
+     WebKitVideoSinkPrivate* priv = WEBKIT_VIDEO_SINK(baseSink)->priv;
+@@ -237,6 +265,9 @@ static gboolean webkitVideoSinkProposeAllocation(GstBaseSink* baseSink, GstQuery
+     if (!gst_video_info_from_caps(&sink->priv->info, caps))
+         return FALSE;
+ 
++#if OS(WINDOWS)
++    sink->priv->textures.propose(GST_ELEMENT_CAST(sink), query, caps, sink->priv->info);
++#endif
+     gst_query_add_allocation_meta(query, GST_VIDEO_META_API_TYPE, nullptr);
+     gst_query_add_allocation_meta(query, GST_VIDEO_CROP_META_API_TYPE, nullptr);
+     gst_query_add_allocation_meta(query, GST_VIDEO_GL_TEXTURE_UPLOAD_META_API_TYPE, nullptr);
+@@ -273,6 +304,10 @@ static void webkit_video_sink_class_init(WebKitVideoSinkClass* klass)
+     baseSinkClass->unlock_stop = webkitVideoSinkUnlockStop;
+     baseSinkClass->render = webkitVideoSinkRender;
+     baseSinkClass->preroll = webkitVideoSinkRender;
++#if OS(WINDOWS)
++    baseSinkClass->prepare = webkitVideoSinkPrepare;
++    elementClass->set_context = webkitVideoSinkSetContext;
++#endif
+     baseSinkClass->stop = webkitVideoSinkStop;
+     baseSinkClass->start = webkitVideoSinkStart;
+     baseSinkClass->set_caps = webkitVideoSinkSetCaps;
+diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
+new file mode 100644
+index 00000000..3e60bea7
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
+@@ -0,0 +1,198 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "VideoTexturesGStreamer.h"
++
++#if ENABLE(VIDEO) && USE(GSTREAMER) && OS(WINDOWS)
++
++#include "WCFrameTimes.h"
++#include <atomic>
++#include <stdlib.h>
++#define GST_USE_UNSTABLE_API
++#include <gst/d3d11/gstd3d11.h>
++#include <wrl/client.h>
++#include <wtf/MonotonicTime.h>
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++
++namespace WebCore {
++
++using Microsoft::WRL::ComPtr;
++
++// Marks a texture with the number that tells it from every other one of this process. Windows may
++// give the handle of a texture that is gone to a new one.
++// {5B0A6A2E-6E0C-4B57-9C0B-2C8D6E1F7A43}
++static const GUID textureNumberGUID = { 0x5b0a6a2e, 0x6e0c, 0x4b57, { 0x9c, 0x0b, 0x2c, 0x8d, 0x6e, 0x1f, 0x7a, 0x43 } };
++
++VideoTexturesGStreamer::~VideoTexturesGStreamer()
++{
++    if (m_query)
++        m_query->Release();
++    gst_clear_object(&m_queryDevice);
++    gst_clear_object(&m_device);
++}
++
++void VideoTexturesGStreamer::setContext(GstElement* sink, GstContext* context)
++{
++    gst_d3d11_handle_set_context(sink, context, -1, &m_device);
++}
++
++void VideoTexturesGStreamer::propose(GstElement* sink, GstQuery* query, GstCaps* caps, const GstVideoInfo& info)
++{
++    if (!gst_caps_features_contains(gst_caps_get_features(caps, 0), GST_CAPS_FEATURE_MEMORY_D3D11_MEMORY))
++        return;
++    // The one the converter uses, which it hands over when asked.
++    if (!gst_d3d11_ensure_element_data(sink, -1, &m_device))
++        return;
++
++    auto* pool = gst_d3d11_buffer_pool_new(m_device);
++    auto* config = gst_buffer_pool_get_config(pool);
++    guint size = GST_VIDEO_INFO_SIZE(&info);
++    gst_buffer_pool_config_set_params(config, caps, size, 0, 0);
++    gst_buffer_pool_config_add_option(config, GST_BUFFER_POOL_OPTION_VIDEO_META);
++    auto* params = gst_d3d11_allocation_params_new(m_device, &info, GST_D3D11_ALLOCATION_FLAG_DEFAULT,
++        D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_SHARED);
++    gst_buffer_pool_config_set_d3d11_allocation_params(config, params);
++    gst_d3d11_allocation_params_free(params);
++    if (gst_buffer_pool_set_config(pool, config)) {
++        // The textures decide how large a frame is.
++        config = gst_buffer_pool_get_config(pool);
++        gst_buffer_pool_config_get_params(config, nullptr, &size, nullptr, nullptr);
++        gst_structure_free(config);
++        gst_query_add_allocation_pool(query, pool, size, 0, 0);
++    }
++    gst_object_unref(pool);
++}
++
++static GstD3D11Memory* textureMemory(GstBuffer* buffer)
++{
++    if (gst_buffer_n_memory(buffer) != 1)
++        return nullptr;
++    auto* memory = gst_buffer_peek_memory(buffer, 0);
++    return gst_is_d3d11_memory(memory) ? GST_D3D11_MEMORY_CAST(memory) : nullptr;
++}
++
++void VideoTexturesGStreamer::flush(GstBuffer* buffer)
++{
++    m_isDrawing = false;
++    auto* memory = textureMemory(buffer);
++    if (!memory)
++        return;
++
++    auto* device = memory->device;
++    if (m_queryDevice != device) {
++        if (m_query)
++            std::exchange(m_query, nullptr)->Release();
++        gst_object_replace(reinterpret_cast<GstObject**>(&m_queryDevice), GST_OBJECT_CAST(device));
++        D3D11_QUERY_DESC description { D3D11_QUERY_EVENT, 0 };
++        gst_d3d11_device_get_device_handle(device)->CreateQuery(&description, &m_query);
++    }
++
++    gst_d3d11_device_lock(device);
++    auto* context = gst_d3d11_device_get_device_context_handle(device);
++    if (m_query) {
++        context->End(m_query);
++        m_isDrawing = true;
++    }
++    context->Flush();
++    gst_d3d11_device_unlock(device);
++}
++
++void VideoTexturesGStreamer::waitUntilDrawn()
++{
++    if (!std::exchange(m_isDrawing, false))
++        return;
++
++    WCFrameTimes::Step step("wait-drawn");
++    auto* context = gst_d3d11_device_get_device_context_handle(m_queryDevice);
++    // It is nearly always done long before. A graphics card that hangs must not stop the video.
++    auto limit = MonotonicTime::now() + 50_ms;
++    while (true) {
++        gst_d3d11_device_lock(m_queryDevice);
++        auto result = context->GetData(m_query, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
++        gst_d3d11_device_unlock(m_queryDevice);
++        if (result != S_FALSE || MonotonicTime::now() > limit)
++            return;
++        Sleep(1);
++    }
++}
++
++std::optional<WCVideoLayer::Texture> VideoTexturesGStreamer::sharedTexture(GstBuffer* buffer)
++{
++    auto* memory = textureMemory(buffer);
++    if (!memory)
++        return std::nullopt;
++
++    D3D11_TEXTURE2D_DESC description;
++    if (!gst_d3d11_memory_get_texture_desc(memory, &description) || !(description.MiscFlags & D3D11_RESOURCE_MISC_SHARED) || description.ArraySize != 1)
++        return std::nullopt;
++
++    auto* resource = gst_d3d11_memory_get_resource_handle(memory);
++    ComPtr<IDXGIResource> shared;
++    HANDLE handle = nullptr;
++    if (FAILED(resource->QueryInterface(IID_PPV_ARGS(&shared))) || FAILED(shared->GetSharedHandle(&handle)) || !handle)
++        return std::nullopt;
++
++    uint64_t number = 0;
++    UINT size = sizeof(number);
++    if (FAILED(resource->GetPrivateData(textureNumberGUID, &size, &number)) || size != sizeof(number)) {
++        static std::atomic<uint64_t> lastNumber;
++        number = ++lastNumber;
++        if (FAILED(resource->SetPrivateData(textureNumberGUID, sizeof(number), &number)))
++            return std::nullopt;
++    }
++    return WCVideoLayer::Texture { static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle)), number, { static_cast<int>(description.Width), static_cast<int>(description.Height) } };
++}
++
++GstElement* VideoTexturesGStreamer::sinkWithConverter(GstElement* sink)
++{
++    // To compare the two ways, and for a computer whose graphics driver gets this wrong.
++    if (getenv("R3D_VIDEO_IN_MEMORY"))
++        return nullptr;
++
++    // The first is for a decoder that works in ordinary memory. It passes other frames on.
++    auto* upload = gst_element_factory_make("d3d11upload", nullptr);
++    auto* convert = gst_element_factory_make("d3d11convert", nullptr);
++    if (!upload || !convert) {
++        gst_clear_object(&upload);
++        gst_clear_object(&convert);
++        return nullptr;
++    }
++
++    auto* bin = gst_bin_new(nullptr);
++    gst_bin_add_many(GST_BIN_CAST(bin), upload, convert, sink, nullptr);
++    gst_element_link_many(upload, convert, sink, nullptr);
++    auto* pad = gst_element_get_static_pad(upload, "sink");
++    gst_element_add_pad(bin, gst_ghost_pad_new("sink", pad));
++    gst_object_unref(pad);
++    return bin;
++}
++
++} // namespace WebCore
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++
++#endif // ENABLE(VIDEO) && USE(GSTREAMER) && OS(WINDOWS)
+diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.h
+new file mode 100644
+index 00000000..fd16ce34
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.h
+@@ -0,0 +1,73 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(VIDEO) && USE(GSTREAMER) && OS(WINDOWS)
++
++#include "WCVideoLayer.h"
++#include <gst/video/video.h>
++#include <optional>
++#include <wtf/Noncopyable.h>
++#include <wtf/TZoneMallocInlines.h>
++
++typedef struct _GstD3D11Device GstD3D11Device;
++struct ID3D11Query;
++
++namespace WebCore {
++
++// What the video sink needs to keep the frames on the graphics card: textures that another process
++// can open, and to know when a frame is drawn in one. For the streaming thread.
++class VideoTexturesGStreamer {
++    WTF_MAKE_TZONE_ALLOCATED_INLINE(VideoTexturesGStreamer);
++    WTF_MAKE_NONCOPYABLE(VideoTexturesGStreamer);
++public:
++    VideoTexturesGStreamer() = default;
++    ~VideoTexturesGStreamer();
++
++    void setContext(GstElement* sink, GstContext*);
++    // Has the element in front of the sink draw in shared textures.
++    void propose(GstElement* sink, GstQuery*, GstCaps*, const GstVideoInfo&);
++
++    // Sends the graphics card what it has to do for this frame, some time before it is shown.
++    void flush(GstBuffer*);
++    // Another process only sees what is done.
++    void waitUntilDrawn();
++
++    static std::optional<WCVideoLayer::Texture> sharedTexture(GstBuffer*);
++
++    // Puts elements before the sink that convert each frame on the graphics card. Null without them.
++    static GstElement* sinkWithConverter(GstElement* sink);
++
++private:
++    GstD3D11Device* m_device { nullptr };
++    GstD3D11Device* m_queryDevice { nullptr };
++    ID3D11Query* m_query { nullptr };
++    bool m_isDrawing { false };
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(VIDEO) && USE(GSTREAMER) && OS(WINDOWS)
+diff --git a/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.cpp b/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.cpp
+new file mode 100644
+index 00000000..a7b1ddb3
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.cpp
+@@ -0,0 +1,84 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "WCSharedVideoTexture.h"
++
++#if USE(GRAPHICS_LAYER_WC) && OS(WINDOWS)
++
++#include "BitmapTexture.h"
++#include "GLDisplay.h"
++#include "PlatformDisplay.h"
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <d3d11.h>
++#include <wrl/client.h>
++
++#ifndef EGL_D3D11_DEVICE_ANGLE
++#define EGL_D3D11_DEVICE_ANGLE 0x33A1
++#endif
++
++namespace WebCore {
++
++using Microsoft::WRL::ComPtr;
++
++static ID3D11Device* compositorDevice(EGLDisplay display)
++{
++    auto queryDisplay = reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC>(eglGetProcAddress("eglQueryDisplayAttribEXT"));
++    auto queryDevice = reinterpret_cast<PFNEGLQUERYDEVICEATTRIBEXTPROC>(eglGetProcAddress("eglQueryDeviceAttribEXT"));
++    EGLAttrib eglDevice = 0;
++    EGLAttrib device = 0;
++    if (!queryDisplay || !queryDevice || !queryDisplay(display, EGL_DEVICE_EXT, &eglDevice) || !queryDevice(reinterpret_cast<EGLDeviceEXT>(eglDevice), EGL_D3D11_DEVICE_ANGLE, &device))
++        return nullptr;
++    return reinterpret_cast<ID3D11Device*>(device);
++}
++
++RefPtr<BitmapTexture> openSharedVideoTexture(uint64_t handle, const IntSize& size)
++{
++    auto& display = PlatformDisplay::sharedDisplay().glDisplay();
++    auto* device = compositorDevice(display.eglDisplay());
++    if (!device)
++        return nullptr;
++
++    ComPtr<ID3D11Texture2D> texture;
++    if (FAILED(device->OpenSharedResource(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), IID_PPV_ARGS(&texture))))
++        return nullptr;
++    D3D11_TEXTURE2D_DESC description;
++    texture->GetDesc(&description);
++    if (IntSize(description.Width, description.Height) != size)
++        return nullptr;
++
++    auto image = display.createImage(EGL_NO_CONTEXT, EGL_D3D11_TEXTURE_ANGLE, static_cast<EGLClientBuffer>(texture.Get()), { });
++    if (image == EGL_NO_IMAGE)
++        return nullptr;
++    Ref bitmapTexture = BitmapTexture::create(image, size);
++    // The texture keeps what it needs of it.
++    display.destroyImage(image);
++    return bitmapTexture;
++}
++
++} // namespace WebCore
++
++#endif // USE(GRAPHICS_LAYER_WC) && OS(WINDOWS)
+diff --git a/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.h b/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.h
+new file mode 100644
+index 00000000..51422772
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/wc/WCSharedVideoTexture.h
+@@ -0,0 +1,43 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if USE(GRAPHICS_LAYER_WC) && OS(WINDOWS)
++
++#include "IntSize.h"
++#include <wtf/RefPtr.h>
++
++namespace WebCore {
++
++class BitmapTexture;
++
++// Opens a texture that another process shares, without copying it. Needs the compositor's context.
++// Null when the graphics card cannot, such as when the other process uses another card.
++WEBCORE_EXPORT RefPtr<BitmapTexture> openSharedVideoTexture(uint64_t handle, const IntSize&);
++
++} // namespace WebCore
++
++#endif // USE(GRAPHICS_LAYER_WC) && OS(WINDOWS)
+diff --git a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+index 5a80c5d9..759da26a 100644
+--- a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
++++ b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+@@ -25,6 +25,7 @@
+ 
+ #pragma once
+ 
++#include "IntSize.h"
+ #include "ShareableBitmap.h"
+ #include "WCFrameTimes.h"
+ #include "WCPlatformLayer.h"
+@@ -34,6 +35,7 @@
+ #include <wtf/Function.h>
+ #include <wtf/Lock.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/ThreadSafeRefCounted.h>
+ #include <wtf/Vector.h>
+ 
+ namespace WebCore {
+@@ -53,8 +55,24 @@ public:
+         virtual void videoLayerWasDetached() = 0;
+     };
+ 
++    // A texture any process can open. A number belongs to one texture for good, a handle does not.
++    struct Texture {
++        uint64_t handle { 0 };
++        uint64_t number { 0 };
++        IntSize size;
++    };
++
++    // Keeps the texture from being drawn in again.
++    class TextureOwner : public ThreadSafeRefCounted<TextureOwner> {
++    public:
++        virtual ~TextureOwner() = default;
++    };
++
++    // In one or the other.
+     struct Frame {
+         RefPtr<ShareableBitmap> bitmap;
++        std::optional<Texture> texture;
++        RefPtr<TextureOwner> textureOwner;
+         bool hasAlpha { false };
+         int64_t time { WCFrameTimes::noFrame };
+     };
+@@ -124,6 +142,7 @@ public:
+         Locker locker { m_lock };
+         m_waitingFrames.clear();
+         m_shownFrame = std::nullopt;
++        m_lastTextureOwner = nullptr;
+         m_freeBitmaps.clear();
+     }
+ 
+@@ -145,7 +164,7 @@ public:
+         if (!m_waitingFrames.isEmpty()) {
+             // The compositor gets one update at a time, so it is done with the frame before this one.
+             if (m_shownFrame)
+-                recycle(WTF::move(m_shownFrame->bitmap));
++                retire(WTF::move(*m_shownFrame));
+             m_shownFrame = m_waitingFrames.takeFirst();
+             if (!m_waitingFrames.isEmpty())
+                 m_requestUpdate();
+@@ -198,6 +217,14 @@ private:
+             m_freeBitmaps.append(WTF::move(bitmap));
+     }
+ 
++    void retire(Frame&& frame) WTF_REQUIRES_LOCK(m_lock)
++    {
++        // The compositor has sent the graphics card its last drawing of this frame, but that may not
++        // be done yet, so a texture waits for one more frame.
++        m_lastTextureOwner = WTF::move(frame.textureOwner);
++        recycle(WTF::move(frame.bitmap));
++    }
++
+     Client* m_client { nullptr };
+     const Function<void()> m_requestFrame;
+     const Function<void()> m_requestUpdate;
+@@ -208,6 +235,7 @@ private:
+     Lock m_lock;
+     Deque<Frame> m_waitingFrames WTF_GUARDED_BY_LOCK(m_lock);
+     std::optional<Frame> m_shownFrame WTF_GUARDED_BY_LOCK(m_lock);
++    RefPtr<TextureOwner> m_lastTextureOwner WTF_GUARDED_BY_LOCK(m_lock);
+     Vector<RefPtr<ShareableBitmap>> m_freeBitmaps WTF_GUARDED_BY_LOCK(m_lock);
+ };
+ 
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+index 62efb4a7..c02de7e7 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+@@ -44,6 +44,7 @@
+ #include <WebCore/TextureMapperPlatformLayer.h>
+ #include <WebCore/TextureMapperSparseBackingStore.h>
+ #include <WebCore/WCFrameTimes.h>
++#include <WebCore/WCSharedVideoTexture.h>
+ #include <mutex>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/UniqueRef.h>
+@@ -67,7 +68,8 @@ public:
+         RefPtr image = WebCore::NativeImage::create(bitmap.createPlatformImage(WebCore::BackingStoreCopy::DontCopyBackingStore));
+         if (!image)
+             return;
+-        if (!m_texture || m_texture->size() != bitmap.size() || m_texture->isOpaque() == hasAlpha) {
++        m_openTextures.clear();
++        if (!m_texture || std::exchange(m_isTextureShared, false) || m_texture->size() != bitmap.size() || m_texture->isOpaque() == hasAlpha) {
+             OptionSet<WebCore::BitmapTexture::Flags> flags;
+             if (hasAlpha)
+                 flags.add(WebCore::BitmapTexture::Flags::SupportsAlpha);
+@@ -76,7 +78,31 @@ public:
+         m_texture->updateContents(image.get(), bitmap.bounds(), { });
+     }
+ 
++    // Shows the page process's own texture, which stays as it is until two frames later.
++    void setTexture(uint64_t handle, uint64_t number, const WebCore::IntSize& size)
++    {
++        auto index = m_openTextures.findIf([&](auto& open) {
++            return open.first == number;
++        });
++        if (index == notFound) {
++            RefPtr texture = WebCore::openSharedVideoTexture(handle, size);
++            if (!texture) {
++                WTFLogAlways("Could not open the texture of a video.");
++                return;
++            }
++            // More than a video has in use, so the oldest is from before a change of quality.
++            if (m_openTextures.size() == maximumOpenTextures)
++                m_openTextures.removeAt(0);
++            index = m_openTextures.size();
++            m_openTextures.append({ number, WTF::move(texture) });
++        }
++        m_texture = m_openTextures[index].second;
++        m_isTextureShared = true;
++    }
++
+ private:
++    static constexpr size_t maximumOpenTextures = 16;
++
+     // TextureMapperPlatformLayer
+     void paintToTextureMapper(WebCore::TextureMapper& textureMapper, const WebCore::FloatRect& targetRect, const WebCore::TransformationMatrix& modelViewMatrix, float opacity) override
+     {
+@@ -85,6 +111,8 @@ private:
+     }
+ 
+     RefPtr<WebCore::BitmapTexture> m_texture;
++    bool m_isTextureShared { false };
++    Vector<std::pair<uint64_t, RefPtr<WebCore::BitmapTexture>>> m_openTextures;
+ };
+ 
+ struct WCScene::Layer final : public WCContentBuffer::Client {
+@@ -288,6 +316,11 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                     WebCore::WCFrameTimes::Step step("upload", frameTime);
+                     layer->videoLayer->setFrame(*bitmap, layerUpdate.platformLayer.videoFrameHasAlpha);
+                     waitForGPUIfMeasuring();
++                } else if (layerUpdate.platformLayer.videoTextureHandle) {
++                    frameTime = layerUpdate.platformLayer.videoFrameTime;
++                    updateStep.setFrame(frameTime);
++                    WebCore::WCFrameTimes::Step step("open-texture", frameTime);
++                    layer->videoLayer->setTexture(layerUpdate.platformLayer.videoTextureHandle, layerUpdate.platformLayer.videoTextureNumber, layerUpdate.platformLayer.videoTextureSize);
+                 }
+                 layer->texmapLayer->setContentsLayer(layer->videoLayer.get());
+             } else {
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+index 32969237..e7b6eddc 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+@@ -661,6 +661,11 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
+         if (videoLayer) {
+             if (auto frame = videoLayer->takeFrame()) {
+                 update.platformLayer.videoFrame.setBitmap(WTF::move(frame->bitmap));
++                if (frame->texture) {
++                    update.platformLayer.videoTextureHandle = frame->texture->handle;
++                    update.platformLayer.videoTextureNumber = frame->texture->number;
++                    update.platformLayer.videoTextureSize = frame->texture->size;
++                }
+                 update.platformLayer.videoFrameHasAlpha = frame->hasAlpha;
+                 update.platformLayer.videoFrameTime = frame->time;
+                 WCFrameTimes::addSince("taken", frame->time, WCFrameTimes::nowIfEnabled());
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+index dadf9d6e..16e23aa6 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+@@ -117,7 +117,11 @@ struct WCLayerUpdateInfo {
+         bool hasLayer;
+         Vector<WCContentBufferIdentifier> identifiers;
+         bool isVideo;
+-        WCBackingStore videoFrame; // Empty when the frame did not change.
++        // In a bitmap or in a texture. Neither when the frame did not change.
++        WCBackingStore videoFrame;
++        uint64_t videoTextureHandle;
++        uint64_t videoTextureNumber;
++        WebCore::IntSize videoTextureSize;
+         bool videoFrameHasAlpha;
+         int64_t videoFrameTime; // For WCFrameTimes.
+     } platformLayer { };
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+index 26aacd43..3e3472f8 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+@@ -75,6 +75,9 @@ header: "WCUpdateInfo.h"
+     Vector<WebKit::WCContentBufferIdentifier> identifiers;
+     bool isVideo;
+     WebKit::WCBackingStore videoFrame;
++    uint64_t videoTextureHandle;
++    uint64_t videoTextureNumber;
++    WebCore::IntSize videoTextureSize;
+     bool videoFrameHasAlpha;
+     int64_t videoFrameTime;
+ }
+diff --git a/Source/cmake/FindGStreamer.cmake b/Source/cmake/FindGStreamer.cmake
+index 25e09d91..78b39e16 100644
+--- a/Source/cmake/FindGStreamer.cmake
++++ b/Source/cmake/FindGStreamer.cmake
+@@ -114,6 +114,7 @@ FIND_GSTREAMER_COMPONENT(GSTREAMER_FULL gstreamer-full-1.0>=1.17.0 gstreamer-ful
+ FIND_GSTREAMER_COMPONENT(GSTREAMER_ALLOCATORS gstreamer-allocators-1.0 gstallocators-1.0)
+ FIND_GSTREAMER_COMPONENT(GSTREAMER_APP gstreamer-app-1.0 gstapp-1.0)
+ FIND_GSTREAMER_COMPONENT(GSTREAMER_AUDIO gstreamer-audio-1.0 gstaudio-1.0)
++FIND_GSTREAMER_COMPONENT(GSTREAMER_D3D11 gstreamer-d3d11-1.0 gstd3d11-1.0)
+ FIND_GSTREAMER_COMPONENT(GSTREAMER_FFT gstreamer-fft-1.0 gstfft-1.0)
+ FIND_GSTREAMER_COMPONENT(GSTREAMER_GL gstreamer-gl-1.0 gstgl-1.0)
+ FIND_GSTREAMER_COMPONENT(GSTREAMER_MPEGTS gstreamer-mpegts-1.0>=1.4.0 gstmpegts-1.0)
+diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
+index 26f2a0d9..8efff349 100644
+--- a/Source/cmake/OptionsWin.cmake
++++ b/Source/cmake/OptionsWin.cmake
+@@ -134,7 +134,7 @@ SET_AND_EXPOSE_TO_BUILD(USE_THEME_ADWAITA ON)
+ if (USE_GSTREAMER)
+     # GLib as a library only: the event loop, files and sockets stay the Windows ones.
+     find_package(GLib 2.70.0 REQUIRED COMPONENTS Object Gio Module)
+-    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS app audio pbutils tag video)
++    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS app audio d3d11 pbutils tag video)
+     # For every target: headers that all of them include (SharedBuffer.h, wtf/glib/GRefPtr.h)
+     # include GLib's and GStreamer's.
+     include_directories(SYSTEM ${GLib_INCLUDE_DIRS} ${GSTREAMER_INCLUDE_DIRS})
