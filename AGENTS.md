@@ -108,6 +108,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/net.rs` | Downloads the browser makes for itself, through Windows' own HTTP client |
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
+| `windows/src/backdrop.rs` | The colour a page's window has while there is nothing of the page to show, where WebKit paints transparent pixels |
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |

@@ -458,9 +458,11 @@ impl Browser {
         if manager.color_scheme() != scheme {
             manager.set_color_scheme(scheme);
         }
-        // Only this version has the note, so its look is not in the shared style.
-        const NOTE: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }";
-        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + NOTE));
+        // Only this version has the note, so its look is not in the shared style. Nothing is written
+        // in a page's area: its colour is what the window over it asks for before there is a page.
+        const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
+            .page-area { color: var(--window-bg-color); }";
+        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
     }
 
     pub fn window(&self) -> &adw::ApplicationWindow {
@@ -913,7 +915,8 @@ mod tests {
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsWindowVisible, PostMessageW, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        GetClientRect, GetWindowRect, IsWindowVisible, PostMessageW, SendMessageW, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_PRINTCLIENT,
     };
 
     /// A site on this machine. The link and the buttons fill the page, so that a click hits them.
@@ -930,6 +933,11 @@ mod tests {
                 let path = request.split(' ').nth(1).unwrap_or_default().to_string();
                 let (extra, body) = match path.as_str() {
                     "/" => ("", "<title>Shop</title>first needle".to_string()),
+                    // It keeps the browser waiting, as many a real site does.
+                    "/slow" => {
+                        std::thread::sleep(Duration::from_secs(1));
+                        ("", "<title>Slow</title><body style='background:teal'>".into())
+                    }
                     "/two" => ("", "<title>Two</title>needle needle".into()),
                     "/link" => ("", format!("<title>Link</title><a {big} href='/opened' target='_blank'>open</a>")),
                     "/opened" => ("", format!("<title>Opened</title><button {big} onclick='window.close()'>close</button>")),
@@ -1018,6 +1026,40 @@ mod tests {
             ReleaseDC(std::ptr::null_mut(), screen);
             color == 0x808000 // Blue, green, red.
         }
+    }
+
+    const TEAL: u32 = 0xff008080;
+
+    /// What the window of the page in front paints in its corner, whether or not there is a screen:
+    /// alpha, red, green, blue.
+    fn painted(browser: &Browser) -> u32 {
+        let window = browser.current().unwrap().view().unwrap().window();
+        crate::backdrop::corner(|picture| unsafe { SendMessageW(window, WM_PRINTCLIENT, picture.addr(), 0) })
+    }
+
+    /// Nothing can be seen through a page that is still to come, nor a white one before it.
+    async fn comes_over_the_browsers_colour(browser: &Rc<Browser>, site: &str) {
+        browser.bar.entry.set_text(&format!("{site}/slow"));
+        browser.bar.entry.emit_activate();
+        until("the page has its place", || {
+            let mut size = RECT::default();
+            unsafe { GetClientRect(browser.current().unwrap().view().unwrap().window(), &mut size) };
+            size.right > 0
+        })
+        .await;
+        let first = painted(browser);
+        assert_eq!(first >> 24, 0xff, "a page that has not come yet is not transparent");
+        let start = Instant::now();
+        loop {
+            let now = painted(browser);
+            if now == TEAL {
+                break;
+            }
+            assert_eq!(now, first, "it keeps the browser's own colour until it comes");
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out: the slow page is painted");
+            glib::timeout_future(Duration::from_millis(5)).await;
+        }
+        until("the slow page is complete", || title(browser) == "Slow" && !browser.loading.get()).await;
     }
 
     /// Presses Ctrl and a key inside the page.
@@ -1165,12 +1207,13 @@ mod tests {
             // Shortcuts work while the page has the keyboard.
             ctrl(&browser, b'T').await;
             until("Ctrl+T opens a tab", || browser.tabs.n_pages() == 2).await;
-            go("/", "Shop").await;
+            comes_over_the_browsers_colour(&browser, &site).await;
             let first = browser.all.borrow()[0].clone();
             assert_eq!(unsafe { IsWindowVisible(first.view().unwrap().window()) }, 0, "a tab behind is hidden");
             assert_eq!(first.page().title(), "Link");
             ctrl(&browser, b'W').await;
             until("Ctrl+W closes it", || browser.tabs.n_pages() == 1).await;
+            assert_eq!(painted(&browser) >> 24, 0xff, "nor is the tab behind it before it is drawn again");
             until("the tab behind it can be seen again", || is_teal(&browser)).await;
             browser.window.minimize();
             glib::timeout_future(Duration::from_secs(1)).await;

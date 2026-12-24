@@ -1,6 +1,7 @@
 //! R3DBrowser for Windows: the GTK interface around WebKit's own Windows build.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backdrop;
 mod blocker;
 mod browser;
 mod dialogs;
