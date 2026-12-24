@@ -673,9 +673,11 @@ mod tests {
                 app.reapply_filters();
                 alone.extend(times("/alone").await.1);
             }
-            let quickest = |times: &[f64]| times.iter().copied().fold(f64::MAX, f64::min);
-            println!("BENCH a busy page: {:.0} ms watched, {:.0} ms alone", quickest(&watched), quickest(&alone));
-            assert!(quickest(&watched) < quickest(&alone) * 1.15, "the watch held the page up, in ms: {watched:.0?}, without it {alone:.0?}");
+            // In all, not the quickest: a watch that holds a page up makes some of its runs much
+            // slower, and leaves the quickest as they are.
+            let total = |times: &[f64]| times.iter().sum::<f64>();
+            println!("BENCH a busy page: {:.0} ms watched, {:.0} ms alone, in all", total(&watched), total(&alone));
+            assert!(total(&watched) < total(&alone) * 1.15, "the watch held the page up, in ms: {watched:.0?}, without it {alone:.0?}");
         });
     }
 

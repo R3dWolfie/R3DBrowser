@@ -22,8 +22,9 @@ const showing = element => element.checkVisibility({ visibilityProperty: true })
 // What stays put and has the words, showing or not yet; and what was added since the last look.
 let candidates = new Set(), added = [];
 // Whether the page is read whole, as a new page is, how many changes it has told of since the
-// last look, and how many elements it had then.
-let whole = true, changed = 0, elements = -1;
+// last look, and how many elements it had then. A page that made too many once is read whole
+// from then on: it would pay for every change of its next burst again.
+let whole = true, changed = 0, elements = -1, busy = false;
 let passes = 0, last = 0, timer = 0, known = KNOWN.join(",");
 
 // Notes the texts under `root` that have the words and are inside something that stays put.
@@ -58,7 +59,7 @@ function look() {
   // A page with about as many elements as at the last look has come to rest, as far as can be
   // told for free: from here on it says when it changes. Until then the next look is in a moment.
   const count = document.getElementsByTagName("*").length;
-  if (elements >= 0 && Math.abs(count - elements) < MANY) {
+  if (elements >= 0 && Math.abs(count - elements) < MANY && !busy) {
     whole = false;
     changes.observe(document, { subtree: true, childList: true, attributeFilter: ["class", "style", "hidden", "open"] });
   } else {
@@ -71,7 +72,7 @@ const changes = new MutationObserver(records => {
   changed += records.length;
   if (changed > MANY) {
     changes.disconnect();
-    whole = true;
+    whole = busy = true;
     elements = -1;
     added = [];
   } else if (main) {
