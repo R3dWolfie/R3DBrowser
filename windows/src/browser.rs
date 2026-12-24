@@ -678,11 +678,21 @@ impl Browser {
         true
     }
 
-    /// The page left full screen by itself, or on Esc.
+    /// The page left full screen by itself.
     pub fn left_full_screen(&self, tab: &Rc<Tab>) {
         if self.full_screen.borrow().as_ref().is_some_and(|full| full.tab.ptr_eq(&Rc::downgrade(tab))) {
             self.restore_bars();
         }
+    }
+
+    /// Esc was pressed in the page in front. Returns whether that was to end full screen.
+    pub fn escape(self: &Rc<Self>) -> bool {
+        let full = self.full_screen.borrow().is_some();
+        if full {
+            let this = self.clone();
+            glib::idle_add_local_once(move || this.end_full_screen());
+        }
+        full
     }
 
     /// Ends full screen for another reason, and tells the page.

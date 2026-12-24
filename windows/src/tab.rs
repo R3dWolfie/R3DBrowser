@@ -133,7 +133,8 @@ impl Tab {
 
     /// Shows a page WebKit made, as for a link that opens a new tab.
     pub fn adopt(&self, view: Rc<View>) {
-        crate::wheel::smooth(view.window());
+        let browser = self.browser.clone();
+        crate::wheel::hook(view.window(), Rc::new(move || browser.upgrade().is_some_and(|browser| browser.escape())));
         view.set_visible(self.area.is_mapped());
         self.view.replace(Some(view));
         self.stack.set_visible_child_name("web");
