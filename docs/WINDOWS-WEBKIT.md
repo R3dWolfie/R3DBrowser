@@ -200,8 +200,10 @@ at 720p and 10 to 13 at 1080p. The graphics card decodes. The time goes to the p
 67 ms for each frame at 720p, and to the painter, 28 to 36 ms. In the page process it is copying:
 each tile of 512 pixels asks for the whole frame again, and one tile took 9 ms, six 42 to 51.
 WebKit counts frames that were never painted as shown, so YouTube does not lower the quality.
-`0006-video-frame-copied-once.patch` lets the tiles of an update share one image. It is not
-compiled or measured yet.
+`0006-video-frame-copied-once.patch` lets the tiles of an update share one image. With it (run
+51586336370) 34 to 36 frames a second are shown at 720p and 28 to 30 at 1080p, and the page
+process spends 16 to 20 ms on a frame at 720p. Scrolling with the playing video in sight gains
+little, 10 to 15 steps a second instead of 8 to 12: there the page's own painting takes the time.
 
 **Faster, later.** GStreamer's Direct3D 11 decoders can leave the frame on the graphics card
 (`memory:D3D11Memory`). A video layer for the Windows compositor, taking a shared Direct3D texture

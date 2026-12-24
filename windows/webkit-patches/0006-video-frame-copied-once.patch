@@ -16,7 +16,9 @@ ones. cancelRepaint() says it too, because it drops a repaint() that was to come
 The image goes when the page is hidden. While a video is paused in sight one frame stays in
 memory: 3.5 MB at 720p and 8 MB at 1080p.
 
-Not compiled yet, and so not measured.
+Measured on YouTube on an i3-10110U, a video of 60 frames a second drawn at 1296x729, shown each
+second without and with this patch: 18 to 21 and 34 to 36 at 720p, 13 and 28 to 30 at 1080p. The
+page process spends 16 to 20 ms on a frame instead of 46 to 55 at 720p.
 
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 index 30341a526..a152fa050 100644
