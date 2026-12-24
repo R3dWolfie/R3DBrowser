@@ -1,7 +1,7 @@
 //! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
 use crate::browser::Browser;
 use crate::webkit::{Answer, Events, Question, Ref, View};
-use crate::{address, dialogs};
+use crate::{address, backdrop, dialogs};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
@@ -29,7 +29,7 @@ pub struct Tab {
 impl Tab {
     pub fn new(browser: &Rc<Browser>, uri: &str) -> Rc<Self> {
         let stack = gtk::Stack::new();
-        let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
+        let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).css_classes(["page-area"]).build();
         let retry = gtk::Button::builder().label("Try Again").halign(gtk::Align::Center).css_classes(["pill", "suggested-action"]).build();
         let error = adw::StatusPage::builder().icon_name("dialog-warning-symbolic").child(&retry).css_classes(["error-page"]).build();
         stack.add_named(&browser.blank_page(), Some("blank"));
@@ -117,7 +117,7 @@ impl Tab {
         let Some(browser) = self.browser.upgrade() else { return };
         let view = self.view().unwrap_or_else(|| {
             let view = View::new(browser.engine(), browser.hwnd(), Rc::new(Link(Rc::downgrade(self))));
-            self.adopt(view.clone());
+            self.put(view.clone(), true);
             view
         });
         self.stack.set_visible_child_name("web");
@@ -133,6 +133,17 @@ impl Tab {
 
     /// Shows a page WebKit made, as for a link that opens a new tab.
     pub fn adopt(&self, view: Rc<View>) {
+        // It may never load anything: a script can write into it as it is.
+        self.put(view, false);
+    }
+
+    fn put(&self, view: Rc<View>, empty: bool) {
+        let page = Rc::downgrade(&view);
+        backdrop::lay(view.window(), empty, move || {
+            if let Some(page) = page.upgrade() {
+                page.redraw();
+            }
+        });
         crate::wheel::smooth(view.window());
         view.set_visible(self.area.is_mapped());
         self.view.replace(Some(view));
@@ -158,6 +169,7 @@ impl Tab {
         let (x, y) = (pixels(bounds.x() as f64 + left), pixels(bounds.y() as f64 + top));
         let right = pixels(bounds.x() as f64 + left + bounds.width() as f64);
         let bottom = pixels(bounds.y() as f64 + top + bounds.height() as f64);
+        backdrop::tint(view.window(), self.area.color());
         view.set_scale(scale);
         view.place(x, y, right - x, bottom - y);
     }
@@ -240,6 +252,14 @@ impl Events for Link {
             tab.failed.set(false);
             tab.stack.set_visible_child_name("web");
             tab.changed();
+        });
+    }
+
+    fn arrived(&self) {
+        self.with(|tab, _| {
+            if let Some(view) = tab.view() {
+                backdrop::arrived(view.window());
+            }
         });
     }
 

@@ -11,6 +11,7 @@ use std::ptr::null;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, MSG, MoveWindow, SW_HIDE, SW_SHOWNA, ShowWindow};
 
 /// Any WebKit object. They are all reference counted; "Create" and "Copy" hand over a reference.
@@ -194,7 +195,7 @@ struct NavigationClient {
     did_start: extern "C" fn(Ref, Ref, Ref, Info),
     did_redirect: Unused,
     did_fail_provisional: extern "C" fn(Ref, Ref, Ref, Ref, Info),
-    did_commit: Unused,
+    did_commit: extern "C" fn(Ref, Ref, Ref, Info),
     did_finish: Unused,
     did_fail: extern "C" fn(Ref, Ref, Ref, Ref, Info),
     did_fail_in_subframe: Unused,
@@ -268,6 +269,8 @@ pub trait Events {
     /// The title, address, progress, or what Back and Forward can do has changed.
     fn changed(&self);
     fn started(&self);
+    /// A page has begun to arrive and takes the place of the one before.
+    fn arrived(&self);
     /// The page at the address did not load.
     fn failed(&self, uri: &str, code: i32, why: &str);
     fn crashed(&self);
@@ -303,6 +306,12 @@ extern "C" fn changed(info: Info) {
 extern "C" fn did_start(_: Ref, _: Ref, _: Ref, info: Info) {
     if let Some(tab) = tab(info) {
         tab.started();
+    }
+}
+
+extern "C" fn did_commit(_: Ref, _: Ref, _: Ref, info: Info) {
+    if let Some(tab) = tab(info) {
+        tab.arrived();
     }
 }
 
@@ -556,7 +565,7 @@ impl View {
             did_start,
             did_redirect: null(),
             did_fail_provisional: did_fail,
-            did_commit: null(),
+            did_commit,
             did_finish: null(),
             did_fail,
             did_fail_in_subframe: null(),
@@ -609,16 +618,26 @@ impl View {
     /// In real pixels, from the corner of the parent window.
     pub fn place(&self, x: i32, y: i32, width: i32, height: i32) {
         // SAFETY: the window lives as long as the view.
-        unsafe { MoveWindow(self.window(), x, y, width, height, 1) };
+        unsafe {
+            MoveWindow(self.window(), x, y, width, height, 1);
+            UpdateWindow(self.window()); // Until it has painted, one sees through what is new of it.
+        }
     }
 
     pub fn set_visible(&self, visible: bool) {
         // SAFETY: as in `place`.
-        unsafe { ShowWindow(self.window(), if visible { SW_SHOWNA } else { SW_HIDE }) };
-        if visible {
-            extern "C" fn done(_: Ref, _: *const c_void) {}
-            wk!(WKPageForceRepaint(self.page, null(), done)); // Or a page that was hidden stays black.
+        unsafe {
+            ShowWindow(self.window(), if visible { SW_SHOWNA } else { SW_HIDE });
+            UpdateWindow(self.window()); // As in `place`, and before WebKit draws the page again.
         }
+        if visible {
+            self.redraw(); // Or a page that was hidden stays black.
+        }
+    }
+
+    pub fn redraw(&self) {
+        extern "C" fn done(_: Ref, _: *const c_void) {}
+        wk!(WKPageForceRepaint(self.page, null(), done));
     }
 
     /// WebKit draws badly at fractional scales on Windows, so its own sample browser rounds too.
