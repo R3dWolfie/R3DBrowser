@@ -292,6 +292,28 @@ impl Events for Link {
         }
     }
 
+    fn enter_full_screen(&self, ready: Box<dyn FnOnce()>) {
+        let mut ready = Some(ready);
+        self.with(|tab, browser| {
+            let ready = ready.take();
+            // Later, as for a dialog: this changes the window while WebKit is still calling.
+            glib::idle_add_local_once(move || {
+                let fills = browser.enter_full_screen(&tab);
+                ready.into_iter().for_each(|ready| ready());
+                if !fills && let Some(view) = tab.view() {
+                    view.leave_full_screen(); // WebKit takes no for an answer only afterwards.
+                }
+            });
+        });
+        ready.into_iter().for_each(|ready| ready());
+    }
+
+    fn left_full_screen(&self) {
+        self.with(|tab, browser| {
+            glib::idle_add_local_once(move || browser.left_full_screen(&tab));
+        });
+    }
+
     fn download_path(&self, suggested: &str) -> Option<PathBuf> {
         let folder = self.0.upgrade()?.browser.upgrade()?.download_dir();
         std::fs::create_dir_all(&folder).ok()?;

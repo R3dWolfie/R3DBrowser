@@ -125,6 +125,13 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture ads_are_blocked
+      - name: Test that a page fills the screen
+        # Fails with a WebKit built without our 0005-full-screen-on-windows.patch.
+        working-directory: windows
+        timeout-minutes: 10
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture page_fills_the_screen
       - name: Test that a video plays
         # A short VP9 and Opus video in a page, played to its end by our WebKit through GStreamer,
         # and drawn into a canvas to see that its picture is there. Fails with a WebKit built

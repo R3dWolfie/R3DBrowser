@@ -15,7 +15,7 @@ use r3dbrowser_widgets::icons;
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
 use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -78,6 +78,13 @@ const ACTIONS: &[Action] = &[
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
 
+/// A page that fills the screen, as a video does.
+struct FullScreen {
+    tab: Weak<Tab>,
+    /// Whether the window filled the screen before the page did, which `F11` does.
+    window_did: bool,
+}
+
 pub struct Browser {
     window: adw::ApplicationWindow,
     tabs: adw::TabView,
@@ -88,6 +95,9 @@ pub struct Browser {
     bar: Rc<UrlBar<Browser>>,
     /// The bookmarks as the menu lists them.
     bookmarks: gio::Menu,
+    /// Everything above the page.
+    bars: [gtk::Widget; 4],
+    full_screen: RefCell<Option<FullScreen>>,
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
@@ -205,10 +215,8 @@ impl Browser {
         tab_bar.set_end_action_widget(Some(&new_tab));
         // All bars are above the page: nothing GTK draws can be seen on top of WebKit's window.
         let toolbar = adw::ToolbarView::builder().content(&tabs).build();
-        toolbar.add_top_bar(&header);
-        toolbar.add_top_bar(&tab_bar);
-        toolbar.add_top_bar(&note);
-        toolbar.add_top_bar(&find);
+        let bars: [gtk::Widget; 4] = [header.upcast(), tab_bar.upcast(), note.clone().upcast(), find.clone().upcast()];
+        bars.iter().for_each(|bar| toolbar.add_top_bar(bar));
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("R3DBrowser")
@@ -229,6 +237,8 @@ impl Browser {
             places,
             bar,
             bookmarks,
+            bars,
+            full_screen: RefCell::default(),
             back,
             forward,
             reload,
@@ -414,6 +424,26 @@ impl Browser {
                 }
             }
         ));
+        self.window.connect_fullscreened_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |window| {
+                if !window.is_fullscreen() {
+                    this.end_full_screen(); // F11, or Windows itself.
+                }
+            }
+        ));
+        self.window.connect_is_active_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |window| {
+                // Windows gives the keyboard to this window, not to the page, when the user comes
+                // back from another program. The page needs it: Esc has to work.
+                if window.is_active() && this.full_screen.borrow().is_some() {
+                    glib::idle_add_local_once(move || this.focus_page());
+                }
+            }
+        ));
         self.window.connect_close_request(clone!(
             #[weak(rename_to = this)]
             self,
@@ -573,6 +603,10 @@ impl Browser {
 
     /// Another tab is in front now.
     fn selected(self: &Rc<Self>) {
+        let front = self.current().map_or(Weak::new(), |tab| Rc::downgrade(&tab));
+        if self.full_screen.borrow().as_ref().is_some_and(|full| !full.tab.ptr_eq(&front)) {
+            self.end_full_screen(); // The page that filled the screen is closed or behind another.
+        }
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
         tab.wake();
         self.find.set_search_mode(false);
@@ -628,8 +662,49 @@ impl Browser {
         }
     }
 
-    /// Moves the keyboard from WebKit's window to this one.
+    /// Gives a page the whole screen, if it is the one in front. Without the bars' animation,
+    /// each step of which would have the page laid out anew.
+    pub fn enter_full_screen(&self, tab: &Rc<Tab>) -> bool {
+        if !self.current().is_some_and(|front| Rc::ptr_eq(&front, tab)) {
+            return false;
+        }
+        // An element of a page that fills the screen already can ask too.
+        if self.full_screen.borrow().is_none() {
+            self.full_screen.replace(Some(FullScreen { tab: Rc::downgrade(tab), window_did: self.window.is_fullscreen() }));
+            self.bars.iter().for_each(|bar| bar.set_visible(false));
+            self.window.fullscreen();
+        }
+        self.focus_page();
+        true
+    }
+
+    /// The page left full screen by itself, or on Esc.
+    pub fn left_full_screen(&self, tab: &Rc<Tab>) {
+        if self.full_screen.borrow().as_ref().is_some_and(|full| full.tab.ptr_eq(&Rc::downgrade(tab))) {
+            self.restore_bars();
+        }
+    }
+
+    /// Ends full screen for another reason, and tells the page.
+    fn end_full_screen(&self) {
+        if let Some(view) = self.restore_bars().and_then(|tab| tab.view()) {
+            view.leave_full_screen();
+        }
+    }
+
+    /// Undoes `enter_full_screen`. Returns the page's tab, if a page did fill the screen.
+    fn restore_bars(&self) -> Option<Rc<Tab>> {
+        let full = self.full_screen.take()?;
+        self.bars.iter().for_each(|bar| bar.set_visible(true));
+        if !full.window_did {
+            self.window.unfullscreen();
+        }
+        full.tab.upgrade()
+    }
+
+    /// Moves the keyboard from WebKit's window to this one, where the bars are needed again.
     fn take_keyboard(&self) {
+        self.end_full_screen();
         // SAFETY: the window exists.
         unsafe { SetFocus(self.hwnd()) };
     }
@@ -911,9 +986,9 @@ mod tests {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel, ReleaseDC, SelectObject};
     use windows_sys::Win32::Storage::Xps::PrintWindow;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState, VK_ESCAPE, VK_F11};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, IsWindowVisible, PostMessageW, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        GetSystemMetrics, GetWindowRect, IsWindowVisible, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     };
 
     /// A site on this machine. The link and the buttons fill the page, so that a click hits them.
@@ -938,6 +1013,9 @@ mod tests {
                     // It saves once, however often it is clicked.
                     "/save" => ("", format!("<title>Save</title><a {big} href='/two' download='saved.html' onclick='if (this.name) return false; this.name = 1'>save</a>")),
                     "/popup" => ("", "<title>Popup</title><script>open('/opened')</script>".into()),
+                    // A click has it fill the screen, the next one ends that. It says how large it is.
+                    "/full" => ("", format!("<title>Full</title><button {big} onclick='document.fullscreenElement ? document.exitFullscreen() : this.requestFullscreen().catch(why => refused = why)'>full</button>\
+                        <script>let refused = \"\"; setInterval(() => document.title = `${{document.fullscreenElement ? \"full\" : \"small\"}} ${{innerWidth}}x${{innerHeight}} ${{refused}}`, 100)</script>")),
                     "/file" => ("Content-Disposition: attachment; filename=\"report.txt\"\r\n", "the report".into()),
                     "/tall" => ("", "<title>Tall</title><div style='height:5000px'></div><script>let n = 0; onscroll = () => document.title = `moves ${++n}`</script>".into()),
                     _ => ("", "<title>Nothing</title>".into()),
@@ -1225,6 +1303,101 @@ mod tests {
             assert!(restored.view().is_none(), "a restored tab waits until it is looked at");
         });
         println!("real_pages passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// A page fills the screen and gives it back, in every way there is to end it. Needs our own
+    /// build of WebKit, with `0005-full-screen-on-windows.patch`, and covers the screen for some
+    /// seconds. usage: cargo test -- --ignored page_fills_the_screen
+    #[test]
+    #[ignore]
+    fn page_fills_the_screen() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&PathBuf::from(std::env::var_os("R3DBROWSER_WEBKIT").expect("dot-source env.ps1 first"))).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        // Without filter lists: this test is about pages, and stays off the internet.
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.settings.borrow_mut().maximized = false;
+        browser.present();
+        let site = serve();
+        glib::MainContext::default().block_on(async {
+            let page = format!("{site}/full");
+            browser.open_or_fill(&page);
+            until("the page loads", || title(&browser).starts_with("small ")).await;
+            let tab = browser.current().unwrap();
+            let says = |what: &str| tab.page().title().starts_with(what);
+            let bars = || browser.bars.iter().any(|bar| bar.is_mapped());
+            let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+            // WebKit's window, in real pixels, and the size the page itself sees.
+            let fills = || {
+                let mut shown = RECT::default();
+                unsafe { GetWindowRect(tab.view().unwrap().window(), &mut shown) };
+                (shown.left, shown.top, shown.right, shown.bottom) == (0, 0, screen.0, screen.1)
+            };
+            let small = || !fills() && bars() && !browser.window.is_fullscreen() && browser.full_screen.borrow().is_none();
+            let press = |key: u16| unsafe { PostMessageW(tab.view().unwrap().window(), WM_KEYDOWN, key.into(), 1) };
+            assert!(small());
+            let before = title(&browser);
+            let enter = async || {
+                click_until(&browser, "the page fills the screen", || says("full ")).await;
+                until("its window covers the screen, without bars", || fills() && !bars() && browser.window.is_fullscreen()).await;
+                until("the page has the new size", || title(&browser).split(' ').nth(1) != before.split(' ').nth(1)).await;
+            };
+
+            enter().await;
+            press(VK_ESCAPE);
+            until("Esc ends it", || says("small ") && small()).await;
+            until("the page has its old size again", || title(&browser) == before).await;
+
+            enter().await;
+            click_until(&browser, "the page ends it", || says("small ") && small()).await;
+
+            enter().await;
+            press(VK_F11);
+            until("F11 ends it, and the page knows", || says("small ") && small()).await;
+
+            enter().await;
+            browser.open(&format!("{site}/two"), true);
+            until("another tab in front ends it, and the page knows", || says("small ") && small()).await;
+            browser.tabs.set_selected_page(tab.page());
+            until("the page is in front again", || browser.current().is_some_and(|front| Rc::ptr_eq(&front, &tab))).await;
+
+            enter().await;
+            browser.focus_address();
+            until("going to the address bar ends it", || says("small ") && small()).await;
+            browser.focus_page();
+
+            // In a window that fills the screen already, only the bars go and come back.
+            browser.window.fullscreen();
+            until("the window fills the screen by itself", || browser.window.is_fullscreen() && bars()).await;
+            click_until(&browser, "the page fills it too", || says("full ") && fills() && !bars()).await;
+            press(VK_ESCAPE);
+            until("Esc leaves the window as it was", || says("small ") && bars() && browser.window.is_fullscreen()).await;
+            browser.window.unfullscreen();
+            until("and the window can leave it", small).await;
+
+            enter().await;
+            tab.view().unwrap().load(&format!("{site}/two"));
+            until("going to another page ends it", || says("Two") && small()).await;
+
+            tab.load(&page);
+            until("the page loads again", || says("small ")).await;
+            enter().await;
+            browser.close_page(tab.page());
+            until("closing the tab ends it", || {
+                title(&browser) == "Two" && bars() && !browser.window.is_fullscreen() && browser.full_screen.borrow().is_none()
+            })
+            .await;
+        });
+        println!("page_fills_the_screen passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 
