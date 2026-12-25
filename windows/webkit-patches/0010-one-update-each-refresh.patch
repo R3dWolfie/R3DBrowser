@@ -1,0 +1,256 @@
+On Windows a page gets one update for each refresh of the screen, and a video's frames wait in line
+for it instead of overwriting each other.
+
+The timer of 0008 went off 60 times a second beside the screen, not with it, and the page took only
+the newest frame. Frames do not come evenly: one that came a little early or late met no update, or
+two met the same one. Of 3599 frames of a 1080p60 video, 506 were overwritten before the page took
+them, 389 of those while nothing at all was under way (measured with 0009, on a 65 Hz screen).
+
+Now the updates follow the compositor's own clock, DwmGetCompositionTimingInfo: at once when the
+screen's current refresh has had none, otherwise with the next. Every second refresh on a 120 Hz
+screen. Up to three frames wait, and each update takes the oldest.
+
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index bc40139e..3f114d42 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -215,6 +215,11 @@ MediaPlayerPrivateGStreamer::MediaPlayerPrivateGStreamer(MediaPlayer& player)
+ #if USE(GRAPHICS_LAYER_WC)
+     lazyInitialize(m_videoLayer, makeUnique<WCVideoLayer>([this] {
+         copySampleToVideoLayer();
++    }, [this] {
++        RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }] {
++            if (RefPtr self = weakThis.get())
++                self->videoLayerFrameChanged();
++        });
+     }));
+ #endif
+ 
+diff --git a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+index 6ad3d39e..5a80c5d9 100644
+--- a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
++++ b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+@@ -30,6 +30,7 @@
+ #include "WCPlatformLayer.h"
+ #include <optional>
+ #include <wtf/Atomics.h>
++#include <wtf/Deque.h>
+ #include <wtf/Function.h>
+ #include <wtf/Lock.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -58,9 +59,11 @@ public:
+         int64_t time { WCFrameTimes::noFrame };
+     };
+ 
+-    // requestFrame has to call setFrame() with the video's current frame, if there is one.
+-    explicit WCVideoLayer(Function<void()>&& requestFrame)
++    // requestFrame has to call setFrame() with the video's current frame, if there is one, and
++    // requestUpdate setNeedsDisplay(), but not at once.
++    WCVideoLayer(Function<void()>&& requestFrame, Function<void()>&& requestUpdate)
+         : m_requestFrame(WTF::move(requestFrame))
++        , m_requestUpdate(WTF::move(requestUpdate))
+     {
+     }
+ 
+@@ -119,7 +122,7 @@ public:
+     void releaseFrames()
+     {
+         Locker locker { m_lock };
+-        m_nextFrame = std::nullopt;
++        m_waitingFrames.clear();
+         m_shownFrame = std::nullopt;
+         m_freeBitmaps.clear();
+     }
+@@ -128,15 +131,24 @@ public:
+     std::optional<Frame> takeFrame()
+     {
+         bool needsCurrentFrame = std::exchange(m_needsCurrentFrame, false);
+-        if (needsCurrentFrame)
++        if (needsCurrentFrame) {
++            {
++                // They are older than the current one.
++                Locker locker { m_lock };
++                while (!m_waitingFrames.isEmpty())
++                    recycle(m_waitingFrames.takeFirst().bitmap);
++            }
+             m_requestFrame();
++        }
+ 
+         Locker locker { m_lock };
+-        if (m_nextFrame) {
++        if (!m_waitingFrames.isEmpty()) {
+             // The compositor gets one update at a time, so it is done with the frame before this one.
+             if (m_shownFrame)
+                 recycle(WTF::move(m_shownFrame->bitmap));
+-            m_shownFrame = std::exchange(m_nextFrame, std::nullopt);
++            m_shownFrame = m_waitingFrames.takeFirst();
++            if (!m_waitingFrames.isEmpty())
++                m_requestUpdate();
+             return m_shownFrame;
+         }
+         if (needsCurrentFrame)
+@@ -164,15 +176,19 @@ public:
+     void setFrame(Frame&& frame)
+     {
+         Locker locker { m_lock };
+-        if (m_nextFrame) {
+-            WCFrameTimes::addSince("replaced", m_nextFrame->time, WCFrameTimes::nowIfEnabled());
+-            recycle(WTF::move(m_nextFrame->bitmap));
++        if (m_waitingFrames.size() == maximumWaitingFrames) {
++            auto oldest = m_waitingFrames.takeFirst();
++            WCFrameTimes::addSince("replaced", oldest.time, WCFrameTimes::nowIfEnabled());
++            recycle(WTF::move(oldest.bitmap));
+         }
+-        m_nextFrame = WTF::move(frame);
++        m_waitingFrames.append(WTF::move(frame));
+     }
+ 
+ private:
+     static constexpr size_t maximumFreeBitmaps = 2;
++    // Frames do not come evenly: after a late one, some come together. The page takes one for each
++    // refresh of the screen, so they wait here for a moment and none is left out.
++    static constexpr size_t maximumWaitingFrames = 3;
+ 
+     void updateWantsFrames() { m_wantsFrames.store(m_client && m_isVisible); }
+ 
+@@ -184,12 +200,13 @@ private:
+ 
+     Client* m_client { nullptr };
+     const Function<void()> m_requestFrame;
++    const Function<void()> m_requestUpdate;
+     bool m_isVisible { false };
+     bool m_needsCurrentFrame { false };
+     Atomic<bool> m_wantsFrames { false };
+ 
+     Lock m_lock;
+-    std::optional<Frame> m_nextFrame WTF_GUARDED_BY_LOCK(m_lock);
++    Deque<Frame> m_waitingFrames WTF_GUARDED_BY_LOCK(m_lock);
+     std::optional<Frame> m_shownFrame WTF_GUARDED_BY_LOCK(m_lock);
+     Vector<RefPtr<ShareableBitmap>> m_freeBitmaps WTF_GUARDED_BY_LOCK(m_lock);
+ };
+diff --git a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+index c2fae4e1..5cf01084 100644
+--- a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
++++ b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+@@ -26,10 +26,64 @@
+ #include "config.h"
+ #include "DisplayRefreshMonitorWin.h"
+ 
++#include <algorithm>
++#include <cmath>
++#include <windows.h>
++#include <dwmapi.h>
++#include <mutex>
++
+ namespace WebCore {
+ 
+ constexpr FramesPerSecond DefaultFramesPerSecond = 60;
+-static constexpr Seconds updateInterval { 1.0 / DefaultFramesPerSecond };
++
++struct ScreenRefresh {
++    // On the performance counter, like the time of counterNow().
++    Seconds last;
++    Seconds interval;
++};
++
++static Seconds counterTime(uint64_t ticks)
++{
++    static double ticksPerSecond;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        LARGE_INTEGER frequency;
++        QueryPerformanceFrequency(&frequency);
++        ticksPerSecond = static_cast<double>(frequency.QuadPart);
++    });
++    return Seconds { ticks / ticksPerSecond };
++}
++
++static Seconds counterNow()
++{
++    LARGE_INTEGER counter;
++    QueryPerformanceCounter(&counter);
++    return counterTime(counter.QuadPart);
++}
++
++// The screen's last refresh before `time`, and how far apart the refreshes are.
++static ScreenRefresh screenRefresh(Seconds time)
++{
++    using GetTimingInfo = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
++    static GetTimingInfo getTimingInfo;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        if (HMODULE library = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
++            getTimingInfo = reinterpret_cast<GetTimingInfo>(reinterpret_cast<void*>(GetProcAddress(library, "DwmGetCompositionTimingInfo")));
++    });
++
++    ScreenRefresh refresh { 0_s, 1_s / DefaultFramesPerSecond };
++    DWM_TIMING_INFO info { };
++    info.cbSize = sizeof(info);
++    if (getTimingInfo && SUCCEEDED(getTimingInfo(nullptr, &info))) {
++        auto interval = counterTime(info.qpcRefreshPeriod);
++        if (interval > 2_ms && interval < 50_ms)
++            refresh = { counterTime(info.qpcVBlank), interval };
++    }
++    // The compositor's answer can be some refreshes old, or be about the one to come.
++    refresh.last += refresh.interval * std::floor((time - refresh.last) / refresh.interval);
++    return refresh;
++}
+ 
+ RefPtr<DisplayRefreshMonitorWin> DisplayRefreshMonitorWin::create(PlatformDisplayID displayID)
+ {
+@@ -47,11 +101,11 @@ void DisplayRefreshMonitorWin::displayLinkCallbackFired()
+ {
+     Ref protectedThis { *this };
+ 
+-    // An update that comes a little late does not move the ones after it.
+-    auto now = MonotonicTime::now();
+-    m_nextUpdateTime += updateInterval;
+-    if (m_nextUpdateTime < now)
+-        m_nextUpdateTime = now + updateInterval;
++    // The refresh this update belongs to. A timer can be a moment early.
++    auto refresh = screenRefresh(counterNow() + 1_ms);
++    // Every second refresh of a 120 Hz screen, every one of a 60 or 75 Hz screen.
++    auto refreshesPerUpdate = std::max(1., std::floor(1.05 / (refresh.interval.value() * DefaultFramesPerSecond)));
++    m_nextUpdateTime = refresh.last + refresh.interval * refreshesPerUpdate;
+ 
+     displayLinkFired(m_currentUpdate);
+     m_currentUpdate = m_currentUpdate.nextUpdate();
+@@ -64,10 +118,11 @@ void DisplayRefreshMonitorWin::displayLinkCallbackFired()
+ 
+ bool DisplayRefreshMonitorWin::startNotificationMechanism()
+ {
+-    // At once when the last update is long enough ago. A timer that starts with the request would
+-    // merge the frames of a video, which come as far apart as the updates.
++    // At once when this refresh of the screen has had no update yet. One update for each refresh:
++    // two would show one picture less, and the frames of a video come nearly as fast as the screen
++    // can show them.
+     if (!m_timer.isActive())
+-        m_timer.startOneShot(std::max(0_s, m_nextUpdateTime - MonotonicTime::now()));
++        m_timer.startOneShot(std::max(0_s, m_nextUpdateTime - counterNow()));
+ 
+     return true;
+ }
+diff --git a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h
+index 69391af4..e8892c1c 100644
+--- a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h
++++ b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h
+@@ -27,8 +27,8 @@
+ 
+ #include "DisplayRefreshMonitor.h"
+ #include <wtf/CanMakeWeakPtr.h>
+-#include <wtf/MonotonicTime.h>
+ #include <wtf/RunLoop.h>
++#include <wtf/Seconds.h>
+ 
+ namespace WebCore {
+ 
+@@ -46,7 +46,8 @@ private:
+ 
+     RunLoop::Timer m_timer;
+     DisplayUpdate m_currentUpdate;
+-    MonotonicTime m_nextUpdateTime;
++    // On the performance counter, as the times of the screen are.
++    Seconds m_nextUpdateTime;
+ };
+ 
+ } // namespace WebCore

@@ -26,12 +26,18 @@ release whose number is higher than its own.
 - Windows: videos in pages play, with GStreamer, which our build of WebKit now uses and the
   installer brings (about 6 MB more). Both the plain `<video>` and Media Source, the way YouTube
   and most video sites stream, play VP9 and Opus in tests, seeking included, and AV1 is accepted.
-  H.264 is decoded by the graphics card only. YouTube itself has not been tried on a real PC yet.
+  H.264 is decoded by the graphics card only.
   GStreamer is loaded only when a page first plays something: until then it costs no memory,
   and WebKit's network and graphics processes never load it (about 10 MB less in all).
 - Windows: opening a page in a new tab no longer shows the desktop through the browser until the
   page appears. The tab keeps the colour of the browser's theme until then. The same goes for a page
   the graphics card draws, when a minimized window is opened again.
+- Windows: YouTube plays more smoothly. Behind its player it keeps a blurred picture, which was
+  drawn again for every frame of the video. That picture is now hidden: on a laptop with two
+  processor cores a 720p video shows 16 to 21 frames a second instead of 7 to 12.
+- Windows: 1080p videos of 60 frames a second play without losing frames, also on that laptop, and
+  take about a sixth of the processor time they took. The frames stay on the graphics card from the
+  decoder to the screen, and a page that is busy no longer holds its video up.
 
 ## 0.2.0 (22 December 2026)
 

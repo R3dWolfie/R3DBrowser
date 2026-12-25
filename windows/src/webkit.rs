@@ -67,11 +67,13 @@ api! {
     WKPageConfigurationSetPreferences(Ref, Ref);
     WKPageConfigurationSetUserContentController(Ref, Ref);
     WKUserContentControllerCreate() -> Ref;
+    WKUserContentControllerAddUserScript(Ref, Ref);
     WKUserContentControllerAddUserContentFilter(Ref, Ref);
     WKUserContentControllerRemoveAllUserContentFilters(Ref);
     WKUserContentExtensionStoreCreate(Ref) -> Ref;
     WKUserContentExtensionStoreCompile(Ref, Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
     WKUserContentExtensionStoreLookup(Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
+    WKUserScriptCreateWithSource(Ref, c_int, bool) -> Ref;
     WKViewCreate(RECT, Ref, HWND) -> Ref;
     WKViewGetWindow(Ref) -> HWND;
     WKViewGetPage(Ref) -> Ref;
@@ -445,6 +447,9 @@ extern "C" fn run_prompt(_: Ref, message: Ref, default: Ref, _: Ref, origin: Ref
     ask(info, origin, Question::Prompt(text_of(message), text_of(default)), answer);
 }
 
+/// When a script of ours runs: before anything of the page does.
+const AT_DOCUMENT_START: c_int = 0; // kWKInjectAtDocumentStart
+
 /// What all pages share: cookies, caches and the pool of page processes.
 pub struct Engine {
     configuration: Owned,
@@ -481,6 +486,9 @@ impl Engine {
         wk!(WKPageConfigurationSetPreferences(configuration.0, preferences.0));
         let content = Owned(wk!(WKUserContentControllerCreate()));
         wk!(WKPageConfigurationSetUserContentController(configuration.0, content.0));
+        // In the main frame only. A script added this way runs on every site, so it looks itself where it is.
+        let script = Owned(wk!(WKUserScriptCreateWithSource(string(include_str!("youtube.js")).0, AT_DOCUMENT_START, true)));
+        wk!(WKUserContentControllerAddUserScript(content.0, script.0));
         Self { configuration, content }
     }
 

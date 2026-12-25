@@ -106,16 +106,16 @@ def media(root):
     downloads = [named("webkit-build.txt", "GTK"), named("gstreamer-build.txt", "address")]
     folder = root / "build" / "media"
     stamp = folder / "made-from.txt"
-    made_from = "".join(f"{address} {checksum}\n" for address, checksum in downloads)
+    wanted = (
+        "include/glib-2.0/", "lib/glib-2.0/include/", "include/gstreamer-1.0/", "lib/gstreamer-1.0/include/",
+        "bin/pkg-config.exe", "bin/pkgconf-",
+    )
+    made_from = "".join(f"{address} {checksum}\n" for address, checksum in downloads) + "".join(f"{start}\n" for start in wanted)
     if stamp.exists() and stamp.read_text(encoding="utf-8") == made_from:
         print("GLib and GStreamer are there already.")
         return
     if folder.exists():
         shutil.rmtree(folder)
-    wanted = (
-        "include/glib-2.0/", "lib/glib-2.0/include/", "include/gstreamer-1.0/",
-        "bin/pkg-config.exe", "bin/pkgconf-",
-    )
     libraries = ("glib-2.0", "gobject-2.0", "gio-2.0", "gmodule-2.0", "gthread-2.0", "gmodule-no-export-2.0", "intl")
     for address, checksum in downloads:
         archive = root / "downloads" / address.rsplit("/", 1)[1]
