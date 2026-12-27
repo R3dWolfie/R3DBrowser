@@ -192,13 +192,40 @@ branch is still exercised upstream cannot be settled from source; `paint` itself
 **Cost.** A 1080p frame is 8 MB. It is converted to BGRA on the processor, copied into an image,
 drawn into tiles and uploaded as a texture: three or four passes over 8 MB, 30 times a second.
 Expect 1080p at 30 frames to be fine on a desktop processor, and 1080p at 60 or anything larger
-to drop frames. No worse than the Media Foundation player today. Measured: nothing.
+to drop frames. No worse than the Media Foundation player today.
+
+Measured since, on YouTube on an i3-10110U with a video of 60 frames a second drawn at 1296x729,
+without YouTube's blurred picture (`windows/src/youtube.js`): 16 to 23 frames a second are shown
+at 720p and 10 to 13 at 1080p. The graphics card decodes. The time goes to the page process, 42 to
+67 ms for each frame at 720p, and to the painter, 28 to 36 ms. In the page process it is copying:
+each tile of 512 pixels asks for the whole frame again, and one tile took 9 ms, six 42 to 51.
+WebKit counts frames that were never painted as shown, so YouTube does not lower the quality.
+`0006-video-frame-copied-once.patch` lets the tiles of an update share one image. With it (run
+51586336370) 34 to 36 frames a second are shown at 720p and 28 to 30 at 1080p, and the page
+process spends 16 to 20 ms on a frame at 720p. Scrolling with the playing video in sight gains
+little, 10 to 15 steps a second instead of 8 to 12: there the page's own painting takes the time.
 
 **Faster, later.** GStreamer's Direct3D 11 decoders can leave the frame on the graphics card
 (`memory:D3D11Memory`). A video layer for the Windows compositor, taking a shared Direct3D texture
 the way `WCPlatformLayerGCGL` takes a WebGL one, would remove every copy. That is new code on both
 sides of the process boundary, perhaps 500 to 1,000 lines. Do it only if the simple path proves
 too slow on real PCs.
+
+It did, and this is now how it works (`0007` to `0013`, December 2026):
+
+1. The decoder's frame is converted to BGRA on the graphics card by GStreamer's `d3d11convert`, into
+   textures that another process can open (`VideoTexturesGStreamer.cpp`).
+2. WebKit's sink waits for the frame's time. The page's first update with the video names its layer
+   to the compositor; every later frame goes there from the video's own thread, as the handle of its
+   texture. The page's main thread has no part in it (`WCVideoLayer.h`, `RemoteWCLayerTreeHostProxy.cpp`).
+3. The compositor in the GPU process opens each texture once and draws the page with it, once for each
+   refresh of the screen. Two frames may wait; more are lost, or the video would stay behind its sound.
+   Updates of the page join that drawing (`WCScene.cpp`).
+
+Frames go through memory, with the page's updates, where that cannot work: without the two elements, or
+when the compositor cannot open the textures three times in a row. `R3D_VIDEO_IN_MEMORY=1` and
+`R3D_VIDEO_TEXTURES_FAIL=1` make either happen. A canvas gets a frame read back from the card.
+`docs/VIDEO-SPEED-LOG.md` has what each step gained and how it was measured.
 
 ### GStreamer for Windows itself
 

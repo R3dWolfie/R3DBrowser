@@ -1,0 +1,26 @@
+A video from Media Source keeps two seconds of frames ready, so that a busy page does not stop it.
+
+The page's main thread hands the frames to the thread that plays them. It kept 0.1 to 0.2 seconds of
+them there, and the decoder has 0.35 more. YouTube fetches the next piece of a video about every eleven
+seconds, and the main thread was then busy taking it in for half a second to a second, as it comes in many
+small parts. In one run of three the video stood still for 0.78 seconds and lost 53 of 3600 frames.
+
+Now it is 1.5 to 2 seconds. The frames are compressed, and the page has them in memory anyway.
+
+diff --git a/Source/WebCore/platform/graphics/gstreamer/mse/TrackQueue.h b/Source/WebCore/platform/graphics/gstreamer/mse/TrackQueue.h
+index c6717c41..d3306d62 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/mse/TrackQueue.h
++++ b/Source/WebCore/platform/graphics/gstreamer/mse/TrackQueue.h
+@@ -68,8 +68,10 @@ private:
+     // high water level is reached, then it becomes false until the queue drains down to the low water level
+     // and the cycle repeats. This way we avoid stalls and minimize context switches.
+ 
+-    static const GstClockTime s_durationEnqueuedHighWaterLevel = 200 * GST_MSECOND;
+-    static const GstClockTime s_durationEnqueuedLowWaterLevel = 100 * GST_MSECOND;
++    // The main thread fills the queue, and it can be busy for a second, as when a page is sent the next
++    // piece of a video. The frames are still compressed.
++    static const GstClockTime s_durationEnqueuedHighWaterLevel = 2000 * GST_MSECOND;
++    static const GstClockTime s_durationEnqueuedLowWaterLevel = 1500 * GST_MSECOND;
+ 
+     GstClockTime durationEnqueued() const;
+     void checkLowLevel();

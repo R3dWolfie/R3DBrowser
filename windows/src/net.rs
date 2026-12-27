@@ -50,6 +50,15 @@ fn parts(url: &str) -> Result<(&str, u16, &str, bool)> {
 
 /// Downloads a file of at most `max` bytes. Waits for the network: not for the main thread.
 pub fn get(url: &str, max: usize) -> Result<Vec<u8>> {
+    request(url, "GET", None, max)
+}
+
+/// Sends `body`, which is of the type `kind`, and returns the answer, of at most `max` bytes.
+pub fn post(url: &str, kind: &str, body: &[u8], max: usize) -> Result<Vec<u8>> {
+    request(url, "POST", Some((kind, body)), max)
+}
+
+fn request(url: &str, method: &str, body: Option<(&str, &[u8])>, max: usize) -> Result<Vec<u8>> {
     let (host, port, path, secure) = parts(url)?;
     let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
     let ok = |done: i32, what: &str| -> Result<()> {
@@ -64,12 +73,15 @@ pub fn get(url: &str, max: usize) -> Result<Vec<u8>> {
         ok(WinHttpSetTimeouts(session.0, MINUTE, MINUTE, MINUTE, MINUTE), "timeouts")?;
         let connection = Handle::new(WinHttpConnect(session.0, wide(host).as_ptr(), port, 0), url)?;
         let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let request = Handle::new(WinHttpOpenRequest(connection.0, wide("GET").as_ptr(), wide(&path).as_ptr(), null(), null(), null(), flags), url)?;
+        let request = Handle::new(WinHttpOpenRequest(connection.0, wide(method).as_ptr(), wide(&path).as_ptr(), null(), null(), null(), flags), url)?;
         // Lists are text and several megabytes. Windows 8.1 and later unpack; earlier ones ask for nothing packed.
         const GZIP_AND_DEFLATE: u32 = 3;
         let unpack = GZIP_AND_DEFLATE;
         WinHttpSetOption(request.0, WINHTTP_OPTION_DECOMPRESSION, (&raw const unpack).cast(), size_of::<u32>() as u32);
-        ok(WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0), "could not connect")?;
+        let headers = body.map(|(kind, _)| wide(&format!("Content-Type: {kind}\r\n")));
+        let (headers, headers_length) = headers.as_ref().map_or((null(), 0), |h| (h.as_ptr(), u32::MAX)); // Ends in a zero.
+        let (data, length) = body.map_or((null(), 0), |(_, data)| (data.as_ptr().cast(), data.len() as u32));
+        ok(WinHttpSendRequest(request.0, headers, headers_length, data, length, length, 0), "could not connect")?;
         ok(WinHttpReceiveResponse(request.0, null_mut()), "no answer")?;
         let (mut status, mut size) = (0u32, size_of::<u32>() as u32);
         let level = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
@@ -124,5 +136,31 @@ mod tests {
         assert_eq!(get(&format!("{site}/list?x=1"), 70000).unwrap().len(), 70000);
         assert!(format!("{:#}", get(&format!("{site}/list?x=1"), 69999).unwrap_err()).contains("larger than expected"));
         assert!(format!("{:#}", get(&format!("{site}/gone"), 70000).unwrap_err()).contains("HTTP 404"));
+    }
+
+    #[test]
+    fn a_post_sends_its_body_and_its_type() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let (tell, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stream = listener.incoming().next().unwrap().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            // The head, then as much body as it says.
+            while !String::from_utf8_lossy(&request).contains("{\"a\":1}") {
+                let length = stream.read(&mut chunk).unwrap();
+                if length == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..length]);
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            tell.send(String::from_utf8_lossy(&request).into_owned()).unwrap();
+        });
+        assert_eq!(post(&format!("{site}/v1/crash"), "application/json", b"{\"a\":1}", 100).unwrap(), b"{}");
+        let request = heard.recv().unwrap();
+        assert!(request.starts_with("POST /v1/crash HTTP/1.1\r\n"), "{request}");
+        assert!(request.contains("Content-Type: application/json\r\n") && request.ends_with("\r\n\r\n{\"a\":1}"), "{request}");
     }
 }

@@ -37,6 +37,12 @@ fn mailer() -> Arc<dyn mail::Mailer> {
     Arc::new(smtp)
 }
 
+/// "3h" or "2d".
+fn ago(ms: i64) -> String {
+    let hours = ms / r3dsync::HOUR;
+    if hours < 48 { format!("{hours}h") } else { format!("{}d", hours / 24) }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let data: PathBuf = setting("R3DSYNC_DATA").unwrap_or_else(|| "data".into()).into();
@@ -48,6 +54,16 @@ async fn main() -> Result<(), String> {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&temporary).map_err(|e| format!("{temporary}: {e}"))?;
     }
     let database = db::open(&data.join("r3dsync.db")).map_err(|e| e.to_string())?;
+    if std::env::args().nth(1).as_deref() == Some("crashes") {
+        // r3dsync crashes [days]: what crashed lately, the most frequent first.
+        let days: i64 = std::env::args().nth(2).and_then(|d| d.parse().ok()).unwrap_or(7);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+        for cause in db::crashes(&database, now - days * r3dsync::DAY).map_err(|e| e.to_string())? {
+            println!("{} x{}, last {} ago, versions {}", cause.signature, cause.count, ago(now - cause.last), cause.versions.join(" "));
+            println!("  {}", cause.example);
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("new-epoch") {
         db::new_epochs(&database).map_err(|e| e.to_string())?;
         println!("every device will send its data again at its next sync");

@@ -18,6 +18,7 @@ impl Events for Log {
     fn started(&self) {
         println!("started");
     }
+    fn arrived(&self) {}
     fn failed(&self, uri: &str, code: i32, why: &str) {
         println!("failed {code}: {why} ({uri})");
     }

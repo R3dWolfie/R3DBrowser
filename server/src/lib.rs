@@ -6,6 +6,7 @@
 pub mod db;
 pub mod mail;
 mod accounts;
+pub mod crashes;
 mod passkeys;
 mod records;
 
@@ -816,6 +817,7 @@ pub fn app(state: Arc<State>) -> Router {
         .route("/v1/sync", delete(records::wipe))
         .route("/v1/sync/{collection}", get(records::changes).post(records::store))
         .route("/v1/sync/{collection}/wait", get(records::wait))
+        .route("/v1/crash", post(crashes::report))
         .fallback(|| async { refused(StatusCode::NOT_FOUND, "not_found") })
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST))
         // A request that is not answered in time is given up. Its body was read before that.

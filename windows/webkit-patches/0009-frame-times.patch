@@ -1,0 +1,655 @@
+Notes when each step of a video frame begins and ends, for scripts that measure. Only when the
+environment variable R3D_FRAME_TIMES names a folder: each process then writes a file there, with
+a line for each step: its name, the frame's time in the video, start, end, thread. Otherwise a
+frame costs a few checks of a flag.
+
+Steps in the page process: every element of GStreamer a frame goes into and comes out of (demuxer,
+decoder, converter), the copies out of GStreamer, the wait for the main thread, the update of the
+page. In the GPU process: the upload to a texture, drawing the page, the swap, and the screen's
+refresh after it. The frame's time goes along with the frame, and the times are those of the
+performance counter, so that both files can be put together.
+
+R3D_FRAME_TIMES_FINISH also waits for the graphics card after the upload and after drawing, which
+shows how long they take there and slows everything down.
+
+diff --git a/Source/WebCore/platform/TextureMapper.cmake b/Source/WebCore/platform/TextureMapper.cmake
+index 285591f8..0801df27 100644
+--- a/Source/WebCore/platform/TextureMapper.cmake
++++ b/Source/WebCore/platform/TextureMapper.cmake
+@@ -59,10 +59,13 @@ if (USE_GRAPHICS_LAYER_WC)
+     )
+     list(APPEND WebCore_SOURCES
+         platform/graphics/texmap/TextureMapperSparseBackingStore.cpp
++
++        platform/graphics/wc/WCFrameTimes.cpp
+     )
+     list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+         platform/graphics/texmap/TextureMapperSparseBackingStore.h
+ 
++        platform/graphics/wc/WCFrameTimes.h
+         platform/graphics/wc/WCPlatformLayer.h
+         platform/graphics/wc/WCVideoLayer.h
+     )
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerFrameTimes.h b/Source/WebCore/platform/graphics/gstreamer/GStreamerFrameTimes.h
+new file mode 100644
+index 00000000..2118576d
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerFrameTimes.h
+@@ -0,0 +1,93 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(VIDEO) && USE(GSTREAMER) && USE(GRAPHICS_LAYER_WC)
++
++#include "GStreamerCommon.h"
++#include "WCFrameTimes.h"
++#include <stdio.h>
++#include <wtf/glib/GUniquePtr.h>
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++
++namespace WebCore {
++
++// Notes when each buffer of video goes into an element and when it comes out. See WCFrameTimes.
++inline void watchFramesInPad(GstPad* pad)
++{
++    static constexpr auto type = static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_PUSH | GST_PAD_PROBE_TYPE_BUFFER);
++    gst_pad_add_probe(pad, type, [](GstPad* pad, GstPadProbeInfo* info, gpointer) -> GstPadProbeReturn {
++        auto time = WCFrameTimes::now();
++        GRefPtr caps = adoptGRef(gst_pad_get_current_caps(pad));
++        if (!caps || !gst_caps_get_size(caps.get()))
++            return GST_PAD_PROBE_OK;
++        if (!g_str_has_prefix(gst_structure_get_name(gst_caps_get_structure(caps.get(), 0)), "video/"))
++            return GST_PAD_PROBE_OK;
++
++        auto* element = GST_OBJECT_PARENT(pad);
++        char step[96];
++        snprintf(step, sizeof(step), "%s.%s", element ? GST_OBJECT_NAME(element) : "none", gst_pad_get_direction(pad) == GST_PAD_SRC ? "out" : "in");
++        if (g_object_get_data(G_OBJECT(pad), "r3d-frame-times-caps") != caps.get()) {
++            g_object_set_data(G_OBJECT(pad), "r3d-frame-times-caps", caps.get());
++            GUniquePtr<char> text(gst_caps_to_string(caps.get()));
++            char capsStep[104];
++            snprintf(capsStep, sizeof(capsStep), "%s.caps", step);
++            WCFrameTimes::add(capsStep, WCFrameTimes::noFrame, time, time, text.get());
++        }
++        GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
++        WCFrameTimes::add(step, GST_BUFFER_PTS_IS_VALID(buffer) ? static_cast<int64_t>(GST_BUFFER_PTS(buffer)) : WCFrameTimes::noFrame, time, time);
++        return GST_PAD_PROBE_OK;
++    }, nullptr, nullptr);
++}
++
++inline void watchFramesInElement(GstElement* element)
++{
++    if (GST_IS_BIN(element))
++        return;
++    g_signal_connect(element, "pad-added", G_CALLBACK(+[](GstElement*, GstPad* pad, gpointer) {
++        watchFramesInPad(pad);
++    }), nullptr);
++    for (GstPad* pad : GstIteratorAdaptor<GstPad>(gst_element_iterate_pads(element)))
++        watchFramesInPad(pad);
++}
++
++inline void watchFrames(GstElement* pipeline)
++{
++    if (!WCFrameTimes::isEnabled())
++        return;
++    g_signal_connect(pipeline, "deep-element-added", G_CALLBACK(+[](GstBin*, GstBin*, GstElement* element, gpointer) {
++        watchFramesInElement(element);
++    }), nullptr);
++    for (GstElement* element : GstIteratorAdaptor<GstElement>(gst_bin_iterate_recurse(GST_BIN_CAST(pipeline))))
++        watchFramesInElement(element);
++}
++
++} // namespace WebCore
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++
++#endif // ENABLE(VIDEO) && USE(GSTREAMER) && USE(GRAPHICS_LAYER_WC)
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index a89e78ab..bc40139e 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -132,6 +132,7 @@
+ #endif // USE(COORDINATED_GRAPHICS)
+ 
+ #if USE(GRAPHICS_LAYER_WC)
++#include "GStreamerFrameTimes.h"
+ #include "ShareableBitmap.h"
+ #include "WCVideoLayer.h"
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+@@ -3969,6 +3970,10 @@ void MediaPlayerPrivateGStreamer::createGSTPlayBin(const URL& url)
+ 
+     GST_INFO_OBJECT(pipeline(), "Using legacy playbin element: %s", boolForPrinting(m_isLegacyPlaybin));
+ 
++#if USE(GRAPHICS_LAYER_WC)
++    watchFrames(m_pipeline.get());
++#endif
++
+     // Let also other listeners subscribe to (application) messages in this bus.
+     GRefPtr bus = adoptGRef(gst_pipeline_get_bus(GST_PIPELINE(m_pipeline.get())));
+     gst_bus_enable_sync_message_emission(bus.get());
+@@ -4508,7 +4513,8 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
+         // Nothing to wait for: a frame the page has no time for is replaced by the next one.
+         copySampleToVideoLayer();
+         if (!m_isVideoLayerUpdateScheduled.exchange(true)) {
+-            RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }] {
++            RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }, asked = WCFrameTimes::nowIfEnabled()] {
++                WCFrameTimes::addSince("wait-main-thread", WCFrameTimes::noFrame, asked);
+                 if (RefPtr self = weakThis.get())
+                     self->videoLayerFrameChanged();
+             });
+@@ -4762,8 +4768,12 @@ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+     if (!presentationSize)
+         return;
+ 
++    auto* buffer = gst_sample_get_buffer(sample.get());
++    int64_t frameTime = GST_BUFFER_PTS_IS_VALID(buffer) ? static_cast<int64_t>(GST_BUFFER_PTS(buffer)) : WCFrameTimes::noFrame;
++    auto start = WCFrameTimes::nowIfEnabled();
+     Ref frame = VideoFrameGStreamer::create(WTF::move(sample), { IntSize(*presentationSize), WTF::move(videoInfo) });
+     RefPtr image = frame->copyNativeImage();
++    WCFrameTimes::addSince("copy-image", frameTime, start);
+     if (!image)
+         return;
+ 
+@@ -4771,10 +4781,12 @@ void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
+     if (!image->platformImage()->peekPixels(&pixmap))
+         return;
+ 
++    start = WCFrameTimes::nowIfEnabled();
+     RefPtr bitmap = m_videoLayer->bitmapForFrame({ pixmap.width(), pixmap.height() });
+     if (!bitmap || !copyVideoFrame(pixmap, *bitmap))
+         return;
+-    m_videoLayer->setFrame({ WTF::move(bitmap), !pixmap.isOpaque() });
++    WCFrameTimes::addSince("copy-shared", frameTime, start);
++    m_videoLayer->setFrame({ WTF::move(bitmap), !pixmap.isOpaque(), frameTime });
+ }
+ #endif // USE(GRAPHICS_LAYER_WC)
+ 
+diff --git a/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp b/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp
+index 35014cd7..610e0d5b 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/mse/AppendPipeline.cpp
+@@ -26,6 +26,7 @@
+ #include "AudioTrackPrivateGStreamer.h"
+ #include "GStreamerCommon.h"
+ #include "GStreamerEMEUtilities.h"
++#include "GStreamerFrameTimes.h"
+ #include "GStreamerMediaDescription.h"
+ #include "GStreamerRegistryScannerMSE.h"
+ #include "InbandTextTrackPrivateGStreamer.h"
+@@ -279,6 +280,9 @@ AppendPipeline::AppendPipeline(SourceBufferPrivateGStreamer& sourceBufferPrivate
+     m_pipeline = gst_pipeline_new(makeUTF8CString(pipelineName).legacyCStringPointer());
+     registerActivePipeline(m_pipeline);
+     connectSimpleBusMessageCallback(m_pipeline.get());
++#if USE(GRAPHICS_LAYER_WC)
++    watchFrames(m_pipeline.get());
++#endif
+ 
+     GRefPtr bus = adoptGRef(gst_pipeline_get_bus(GST_PIPELINE(m_pipeline.get())));
+     gst_bus_enable_sync_message_emission(bus.get());
+diff --git a/Source/WebCore/platform/graphics/wc/WCFrameTimes.cpp b/Source/WebCore/platform/graphics/wc/WCFrameTimes.cpp
+new file mode 100644
+index 00000000..b9203f53
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/wc/WCFrameTimes.cpp
+@@ -0,0 +1,126 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "WCFrameTimes.h"
++
++#if USE(GRAPHICS_LAYER_WC)
++
++#include <mutex>
++#include <stdio.h>
++#include <stdlib.h>
++#include <windows.h>
++#include <dwmapi.h>
++#include <wtf/Lock.h>
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++
++namespace WebCore::WCFrameTimes {
++
++static FILE* output()
++{
++    static FILE* file;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        const char* folder = getenv("R3D_FRAME_TIMES");
++        if (!folder || !*folder)
++            return;
++        char path[MAX_PATH];
++        snprintf(path, sizeof(path), "%s\\%lu.csv", folder, GetCurrentProcessId());
++        file = fopen(path, "w");
++        if (!file)
++            return;
++        setvbuf(file, nullptr, _IOFBF, 1 << 16);
++        LARGE_INTEGER frequency;
++        QueryPerformanceFrequency(&frequency);
++        fprintf(file, "frequency,-1,%lld,0,0,\n", frequency.QuadPart);
++    });
++    return file;
++}
++
++bool isEnabled()
++{
++    return output();
++}
++
++bool waitsForGPU()
++{
++    static bool waits;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        waits = isEnabled() && getenv("R3D_FRAME_TIMES_FINISH");
++    });
++    return waits;
++}
++
++int64_t now()
++{
++    LARGE_INTEGER counter;
++    QueryPerformanceCounter(&counter);
++    return counter.QuadPart;
++}
++
++void add(const char* step, int64_t frame, int64_t start, int64_t end, const char* detail)
++{
++    static Lock lock;
++    static int64_t lastFlush;
++
++    FILE* file = output();
++    if (!file)
++        return;
++    Locker locker { lock };
++    fprintf(file, "%s,%lld,%lld,%lld,%lu,%s\n", step, static_cast<long long>(frame), static_cast<long long>(start), static_cast<long long>(end), GetCurrentThreadId(), detail);
++    // The process may be ended at any time. The counter runs at 10 MHz: once a second.
++    if (end - lastFlush < 10000000)
++        return;
++    lastFlush = end;
++    fflush(file);
++}
++
++void addScreenRefresh(int64_t frame)
++{
++    using GetTimingInfo = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
++    static GetTimingInfo getTimingInfo;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        if (HMODULE library = LoadLibraryW(L"dwmapi.dll"))
++            getTimingInfo = reinterpret_cast<GetTimingInfo>(reinterpret_cast<void*>(GetProcAddress(library, "DwmGetCompositionTimingInfo")));
++    });
++    if (!isEnabled() || !getTimingInfo)
++        return;
++    DWM_TIMING_INFO info { };
++    info.cbSize = sizeof(info);
++    if (FAILED(getTimingInfo(nullptr, &info)))
++        return;
++    char detail[64];
++    snprintf(detail, sizeof(detail), "%llu %llu", static_cast<unsigned long long>(info.cRefresh), static_cast<unsigned long long>(info.qpcRefreshPeriod));
++    add("screen", frame, static_cast<int64_t>(info.qpcVBlank), now(), detail);
++}
++
++} // namespace WebCore::WCFrameTimes
++
++WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++
++#endif // USE(GRAPHICS_LAYER_WC)
+diff --git a/Source/WebCore/platform/graphics/wc/WCFrameTimes.h b/Source/WebCore/platform/graphics/wc/WCFrameTimes.h
+new file mode 100644
+index 00000000..8563c3d4
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/wc/WCFrameTimes.h
+@@ -0,0 +1,73 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <stdint.h>
++
++namespace WebCore::WCFrameTimes {
++
++// When each step of a video frame began and ended, for measuring. The environment variable
++// R3D_FRAME_TIMES names a folder, and each process writes a file of its own into it. Without the
++// variable nothing is noted. Times are those of the performance counter, the same in all processes.
++
++// A frame is known by its time in the video, in nanoseconds.
++constexpr int64_t noFrame = -1;
++
++WEBCORE_EXPORT bool isEnabled();
++// R3D_FRAME_TIMES_FINISH: wait for the graphics card after each step, to see how long it takes.
++WEBCORE_EXPORT bool waitsForGPU();
++WEBCORE_EXPORT int64_t now();
++WEBCORE_EXPORT void add(const char* step, int64_t frame, int64_t start, int64_t end, const char* detail = "");
++// The screen's last refresh, as the desktop's compositor counts them.
++WEBCORE_EXPORT void addScreenRefresh(int64_t frame);
++
++inline int64_t nowIfEnabled() { return isEnabled() ? now() : 0; }
++
++inline void addSince(const char* step, int64_t frame, int64_t start)
++{
++    if (isEnabled())
++        add(step, frame, start, now());
++}
++
++class Step {
++public:
++    explicit Step(const char* step, int64_t frame = noFrame)
++        : m_step(step)
++        , m_frame(frame)
++        , m_start(nowIfEnabled())
++    {
++    }
++    ~Step() { addSince(m_step, m_frame, m_start); }
++
++    void setFrame(int64_t frame) { m_frame = frame; }
++
++private:
++    const char* m_step;
++    int64_t m_frame;
++    int64_t m_start;
++};
++
++} // namespace WebCore::WCFrameTimes
+diff --git a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+index 9ed5d072..6ad3d39e 100644
+--- a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
++++ b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+@@ -26,6 +26,7 @@
+ #pragma once
+ 
+ #include "ShareableBitmap.h"
++#include "WCFrameTimes.h"
+ #include "WCPlatformLayer.h"
+ #include <optional>
+ #include <wtf/Atomics.h>
+@@ -54,6 +55,7 @@ public:
+     struct Frame {
+         RefPtr<ShareableBitmap> bitmap;
+         bool hasAlpha { false };
++        int64_t time { WCFrameTimes::noFrame };
+     };
+ 
+     // requestFrame has to call setFrame() with the video's current frame, if there is one.
+@@ -162,8 +164,10 @@ public:
+     void setFrame(Frame&& frame)
+     {
+         Locker locker { m_lock };
+-        if (m_nextFrame)
++        if (m_nextFrame) {
++            WCFrameTimes::addSince("replaced", m_nextFrame->time, WCFrameTimes::nowIfEnabled());
+             recycle(WTF::move(m_nextFrame->bitmap));
++        }
+         m_nextFrame = WTF::move(frame);
+     }
+ 
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
+index d55b61a6..a9a58bc3 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/RemoteWCLayerTreeHost.cpp
+@@ -36,6 +36,7 @@
+ #include "WCScene.h"
+ #include "WCUpdateInfo.h"
+ #include <WebCore/ProcessIdentifier.h>
++#include <WebCore/WCFrameTimes.h>
+ #include <wtf/TZoneMallocInlines.h>
+ 
+ namespace WebKit {
+@@ -100,7 +101,8 @@ uint64_t RemoteWCLayerTreeHost::messageSenderDestinationID() const
+ 
+ void RemoteWCLayerTreeHost::update(WCUpdateInfo&& update, CompletionHandler<void(std::optional<WebKit::UpdateInfo>)>&& completionHandler)
+ {
+-    remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get(), update = WTF::move(update), completionHandler = WTF::move(completionHandler)]() mutable {
++    remoteGraphicsStreamWorkQueue().dispatch([scene = m_scene.get(), update = WTF::move(update), completionHandler = WTF::move(completionHandler), received = WebCore::WCFrameTimes::nowIfEnabled()]() mutable {
++        WebCore::WCFrameTimes::addSince("wait-gpu-thread", WebCore::WCFrameTimes::noFrame, received);
+         auto updateInfo = scene->update(WTF::move(update));
+         RunLoop::mainSingleton().dispatch([updateInfo = WTF::move(updateInfo), completionHandler = WTF::move(completionHandler)]() mutable {
+             completionHandler(WTF::move(updateInfo));
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+index 0d929a80..62efb4a7 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+@@ -43,6 +43,8 @@
+ #include <WebCore/TextureMapperLayer.h>
+ #include <WebCore/TextureMapperPlatformLayer.h>
+ #include <WebCore/TextureMapperSparseBackingStore.h>
++#include <WebCore/WCFrameTimes.h>
++#include <mutex>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/UniqueRef.h>
+ 
+@@ -50,6 +52,12 @@ namespace WebKit {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(WCScene);
+ 
++static void waitForGPUIfMeasuring()
++{
++    if (WebCore::WCFrameTimes::waitsForGPU())
++        glFinish();
++}
++
+ // Shows a video. The frame stays at the video's own size, and the GPU fits it to the page.
+ class WCSceneVideoLayer final : public WebCore::TextureMapperPlatformLayer {
+     WTF_MAKE_TZONE_ALLOCATED_INLINE(WCSceneVideoLayer);
+@@ -134,6 +142,16 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+         return std::nullopt;
+     m_textureMapper->releaseUnusedTexturesNow();
+ 
++    // The video's frame that comes with this update.
++    int64_t frameTime = WebCore::WCFrameTimes::noFrame;
++    WebCore::WCFrameTimes::Step updateStep("scene-update");
++    if (WebCore::WCFrameTimes::isEnabled()) {
++        static std::once_flag onceFlag;
++        std::call_once(onceFlag, [] {
++            WebCore::WCFrameTimes::add("renderer", WebCore::WCFrameTimes::noFrame, 0, 0, reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
++        });
++    }
++
+     for (auto id : update.addedLayers) {
+         auto layer = makeUnique<Layer>();
+         m_layers.add(id, WTF::move(layer));
+@@ -196,6 +214,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                     else {
+                         auto bitmap = tileUpdate.backingStore.bitmap();
+                         if (bitmap) {
++                            WebCore::WCFrameTimes::Step step("upload-tile");
+                             if (RefPtr image = WebCore::NativeImage::create(bitmap->createPlatformImage(WebCore::BackingStoreCopy::DontCopyBackingStore)))
+                                 backingStore.updateContents(tileUpdate.index, *image, tileUpdate.dirtyRect);
+                         }
+@@ -263,8 +282,13 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                 }
+                 if (!layer->videoLayer)
+                     layer->videoLayer = makeUnique<WCSceneVideoLayer>();
+-                if (RefPtr bitmap = layerUpdate.platformLayer.videoFrame.bitmap())
++                if (RefPtr bitmap = layerUpdate.platformLayer.videoFrame.bitmap()) {
++                    frameTime = layerUpdate.platformLayer.videoFrameTime;
++                    updateStep.setFrame(frameTime);
++                    WebCore::WCFrameTimes::Step step("upload", frameTime);
+                     layer->videoLayer->setFrame(*bitmap, layerUpdate.platformLayer.videoFrameHasAlpha);
++                    waitForGPUIfMeasuring();
++                }
+                 layer->texmapLayer->setContentsLayer(layer->videoLayer.get());
+             } else {
+                 WCContentBuffer* contentBuffer = nullptr;
+@@ -315,6 +339,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+     } else
+         glViewport(0, 0, update.viewport.width(), update.viewport.height());
+ 
++    auto compositeStart = WebCore::WCFrameTimes::nowIfEnabled();
+     m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, surface);
+     rootLayer->paint(*m_textureMapper);
+     if (showFPS)
+@@ -324,6 +349,8 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+         glReadPixels(0, 0, update.viewport.width(), update.viewport.height(), GL_BGRA, GL_UNSIGNED_BYTE, bitmap->mutableSpan().data());
+     }
+     m_textureMapper->endPainting();
++    waitForGPUIfMeasuring();
++    WebCore::WCFrameTimes::addSince("composite", frameTime, compositeStart);
+ 
+     std::optional<UpdateInfo> result;
+     if (update.remoteContextHostedIdentifier)
+@@ -339,8 +366,13 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+             result->updateRects.append(viewport);
+             result->bitmapHandle = WTF::move(*handle);
+         }
+-    } else
+-        m_context->swapBuffers();
++    } else {
++        {
++            WebCore::WCFrameTimes::Step step("swap", frameTime);
++            m_context->swapBuffers();
++        }
++        WebCore::WCFrameTimes::addScreenRefresh(frameTime);
++    }
+     return result;
+ }
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+index c0c6a216..e439055f 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+@@ -46,6 +46,7 @@
+ #include <WebCore/LocalFrameView.h>
+ #include <WebCore/Page.h>
+ #include <WebCore/Settings.h>
++#include <WebCore/WCFrameTimes.h>
+ #include <wtf/Borrow.h>
+ #include <wtf/text/MakeString.h>
+ 
+@@ -235,6 +236,7 @@ void DrawingAreaWC::updateRendering()
+         return;
+     SetForScope change(m_inUpdateRendering, true);
+ 
++    WCFrameTimes::Step step("page-update");
+     ASSERT(!m_waitDidUpdate);
+     m_waitDidUpdate = true;
+ 
+@@ -287,14 +289,17 @@ void DrawingAreaWC::sendUpdateAC()
+ 
+         auto fence = m_webPage->ensureRemoteRenderingBackendProxy().flushImageBuffers();
+ 
+-        m_commitQueue->dispatch([this, weakThis = WeakPtr(*this), stateID = m_backingStoreStateID, updateInfo = std::exchange(m_updateInfo, { }), fence = WTF::move(fence), willCallDisplayDidRefresh]() mutable {
++        m_commitQueue->dispatch([this, weakThis = WeakPtr(*this), stateID = m_backingStoreStateID, updateInfo = std::exchange(m_updateInfo, { }), fence = WTF::move(fence), willCallDisplayDidRefresh, start = WCFrameTimes::nowIfEnabled()]() mutable {
+             fence();
+-            RunLoop::mainSingleton().dispatch([this, weakThis = WTF::move(weakThis), stateID, updateInfo = WTF::move(updateInfo), willCallDisplayDidRefresh]() mutable {
++            RunLoop::mainSingleton().dispatch([this, weakThis = WTF::move(weakThis), stateID, updateInfo = WTF::move(updateInfo), willCallDisplayDidRefresh, start]() mutable {
+                 if (!weakThis)
+                     return;
+-                m_remoteWCLayerTreeHostProxy->update(WTF::move(updateInfo), [this, weakThis = WTF::move(weakThis), stateID, willCallDisplayDidRefresh](std::optional<UpdateInfo> updateInfo) {
++                WCFrameTimes::addSince("commit", WCFrameTimes::noFrame, start);
++                start = WCFrameTimes::nowIfEnabled();
++                m_remoteWCLayerTreeHostProxy->update(WTF::move(updateInfo), [this, weakThis = WTF::move(weakThis), stateID, willCallDisplayDidRefresh, start](std::optional<UpdateInfo> updateInfo) {
+                     if (!weakThis)
+                         return;
++                    WCFrameTimes::addSince("round-trip", WCFrameTimes::noFrame, start);
+                     if (updateInfo && stateID == m_backingStoreStateID) {
+                         ASSERT(willCallDisplayDidRefresh);
+                         send(Messages::DrawingAreaProxy::Update(m_backingStoreStateID, WTF::move(*updateInfo)));
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+index 6616a739..32969237 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+@@ -662,6 +662,8 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
+             if (auto frame = videoLayer->takeFrame()) {
+                 update.platformLayer.videoFrame.setBitmap(WTF::move(frame->bitmap));
+                 update.platformLayer.videoFrameHasAlpha = frame->hasAlpha;
++                update.platformLayer.videoFrameTime = frame->time;
++                WCFrameTimes::addSince("taken", frame->time, WCFrameTimes::nowIfEnabled());
+             }
+         }
+ #if ENABLE(WEBGL)
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+index 0198013e..dadf9d6e 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+@@ -119,6 +119,7 @@ struct WCLayerUpdateInfo {
+         bool isVideo;
+         WCBackingStore videoFrame; // Empty when the frame did not change.
+         bool videoFrameHasAlpha;
++        int64_t videoFrameTime; // For WCFrameTimes.
+     } platformLayer { };
+ 
+     Markable<WebCore::LayerHostingContextIdentifier> hostIdentifier { };
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+index 32e0fe00..26aacd43 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+@@ -76,6 +76,7 @@ header: "WCUpdateInfo.h"
+     bool isVideo;
+     WebKit::WCBackingStore videoFrame;
+     bool videoFrameHasAlpha;
++    int64_t videoFrameTime;
+ }
+ 
+ [CustomHeader] struct WebKit::WCLayerUpdateInfo {

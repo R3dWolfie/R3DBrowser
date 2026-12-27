@@ -1,0 +1,76 @@
+On Windows a page that asks for a screen update gets it at once if the last one is a sixtieth of a
+second ago, and otherwise as soon as it is.
+
+There is no signal from the screen here, only a timer. It started with the request, went off every
+16 ms and stopped at the first time nobody had asked. A page that asks again in each update kept it
+going. A video that plays alone asks when a frame comes, every 16.7 ms: the timer went off just
+before or just after the next frame, two frames became one update, or it stopped and the next frame
+waited 16 ms again. The compositor then showed about 31 to 36 of 60 frames a second, and about 60
+as soon as anything else on the page asked for updates (measured with 0007).
+
+Now each request starts the timer for the time that is left since the last update. There are still
+no more than 60 a second.
+
+diff --git a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+index c85a6d966..c2fae4e1c 100644
+--- a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
++++ b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+@@ -29,6 +29,7 @@
+ namespace WebCore {
+ 
+ constexpr FramesPerSecond DefaultFramesPerSecond = 60;
++static constexpr Seconds updateInterval { 1.0 / DefaultFramesPerSecond };
+ 
+ RefPtr<DisplayRefreshMonitorWin> DisplayRefreshMonitorWin::create(PlatformDisplayID displayID)
+ {
+@@ -44,14 +45,29 @@ DisplayRefreshMonitorWin::DisplayRefreshMonitorWin(PlatformDisplayID displayID)
+ 
+ void DisplayRefreshMonitorWin::displayLinkCallbackFired()
+ {
++    Ref protectedThis { *this };
++
++    // An update that comes a little late does not move the ones after it.
++    auto now = MonotonicTime::now();
++    m_nextUpdateTime += updateInterval;
++    if (m_nextUpdateTime < now)
++        m_nextUpdateTime = now + updateInterval;
++
+     displayLinkFired(m_currentUpdate);
+     m_currentUpdate = m_currentUpdate.nextUpdate();
++
++    // It does nothing while the update before is still running, and the request then stays.
++    Locker locker { lock() };
++    if (isScheduled())
++        startNotificationMechanism();
+ }
+ 
+ bool DisplayRefreshMonitorWin::startNotificationMechanism()
+ {
++    // At once when the last update is long enough ago. A timer that starts with the request would
++    // merge the frames of a video, which come as far apart as the updates.
+     if (!m_timer.isActive())
+-        m_timer.startRepeating(16_ms);
++        m_timer.startOneShot(std::max(0_s, m_nextUpdateTime - MonotonicTime::now()));
+ 
+     return true;
+ }
+diff --git a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h
+index 356c84d96..69391af46 100644
+--- a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h
++++ b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.h
+@@ -27,6 +27,7 @@
+ 
+ #include "DisplayRefreshMonitor.h"
+ #include <wtf/CanMakeWeakPtr.h>
++#include <wtf/MonotonicTime.h>
+ #include <wtf/RunLoop.h>
+ 
+ namespace WebCore {
+@@ -45,6 +46,7 @@ private:
+ 
+     RunLoop::Timer m_timer;
+     DisplayUpdate m_currentUpdate;
++    MonotonicTime m_nextUpdateTime;
+ };
+ 
+ } // namespace WebCore

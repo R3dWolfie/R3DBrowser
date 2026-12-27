@@ -102,6 +102,71 @@ pub fn ask(parent: &impl IsA<gtk::Window>, site: &str, question: Question, answe
     window.present();
 }
 
+/// What to do with crash reports.
+pub enum Send {
+    Not,
+    Once,
+    Always,
+}
+
+/// Asks whether to send crash reports, and shows them whole. `answer` gets `None` if the window
+/// was closed without one.
+pub fn crash_report(parent: &impl IsA<gtk::Window>, reports: &str, answer: impl Fn(Option<Send>) + 'static) {
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+    column.set_margin_top(18);
+    column.set_margin_bottom(18);
+    column.set_margin_start(18);
+    column.set_margin_end(18);
+    column.append(&gtk::Label::builder().label("Send a Crash Report?").xalign(0.0).css_classes(["heading"]).build());
+    let why = "R3DBrowser crashed. A report says which version crashed, on which Windows and graphics card, \
+        and where in the program. It holds no pages, history or anything you typed, and nothing that says who you are.";
+    column.append(&gtk::Label::builder().label(why).wrap(true).xalign(0.0).build());
+    let text = gtk::Label::builder().label(reports).xalign(0.0).yalign(0.0).selectable(true).can_focus(false).css_classes(["monospace"]).build();
+    let scroll = gtk::ScrolledWindow::builder().propagate_natural_height(true).max_content_height(240).child(&text).build();
+    column.append(&gtk::Expander::builder().label("What the report says").child(&scroll).build());
+    let buttons = gtk::Box::builder().spacing(8).halign(gtk::Align::End).build();
+    let not = gtk::Button::with_label("Don't Send");
+    let always = gtk::Button::with_label("Always Send");
+    let once = gtk::Button::builder().label("Send").css_classes(["suggested-action"]).build();
+    for button in [&not, &always, &once] {
+        buttons.append(button);
+    }
+    column.append(&buttons);
+
+    let window = adw::Window::builder()
+        .transient_for(parent)
+        .modal(true)
+        .title("R3DBrowser")
+        .default_width(460)
+        .resizable(false)
+        .content(&column)
+        .default_widget(&once)
+        .build();
+    let answer = Rc::new(RefCell::new(Some(answer)));
+    for (button, choice) in [(not, Send::Not), (once, Send::Once), (always, Send::Always)] {
+        let choice = RefCell::new(Some(choice));
+        button.connect_clicked(clone!(
+            #[weak]
+            window,
+            #[strong]
+            answer,
+            move |_| {
+                if let (Some(answer), Some(choice)) = (answer.take(), choice.take()) {
+                    answer(Some(choice));
+                }
+                window.close();
+            }
+        ));
+    }
+    window.connect_close_request(move |_| {
+        if let Some(answer) = answer.take() {
+            answer(None);
+        }
+        glib::Propagation::Proceed
+    });
+    window.present();
+}
+
 pub fn about(parent: &impl IsA<gtk::Window>, logo: &gtk::gdk::Texture) {
     gtk::AboutDialog::builder()
         .transient_for(parent)

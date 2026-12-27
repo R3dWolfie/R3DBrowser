@@ -1,0 +1,715 @@
+A video goes to the compositor as a layer of its own and is no longer painted into the page. For
+Windows, where nothing took frames from the player (see 0003).
+
+Painted, each frame went through the page's tiles: the processor scaled it, tile by tile, in the
+page process, and every tile was sent to the GPU process and made a texture there.
+
+Now MediaPlayerPrivateGStreamer copies a frame once, on the sink's thread, into memory shared with
+the GPU process (WCVideoLayer). GraphicsLayerWC sends it with the update of the layer, the way
+tiles are sent, and WCScene makes it a texture, which the GPU scales. Frames the page has no time
+for are replaced by newer ones, so the sink does not wait for the page any more.
+
+The memory is used again. DrawingAreaWC sends an update only when the one before it is done, so
+the frame before the one just taken is free. Nothing is copied while the page is hidden or the
+video is out of view, and the frames are let go when the page is hidden.
+
+A video that has to be turned is painted as before, and so is a video in a canvas or a snapshot
+(see 0006): the compositor shows a frame only as it is.
+
+diff --git a/Source/WebCore/platform/TextureMapper.cmake b/Source/WebCore/platform/TextureMapper.cmake
+index b385354f3..285591f81 100644
+--- a/Source/WebCore/platform/TextureMapper.cmake
++++ b/Source/WebCore/platform/TextureMapper.cmake
+@@ -64,5 +64,6 @@ if (USE_GRAPHICS_LAYER_WC)
+         platform/graphics/texmap/TextureMapperSparseBackingStore.h
+ 
+         platform/graphics/wc/WCPlatformLayer.h
++        platform/graphics/wc/WCVideoLayer.h
+     )
+ endif ()
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index a152fa050..a89e78abc 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -131,6 +131,16 @@
+ #include "CoordinatedPlatformLayerBufferVideo.h"
+ #endif // USE(COORDINATED_GRAPHICS)
+ 
++#if USE(GRAPHICS_LAYER_WC)
++#include "ShareableBitmap.h"
++#include "WCVideoLayer.h"
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <skia/core/SkColorSpace.h>
++#include <skia/core/SkImage.h>
++#include <skia/core/SkPixmap.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#endif // USE(GRAPHICS_LAYER_WC)
++
+ #if USE(EXTERNAL_HOLEPUNCH)
+ #include "MediaPlayerPrivateHolePunch.h"
+ #endif
+@@ -201,6 +211,12 @@ MediaPlayerPrivateGStreamer::MediaPlayerPrivateGStreamer(MediaPlayer& player)
+ #endif
+     m_isPlayerShuttingDown.store(false);
+ 
++#if USE(GRAPHICS_LAYER_WC)
++    lazyInitialize(m_videoLayer, makeUnique<WCVideoLayer>([this] {
++        copySampleToVideoLayer();
++    }));
++#endif
++
+     if (player.isGStreamerHolePunchingEnabled()) {
+         lazyInitialize(m_quirksManagerForTesting, GStreamerQuirksManager::createForTesting());
+         m_quirksManagerForTesting->setHolePunchEnabledForTesting(true);
+@@ -4487,6 +4503,20 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
+         });
+     }
+ 
++#if USE(GRAPHICS_LAYER_WC)
++    if (m_videoLayer->wantsFrames()) {
++        // Nothing to wait for: a frame the page has no time for is replaced by the next one.
++        copySampleToVideoLayer();
++        if (!m_isVideoLayerUpdateScheduled.exchange(true)) {
++            RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }] {
++                if (RefPtr self = weakThis.get())
++                    self->videoLayerFrameChanged();
++            });
++        }
++        return;
++    }
++#endif
++
+     if (!m_canRenderingBeAccelerated) {
+         Locker locker { m_drawLock };
+         if (m_isBeingDestroyed)
+@@ -4577,6 +4607,9 @@ void MediaPlayerPrivateGStreamer::setViewportVisibility(ViewportVisibility visib
+         return;
+ 
+     m_isVisibleInViewport = isVisible;
++#if USE(GRAPHICS_LAYER_WC)
++    updateVideoLayerVisibility();
++#endif
+     managePlayerSuspend();
+ }
+ 
+@@ -4645,8 +4678,106 @@ void MediaPlayerPrivateGStreamer::setPageIsVisible(bool visible)
+     m_pageIsVisible = visible;
+     if (!visible)
+         m_paintedImage = nullptr;
++#if USE(GRAPHICS_LAYER_WC)
++    updateVideoLayerVisibility();
++    if (!visible)
++        m_videoLayer->releaseFrames();
++#endif
++}
++
++#if USE(GRAPHICS_LAYER_WC)
++PlatformLayer* MediaPlayerPrivateGStreamer::platformLayer()
++{
++    return m_videoLayer.get();
+ }
+ 
++bool MediaPlayerPrivateGStreamer::supportsAcceleratedRendering() const
++{
++    // The compositor shows a frame as it is. One that has to be turned is painted.
++    return m_videoSourceOrientation == ImageOrientation { ImageOrientation::Orientation::None };
++}
++
++void MediaPlayerPrivateGStreamer::updateVideoLayerVisibility()
++{
++    m_videoLayer->setVisible(m_pageIsVisible && m_isVisibleInViewport);
++}
++
++void MediaPlayerPrivateGStreamer::videoLayerFrameChanged()
++{
++    ASSERT(isMainThread());
++    m_isVideoLayerUpdateScheduled.store(false);
++    m_isPaintedImageOutdated.store(true);
++    if (m_videoLayer->isAttached()) {
++        m_videoLayer->setNeedsDisplay();
++        return;
++    }
++    if (RefPtr player = m_player.get())
++        player->repaint();
++}
++
++// The compositor expects BGRA with the colors multiplied by the alpha, in sRGB.
++static bool copyVideoFrame(const SkPixmap& source, ShareableBitmap& bitmap)
++{
++    auto destinationInfo = SkImageInfo::Make(source.width(), source.height(), kBGRA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
++    SkPixmap destination(destinationInfo, bitmap.mutableSpan().data(), bitmap.bytesPerRow());
++
++    bool isPlainBGRx = source.isOpaque() && source.colorType() == kBGRA_8888_SkColorType && (!source.colorSpace() || source.colorSpace()->isSRGB());
++    if (!isPlainBGRx && !source.readPixels(destination))
++        return false;
++    if (!source.isOpaque())
++        return true;
++
++    // The fourth byte of an opaque frame can hold anything, and the compositor may read it.
++    const auto& pixels = isPlainBGRx ? source : destination;
++    WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
++    for (int y = 0; y < source.height(); ++y) {
++        const uint32_t* from = pixels.addr32(0, y);
++        uint32_t* to = destination.writable_addr32(0, y);
++        for (int x = 0; x < source.width(); ++x)
++            to[x] = from[x] | 0xff000000;
++    }
++    WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
++    return true;
++}
++
++void MediaPlayerPrivateGStreamer::copySampleToVideoLayer()
++{
++    Locker copyLocker { m_videoLayerCopyLock };
++
++    GRefPtr<GstSample> sample;
++    std::optional<VideoFrameGStreamer::Info> videoInfo;
++    {
++        Locker sampleLocker { m_sampleMutex };
++        if (!GST_IS_SAMPLE(m_sample.get()))
++            return;
++
++        sample = m_sample;
++        videoInfo = m_videoInfo;
++    }
++
++    if (!GST_IS_BUFFER(gst_sample_get_buffer(sample.get())))
++        return;
++
++    auto presentationSize = getVideoResolutionFromCaps(gst_sample_get_caps(sample.get()));
++    if (!presentationSize)
++        return;
++
++    Ref frame = VideoFrameGStreamer::create(WTF::move(sample), { IntSize(*presentationSize), WTF::move(videoInfo) });
++    RefPtr image = frame->copyNativeImage();
++    if (!image)
++        return;
++
++    SkPixmap pixmap;
++    if (!image->platformImage()->peekPixels(&pixmap))
++        return;
++
++    RefPtr bitmap = m_videoLayer->bitmapForFrame({ pixmap.width(), pixmap.height() });
++    if (!bitmap || !copyVideoFrame(pixmap, *bitmap))
++        return;
++    m_videoLayer->setFrame({ WTF::move(bitmap), !pixmap.isOpaque() });
++}
++#endif // USE(GRAPHICS_LAYER_WC)
++
+ void MediaPlayerPrivateGStreamer::paint(GraphicsContext& context, const FloatRect& rect)
+ {
+     if (context.paintingDisabled())
+@@ -4752,6 +4883,16 @@ bool MediaPlayerPrivateGStreamer::setVideoSourceOrientation(ImageOrientation ori
+         return false;
+ 
+     m_videoSourceOrientation = orientation;
++#if USE(GRAPHICS_LAYER_WC)
++    // Whether the compositor can show the video depends on this.
++    RunLoop::mainSingleton().dispatch([weakThis = ThreadSafeWeakPtr { *this }] {
++        RefPtr self = weakThis.get();
++        if (!self)
++            return;
++        if (RefPtr player = self->m_player.get())
++            player->renderingModeChanged();
++    });
++#endif
+     return true;
+ }
+ 
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+index 9cf7c6b97..308a9ead9 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.h
+@@ -97,6 +97,10 @@ class NativeImage;
+ class CoordinatedPlatformLayerBufferProxy;
+ #endif
+ 
++#if USE(GRAPHICS_LAYER_WC)
++class WCVideoLayer;
++#endif
++
+ #if ENABLE(WEB_AUDIO)
+ class AudioSourceProvider;
+ class AudioSourceProviderGStreamer;
+@@ -198,6 +202,11 @@ public:
+     RefPtr<CoordinatedPlatformLayerBufferProxy> platformLayerBufferProxy() const override;
+ #endif
+ 
++#if USE(GRAPHICS_LAYER_WC)
++    PlatformLayer* platformLayer() override;
++    bool supportsAcceleratedRendering() const override;
++#endif
++
+ #if ENABLE(ENCRYPTED_MEDIA)
+     void cdmInstanceAttached(CDMInstance&) final;
+     void cdmInstanceDetached(CDMInstance&) final;
+@@ -673,6 +682,18 @@ private:
+     RefPtr<NativeImage> m_paintedImage;
+     bool m_paintedImageHasAlpha { false };
+     Atomic<bool> m_isPaintedImageOutdated { false };
++
++#if USE(GRAPHICS_LAYER_WC)
++    void copySampleToVideoLayer();
++    void videoLayerFrameChanged();
++    void updateVideoLayerVisibility();
++
++    const std::unique_ptr<WCVideoLayer> m_videoLayer;
++    // Held from reading the sample until its copy is in the layer, so that an older frame cannot
++    // replace a newer one: both the sink's thread and the main thread make copies.
++    Lock m_videoLayerCopyLock;
++    Atomic<bool> m_isVideoLayerUpdateScheduled { false };
++#endif
+     Condition m_drawCondition;
+     Lock m_drawLock;
+     RunLoop::Timer m_drawTimer WTF_GUARDED_BY_LOCK(m_drawLock);
+diff --git a/Source/WebCore/platform/graphics/wc/WCPlatformLayer.h b/Source/WebCore/platform/graphics/wc/WCPlatformLayer.h
+index d88bb8de4..e53bcad89 100644
+--- a/Source/WebCore/platform/graphics/wc/WCPlatformLayer.h
++++ b/Source/WebCore/platform/graphics/wc/WCPlatformLayer.h
+@@ -32,6 +32,8 @@ namespace WebCore {
+ 
+ class WCPlatformLayer : public TextureMapperPlatformLayer {
+     WTF_MAKE_TZONE_ALLOCATED_INLINE(WCPlatformLayer);
++public:
++    virtual bool isVideoLayer() const { return false; }
+ 
+ private:
+     // TextureMapperPlatformLayer
+diff --git a/Source/WebCore/platform/graphics/wc/WCVideoLayer.h b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+new file mode 100644
+index 000000000..9ed5d0724
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/wc/WCVideoLayer.h
+@@ -0,0 +1,193 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "ShareableBitmap.h"
++#include "WCPlatformLayer.h"
++#include <optional>
++#include <wtf/Atomics.h>
++#include <wtf/Function.h>
++#include <wtf/Lock.h>
++#include <wtf/TZoneMallocInlines.h>
++#include <wtf/Vector.h>
++
++namespace WebCore {
++
++// The frames of one video on their way to the compositor. The media player puts them in, on any
++// thread, and the graphics layer that shows the video takes them out when it is flushed. Everything
++// else is for the main thread.
++class WCVideoLayer final : public WCPlatformLayer {
++    WTF_MAKE_TZONE_ALLOCATED_INLINE(WCVideoLayer);
++    WTF_MAKE_NONCOPYABLE(WCVideoLayer);
++public:
++    class Client {
++    public:
++        virtual ~Client() = default;
++        virtual void videoLayerNeedsDisplay() = 0;
++        // The layer is going away or was given to another client.
++        virtual void videoLayerWasDetached() = 0;
++    };
++
++    struct Frame {
++        RefPtr<ShareableBitmap> bitmap;
++        bool hasAlpha { false };
++    };
++
++    // requestFrame has to call setFrame() with the video's current frame, if there is one.
++    explicit WCVideoLayer(Function<void()>&& requestFrame)
++        : m_requestFrame(WTF::move(requestFrame))
++    {
++    }
++
++    ~WCVideoLayer()
++    {
++        if (auto* client = std::exchange(m_client, nullptr))
++            client->videoLayerWasDetached();
++    }
++
++    bool isVideoLayer() const final { return true; }
++
++    void attach(Client& client)
++    {
++        if (m_client == &client)
++            return;
++        if (auto* previousClient = std::exchange(m_client, &client))
++            previousClient->videoLayerWasDetached();
++        m_needsCurrentFrame = true;
++        updateWantsFrames();
++    }
++
++    void detach(Client& client)
++    {
++        if (m_client != &client)
++            return;
++        m_client = nullptr;
++        updateWantsFrames();
++    }
++
++    bool isAttached() const { return m_client; }
++
++    // Whether anyone can see the video.
++    void setVisible(bool visible)
++    {
++        if (m_isVisible == visible)
++            return;
++        m_isVisible = visible;
++        updateWantsFrames();
++        // Frames were skipped while nobody could see them.
++        if (visible)
++            setNeedsCurrentFrame();
++    }
++
++    void setNeedsCurrentFrame()
++    {
++        m_needsCurrentFrame = true;
++        setNeedsDisplay();
++    }
++
++    void setNeedsDisplay()
++    {
++        if (m_client)
++            m_client->videoLayerNeedsDisplay();
++    }
++
++    void releaseFrames()
++    {
++        Locker locker { m_lock };
++        m_nextFrame = std::nullopt;
++        m_shownFrame = std::nullopt;
++        m_freeBitmaps.clear();
++    }
++
++    // Empty when the compositor already has the current frame.
++    std::optional<Frame> takeFrame()
++    {
++        bool needsCurrentFrame = std::exchange(m_needsCurrentFrame, false);
++        if (needsCurrentFrame)
++            m_requestFrame();
++
++        Locker locker { m_lock };
++        if (m_nextFrame) {
++            // The compositor gets one update at a time, so it is done with the frame before this one.
++            if (m_shownFrame)
++                recycle(WTF::move(m_shownFrame->bitmap));
++            m_shownFrame = std::exchange(m_nextFrame, std::nullopt);
++            return m_shownFrame;
++        }
++        if (needsCurrentFrame)
++            return m_shownFrame;
++        return std::nullopt;
++    }
++
++    // For any thread from here on.
++    bool wantsFrames() const { return m_wantsFrames.load(); }
++
++    // Memory for a frame, with whatever an older frame left in it.
++    RefPtr<ShareableBitmap> bitmapForFrame(const IntSize& size)
++    {
++        {
++            Locker locker { m_lock };
++            while (!m_freeBitmaps.isEmpty()) {
++                RefPtr bitmap = m_freeBitmaps.takeLast();
++                if (bitmap->size() == size)
++                    return bitmap;
++            }
++        }
++        return ShareableBitmap::create({ size });
++    }
++
++    void setFrame(Frame&& frame)
++    {
++        Locker locker { m_lock };
++        if (m_nextFrame)
++            recycle(WTF::move(m_nextFrame->bitmap));
++        m_nextFrame = WTF::move(frame);
++    }
++
++private:
++    static constexpr size_t maximumFreeBitmaps = 2;
++
++    void updateWantsFrames() { m_wantsFrames.store(m_client && m_isVisible); }
++
++    void recycle(RefPtr<ShareableBitmap>&& bitmap) WTF_REQUIRES_LOCK(m_lock)
++    {
++        if (bitmap && m_freeBitmaps.size() < maximumFreeBitmaps)
++            m_freeBitmaps.append(WTF::move(bitmap));
++    }
++
++    Client* m_client { nullptr };
++    const Function<void()> m_requestFrame;
++    bool m_isVisible { false };
++    bool m_needsCurrentFrame { false };
++    Atomic<bool> m_wantsFrames { false };
++
++    Lock m_lock;
++    std::optional<Frame> m_nextFrame WTF_GUARDED_BY_LOCK(m_lock);
++    std::optional<Frame> m_shownFrame WTF_GUARDED_BY_LOCK(m_lock);
++    Vector<RefPtr<ShareableBitmap>> m_freeBitmaps WTF_GUARDED_BY_LOCK(m_lock);
++};
++
++} // namespace WebCore
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+index d82bbeb33..0d929a802 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+@@ -34,6 +34,7 @@
+ #include "WCRemoteFrameHostLayerManager.h"
+ #include "WCSceneContext.h"
+ #include "WCUpdateInfo.h"
++#include <WebCore/BitmapTexture.h>
+ #include <WebCore/BitmapTexturePool.h>
+ #include <WebCore/NativeImage.h>
+ #include <WebCore/ShareableBitmap.h>
+@@ -49,6 +50,35 @@ namespace WebKit {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(WCScene);
+ 
++// Shows a video. The frame stays at the video's own size, and the GPU fits it to the page.
++class WCSceneVideoLayer final : public WebCore::TextureMapperPlatformLayer {
++    WTF_MAKE_TZONE_ALLOCATED_INLINE(WCSceneVideoLayer);
++public:
++    void setFrame(WebCore::ShareableBitmap& bitmap, bool hasAlpha)
++    {
++        RefPtr image = WebCore::NativeImage::create(bitmap.createPlatformImage(WebCore::BackingStoreCopy::DontCopyBackingStore));
++        if (!image)
++            return;
++        if (!m_texture || m_texture->size() != bitmap.size() || m_texture->isOpaque() == hasAlpha) {
++            OptionSet<WebCore::BitmapTexture::Flags> flags;
++            if (hasAlpha)
++                flags.add(WebCore::BitmapTexture::Flags::SupportsAlpha);
++            m_texture = WebCore::BitmapTexture::create(bitmap.size(), flags);
++        }
++        m_texture->updateContents(image.get(), bitmap.bounds(), { });
++    }
++
++private:
++    // TextureMapperPlatformLayer
++    void paintToTextureMapper(WebCore::TextureMapper& textureMapper, const WebCore::FloatRect& targetRect, const WebCore::TransformationMatrix& modelViewMatrix, float opacity) override
++    {
++        if (m_texture)
++            textureMapper.drawTexture(*m_texture, targetRect, modelViewMatrix, opacity);
++    }
++
++    RefPtr<WebCore::BitmapTexture> m_texture;
++};
++
+ struct WCScene::Layer final : public WCContentBuffer::Client {
+     WTF_MAKE_TZONE_ALLOCATED_INLINE(WCScene::Layer);
+ public:
+@@ -72,6 +102,7 @@ public:
+     std::unique_ptr<WebCore::TextureMapperSparseBackingStore> backingStore;
+     std::unique_ptr<WebCore::TextureMapperLayer> backdropLayer;
+     WCContentBuffer* contentBuffer { nullptr };
++    std::unique_ptr<WCSceneVideoLayer> videoLayer;
+     Markable<WebCore::LayerHostingContextIdentifier> hostIdentifier;
+ };
+ 
+@@ -224,6 +255,17 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                     layer->contentBuffer = nullptr;
+                 }
+                 layer->texmapLayer->setContentsLayer(nullptr);
++                layer->videoLayer = nullptr;
++            } else if (layerUpdate.platformLayer.isVideo) {
++                if (layer->contentBuffer) {
++                    layer->contentBuffer->setClient(nullptr);
++                    layer->contentBuffer = nullptr;
++                }
++                if (!layer->videoLayer)
++                    layer->videoLayer = makeUnique<WCSceneVideoLayer>();
++                if (RefPtr bitmap = layerUpdate.platformLayer.videoFrame.bitmap())
++                    layer->videoLayer->setFrame(*bitmap, layerUpdate.platformLayer.videoFrameHasAlpha);
++                layer->texmapLayer->setContentsLayer(layer->videoLayer.get());
+             } else {
+                 WCContentBuffer* contentBuffer = nullptr;
+                 for (auto identifier : layerUpdate.platformLayer.identifiers)
+@@ -234,6 +276,7 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                     contentBuffer->setClient(layer);
+                     layer->contentBuffer = contentBuffer;
+                     layer->texmapLayer->setContentsLayer(contentBuffer->platformLayer());
++                    layer->videoLayer = nullptr;
+                 }
+             }
+         }
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+index e14c7b48a..6616a7390 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.cpp
+@@ -169,6 +169,8 @@ GraphicsLayerWC::GraphicsLayerWC(Type layerType, GraphicsLayerClient& client, Ob
+ 
+ GraphicsLayerWC::~GraphicsLayerWC()
+ {
++    if (auto* videoLayer = this->videoLayer())
++        videoLayer->detach(*this);
+     willBeDestroyed();
+     if (m_observer)
+         m_observer->graphicsLayerRemoved(*this);
+@@ -431,11 +433,35 @@ void GraphicsLayerWC::setContentsToPlatformLayer(PlatformLayer* platformLayer, C
+     m_hasContentsDisplayDelegate = false;
+     if (m_platformLayer == platformLayer)
+         return;
++    if (auto* videoLayer = this->videoLayer())
++        videoLayer->detach(*this);
+     m_platformLayer = platformLayer;
++    if (auto* videoLayer = this->videoLayer())
++        videoLayer->attach(*this);
+     noteLayerPropertyChanged(WCLayerChange::PlatformLayer);
+     updateDebugIndicators();
+ }
+ 
++WCVideoLayer* GraphicsLayerWC::videoLayer() const
++{
++    // Every platform layer here is a WCPlatformLayer: a video's or a WebGL canvas's.
++    auto* platformLayer = static_cast<WCPlatformLayer*>(m_platformLayer);
++    if (!platformLayer || !platformLayer->isVideoLayer())
++        return nullptr;
++    return static_cast<WCVideoLayer*>(platformLayer);
++}
++
++void GraphicsLayerWC::videoLayerNeedsDisplay()
++{
++    noteLayerPropertyChanged(WCLayerChange::PlatformLayer);
++}
++
++void GraphicsLayerWC::videoLayerWasDetached()
++{
++    m_platformLayer = nullptr;
++    noteLayerPropertyChanged(WCLayerChange::PlatformLayer);
++}
++
+ void GraphicsLayerWC::setContentsToPlatformLayerHost(WebCore::LayerHostingContextIdentifier identifier)
+ {
+     if (m_hostIdentifier && *m_hostIdentifier == identifier)
+@@ -630,8 +656,16 @@ void GraphicsLayerWC::flushCompositingStateForThisLayerOnly()
+         update.backdropFiltersRect = backdropFiltersRect();
+     if (update.changes & WCLayerChange::PlatformLayer) {
+         update.platformLayer.hasLayer = m_platformLayer;
++        auto* videoLayer = this->videoLayer();
++        update.platformLayer.isVideo = videoLayer;
++        if (videoLayer) {
++            if (auto frame = videoLayer->takeFrame()) {
++                update.platformLayer.videoFrame.setBitmap(WTF::move(frame->bitmap));
++                update.platformLayer.videoFrameHasAlpha = frame->hasAlpha;
++            }
++        }
+ #if ENABLE(WEBGL)
+-        if (m_platformLayer)
++        if (m_platformLayer && !videoLayer)
+             update.platformLayer.identifiers = static_cast<WCPlatformLayerGCGL*>(m_platformLayer)->takeContentBufferIdentifiers();
+ #endif
+     }
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
+index bf335bec0..453bdf316 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/GraphicsLayerWC.h
+@@ -29,6 +29,7 @@
+ 
+ #include "WCUpdateInfo.h"
+ #include <WebCore/GraphicsLayerContentsDisplayDelegate.h>
++#include <WebCore/WCVideoLayer.h>
+ #include <wtf/DoublyLinkedList.h>
+ 
+ namespace WebCore {
+@@ -38,7 +39,7 @@ class TransformState;
+ namespace WebKit {
+ class WCTiledBacking;
+ 
+-class GraphicsLayerWC final : public WebCore::GraphicsLayer, public DoublyLinkedListNode<GraphicsLayerWC> {
++class GraphicsLayerWC final : public WebCore::GraphicsLayer, public DoublyLinkedListNode<GraphicsLayerWC>, private WebCore::WCVideoLayer::Client {
+ public:
+     struct Observer {
+         virtual void graphicsLayerAdded(GraphicsLayerWC&) = 0;
+@@ -123,6 +124,11 @@ private:
+     VisibleAndCoverageRects computeVisibleAndCoverageRect(WebCore::TransformState&, bool preserves3D) const;
+     void recursiveCommitChanges(const WebCore::TransformState&);
+ 
++    // WCVideoLayer::Client
++    void videoLayerNeedsDisplay() override;
++    void videoLayerWasDetached() override;
++    WebCore::WCVideoLayer* videoLayer() const;
++
+     friend class WTF::DoublyLinkedListNode<GraphicsLayerWC>;
+ 
+     GraphicsLayerWC* m_prev;
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.cpp b/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.cpp
+index 3bc796523..1d58b613f 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.cpp
+@@ -44,6 +44,12 @@ WCBackingStore::WCBackingStore(std::optional<ImageBufferBackendHandle>&& handle)
+ 
+ std::optional<ImageBufferBackendHandle> WCBackingStore::handle() const
+ {
++    if (RefPtr bitmap = m_bitmap) {
++        if (auto handle = bitmap->createHandle())
++            return ImageBufferBackendHandle { WTF::move(*handle) };
++        return std::nullopt;
++    }
++
+     if (!m_imageBuffer)
+         return std::nullopt;
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.h b/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.h
+index d615e33c2..a88e04be4 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCBackingStore.h
+@@ -40,6 +40,7 @@ public:
+     WebCore::ImageBuffer* imageBuffer() { return m_imageBuffer.get(); }
+     void setImageBuffer(RefPtr<WebCore::ImageBuffer>&& image) { m_imageBuffer = WTF::move(image); }
+     WebCore::ShareableBitmap* bitmap() const { return m_bitmap.get(); }
++    void setBitmap(RefPtr<WebCore::ShareableBitmap>&& bitmap) { m_bitmap = WTF::move(bitmap); }
+ 
+ private:
+     friend struct IPC::ArgumentCoder<WCBackingStore>;
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+index cf0ba75b7..0198013e9 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+@@ -116,6 +116,9 @@ struct WCLayerUpdateInfo {
+     struct PlatformLayerChanges {
+         bool hasLayer;
+         Vector<WCContentBufferIdentifier> identifiers;
++        bool isVideo;
++        WCBackingStore videoFrame; // Empty when the frame did not change.
++        bool videoFrameHasAlpha;
+     } platformLayer { };
+ 
+     Markable<WebCore::LayerHostingContextIdentifier> hostIdentifier { };
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+index 9337647fa..32e0fe00c 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+@@ -73,6 +73,9 @@ header: "WCUpdateInfo.h"
+ [Nested] struct WebKit::WCLayerUpdateInfo::PlatformLayerChanges {
+     bool hasLayer;
+     Vector<WebKit::WCContentBufferIdentifier> identifiers;
++    bool isVideo;
++    WebKit::WCBackingStore videoFrame;
++    bool videoFrameHasAlpha;
+ }
+ 
+ [CustomHeader] struct WebKit::WCLayerUpdateInfo {
