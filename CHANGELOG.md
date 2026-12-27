@@ -5,6 +5,10 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: after a crash, the browser asks whether to send a report, and shows what it holds:
+  which version crashed, on which Windows and graphics card, and where in the program. No pages,
+  history or anything typed. "Always Send" stops the asking. It finds its crashes, those of
+  WebKit's processes included, in Windows' own record of them ([docs/CRASHES.md](docs/CRASHES.md)).
 - A page that keeps rebuilding itself is no longer slowed down by the watch for cookie pop-ups.
   One that rebuilt a long list over and over took about a third longer while it was watched.
 - Rejecting a cookie pop-up never counts as a click of yours any more. Now and then it did, and the

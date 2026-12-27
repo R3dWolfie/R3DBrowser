@@ -109,6 +109,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages
+      - name: Test that a crash is reported
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_crashed_page_is_reported
       - name: Test that content rules block a request
         # Fails with WebKit's own build, which has content rule lists switched off: the ad blocker
         # needs the build of ours that webkit-build.txt names.

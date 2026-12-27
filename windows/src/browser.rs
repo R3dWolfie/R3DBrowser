@@ -5,7 +5,7 @@ use crate::settings::{ACCENTS, SEARCH_ENGINES, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::webkit::{Engine, Ref, View};
-use crate::{address, dialogs};
+use crate::{address, crash, dialogs};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -78,6 +78,14 @@ const ACTIONS: &[Action] = &[
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
 
+/// What the button of a note does.
+enum Noted {
+    File(PathBuf),
+    Crashes(crash::Found),
+    /// A crash report was sent without asking: the button stops that.
+    Sent,
+}
+
 pub struct Browser {
     window: adw::ApplicationWindow,
     tabs: adw::TabView,
@@ -96,8 +104,10 @@ pub struct Browser {
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
     note: adw::Banner,
-    /// What the note's button shows in its folder.
-    noted: RefCell<Option<PathBuf>>,
+    /// What the note's button does: shows a download in its folder, or asks about a crash.
+    noted: RefCell<Option<Noted>>,
+    /// Crashes are being looked for, or asked about: not again until that is over.
+    crashes: Cell<bool>,
     /// Counts the notes, so that each is only hidden by its own timer.
     notes: Cell<u32>,
     /// Addresses of closed tabs, the last one at the end.
@@ -238,6 +248,7 @@ impl Browser {
             find_entry,
             note,
             noted: RefCell::default(),
+            crashes: Cell::default(),
             notes: Cell::default(),
             closed: RefCell::default(),
             engine: OnceCell::new(),
@@ -408,9 +419,17 @@ impl Browser {
             self,
             move |note| {
                 note.set_revealed(false);
-                if let Some(path) = this.noted.take() {
-                    let file = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
-                    file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
+                match this.noted.take() {
+                    Some(Noted::File(path)) => {
+                        let file = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
+                        file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
+                    }
+                    Some(Noted::Crashes(found)) => this.ask_about_crashes(found),
+                    Some(Noted::Sent) => {
+                        this.settings.borrow_mut().send_crash_reports = false;
+                        this.save_settings();
+                    }
+                    None => {}
                 }
             }
         ));
@@ -726,10 +745,23 @@ impl Browser {
     }
 
     pub fn notify(self: &Rc<Self>, text: &str, file: Option<&Path>) {
+        self.note_with(text, if file.is_some() { "Show in Folder" } else { "Close" }, file.map(|file| Noted::File(file.into())));
+    }
+
+    /// A note that stays until it is answered, or another one comes.
+    fn note_with(self: &Rc<Self>, text: &str, button: &str, noted: Option<Noted>) {
+        // A crash that was not asked about yet is asked about at the next look.
+        if let Some(Noted::Crashes(_)) = self.noted.replace(noted) {
+            self.crashes.set(false);
+        }
+        let stays = matches!(*self.noted.borrow(), Some(Noted::Crashes(_)));
         self.note.set_title(&glib::markup_escape_text(text));
-        self.note.set_button_label(Some(if file.is_some() { "Show in Folder" } else { "Close" }));
-        self.noted.replace(file.map(Into::into));
+        self.note.set_button_label(Some(button));
         self.note.set_revealed(true);
+        if stays {
+            self.notes.set(self.notes.get() + 1);
+            return;
+        }
         let number = self.notes.get() + 1;
         self.notes.set(number);
         glib::timeout_add_local_once(
@@ -744,6 +776,93 @@ impl Browser {
                 }
             ),
         );
+    }
+
+    /// Looks for crashes after each of these waits, in seconds, until there are some: the last
+    /// start's, or a page's that just crashed. Asks whether to send what it finds, or sends it,
+    /// once that was the answer.
+    pub fn look_for_crashes(self: &Rc<Self>, waits: &'static [u64]) {
+        if self.crashes.replace(true) {
+            return;
+        }
+        let data = self.data.clone();
+        let exe = std::env::current_exe().unwrap_or_default();
+        let ours = [exe.parent().map(PathBuf::from).unwrap_or_default(), crate::webkit_dir()];
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = this)]
+            self,
+            async move {
+                let mut found = None;
+                for &wait in waits {
+                    glib::timeout_future(std::time::Duration::from_secs(wait)).await;
+                    let (data, ours) = (data.clone(), ours.clone());
+                    found = gio::spawn_blocking(move || crash::found(&data, &ours)).await.ok().filter(|found| !found.reports.is_empty());
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                let Some(found) = found else { return this.crashes.set(false) };
+                if this.settings.borrow().send_crash_reports {
+                    this.send_crashes(found);
+                } else {
+                    let text = "R3DBrowser crashed. A report would help fix it.";
+                    this.note_with(text, "Send Report…", Some(Noted::Crashes(found)));
+                }
+            }
+        ));
+    }
+
+    fn ask_about_crashes(self: &Rc<Self>, found: crash::Found) {
+        let shown = found.reports.iter().map(|report| serde_json::to_string_pretty(report).unwrap_or_default()).collect::<Vec<_>>().join("\n\n");
+        let found = RefCell::new(Some(found));
+        dialogs::crash_report(
+            &self.window,
+            &shown,
+            clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |answer| {
+                    let Some(found) = found.take() else { return };
+                    match answer {
+                        // Closed without an answer: asked again at the next look.
+                        None => this.crashes.set(false),
+                        Some(dialogs::Send::Always) => {
+                            this.settings.borrow_mut().send_crash_reports = true;
+                            this.save_settings();
+                            this.send_crashes(found);
+                        }
+                        Some(dialogs::Send::Once) => this.send_crashes(found),
+                        Some(dialogs::Send::Not) => {
+                            found.done();
+                            this.crashes.set(false);
+                        }
+                    }
+                }
+            ),
+        );
+    }
+
+    /// Sends the reports, and lets them go once they are there. What could not be sent waits for the next look.
+    fn send_crashes(self: &Rc<Self>, found: crash::Found) {
+        let asked = !self.settings.borrow().send_crash_reports;
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = this)]
+            self,
+            async move {
+                let sent = gio::spawn_blocking(move || {
+                    let failed = found.reports.iter().map(crash::send).find_map(Result::err);
+                    match failed {
+                        None => found.done(),
+                        Some(why) => eprintln!("could not send the crash report: {why:#}"),
+                    }
+                })
+                .await;
+                this.crashes.set(false);
+                if sent.is_ok() && !asked {
+                    this.note_with("A crash report was sent.", "Stop Sending Them", Some(Noted::Sent));
+                }
+            }
+        ));
     }
 
     /// What a tab without an address shows.
@@ -1624,6 +1743,125 @@ mod tests {
             assert!(title(&browser).starts_with("ended "));
         });
         println!("video_plays passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// Crashes the page processes this test started, and no others. Returns how many.
+    fn crash_page_processes() -> usize {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        use windows_sys::Win32::System::Threading::{CreateRemoteThread, OpenProcess, PROCESS_ALL_ACCESS};
+        let filter = format!("ParentProcessId={} AND Name='WebKitWebProcess.exe'", std::process::id());
+        let ask = format!("(Get-CimInstance Win32_Process -Filter \"{filter}\").ProcessId");
+        let listed = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &ask]).output().unwrap();
+        let ids = String::from_utf8_lossy(&listed.stdout).lines().filter_map(|line| line.trim().parse::<u32>().ok()).collect::<Vec<_>>();
+        // A thread of theirs runs into a breakpoint, which without a debugger is a crash like any
+        // other. Windows has its own libraries at the same place in every process.
+        // SAFETY: the name ends in a zero, and the function takes nothing and returns nothing.
+        let start = unsafe {
+            let kernel: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+            let found = GetProcAddress(GetModuleHandleW(kernel.as_ptr()), c"DebugBreak".as_ptr().cast()).expect("DebugBreak");
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(*mut std::ffi::c_void) -> u32>(found)
+        };
+        let crash = |id| unsafe {
+            CreateRemoteThread(OpenProcess(PROCESS_ALL_ACCESS, 0, id), std::ptr::null(), 0, Some(start), std::ptr::null(), 0, std::ptr::null_mut())
+        };
+        ids.into_iter().filter(|&id| !crash(id).is_null()).count()
+    }
+
+    fn button(within: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+        if let Some(button) = within.downcast_ref::<gtk::Button>().filter(|button| button.label().as_deref() == Some(label)) {
+            return Some(button.clone());
+        }
+        let mut child = within.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = button(&widget, label) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// Takes crash reports as the real server does, and hands them on.
+    fn serve_crashes() -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/v1/crash", listener.local_addr().unwrap());
+        let (tell, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (mut request, mut chunk) = (Vec::new(), [0; 4096]);
+                let report = loop {
+                    let length = stream.read(&mut chunk).unwrap_or(0);
+                    request.extend_from_slice(&chunk[..length]);
+                    let text = String::from_utf8_lossy(&request);
+                    let body = text.split_once("\r\n\r\n").and_then(|(_, body)| serde_json::from_str(body).ok());
+                    if body.is_some() || length == 0 {
+                        break body;
+                    }
+                };
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                if let Some(report) = report {
+                    let _ = tell.send(report);
+                }
+            }
+        });
+        (address, heard)
+    }
+
+    /// The process of a page crashes: the browser finds Windows' record of that, asks, sends a
+    /// report only when told to, and does not ask twice. usage: cargo test -- --ignored a_crashed_page_is_reported
+    #[test]
+    #[ignore]
+    fn a_crashed_page_is_reported() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        let (address, heard) = serve_crashes();
+        unsafe { std::env::set_var("R3DBROWSER_CRASH_ADDRESS", address) };
+        crash::record();
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        // Crashes that other tests made on purpose are not this one's.
+        let ours = [std::env::current_exe().unwrap().parent().unwrap().to_path_buf(), crate::webkit_dir()];
+        crash::found(data.path(), &ours).done();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        // Without filter lists: this test stays off the internet.
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve();
+        glib::MainContext::default().block_on(async {
+            browser.open_or_fill(&format!("{site}/two"));
+            until("the page loads", || title(&browser) == "Two").await;
+            println!("crashed {} page processes", crash_page_processes());
+            until("the browser says that the page crashed", || browser.current().unwrap().failed()).await;
+            until_within(60, "it found Windows' record, and asks", || browser.note.is_revealed()).await;
+            browser.note.emit_by_name::<()>("button-clicked", &[]);
+            let send = || gtk::Window::list_toplevels().iter().find_map(|window| button(window, "Send"));
+            until("it shows the report", || send().is_some()).await;
+            assert!(heard.try_recv().is_err(), "nothing is sent before the answer");
+            send().unwrap().emit_clicked();
+            let report = RefCell::new(None);
+            until("the report arrives", || {
+                report.replace(heard.try_recv().ok());
+                report.borrow().is_some()
+            })
+            .await;
+            let report = report.take().unwrap();
+            println!("{report}");
+            assert_eq!((report["process"].as_str(), report["code"].as_str()), (Some("WebKitWebProcess.exe"), Some("0x80000003")));
+            assert!(!report.to_string().contains(":\\") && !report.to_string().contains("127.0.0.1"), "no path and no address: {report}");
+            assert!(!browser.settings.borrow().send_crash_reports, "Send is for this time only");
+            until("that was all", || !browser.crashes.get()).await;
+            let again = crash::found(data.path(), &ours);
+            assert!(again.reports.is_empty(), "asked about again: {:?}", again.reports);
+        });
+        println!("a_crashed_page_is_reported passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 

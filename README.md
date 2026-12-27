@@ -131,7 +131,8 @@ Early: version 0.2, made by two people, in daily use by few. Expect rough edges.
 
 Your data is in `~/.local/share/r3dbrowser`. Nothing is sent anywhere except the pages you
 visit, the filter list downloads, the update check, which carries no identifier, and, if you turn
-on sync, your data, encrypted so that the server cannot read it.
+on sync, your data, encrypted so that the server cannot read it. The Windows preview also asks,
+after a crash, whether to send a crash report ([docs/CRASHES.md](docs/CRASHES.md) says what one holds).
 
 ## Licence
 

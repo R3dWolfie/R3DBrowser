@@ -1725,3 +1725,75 @@ async fn a_wait_ends_when_the_connection_does() {
     stop.send(()).unwrap();
     serving.await.unwrap();
 }
+
+fn crash(offset: &str) -> Value {
+    json!({
+        "version": "0.2.1", "platform": "windows", "os": "Windows 10 Home 22H2 (19045.5247)", "engine": "webkit-own-331445-3",
+        "graphics": ["Intel(R) UHD Graphics 31.0.101.2111"], "process": "WebKitWebProcess.exe", "kind": "crash",
+        "code": "0xc0000005", "module": "WebKit2.dll", "module_version": "0.0.0.0", "offset": offset, "panic": "", "date": "2026-12-27",
+    })
+}
+
+#[tokio::test]
+async fn crash_reports_are_kept_by_cause_and_nothing_else_is() {
+    let s = server();
+    s.from.set(Some(elsewhere()));
+    for offset in ["0x1234", "0x1234", "0x5678"] {
+        s.ok("POST", "/v1/crash", None, crash(offset)).await;
+    }
+    let mut panic = crash("");
+    panic["kind"] = "panic".into();
+    panic["process"] = "R3DBrowser.exe".into();
+    panic["panic"] = "src/tab.rs:120:5: called `Option::unwrap()` on a `None` value".into();
+    s.ok("POST", "/v1/crash", None, panic).await;
+    let causes = r3dsync::db::crashes(&s.state.db(), 0).unwrap();
+    let found: Vec<_> = causes.iter().map(|c| (c.signature.as_str(), c.count)).collect();
+    assert_eq!(found[0], ("WebKitWebProcess.exe 0xc0000005 WebKit2.dll+0x1234", 2));
+    assert!(found.contains(&("WebKitWebProcess.exe 0xc0000005 WebKit2.dll+0x5678", 1)));
+    assert!(found.contains(&("R3DBrowser.exe panic src/tab.rs:120:5", 1)));
+    assert_eq!(causes[0].versions, ["0.2.1"]);
+    let example: Value = serde_json::from_str(&causes[0].example).unwrap();
+    assert_eq!(example, crash("0x1234"), "the report as it came, and nothing about its sender");
+
+    // Only what a report is made of, and not too much of it.
+    let mut more = crash("0x1");
+    more["url"] = "https://example.test/".into();
+    assert_eq!(s.call("POST", "/v1/crash", None, more).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut long = crash("0x1");
+    long["os"] = "x".repeat(201).into();
+    s.fails("POST", "/v1/crash", None, long, 400, "bad_report").await;
+    let mut kind = crash("0x1");
+    kind["kind"] = "hang".into();
+    s.fails("POST", "/v1/crash", None, kind, 400, "bad_report").await;
+    let mut cards = crash("0x1");
+    cards["graphics"] = json!(["a", "b", "c", "d", "e"]);
+    s.fails("POST", "/v1/crash", None, cards, 400, "bad_report").await;
+}
+
+#[tokio::test]
+async fn a_caller_sends_ten_crash_reports_an_hour() {
+    let s = server();
+    let first = elsewhere();
+    s.from.set(Some(first));
+    for _ in 0..10 {
+        s.ok("POST", "/v1/crash", None, crash("0x1")).await;
+    }
+    s.fails("POST", "/v1/crash", None, crash("0x1"), 429, "too_many").await;
+    s.from.set(Some(elsewhere()));
+    s.ok("POST", "/v1/crash", None, crash("0x1")).await;
+    s.from.set(Some(first));
+    s.pass(61 * MINUTE);
+    s.ok("POST", "/v1/crash", None, crash("0x1")).await;
+    assert_eq!(r3dsync::db::crashes(&s.state.db(), 0).unwrap()[0].count, 12);
+}
+
+#[test]
+fn the_oldest_crash_reports_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = r3dsync::db::open(&dir.path().join("r3dsync.db")).unwrap();
+    for n in 0..5 {
+        r3dsync::db::add_crash(&db, n, &format!("cause {n}"), "0.2.1", "{}", 3).unwrap();
+    }
+    let kept: Vec<_> = r3dsync::db::crashes(&db, 0).unwrap().into_iter().map(|c| c.signature).collect();
+    assert_eq!(kept, ["cause 4", "cause 3", "cause 2"]);
+}

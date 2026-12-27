@@ -147,6 +147,8 @@ pub struct Settings {
     /// The size of the window used last, and whether it filled the screen.
     pub window_size: (i32, i32),
     pub maximized: bool,
+    /// Crash reports go without asking. Until then the browser asks after a crash.
+    pub send_crash_reports: bool,
     /// How wide the picture-in-picture window was last, and the corner of the screen it was
     /// left in, from the top left clockwise. Only KDE says where it is.
     pub pip_width: i32,
@@ -229,6 +231,7 @@ impl Default for Settings {
             mouse_gestures: true,
             window_size: (1200, 800),
             maximized: false,
+            send_crash_reports: false,
             pip_width: 400,
             pip_corner: 2,
             pip_auto: true,

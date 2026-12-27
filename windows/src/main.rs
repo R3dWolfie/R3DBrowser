@@ -4,6 +4,7 @@
 mod backdrop;
 mod blocker;
 mod browser;
+mod crash;
 mod dialogs;
 mod net;
 mod single;
@@ -67,6 +68,8 @@ fn main() -> glib::ExitCode {
         dialogs::fatal(&format!("{}: {why}", data.display()));
         return glib::ExitCode::FAILURE;
     }
+    crash::record();
+    crash::watch(&data);
     let addresses: Vec<String> = std::env::args_os().skip(1).map(|arg| gio::File::for_commandline_arg(arg).uri().into()).collect();
     match single::claim(&data, &addresses) {
         Ok(true) => {}
@@ -84,7 +87,11 @@ fn main() -> glib::ExitCode {
     let gtk = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
     let browser: OnceCell<Rc<Browser>> = OnceCell::new();
     gtk.connect_activate(move |gtk| {
-        let browser = browser.get_or_init(|| Browser::new(gtk, &data));
+        let browser = browser.get_or_init(|| {
+            let browser = Browser::new(gtk, &data);
+            browser.look_for_crashes(&[5]);
+            browser
+        });
         let open = {
             let browser = Rc::downgrade(browser);
             move |addresses: Vec<String>| {

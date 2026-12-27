@@ -111,7 +111,11 @@ pub fn open(path: &Path) -> Result<Connection> {
              user TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, collection TEXT NOT NULL,
              id TEXT NOT NULL, modified INTEGER NOT NULL, deleted INTEGER NOT NULL, payload BLOB NOT NULL,
              expires INTEGER, PRIMARY KEY(user, collection, id)) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS records_expires ON records(expires) WHERE expires IS NOT NULL;",
+         CREATE INDEX IF NOT EXISTS records_expires ON records(expires) WHERE expires IS NOT NULL;
+         -- Crash reports, which belong to nobody: see crashes.rs.
+         CREATE TABLE IF NOT EXISTS crashes(
+             id INTEGER PRIMARY KEY, received INTEGER NOT NULL, signature TEXT NOT NULL,
+             version TEXT NOT NULL, report TEXT NOT NULL);",
     )?;
     // The index that finds what changed since a moment. With `expires` in it, records that have
     // run out of time and wait to be swept are passed over in the index, without a look at
@@ -156,6 +160,46 @@ pub fn open(path: &Path) -> Result<Connection> {
         )?;
     }
     Ok(db)
+}
+
+/// Keeps a crash report, and lets the oldest go once there are more than `kept`.
+pub fn add_crash(db: &Connection, received: i64, signature: &str, version: &str, report: &str, kept: i64) -> Result<()> {
+    db.execute("INSERT INTO crashes(received, signature, version, report) VALUES(?1, ?2, ?3, ?4)", params![received, signature, version, report])?;
+    db.execute("DELETE FROM crashes WHERE id <= (SELECT max(id) FROM crashes) - ?1", [kept])?;
+    Ok(())
+}
+
+/// Crashes of one cause.
+pub struct Crashes {
+    pub signature: String,
+    pub count: i64,
+    /// When the last one came, and the versions they came from, newest first.
+    pub last: i64,
+    pub versions: Vec<String>,
+    /// The newest report, whole.
+    pub example: String,
+}
+
+/// The crashes that came since `since`, by cause, the most frequent first.
+pub fn crashes(db: &Connection, since: i64) -> Result<Vec<Crashes>> {
+    let mut causes = db.prepare(
+        "SELECT signature, count(*), max(received),
+             (SELECT group_concat(version, ' ') FROM (SELECT DISTINCT version FROM crashes c
+                  WHERE c.signature=crashes.signature AND c.received>=?1 ORDER BY c.received DESC)),
+             (SELECT report FROM crashes c WHERE c.signature=crashes.signature ORDER BY c.id DESC LIMIT 1)
+         FROM crashes WHERE received>=?1 GROUP BY signature ORDER BY count(*) DESC, max(received) DESC",
+    )?;
+    let found = causes.query_map([since], |row| {
+        let versions: Option<String> = row.get(3)?;
+        Ok(Crashes {
+            signature: row.get(0)?,
+            count: row.get(1)?,
+            last: row.get(2)?,
+            versions: versions.unwrap_or_default().split(' ').filter(|v| !v.is_empty()).map(String::from).collect(),
+            example: row.get(4)?,
+        })
+    })?;
+    found.collect()
 }
 
 /// Makes a file readable by its owner only, along with what SQLite keeps next to it.

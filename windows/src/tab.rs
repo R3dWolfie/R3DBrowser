@@ -280,7 +280,10 @@ impl Events for Link {
     }
 
     fn crashed(&self) {
-        self.with(|tab, _| tab.show_error("This Page Stopped Working", "Its process ended unexpectedly."));
+        self.with(|tab, browser| {
+            tab.show_error("This Page Stopped Working", "Its process ended unexpectedly.");
+            browser.look_for_crashes(&[3, 10, 30]); // Windows records a crash some time after it.
+        });
     }
 
     fn new_page(&self, configuration: Ref) -> Option<Rc<View>> {
