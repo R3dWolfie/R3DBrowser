@@ -447,14 +447,15 @@ mod tests {
             pause(100).await;
 
             // When each tab was last in front is noted, and comes back with the session.
-            let recent_used = recent.used.get();
+            assert!(recent.used.get() < now);
             browser.select(&recent);
-            assert_eq!(recent.used.get(), app.now());
-            assert_ne!(recent_used, app.now());
             browser.select(&kept_awake);
+            // The clock runs on while the test does: when it was noted lies between then and now.
+            let noted = recent.used.get();
+            assert!((now..=app.now()).contains(&noted), "{noted}");
             let saved = browser.session_json();
             let used: Vec<_> = saved["tabs"].as_array().unwrap().iter().map(|t| (t["title"].as_str().unwrap().to_string(), t["used"].as_u64())).collect();
-            assert!(used.contains(&("Tab pinned".into(), Some(10 * DAY))) && used.contains(&("Tab recent".into(), Some(now))), "{used:?}");
+            assert!(used.contains(&("Tab pinned".into(), Some(10 * DAY))) && used.contains(&("Tab recent".into(), Some(noted))), "{used:?}");
             let _ = (old, typed);
         });
     }
