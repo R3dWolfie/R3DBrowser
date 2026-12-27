@@ -106,6 +106,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
 | `windows/src/blocker.rs` | Ad blocking: the lists of the Linux version, compiled into WebKit's store in the profile, found again at the next start. Needs our own build of WebKit |
 | `windows/src/net.rs` | Downloads the browser makes for itself, through Windows' own HTTP client |
+| `windows/src/fingerprint.rs` | Fingerprinting protection: `src/fingerprint.js` of the Linux version, with a seed that the page works out itself, as all pages share their scripts here |
 | `windows/src/update.rs` | Updates: downloads a release's installer, checks it, and runs it as the browser ends. The installer's side is the code in `windows/installer/r3dbrowser.iss` |
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |

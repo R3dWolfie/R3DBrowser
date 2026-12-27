@@ -69,6 +69,7 @@ api! {
     WKPageConfigurationSetUserContentController(Ref, Ref);
     WKUserContentControllerCreate() -> Ref;
     WKUserContentControllerAddUserScript(Ref, Ref);
+    WKUserContentControllerRemoveAllUserScripts(Ref);
     WKUserContentControllerAddUserContentFilter(Ref, Ref);
     WKUserContentControllerRemoveAllUserContentFilters(Ref);
     WKUserContentExtensionStoreCreate(Ref) -> Ref;
@@ -230,7 +231,9 @@ struct UiClient {
     close: extern "C" fn(Ref, Info),
     v0_before_key: [Unused; 9],
     did_not_handle_key: extern "C" fn(Ref, *const MSG, Info),
-    v0_after_key: [Unused; 25],
+    v0_after_key: [Unused; 9],
+    window_frame: extern "C" fn(Ref, Info) -> Rect,
+    v0_after_frame: [Unused; 15],
     v1_to_v5: [Unused; 19],
     create_new_page: extern "C" fn(Ref, Ref, Ref, Ref, Info) -> Ref,
     run_alert: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
@@ -303,6 +306,10 @@ pub trait Events {
     fn key(&self, message: &MSG);
     /// `answer` has to be called in the end; `None` stands for Cancel.
     fn ask(&self, site: &str, question: Question, answer: Answer);
+    /// The size of the browser's window, in the page's pixels.
+    fn window_size(&self) -> (f64, f64) {
+        (0.0, 0.0)
+    }
     /// The page wants to fill the screen, and goes on once `ready` is called, which has to be.
     fn enter_full_screen(&self, ready: Box<dyn FnOnce()>);
     /// It no longer does. This can come more than once, and for a page that never did.
@@ -471,6 +478,13 @@ extern "C" fn run_prompt(_: Ref, message: Ref, default: Ref, _: Ref, origin: Ref
     ask(info, origin, Question::Prompt(text_of(message), text_of(default)), answer);
 }
 
+/// The browser's window as pages see it, in their pixels. Without an answer it has no size, which
+/// sites take for a sign of a robot. Where it is on the screen is not for them.
+extern "C" fn window_frame(_: Ref, info: Info) -> Rect {
+    let (width, height) = tab(info).map(|tab| tab.window_size()).unwrap_or_default();
+    Rect([0.0, 0.0, width, height])
+}
+
 extern "C" fn enter_full_screen(_: Ref, listener: Ref, info: Info) {
     let listener = Owned(wk!(WKRetain(listener)));
     let ready = Box::new(move || wk!(WKCompletionListenerComplete(listener.get(), null())));
@@ -529,10 +543,22 @@ impl Engine {
         wk!(WKPageConfigurationSetPreferences(configuration.0, preferences.0));
         let content = Owned(wk!(WKUserContentControllerCreate()));
         wk!(WKPageConfigurationSetUserContentController(configuration.0, content.0));
-        // In the main frame only. A script added this way runs on every site, so it looks itself where it is.
-        let script = Owned(wk!(WKUserScriptCreateWithSource(string(include_str!("youtube.js")).0, AT_DOCUMENT_START, true)));
-        wk!(WKUserContentControllerAddUserScript(content.0, script.0));
         Self { configuration, content }
+    }
+
+    /// Gives the documents that are made from now on our scripts, and the one of fingerprint.rs if
+    /// they are to be protected. Not a page that is there already.
+    pub fn set_scripts(&self, protection: Option<&str>) {
+        wk!(WKUserContentControllerRemoveAllUserScripts(self.content.0));
+        let add = |source: &str, main_frame_only| {
+            let script = Owned(wk!(WKUserScriptCreateWithSource(string(source).0, AT_DOCUMENT_START, main_frame_only)));
+            wk!(WKUserContentControllerAddUserScript(self.content.0, script.0));
+        };
+        // A script added this way runs on every site, so it looks itself where it is.
+        add(include_str!("youtube.js"), true);
+        if let Some(protection) = protection {
+            add(protection, false);
+        }
     }
 
     /// The rule lists compiled into `folder`, to put to work in every page. Nothing with a build
@@ -644,7 +670,9 @@ impl View {
             close,
             v0_before_key: [null(); 9],
             did_not_handle_key,
-            v0_after_key: [null(); 25],
+            v0_after_key: [null(); 9],
+            window_frame,
+            v0_after_frame: [null(); 15],
             v1_to_v5: [null(); 19],
             create_new_page,
             run_alert,
@@ -817,6 +845,7 @@ mod tests {
         // The version and the pointer after it take the first two.
         assert_eq!(offset_of!(UiClient, close), (1 + 3) * word);
         assert_eq!(offset_of!(UiClient, did_not_handle_key), (1 + 13) * word);
+        assert_eq!(offset_of!(UiClient, window_frame), (1 + 23) * word);
         assert_eq!(offset_of!(UiClient, create_new_page), (1 + 58) * word);
         assert_eq!(offset_of!(UiClient, run_prompt), (1 + 61) * word);
         assert_eq!(size_of::<UiClient>(), (1 + 73) * word); // Version 13 ends with slot 72.

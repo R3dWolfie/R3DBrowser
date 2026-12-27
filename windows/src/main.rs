@@ -6,6 +6,7 @@ mod blocker;
 mod browser;
 mod crash;
 mod dialogs;
+mod fingerprint;
 mod net;
 mod single;
 mod tab;

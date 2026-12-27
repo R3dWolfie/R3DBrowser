@@ -5,6 +5,11 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: fingerprinting protection, as on Linux. What a site reads back from a canvas, WebGL or
+  audio has a little noise in it, the same all session on that site and different on the next, and
+  every site is told of a common screen size. "Fingerprinting Protection" in the menu switches it off.
+- Windows: pages are told how large the browser's window is. They read 0 by 0 before, which some
+  sites take for a sign of a robot.
 - Windows updates itself: a new version is downloaded in the background, checked against our
   signature, and installed when you close the browser, or at once with "Restart to Update". The menu
   has "Update Automatically" and "Check for Updates". Version 0.2.0 cannot do this yet, so this

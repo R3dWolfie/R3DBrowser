@@ -1,11 +1,11 @@
 //! The window: tabs, toolbar, commands, and what is remembered between starts.
 use crate::blocker::Blocker;
 use crate::history::{self, Places};
-use crate::settings::{ACCENTS, SEARCH_ENGINES, Scheme, Settings};
+use crate::settings::{ACCENTS, Fingerprinting, SEARCH_ENGINES, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::webkit::{Engine, Ref, View};
-use crate::{address, crash, dialogs, update};
+use crate::{address, crash, dialogs, fingerprint, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -124,6 +124,7 @@ pub struct Browser {
     note: adw::Banner,
     /// What the note's button does: shows a download in its folder, or asks about a crash.
     noted: RefCell<Option<Noted>>,
+    protection: OnceCell<String>,
     /// Crashes are being looked for, or asked about: not again until that is over.
     crashes: Cell<bool>,
     /// Counts the notes, so that each is only hidden by its own timer.
@@ -266,6 +267,7 @@ impl Browser {
             find_entry,
             note,
             noted: RefCell::default(),
+            protection: OnceCell::new(),
             crashes: Cell::default(),
             notes: Cell::default(),
             closed: RefCell::default(),
@@ -323,33 +325,21 @@ impl Browser {
                 _ => Scheme::Dark,
             }
         });
-        let block_ads = gio::SimpleAction::new_stateful("block-ads", None, &self.settings.borrow().block_ads.to_variant());
-        block_ads.connect_activate(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |action, _| {
-                let on = !this.settings.borrow().block_ads;
-                action.set_state(&on.to_variant());
-                this.settings.borrow_mut().block_ads = on;
-                this.save_settings();
-                if let Some(blocker) = this.blocker.get() {
-                    blocker.set_on(on);
-                }
+        self.add_switch("block-ads", self.settings.borrow().block_ads, |this, on| {
+            this.settings.borrow_mut().block_ads = on;
+            if let Some(blocker) = this.blocker.get() {
+                blocker.set_on(on);
             }
-        ));
-        self.window.add_action(&block_ads);
-        let auto_update = gio::SimpleAction::new_stateful("auto-update", None, &self.settings.borrow().auto_update.to_variant());
-        auto_update.connect_activate(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |action, _| {
-                let on = !this.settings.borrow().auto_update;
-                action.set_state(&on.to_variant());
-                this.settings.borrow_mut().auto_update = on;
-                this.save_settings();
+        });
+        self.add_switch("fingerprinting", self.protects(), |this, on| {
+            this.settings.borrow_mut().fingerprinting = if on { Fingerprinting::Standard } else { Fingerprinting::Off };
+            // A page keeps what it was given when it loaded.
+            if let Some(engine) = this.engine.get() {
+                engine.set_scripts(this.protection());
+                this.with_view(|view| view.reload(false));
             }
-        ));
-        self.window.add_action(&auto_update);
+        });
+        self.add_switch("auto-update", self.settings.borrow().auto_update, |this, on| this.settings.borrow_mut().auto_update = on);
         adw::StyleManager::default().connect_dark_notify(clone!(
             #[weak(rename_to = this)]
             self,
@@ -504,6 +494,22 @@ impl Browser {
         ));
     }
 
+    /// A setting of the menu that is on or off.
+    fn add_switch(self: &Rc<Self>, name: &str, on: bool, set: fn(&Rc<Self>, bool)) {
+        let action = gio::SimpleAction::new_stateful(name, None, &on.to_variant());
+        action.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |action, _| {
+                let on = !action.state().and_then(|state| state.get::<bool>()).unwrap_or_default();
+                action.set_state(&on.to_variant());
+                set(&this, on);
+                this.save_settings();
+            }
+        ));
+        self.window.add_action(&action);
+    }
+
     /// A setting picked from a list in the menu.
     fn add_choice(self: &Rc<Self>, name: &str, now: String, set: fn(&mut Settings, String)) {
         let action = gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &now.to_variant());
@@ -558,6 +564,7 @@ impl Browser {
     pub fn engine(self: &Rc<Self>) -> &Engine {
         self.engine.get_or_init(|| {
             let engine = Engine::new(&self.data.join("webkit"));
+            engine.set_scripts(self.protection());
             let settings = self.settings.borrow();
             let this = Rc::downgrade(self);
             let failed = move |why: &str| {
@@ -570,6 +577,24 @@ impl Browser {
             }
             engine
         })
+    }
+
+    /// The window's size in a page's pixels. Those are GTK's, but for scales between whole numbers,
+    /// which WebKit draws at the nearest one (see `View::set_scale`).
+    pub fn size_for_pages(&self) -> (f64, f64) {
+        let scale = self.window.surface().map_or(1.0, |surface| surface.scale());
+        let by = scale / scale.round().max(1.0);
+        ((f64::from(self.window.width()) * by).round(), (f64::from(self.window.height()) * by).round())
+    }
+
+    /// Whether sites are kept from recognising this computer.
+    fn protects(&self) -> bool {
+        self.settings.borrow().fingerprinting != Fingerprinting::Off
+    }
+
+    /// The script that does it, if they are. Made once, so that a site reads the same all session.
+    fn protection(&self) -> Option<&str> {
+        self.protects().then(|| self.protection.get_or_init(fingerprint::script).as_str())
     }
 
     /// Runs `act` when a page may load: at once, but for the first milliseconds after WebKit has
@@ -1183,6 +1208,7 @@ fn main_menu() -> gio::Menu {
     };
     let settings = gio::Menu::new();
     settings.append(Some("Block Ads and Trackers"), Some("win.block-ads"));
+    settings.append(Some("Fingerprinting Protection"), Some("win.fingerprinting"));
     settings.append(Some("Update Automatically"), Some("win.auto-update"));
     settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
     settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
@@ -2017,6 +2043,109 @@ mod tests {
             assert!(title(&browser).starts_with("ended "));
         });
         println!("video_plays passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// Two sites, one address in numbers and one by name, whose pages read what tells computers
+    /// apart and put it in their title. Each shows a frame of the other, which reads its canvas too.
+    fn serve_readers() -> (String, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let other = if request.contains("Host: localhost") { "127.0.0.1" } else { "localhost" };
+                let (kind, body) = match request.split(' ').nth(1).unwrap_or_default() {
+                    "/probe.js" => ("text/javascript", include_str!("../../src/fingerprint-probe.js").to_string()),
+                    "/inner" => ("text/html", "<!doctype html><body><script src=/probe.js></script>".into()),
+                    _ => (
+                        "text/html",
+                        format!("<!doctype html><title>reading</title><body><script src=/probe.js></script><iframe src=http://{other}:{port}/inner></iframe>\
+                            <script>const show = async () => {{ try {{ const out = await read(); while (!window.framed) await new Promise(r => setTimeout(r, 50)); \
+                            const missing = ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext', 'AudioBuffer', 'AudioWorkletNode', 'MediaRecorder', 'RTCPeerConnection', 'MediaSource', 'Notification', 'Worker', 'SharedWorker', 'WebAssembly', 'WebSocket', 'IntersectionObserver', 'OffscreenCanvas', 'WebGL2RenderingContext', 'IDBFactory', 'Gamepad', 'PictureInPictureWindow', 'PaymentRequest', 'SpeechSynthesis', 'VideoDecoder', 'ReadableStream', 'WebTransport', 'BroadcastChannel', 'CookieStore', 'Navigation', 'PublicKeyCredential', 'TrustedTypePolicyFactory'].filter(name => !(name in self)); console.log(missing); \
+                            document.title = 'read ' + JSON.stringify({{...out, shapes: hash(out.shapes), inside: [innerWidth, innerHeight], framed, missing}}) }} catch (why) {{ document.title = 'failed ' + why }} }}; show()</script>"),
+                    ),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body.as_bytes()));
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"))
+    }
+
+    /// What a page reads of this computer is the same each time on one site, something else on
+    /// another, and neither is the truth. As the Linux version's test of the same name.
+    /// usage: cargo test -- --ignored sites_cannot_recognise_the_computer
+    #[test]
+    #[ignore]
+    fn sites_cannot_recognise_the_computer() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        // Without filter lists: this test stays off the internet.
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let (first, second) = serve_readers();
+        glib::MainContext::default().block_on(async {
+            let visits = Cell::new(0);
+            let read = async |site: &str| -> serde_json::Value {
+                visits.set(visits.get() + 1);
+                let address = format!("{site}/?{}", visits.get());
+                browser.open(&address, true);
+                until("the page has read", || title(&browser).starts_with("read {") || title(&browser).starts_with("failed ")).await;
+                let said = title(&browser);
+                println!("{address}: {said}");
+                serde_json::from_str(said.strip_prefix("read ").expect("the page can read all of it")).unwrap()
+            };
+            let switch = || WidgetExt::activate_action(&browser.window, "win.fingerprinting", None).unwrap();
+            assert!(browser.protects(), "on from the start");
+            browser.engine();
+            switch();
+            let (real, real_elsewhere) = (read(&first).await, read(&second).await);
+            // Web Audio is not in every build of WebKit.
+            let noisy = ["canvas", "pixels", "blob", "webgl", "audio", "copied"].into_iter().filter(|what| real.get(what).is_some());
+            // Without protection every site reads the same, but from a canvas: there this WebKit,
+            // newer than Linux's, adds noise of its own.
+            assert_eq!(real["webgl"], real_elsewhere["webgl"]);
+            switch();
+            let (one, two, again) = (read(&first).await, read(&second).await, read(&first).await);
+            for what in noisy {
+                assert_eq!(one[what], again[what], "{what} on one site, read twice");
+                assert_ne!(one[what], two[what], "{what} on two sites");
+                assert_ne!(one[what], real[what], "{what} with and without protection");
+                assert_ne!(two[what], real_elsewhere[what], "{what} with and without protection");
+            }
+            if let (Some(noisy), Some(real)) = (one["audio"].as_f64(), real["audio"].as_f64()) {
+                assert!((noisy - real).abs() < 0.001, "the noise cannot be heard");
+            }
+            for seen in [&one, &two] {
+                assert_eq!((&seen["small"], &seen["flat"]), (&true.into(), &true.into()), "flat colour stays exact");
+                assert_eq!(seen["card"], "Apple Inc.,Apple GPU");
+                assert_eq!(seen["cores"], 8);
+                assert_eq!(seen["shapes"], real["shapes"], "the functions look like the engine's");
+                assert_eq!(seen["frame"], seen["canvas"], "a frame made on the spot");
+                assert_eq!(seen["framed"], seen["canvas"], "a frame of another site reads what the site around it reads");
+                let screen: Vec<u32> = seen["screen"].as_str().unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+                let window: Vec<u32> = seen["window"].as_str().unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+                let inside: Vec<u32> = seen["inside"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as u32).collect();
+                assert!(window[0] >= inside[0] && window[1] > inside[1] && inside[0] > 200, "the window is larger than the page: {window:?}, {inside:?}");
+                let common = [[1366, 768], [1536, 864], [1920, 1080], [2560, 1440], [3840, 2160]].into_iter().find(|size| size[0] >= window[0] && size[1] >= window[1]);
+                assert_eq!(Some([screen[0], screen[1]]), common, "the smallest common screen the window fits on");
+                assert_eq!((screen[..2].to_vec(), [screen[4], screen[5]]), (screen[2..4].to_vec(), [0, 0]));
+            }
+        });
+        println!("sites_cannot_recognise_the_computer passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 

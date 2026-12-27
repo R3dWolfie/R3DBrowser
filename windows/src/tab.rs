@@ -316,6 +316,12 @@ impl Events for Link {
         }
     }
 
+    fn window_size(&self) -> (f64, f64) {
+        let mut size = (0.0, 0.0);
+        self.with(|_, browser| size = browser.size_for_pages());
+        size
+    }
+
     fn enter_full_screen(&self, ready: Box<dyn FnOnce()>) {
         let mut ready = Some(ready);
         self.with(|tab, browser| {
