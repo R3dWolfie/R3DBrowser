@@ -61,6 +61,7 @@ api! {
     WKPreferencesSetMediaCapabilitiesEnabled(Ref, bool);
     WKPreferencesSetDeveloperExtrasEnabled(Ref, bool);
     WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(Ref, bool);
+    WKPreferencesSetFullScreenEnabled(Ref, bool);
     WKPageConfigurationCreate() -> Ref;
     WKPageConfigurationSetWebsiteDataStore(Ref, Ref);
     WKPageConfigurationSetContext(Ref, Ref);
@@ -81,6 +82,9 @@ api! {
     WKPageSetPageNavigationClient(Ref, *const NavigationClient);
     WKPageSetPageUIClient(Ref, *const UiClient);
     WKPageSetPageStateClient(Ref, *const StateClient);
+    WKPageSetFullScreenClientForTesting(Ref, *const FullScreenClient);
+    WKCompletionListenerComplete(Ref, Ref);
+    WKPageRequestExitFullScreen(Ref);
     WKPageSetCustomBackingScaleFactor(Ref, f64);
     WKPageForceRepaint(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKPageLoadURL(Ref, Ref);
@@ -256,6 +260,22 @@ struct DownloadClient {
     did_fail: extern "C" fn(Ref, Ref, Ref, Info),
 }
 
+/// `WKRect`: left, top, width and height.
+#[repr(C)]
+struct Rect([f64; 4]);
+
+/// Named "for testing" in WebKit, but the only way to hear of full screen. On Windows it takes our
+/// own build, with `0005-full-screen-on-windows.patch`: any other answers every page with no.
+#[repr(C)]
+struct FullScreenClient {
+    version: c_int,
+    info: Info,
+    will_enter: extern "C" fn(Ref, Ref, Info),
+    began_enter: extern "C" fn(Ref, Rect, Rect, Info),
+    exit: extern "C" fn(Ref, Info),
+    began_exit: Unused,
+}
+
 /// A question a page asks with a dialog.
 pub enum Question {
     Alert(String),
@@ -283,6 +303,10 @@ pub trait Events {
     fn key(&self, message: &MSG);
     /// `answer` has to be called in the end; `None` stands for Cancel.
     fn ask(&self, site: &str, question: Question, answer: Answer);
+    /// The page wants to fill the screen, and goes on once `ready` is called, which has to be.
+    fn enter_full_screen(&self, ready: Box<dyn FnOnce()>);
+    /// It no longer does. This can come more than once, and for a page that never did.
+    fn left_full_screen(&self);
     fn download_path(&self, suggested: &str) -> Option<PathBuf>;
     fn download_done(&self, path: Option<&Path>, why: &str);
 }
@@ -447,6 +471,24 @@ extern "C" fn run_prompt(_: Ref, message: Ref, default: Ref, _: Ref, origin: Ref
     ask(info, origin, Question::Prompt(text_of(message), text_of(default)), answer);
 }
 
+extern "C" fn enter_full_screen(_: Ref, listener: Ref, info: Info) {
+    let listener = Owned(wk!(WKRetain(listener)));
+    let ready = Box::new(move || wk!(WKCompletionListenerComplete(listener.get(), null())));
+    match tab(info) {
+        Some(tab) => tab.enter_full_screen(ready),
+        None => ready(),
+    }
+}
+
+/// Only there because WebKit takes it back when nobody listens.
+extern "C" fn began_enter_full_screen(_: Ref, _: Rect, _: Rect, _: Info) {}
+
+extern "C" fn left_full_screen(_: Ref, info: Info) {
+    if let Some(tab) = tab(info) {
+        tab.left_full_screen();
+    }
+}
+
 /// When a script of ours runs: before anything of the page does.
 const AT_DOCUMENT_START: c_int = 0; // kWKInjectAtDocumentStart
 
@@ -479,6 +521,7 @@ impl Engine {
         wk!(WKPreferencesSetMediaCapabilitiesEnabled(preferences.0, false)); // As WebKit's own sample does.
         wk!(WKPreferencesSetDeveloperExtrasEnabled(preferences.0, true));
         wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, false)); // No pop-ups without a click.
+        wk!(WKPreferencesSetFullScreenEnabled(preferences.0, true));
 
         let configuration = Owned(wk!(WKPageConfigurationCreate()));
         wk!(WKPageConfigurationSetWebsiteDataStore(configuration.0, store.0));
@@ -615,6 +658,15 @@ impl View {
             changes[did] = Some(changed as extern "C" fn(Info)); // Loading, title, address, progress, back, forward.
         }
         wk!(WKPageSetPageStateClient(page, &StateClient { version: 0, info, changes, did_swap_processes: null() }));
+        let full_screen = FullScreenClient {
+            version: 0,
+            info,
+            will_enter: enter_full_screen,
+            began_enter: began_enter_full_screen,
+            exit: left_full_screen,
+            began_exit: null(),
+        };
+        wk!(WKPageSetFullScreenClientForTesting(page, &full_screen));
         wk!(WKViewSetIsInWindow(view.0, true));
         Rc::new(Self { view, page, id })
     }
@@ -646,6 +698,11 @@ impl View {
     pub fn redraw(&self) {
         extern "C" fn done(_: Ref, _: *const c_void) {}
         wk!(WKPageForceRepaint(self.page, null(), done));
+    }
+
+    /// Tells the page that it no longer fills the screen.
+    pub fn leave_full_screen(&self) {
+        wk!(WKPageRequestExitFullScreen(self.page));
     }
 
     /// WebKit draws badly at fractional scales on Windows, so its own sample browser rounds too.
@@ -767,6 +824,8 @@ mod tests {
         assert_eq!(size_of::<NavigationClient>(), (2 + 27) * word);
         assert_eq!(size_of::<StateClient>(), (2 + 21) * word);
         assert_eq!(size_of::<DownloadClient>(), (2 + 6) * word);
+        assert_eq!(offset_of!(FullScreenClient, exit), (2 + 2) * word);
+        assert_eq!(size_of::<FullScreenClient>(), (2 + 4) * word);
     }
 
     /// A site on this machine whose page asks for a script, and the paths that were asked for.

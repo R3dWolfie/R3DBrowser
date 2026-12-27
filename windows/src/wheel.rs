@@ -1,12 +1,18 @@
 //! Smooth scrolling for a mouse wheel. WebKit's Windows build is compiled without it, so one notch
 //! would jump the page 100 pixels at once. The notch is handed to WebKit in smaller parts instead,
 //! as a touchpad would send it.
+//!
+//! The same hook keeps Esc from a page that fills the screen, so that no page can hold on to it.
+//! WebKit would end full screen on Esc by itself, but looks for a kind of key press that its
+//! Windows port never sends.
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_MOUSEWHEEL, WM_NCDESTROY, WM_TIMER,
-    WNDPROC,
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
+    WM_TIMER, WNDPROC,
 };
 
 /// Any number WebKit does not use for timers of its own.
@@ -17,6 +23,7 @@ const NOTCH: i32 = WHEEL_DELTA as i32;
 struct State {
     /// WebKit's own window procedure.
     webkit: WNDPROC,
+    escape: Rc<dyn Fn() -> bool>,
     /// What is still to be scrolled, in wheel units.
     left: i32,
     /// The keys held and the position of the last notch, passed on with each part.
@@ -34,13 +41,14 @@ fn part(left: i32) -> i32 {
     left.signum() * (left.abs() / 4).max(8).min(left.abs())
 }
 
-/// Makes the wheel glide over the window of a page.
-pub fn smooth(window: HWND) {
+/// Makes the wheel glide over the window of a page, and asks `escape` first when Esc is pressed
+/// there: if it says yes, the page does not hear of it.
+pub fn hook(window: HWND, escape: Rc<dyn Fn() -> bool>) {
     // SAFETY: the window was just made, on this thread.
     let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     // SAFETY: what Windows gave as the window procedure is one.
     let webkit = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
-    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, left: 0, keys: 0, at: 0 }));
+    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, escape, left: 0, keys: 0, at: 0 }));
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -54,6 +62,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         unsafe { CallWindowProcW(webkit, window, message, wparam, lparam) }
     };
     match message {
+        WM_KEYDOWN if wparam == usize::from(VK_ESCAPE) => {
+            let escape = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.escape.clone()));
+            if escape.is_some_and(|escape| escape()) { 0 } else { pass(message, wparam, lparam) }
+        }
         WM_MOUSEWHEEL => {
             let delta = i32::from((wparam >> 16) as i16);
             let keys = wparam & 0xffff;

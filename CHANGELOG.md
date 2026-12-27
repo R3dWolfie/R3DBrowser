@@ -42,6 +42,8 @@ release whose number is higher than its own.
 - Windows: 1080p videos of 60 frames a second play without losing frames, also on that laptop, and
   take about a sixth of the processor time they took. The frames stay on the graphics card from the
   decoder to the screen, and a page that is busy no longer holds its video up.
+- Windows: a page can fill the screen, as a video does. Esc, F11, going to another tab or to the
+  address bar, and closing the tab end it.
 
 ## 0.2.0 (22 December 2026)
 
