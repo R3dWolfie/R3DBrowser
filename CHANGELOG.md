@@ -5,6 +5,10 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows updates itself: a new version is downloaded in the background, checked against our
+  signature, and installed when you close the browser, or at once with "Restart to Update". The menu
+  has "Update Automatically" and "Check for Updates". Version 0.2.0 cannot do this yet, so this
+  version has to be installed by hand once more.
 - Windows: after a crash, the browser asks whether to send a report, and shows what it holds:
   which version crashed, on which Windows and graphics card, and where in the program. No pages,
   history or anything typed. "Always Send" stops the asking. It finds its crashes, those of

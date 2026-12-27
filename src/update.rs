@@ -7,6 +7,7 @@ use adw::prelude::*;
 use anyhow::{Context, Result, anyhow, ensure};
 use gtk::{gio, glib};
 use minisign_verify::{PublicKey, Signature};
+use r3dbrowser_core::update::{PUBLIC_KEY, RELEASES, Version, public_key, show, signed_version, version};
 use soup::prelude::*;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -17,9 +18,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-/// Made by scripts/make-update-key.sh. While it holds no key, updating is off.
-const PUBLIC_KEY: &str = include_str!("../data/update.pub");
-const RELEASES: &str = "https://github.com/R3dWolfie/R3DBrowser/releases";
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Several times the size of any release, so a wrong or hostile server cannot fill the memory.
 const MAX_DOWNLOAD: usize = 64 << 20;
@@ -29,19 +27,6 @@ const MAX_SIGNATURE: usize = 64 << 10;
 /// program's path as deleted.
 static EXE: OnceLock<PathBuf> = OnceLock::new();
 static RESTART: AtomicBool = AtomicBool::new(false);
-
-pub type Version = (u32, u32, u32);
-
-/// `1.2.3`, and nothing else: test builds and release candidates are never installed.
-pub fn version(text: &str) -> Option<Version> {
-    let mut parts = text.split('.').map(|p| p.parse().ok().filter(|_| !p.starts_with('+')));
-    let version = (parts.next()??, parts.next()??, parts.next()??);
-    parts.next().is_none().then_some(version)
-}
-
-fn show((major, minor, patch): Version) -> String {
-    format!("{major}.{minor}.{patch}")
-}
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -120,21 +105,6 @@ impl Updater {
 /// The name of this computer's program file in a release.
 fn asset() -> String {
     format!("R3DBrowser-linux-{}", std::env::consts::ARCH)
-}
-
-/// The key from a minisign public key file: its last line that is not a comment.
-fn public_key(file: &str) -> Option<PublicKey> {
-    let line = file.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.contains(' ') && !l.starts_with('#'))?;
-    PublicKey::from_base64(line).ok()
-}
-
-/// Releases are signed with the comment `version:1.2.3 file:R3DBrowser-linux-x86_64`. The file
-/// name stops a release for another kind of computer from being passed off as ours.
-fn signed_version(signature: &Signature, asset: &str) -> Result<Version> {
-    let comment = signature.trusted_comment();
-    let field = |name: &str| comment.split(' ').find_map(|part| part.strip_prefix(name));
-    ensure!(field("file:") == Some(asset), "the signature is for another file: {comment}");
-    field("version:").and_then(version).with_context(|| format!("the signature names no version: {comment}"))
 }
 
 pub(crate) async fn fetch(session: &soup::Session, url: &str, max: usize) -> Result<Vec<u8>> {

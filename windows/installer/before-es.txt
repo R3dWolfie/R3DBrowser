@@ -2,6 +2,6 @@
 
 Las páginas web no se ejecutan en un entorno aislado (sandbox). Si una página aprovecha un fallo del motor del navegador, puede hacer en este equipo todo lo que puedes hacer tú. No la uses en sitios en los que no confíes ni como navegador habitual.
 
-Las correcciones de seguridad no llegan solas: esta versión no se actualiza automáticamente.
+Se actualiza sola: cada versión nueva se descarga en segundo plano y se instala al cerrar el navegador. Puedes desactivarlo en el menú.
 
-Todavía no funcionan: los videos de YouTube y de la mayoría de los sitios de streaming, el bloqueo de anuncios, las contraseñas guardadas, el historial, los marcadores, las extensiones y las ventanas privadas.
+Todavía no funcionan: las contraseñas guardadas, el rellenado de formularios, las extensiones, las ventanas privadas y la sincronización.

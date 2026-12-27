@@ -45,3 +45,84 @@ Name: "{autodesktop}\R3DBrowser"; Filename: "{app}\R3DBrowser.exe"; Tasks: deskt
 
 [Run]
 Filename: "{app}\R3DBrowser.exe"; Description: "{cm:LaunchProgram,R3DBrowser}"; Flags: nowait postinstall skipifsilent
+
+; Left behind if the computer went off during an update.
+[UninstallDelete]
+Type: files; Name: "{app}\updating"
+
+[Code]
+// An update: the browser starts this as it ends (windows/src/update.rs), without a window and with
+// /UPDATE=1. While it is at work it holds the file "updating" open, so that a browser started
+// meanwhile knows to leave again. It asks for the browser to be opened by making /OPENFILE.
+const
+  RunOnce = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
+  Patience = 60000;
+
+var
+  Updating: TFileStream;
+  Home: String;
+
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function InUse(const Name: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  if FileExists(Name) then
+    try
+      Stream := TFileStream.Create(Name, fmOpenReadWrite or fmShareExclusive);
+      Stream.Free;
+    except
+      Result := True;
+    end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Waited: Integer;
+begin
+  Result := '';
+  if not IsUpdate then
+    Exit;
+  Home := ExpandConstant('{app}');
+  Updating := TFileStream.Create(Home + '\updating', fmCreate);
+  // The browser is still closing, and WebKit's processes end a little after it.
+  Waited := 0;
+  while InUse(Home + '\R3DBrowser.exe') or InUse(Home + '\webkit\WebKit2.dll') do
+  begin
+    if Waited >= Patience then
+    begin
+      Result := 'R3DBrowser is still running.';
+      Exit;
+    end;
+    Sleep(200);
+    Waited := Waited + 200;
+  end;
+  // From here on the program is not whole until the end. Should the computer go off, Windows
+  // starts this again at the next login. (No /DIR: Windows takes 260 characters at most, and
+  // Setup knows the folder from the last time.)
+  RegWriteStringValue(HKEY_CURRENT_USER, RunOnce, 'R3DBrowserUpdate',
+    '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /UPDATE=1');
+end;
+
+procedure DeinitializeSetup;
+var
+  OpenFile: String;
+  Code: Integer;
+begin
+  if Updating = nil then
+    Exit;
+  RegDeleteValue(HKEY_CURRENT_USER, RunOnce, 'R3DBrowserUpdate');
+  Updating.Free;
+  DeleteFile(Home + '\updating');
+  OpenFile := ExpandConstant('{param:OPENFILE|}');
+  if (OpenFile <> '') and FileExists(OpenFile) then
+  begin
+    DeleteFile(OpenFile);
+    Exec(Home + '\R3DBrowser.exe', '', Home, SW_SHOW, ewNoWait, Code);
+  end;
+end;

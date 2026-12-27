@@ -190,6 +190,18 @@ jobs:
           if ($answer -ne "R3DBrowser $version") { throw "the installed program answered: $answer" }
           Start-Process -Wait "$folder\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           if (Test-Path "$folder\R3DBrowser.exe") { throw 'the uninstaller left the program behind' }
+      - name: Test that an installed copy updates itself
+        # The same installer stands in for a newer version's, signed with a key made for the test.
+        timeout-minutes: 5
+        run: |
+          $env:R3DBROWSER_SETUP = (Get-Item windows\target\R3DBrowser-*-windows-setup.exe).FullName
+          $env:R3DBROWSER_HOME = "$env:RUNNER_TEMP\with a space"
+          Start-Process -Wait $env:R3DBROWSER_SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/NOICONS', "`"/DIR=$env:R3DBROWSER_HOME`""
+          Set-Location windows
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture an_installed_copy_is_updated
+          if ($LASTEXITCODE) { throw 'the update did not work' }
+          Start-Process -Wait "$env:R3DBROWSER_HOME\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
       - name: Name it as the release does
         # Without the version, so that releases/latest/download/... always finds the newest.
         run: |

@@ -50,15 +50,26 @@ fn parts(url: &str) -> Result<(&str, u16, &str, bool)> {
 
 /// Downloads a file of at most `max` bytes. Waits for the network: not for the main thread.
 pub fn get(url: &str, max: usize) -> Result<Vec<u8>> {
-    request(url, "GET", None, max)
+    let mut body = Vec::new();
+    request(url, "GET", None, max, &mut body)?;
+    Ok(body)
+}
+
+/// As `get`, for a file too large to hold in memory.
+pub fn download(url: &str, to: &std::path::Path, max: usize) -> Result<()> {
+    let mut file = std::fs::File::create(to).with_context(|| to.display().to_string())?;
+    request(url, "GET", None, max, &mut file)?;
+    file.sync_all().with_context(|| to.display().to_string())
 }
 
 /// Sends `body`, which is of the type `kind`, and returns the answer, of at most `max` bytes.
 pub fn post(url: &str, kind: &str, body: &[u8], max: usize) -> Result<Vec<u8>> {
-    request(url, "POST", Some((kind, body)), max)
+    let mut answer = Vec::new();
+    request(url, "POST", Some((kind, body)), max, &mut answer)?;
+    Ok(answer)
 }
 
-fn request(url: &str, method: &str, body: Option<(&str, &[u8])>, max: usize) -> Result<Vec<u8>> {
+fn request(url: &str, method: &str, body: Option<(&str, &[u8])>, max: usize, into: &mut dyn std::io::Write) -> Result<()> {
     let (host, port, path, secure) = parts(url)?;
     let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
     let ok = |done: i32, what: &str| -> Result<()> {
@@ -87,16 +98,17 @@ fn request(url: &str, method: &str, body: Option<(&str, &[u8])>, max: usize) -> 
         let level = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
         ok(WinHttpQueryHeaders(request.0, level, null(), (&raw mut status).cast(), &mut size, null_mut()), "no status")?;
         ensure!(status == 200, "{url}: HTTP {status}");
-        let mut body = Vec::new();
+        let mut length = 0;
         let mut chunk = vec![0u8; 1 << 16];
         loop {
             let mut read = 0u32;
             ok(WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read), "the download broke off")?;
             if read == 0 {
-                return Ok(body);
+                return Ok(());
             }
-            ensure!(body.len() + read as usize <= max, "{url}: larger than expected");
-            body.extend_from_slice(&chunk[..read as usize]);
+            length += read as usize;
+            ensure!(length <= max, "{url}: larger than expected");
+            into.write_all(&chunk[..read as usize]).with_context(|| format!("{url}: could not be saved"))?;
         }
     }
 }
@@ -134,6 +146,11 @@ mod tests {
             }
         });
         assert_eq!(get(&format!("{site}/list?x=1"), 70000).unwrap().len(), 70000);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("list");
+        download(&format!("{site}/list?x=1"), &file, 70000).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), [b'a'; 70000]);
+        assert!(download(&format!("{site}/list?x=1"), &file, 69999).is_err());
         assert!(format!("{:#}", get(&format!("{site}/list?x=1"), 69999).unwrap_err()).contains("larger than expected"));
         assert!(format!("{:#}", get(&format!("{site}/gone"), 70000).unwrap_err()).contains("HTTP 404"));
     }

@@ -7,6 +7,7 @@ pub mod filters;
 pub mod history;
 pub mod settings;
 pub mod store;
+pub mod update;
 
 /// A folder for one test. Written here, not taken from a crate: a shell that is a project of its
 /// own (windows/) runs these tests too, and cargo gives it only the crates the code itself needs.

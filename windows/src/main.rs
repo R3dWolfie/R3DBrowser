@@ -9,6 +9,7 @@ mod dialogs;
 mod net;
 mod single;
 mod tab;
+mod update;
 mod webkit;
 mod wheel;
 
@@ -70,6 +71,9 @@ fn main() -> glib::ExitCode {
     }
     crash::record();
     crash::watch(&data);
+    if update::is_installing(&data) {
+        return glib::ExitCode::SUCCESS; // The installer opens the browser when it is done.
+    }
     let addresses: Vec<String> = std::env::args_os().skip(1).map(|arg| gio::File::for_commandline_arg(arg).uri().into()).collect();
     match single::claim(&data, &addresses) {
         Ok(true) => {}
@@ -86,10 +90,12 @@ fn main() -> glib::ExitCode {
     }
     let gtk = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
     let browser: OnceCell<Rc<Browser>> = OnceCell::new();
+    let profile = data.clone();
     gtk.connect_activate(move |gtk| {
         let browser = browser.get_or_init(|| {
             let browser = Browser::new(gtk, &data);
             browser.look_for_crashes(&[5]);
+            browser.keep_updated();
             browser
         });
         let open = {
@@ -105,5 +111,7 @@ fn main() -> glib::ExitCode {
         open(addresses.clone());
         single::listen(&data, open);
     });
-    gtk.run_with_args::<&str>(&[])
+    let ended = gtk.run_with_args::<&str>(&[]);
+    update::install(&profile, browser::RESTART.get());
+    ended
 }

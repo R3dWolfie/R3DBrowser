@@ -102,9 +102,10 @@ pub fn send(report: &Report) -> anyhow::Result<()> {
     net::post(&address, "application/json", &serde_json::to_vec(report)?, 1 << 10).map(drop)
 }
 
-/// The day this program was put on this computer, as 2026-12-27.
+/// The day this program was put on this computer, as 2026-12-27. The program's own date is that of
+/// its build; the installer writes its list of files last.
 fn installed() -> String {
-    let changed = std::env::current_exe().and_then(std::fs::metadata).and_then(|meta| meta.modified());
+    let changed = std::env::current_exe().and_then(|exe| std::fs::metadata(exe.with_file_name("unins000.dat")).or_else(|_| std::fs::metadata(&exe))).and_then(|meta| meta.modified());
     let seconds = changed.ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     gtk::glib::DateTime::from_unix_utc(seconds).and_then(|at| at.format("%F")).map(String::from).unwrap_or_default()
 }

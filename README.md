@@ -115,7 +115,7 @@ never replaces itself; at most it says that a newer version exists.
 
 Early: version 0.2, made by two people, in daily use by few. Expect rough edges.
 
-- Made for Linux. There is an early, unsandboxed Windows preview in `windows/`, with an installer in each release; it does not update itself. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
+- Made for Linux. There is an early, unsandboxed Windows preview in `windows/`, with an installer in each release. After 0.2.0 it updates itself. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
 - Extension support is partial ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)). Add them with one click on
   addons.mozilla.org or in the Chrome Web Store, or use the puzzle button for a folder, ZIP, XPI or
   CRX you trust. Signatures are not verified; downloads are checked against the store's digest.

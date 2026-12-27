@@ -91,9 +91,11 @@ key as the Linux files. To try a change without releasing, run the Windows workf
   workflow run by hand on a branch other than master, to try a change to the workflows. It goes
   all the way under those names, opens no pull request and no issue, and its leftovers can be
   deleted at any time.
-- The Windows version does not update itself. Each release's installer is signed the way an updater
-  would need (`version:1.2.3 file:R3DBrowser-windows-x86_64-setup.exe`), so one can be written later
-  without changing releases.
+- The Windows version updates itself with the release's installer (`windows/src/update.rs`), which
+  is signed for that (`version:1.2.3 file:R3DBrowser-windows-x86_64-setup.exe`). Installed copies
+  look for it under that name, so a release without it leaves them where they are until the next
+  one. 0.2.0 had no updater: whoever has it installs the next version by hand. The first release
+  with one also has to change what `site/index.html` says about Windows.
 - The installer has no Microsoft code signature, so Windows shows a SmartScreen warning before it
   runs. docs/PLATFORMS.md lists the ways to get one.
 

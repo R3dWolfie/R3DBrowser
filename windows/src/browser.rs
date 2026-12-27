@@ -5,7 +5,7 @@ use crate::settings::{ACCENTS, SEARCH_ENGINES, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::webkit::{Engine, Ref, View};
-use crate::{address, crash, dialogs};
+use crate::{address, crash, dialogs, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -75,6 +75,7 @@ const ACTIONS: &[Action] = &[
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
+    action("check-for-updates", &[], |b| b.check_for_updates(true)),
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
 
@@ -85,9 +86,16 @@ struct FullScreen {
     window_did: bool,
 }
 
+thread_local! {
+    /// The browser opens again after the update that is installed as it ends.
+    pub static RESTART: Cell<bool> = const { Cell::new(false) };
+}
+
 /// What the button of a note does.
 enum Noted {
     File(PathBuf),
+    /// A new version is ready: the button closes the browser for it, and opens it again.
+    Update,
     Crashes(crash::Found),
     /// A crash report was sent without asking: the button stops that.
     Sent,
@@ -330,6 +338,18 @@ impl Browser {
             }
         ));
         self.window.add_action(&block_ads);
+        let auto_update = gio::SimpleAction::new_stateful("auto-update", None, &self.settings.borrow().auto_update.to_variant());
+        auto_update.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |action, _| {
+                let on = !this.settings.borrow().auto_update;
+                action.set_state(&on.to_variant());
+                this.settings.borrow_mut().auto_update = on;
+                this.save_settings();
+            }
+        ));
+        self.window.add_action(&auto_update);
         adw::StyleManager::default().connect_dark_notify(clone!(
             #[weak(rename_to = this)]
             self,
@@ -435,6 +455,10 @@ impl Browser {
                         file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
                     }
                     Some(Noted::Crashes(found)) => this.ask_about_crashes(found),
+                    Some(Noted::Update) => {
+                        RESTART.set(true);
+                        this.window.close();
+                    }
                     Some(Noted::Sent) => {
                         this.settings.borrow_mut().send_crash_reports = false;
                         this.save_settings();
@@ -849,8 +873,9 @@ impl Browser {
         }
         let number = self.notes.get() + 1;
         self.notes.set(number);
+        let seconds = if matches!(*self.noted.borrow(), Some(Noted::Update)) { 30 } else { 10 };
         glib::timeout_add_local_once(
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(seconds),
             clone!(
                 #[weak(rename_to = this)]
                 self,
@@ -861,6 +886,67 @@ impl Browser {
                 }
             ),
         );
+    }
+
+    /// Looks for a new version shortly after the start and then once a day, for as long as the
+    /// setting is on.
+    pub fn keep_updated(self: &Rc<Self>) {
+        let this = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            // Let the page that is open load first.
+            glib::timeout_future_seconds(20).await;
+            let mut last = None::<std::time::SystemTime>;
+            loop {
+                let Some(this) = this.upgrade() else { return };
+                // The clock on the wall, not a timer: a laptop may sleep through most of a day.
+                let due = last.is_none_or(|t| t.elapsed().map_or(true, |age| age.as_secs() >= 24 * 3600));
+                if due && this.settings.borrow().auto_update {
+                    last = Some(std::time::SystemTime::now());
+                    this.check_for_updates(false);
+                }
+                drop(this);
+                glib::timeout_future_seconds(3600).await;
+            }
+        });
+    }
+
+    /// `asked` by the user, who then always gets an answer. Otherwise only a new version is
+    /// worth a note: there is nothing to do about a check that failed.
+    fn check_for_updates(self: &Rc<Self>, asked: bool) {
+        let Some(updater) = update::Updater::new(&self.data) else {
+            if asked {
+                self.notify("This copy of R3DBrowser was not installed by its installer, and cannot update itself.", None);
+            }
+            return;
+        };
+        if asked {
+            self.notify("Looking for updates…", None);
+        }
+        glib::spawn_future_local(clone!(
+            #[weak(rename_to = this)]
+            self,
+            async move {
+                let checked = gio::spawn_blocking(move || {
+                    updater.tidy();
+                    updater.check()
+                });
+                match checked.await {
+                    // It is installed as the browser closes, also when this is not seen.
+                    Ok(Ok(update::Outcome::Ready(new))) if asked || !matches!(*this.noted.borrow(), Some(Noted::Crashes(_))) => {
+                        this.note_with(&format!("{} is ready.", update::name(new)), "Restart to Update", Some(Noted::Update));
+                    }
+                    Ok(Ok(update::Outcome::Ready(_))) => {}
+                    Ok(Ok(update::Outcome::Failed(new))) => {
+                        let text = format!("{} is out, but could not be installed here. Please install it from browser.r3dwolfie.com.", update::name(new));
+                        this.notify(&text, None);
+                    }
+                    Ok(Ok(update::Outcome::Current)) if asked => this.notify("R3DBrowser is up to date.", None),
+                    Ok(Err(why)) if asked => this.notify(&format!("Could not look for updates: {why:#}"), None),
+                    Ok(Err(why)) => eprintln!("could not look for updates: {why:#}"),
+                    _ => {}
+                }
+            }
+        ));
     }
 
     /// Looks for crashes after each of these waits, in seconds, until there are some: the last
@@ -1097,11 +1183,12 @@ fn main_menu() -> gio::Menu {
     };
     let settings = gio::Menu::new();
     settings.append(Some("Block Ads and Trackers"), Some("win.block-ads"));
+    settings.append(Some("Update Automatically"), Some("win.auto-update"));
     settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
     settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
     settings.append_submenu(Some("Theme"), &choices("scheme", ["Dark", "Light", "System"].map(|s| (s, s.to_string())).to_vec()));
     menu.append_section(None, &settings);
-    menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
 }
 

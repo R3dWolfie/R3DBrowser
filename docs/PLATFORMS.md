@@ -3,7 +3,7 @@
 Researched on 17 December 2026: what it would take, what it would cost, and what the owner has to
 decide. Where a fact could not be confirmed it says so. Since then an early Windows preview has been
 built, in `windows/`, without the sandbox that keeps pages apart on Linux. Each release carries its
-installer, built on GitHub (docs/RELEASING.md); it does not update itself.
+installer, built on GitHub (docs/RELEASING.md), and after 0.2.0 it updates itself.
 Nothing for macOS is built.
 
 ## Summary

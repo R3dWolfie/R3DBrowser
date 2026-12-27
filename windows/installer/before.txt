@@ -2,6 +2,6 @@ This is an early preview of R3DBrowser for Windows.
 
 Web pages are not sandboxed. If a page exploits a bug in the browser engine, it can do anything you can do on this computer. Do not use it for sites you do not trust, or as your everyday browser.
 
-Security fixes do not arrive by themselves: this version does not update itself.
+It updates itself: a new version is fetched in the background and installed when you close the browser. You can switch that off in the menu.
 
-Not working yet: video on YouTube and most streaming sites, ad blocking, saved passwords, history, bookmarks, extensions and private windows.
+Not working yet: saved passwords, filling in forms, extensions, private windows and sync.
