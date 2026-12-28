@@ -1304,6 +1304,10 @@ mod tests {
                         ("", "<title>Slow</title><body style='background:teal'>".into())
                     }
                     "/two" => ("", "<title>Two</title>needle needle".into()),
+                    // Copies a request that belongs to a frame which is gone.
+                    "/gone" => ("", "<title>Copying</title><body><script>const frame = document.body.appendChild(document.createElement('iframe')), \
+                        R = frame.contentWindow.Request, first = new R('/x', { method: 'POST', body: 'x' }); frame.remove(); \
+                        setTimeout(() => { let how = 'copied'; try { new R(first) } catch (why) { how = 'refused' } document.title = `Alive, ${how}` }, 100)</script>".into()),
                     // It takes its time over every key.
                     "/busy" => ("", "<title>Busy</title><script>onkeydown = () => { const end = performance.now() + 500; while (performance.now() < end); }</script>".into()),
                     "/card" => {
@@ -1631,6 +1635,8 @@ mod tests {
             unsafe { SetFocus(browser.current().unwrap().view().unwrap().window()) }; // As WebKit does on a click.
             until("the address bar is not typed in any more", || !typing()).await;
             assert!(on_page());
+            // This crashed the page: WebKit did not look whether there still is a frame.
+            go("/gone", "Alive, refused").await;
             go("/busy", "Busy").await;
             // A click on the page closes the menu.
             browser.take_keyboard();

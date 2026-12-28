@@ -44,6 +44,8 @@ release whose number is higher than its own.
   prepared in the background: the first page of a new profile never waits for them, and a start
   after that only looks them up, in milliseconds, before any page loads. Hiding the ads a site
   serves itself, HTTPS-only mode and exceptions for single sites are not on Windows yet.
+- Windows: a page no longer stops working when a site copies a network request of an embedded frame
+  that is already gone. That was a mistake in WebKit, which any site could run into.
 - Windows: Web Audio, with which games, chat sites and music players make their sounds. Our build of
   WebKit has it switched on now; WebKit's own for Windows leaves it out.
 - Windows: videos in pages play, with GStreamer, which our build of WebKit now uses and the

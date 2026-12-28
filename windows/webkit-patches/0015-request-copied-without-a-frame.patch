@@ -1,0 +1,27 @@
+Copying a Request that has a body crashed the page process when the frame it belongs to was gone: a
+document without a frame has no global object, and setBody() did not look. Any site can do that, on
+purpose or not:
+
+    const R = frame.contentWindow.Request, first = new R('/x', { method: 'POST', body: 'x' });
+    frame.remove(); new R(first);
+
+It is refused now, as FetchResponse does in the same place. Still so on WebKit's main branch on
+28 December 2026.
+
+diff --git a/Source/WebCore/Modules/fetch/FetchRequest.cpp b/Source/WebCore/Modules/fetch/FetchRequest.cpp
+index 251de28..9e0525c 100644
+--- a/Source/WebCore/Modules/fetch/FetchRequest.cpp
++++ b/Source/WebCore/Modules/fetch/FetchRequest.cpp
+@@ -321,8 +321,10 @@ ExceptionOr<void> FetchRequest::setBody(FetchRequest& request)
+         if (!methodCanHaveBody(m_request))
+             return Exception { ExceptionCode::TypeError, makeString("Request has method '"_s, m_request.httpMethod(), "' and cannot have a body"_s) };
+ 
+-        auto* globalObject = context ? downcast<JSDOMGlobalObject>(context->globalObject()) : nullptr;
+-        m_body = request.m_body->createProxy(*globalObject);
++        auto* globalObject = context ? context->globalObject() : nullptr;
++        if (!globalObject)
++            return Exception { ExceptionCode::InvalidStateError, "Context is stopped"_s };
++        m_body = request.m_body->createProxy(*downcast<JSDOMGlobalObject>(globalObject));
+         request.setDisturbed();
+     }
+ 
