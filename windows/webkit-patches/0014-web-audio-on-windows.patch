@@ -12,6 +12,9 @@ other ports have in their library. Here it is a file beside the other resources.
 
 GStreamer's library for the Fourier transform is loaded late like the others.
 
+The graphics process has a part for sound that only does something on Apple's systems. It is built
+because the rest refers to it; the sound is made in the page's own process, as with GTK.
+
 diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
 index 63eeb24..b58483a 100644
 --- a/Source/WebCore/PlatformWin.cmake
@@ -49,7 +52,7 @@ index bc6ab80..9016c3f 100644
  #endif
 diff --git a/Source/WebCore/platform/audio/win/AudioBusWin.cpp b/Source/WebCore/platform/audio/win/AudioBusWin.cpp
 new file mode 100644
-index 0000000..fbf9e07
+index 0000000..cd20db7
 --- /dev/null
 +++ b/Source/WebCore/platform/audio/win/AudioBusWin.cpp
 @@ -0,0 +1,43 @@
@@ -142,6 +145,21 @@ index a4ac15e..eabe064 100644
      return true;
  }
  
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 6f268f9..a5de6da 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -85,6 +85,10 @@ list(APPEND WebKit_SOURCES
+     win/WebKitDLL.cpp
+ )
+ 
++if (ENABLE_WEB_AUDIO)
++    list(APPEND WebKit_SOURCES GPUProcess/media/RemoteAudioDestinationManager.cpp)
++endif ()
++
+ list(APPEND WebKit_SERIALIZATION_IN_FILES
+     Shared/win/WTFArgumentCodersWin.serialization.in
+ )
 diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
 index 8efff34..48a7fa3 100644
 --- a/Source/cmake/OptionsWin.cmake
