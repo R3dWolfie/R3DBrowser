@@ -805,6 +805,12 @@ Scripts in a world of their own are `0016`: three functions that take the name o
 those that only know the page's. `windows/src/webkit.rs` uses them for `src/page.js` and
 `src/fill.js`, and WebKit without this patch does not start with the browser.
 
+Certificates are `0017`. curl gives LibreSSL the roots that are in Windows' store, and a new Windows
+has some two dozen; the rest of those it trusts come from Microsoft when Windows itself checks a chain.
+What LibreSSL refuses for want of a root is therefore shown to Windows (`CertificateTrustWin.cpp`). No
+test on GitHub covers it, since it takes the internet and a store with a root missing: remove one, such as
+"Starfield Services Root Certificate Authority - G2" and "Amazon Root CA 1", and open a site that needs it.
+
 Full screen for pages is `0005`. The C interface has callbacks for it, called "for testing", and
 the Windows port alone ignored them; the patch has it keep them, as the GTK port does, and has them
 called when WebKit ends full screen by itself too. `windows/src/webkit.rs` switches the setting on.

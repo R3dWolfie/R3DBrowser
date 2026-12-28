@@ -1,0 +1,204 @@
+Sites whose certificate Windows trusts, but had not needed yet, did not load ("SSL peer certificate or SSH
+remote key was not OK"). curl hands the roots in Windows' store to OpenSSL's code, and a new Windows has
+only some two dozen of them: the others come from Microsoft when Windows itself is asked about a chain
+that ends in one. Nothing asked it.
+
+So a chain that is refused for want of a root is shown to Windows, which fetches the root if it is one of
+those, and checks the chain by its own rules. That the certificate is for the host is still curl's to
+check. What fails for another reason, an expired certificate say, is refused as before.
+
+To try it: remove a root from the store (certlm.msc) and open a site whose chain ends in it.
+
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index b58483a..b7ae542 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -129,6 +129,7 @@ list(APPEND WebCore_SOURCES
+     platform/graphics/win/SystemFontDatabaseWin.cpp
+     platform/graphics/win/TransformationMatrixWin.cpp
+ 
++    platform/network/win/CertificateTrustWin.cpp
+     platform/network/win/CurlSSLHandleWin.cpp
+     platform/network/win/NetworkStateNotifierWin.cpp
+ 
+diff --git a/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp b/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp
+index d6d5147..a4c0340 100644
+--- a/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp
++++ b/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp
+@@ -32,16 +32,65 @@
+ #include "CurlContext.h"
+ #include "CurlSSLHandle.h"
+ 
++#if OS(WINDOWS)
++#include "CertificateTrustWin.h"
++#endif
++
+ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(x);
+ 
++#if OS(WINDOWS)
++static Vector<uint8_t> encoded(X509* certificate)
++{
++    Vector<uint8_t> bytes(std::max(i2d_X509(certificate, nullptr), 0));
++    if (auto* end = bytes.mutableSpan().data(); !bytes.isEmpty())
++        i2d_X509(certificate, &end);
++    return bytes;
++}
++
++// curl hands over the roots Windows has in store. That is not all it trusts: most come from Microsoft
++// only once a chain ends in one of them, which happens when Windows itself is asked. So it is asked
++// about every chain that is refused here for want of a root.
++static int verifyWithWindows(X509_STORE_CTX* ctx, void*)
++{
++    int verified = X509_verify_cert(ctx);
++    if (verified == 1)
++        return verified;
++
++    switch (X509_STORE_CTX_get_error(ctx)) {
++    case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT:
++    case X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY:
++    case X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE:
++    case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN:
++        break;
++    default:
++        return verified;
++    }
++
++    auto* certificate = X509_STORE_CTX_get0_cert(ctx);
++    if (!certificate)
++        return verified;
++    Vector<Vector<uint8_t>> others;
++    auto* untrusted = X509_STORE_CTX_get0_untrusted(ctx);
++    for (int i = 0; i < sk_X509_num(untrusted); ++i)
++        others.append(encoded(sk_X509_value(untrusted, i)));
++    if (!windowsTrustsServerCertificate(encoded(certificate).span(), others))
++        return verified;
++    X509_STORE_CTX_set_error(ctx, X509_V_OK);
++    return 1;
++}
++#endif
++
+ CurlSSLVerifier::CurlSSLVerifier(void* sslCtx)
+ {
+     auto* ctx = static_cast<SSL_CTX*>(sslCtx);
+ 
+     SSL_CTX_set_app_data(ctx, this);
+     SSL_CTX_set_verify(ctx, SSL_CTX_get_verify_mode(ctx), verifyCallback);
++#if OS(WINDOWS)
++    SSL_CTX_set_cert_verify_callback(ctx, verifyWithWindows, nullptr);
++#endif
+ 
+ #if !defined(LIBRESSL_VERSION_NUMBER)
+     const auto& sslHandle = CurlContext::singleton().sslHandle();
+diff --git a/Source/WebCore/platform/network/win/CertificateTrustWin.cpp b/Source/WebCore/platform/network/win/CertificateTrustWin.cpp
+new file mode 100644
+index 0000000..7f48dda
+--- /dev/null
++++ b/Source/WebCore/platform/network/win/CertificateTrustWin.cpp
+@@ -0,0 +1,71 @@
++/*
++ * Copyright (C) 2026 R3dWolfie
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ */
++
++#include "config.h"
++#include "CertificateTrustWin.h"
++
++#if USE(CURL)
++
++#include <windows.h>
++#include <wincrypt.h>
++#include <wininet.h>
++#include <wtf/Scope.h>
++
++namespace WebCore {
++
++bool windowsTrustsServerCertificate(std::span<const uint8_t> certificate, const Vector<Vector<uint8_t>>& others)
++{
++    auto leaf = CertCreateCertificateContext(X509_ASN_ENCODING, certificate.data(), certificate.size());
++    auto store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, nullptr);
++    PCCERT_CHAIN_CONTEXT chain = nullptr;
++    auto cleanUp = makeScopeExit([&] {
++        if (chain)
++            CertFreeCertificateChain(chain);
++        if (store)
++            CertCloseStore(store, 0);
++        if (leaf)
++            CertFreeCertificateContext(leaf);
++    });
++    if (!leaf || !store)
++        return false;
++    for (auto& other : others)
++        CertAddEncodedCertificateToStore(store, X509_ASN_ENCODING, other.span().data(), other.size(), CERT_STORE_ADD_ALWAYS, nullptr);
++
++    // Builds the chain up to a root, and fetches that from Microsoft if it is one Windows trusts
++    // but has not needed so far.
++    char serverAuthentication[] = szOID_PKIX_KP_SERVER_AUTH;
++    LPSTR usage[] = { serverAuthentication };
++    CERT_CHAIN_PARA wanted { };
++    wanted.cbSize = sizeof(wanted);
++    wanted.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
++    wanted.RequestedUsage.Usage.cUsageIdentifier = 1;
++    wanted.RequestedUsage.Usage.rgpszUsageIdentifier = usage;
++    if (!CertGetCertificateChain(nullptr, leaf, nullptr, store, &wanted, 0, nullptr, &chain))
++        return false;
++
++    SSL_EXTRA_CERT_CHAIN_POLICY_PARA server { };
++    server.cbSize = sizeof(server);
++    server.dwAuthType = AUTHTYPE_SERVER;
++    server.fdwChecks = SECURITY_FLAG_IGNORE_CERT_CN_INVALID; // Whether it is for this host is for curl to check, as ever.
++    CERT_CHAIN_POLICY_PARA policy { };
++    policy.cbSize = sizeof(policy);
++    policy.pvExtraPolicyPara = &server;
++    CERT_CHAIN_POLICY_STATUS status { };
++    status.cbSize = sizeof(status);
++    return CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status) && !status.dwError;
++}
++
++} // namespace WebCore
++
++#endif // USE(CURL)
+diff --git a/Source/WebCore/platform/network/win/CertificateTrustWin.h b/Source/WebCore/platform/network/win/CertificateTrustWin.h
+new file mode 100644
+index 0000000..90bb669
+--- /dev/null
++++ b/Source/WebCore/platform/network/win/CertificateTrustWin.h
+@@ -0,0 +1,28 @@
++/*
++ * Copyright (C) 2026 R3dWolfie
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ */
++
++#pragma once
++
++#include <span>
++#include <wtf/Vector.h>
++
++namespace WebCore {
++
++// Whether Windows takes this certificate for that of a server, by its own rules and with the roots it
++// trusts. Both parameters are DER; `others` is what the server sent along. The host's name is not
++// looked at. Can take as long as fetching a root from Microsoft does. Free of OpenSSL's headers, whose
++// names clash with those of Windows.
++bool windowsTrustsServerCertificate(std::span<const uint8_t> certificate, const Vector<Vector<uint8_t>>& others);
++
++} // namespace WebCore

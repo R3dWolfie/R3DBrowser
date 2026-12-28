@@ -5,6 +5,10 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: sites no longer fail to load with a certificate that Windows trusts. A new Windows has only
+  a few root certificates at hand and fetches the others when it needs them; the browser saw only
+  those that were there already. Now it asks Windows. Images and scripts from such servers were
+  missing too, so that pages looked broken for no visible reason.
 - Windows: passwords. Signing in somewhere brings an offer to keep the login; the site's only login is
   filled in as the page opens, and with more than one a list under the field lets you choose. A field
   for a new password offers a strong one. "Passwords…" in the menu finds, shows, copies, changes and
