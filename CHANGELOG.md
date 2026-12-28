@@ -3,16 +3,14 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
-## Unreleased
+## 0.3.0 (29 December 2026)
 
-- Windows: closing a tab, or one going to sleep, no longer stops the drawing of the page in front.
-  A video then stood still or stayed black while its sound went on, until another page was opened.
 - Windows: private windows (Ctrl+Shift+P). They start without cookies, keep nothing, and forget what
   they knew once the last one closes.
 - Windows: more than one window (Ctrl+N). A tab can be dragged out into a window of its own or into
   another one, and all windows come back at the next start.
 - Windows: tabs, history and the address bar show the icons of sites, and tabs can be pinned.
-- Windows: a page for the settings (Ctrl+,), which were a long menu.
+- Windows: a page for the settings (Ctrl+,).
 - Windows: a page for history (Ctrl+H), by day and with search, and Clear Recent History
   (Ctrl+Shift+Delete), as on Linux.
 - Windows: a list of downloads behind a button of the toolbar (Ctrl+J), which can also cancel one. What
@@ -40,7 +38,7 @@ release whose number is higher than its own.
   missing too, so that pages looked broken for no visible reason.
 - Windows: passwords. Signing in somewhere brings an offer to keep the login; the site's only login is
   filled in as the page opens, and with more than one a list under the field lets you choose. A field
-  for a new password offers a strong one. "Passwords…" in the menu finds, shows, copies, changes and
+  for a new password offers a strong one. "Passwords" in the menu finds, shows, copies, changes and
   deletes them. Windows locks each to your account on this computer, and no page can reach the code
   that fills them in.
 - Windows: passwords come over from Firefox with a click, and from Chrome, Edge or a password manager
@@ -53,16 +51,18 @@ release whose number is higher than its own.
   key back, and by then it was often let go, so Ctrl+T or Ctrl+F did nothing.
 - Windows: the page keeps the keyboard. After the menu, a click on the toolbar, or a while in another
   program, what you typed went nowhere until you clicked the page.
+- Windows: closing a tab, or one going to sleep, no longer stops the drawing of the page in front.
+  A video then stood still or stayed black while its sound went on, until another page was opened.
 - Windows: a click on the page closes the menu.
 - Windows: the browser is the window you type in when the installer has opened it.
 - Windows: fingerprinting protection, as on Linux. What a site reads back from a canvas, WebGL or
   audio has a little noise in it, the same all session on that site and different on the next, and
-  every site is told of a common screen size. "Fingerprinting Protection" in the menu switches it off.
+  every site is told of a common screen size. The settings can switch it off.
 - Windows: pages are told how large the browser's window is. They read 0 by 0 before, which some
   sites take for a sign of a robot.
 - Windows updates itself: a new version is downloaded in the background, checked against our
-  signature, and installed when you close the browser, or at once with "Restart to Update". The menu
-  has "Update Automatically" and "Check for Updates". Version 0.2.0 cannot do this yet, so this
+  signature, and installed when you close the browser, or at once with "Restart to Update". The settings
+  can switch that off, and the menu has "Check for Updates". Version 0.2.0 cannot do this yet, so this
   version has to be installed by hand once more.
 - Windows: after a crash, the browser asks whether to send a report, and shows what it holds:
   which version crashed, on which Windows and graphics card, and where in the program. No pages,
@@ -80,12 +80,12 @@ release whose number is higher than its own.
 - Windows: the mouse wheel scrolls smoothly, as on Linux, and the menu is built the first time it
   opens rather than at every start, which makes starting faster.
 - Windows: ads and trackers are blocked, with the same lists as on Linux, kept up to date the same
-  way and switched in the menu's settings ("Block Ads and Trackers"). This needs content rule
+  way and switched in the settings. This needs content rule
   lists, which WebKit's own Windows build leaves out, so the Windows version now comes with our
   own build of WebKit, made on GitHub from the same WebKit commit with them switched on. Lists are
   prepared in the background: the first page of a new profile never waits for them, and a start
   after that only looks them up, in milliseconds, before any page loads. Hiding the ads a site
-  serves itself, HTTPS-only mode and exceptions for single sites are not on Windows yet.
+  serves itself is not on Windows yet, but for YouTube.
 - Windows: a page no longer stops working when a site copies a network request of an embedded frame
   that is already gone. That was a mistake in WebKit, which any site could run into.
 - Windows: Web Audio, with which games, chat sites and music players make their sounds. Our build of

@@ -2,6 +2,6 @@
 
 Las páginas web no se ejecutan en un entorno aislado (sandbox). Si una página aprovecha un fallo del motor del navegador, puede hacer en este equipo todo lo que puedes hacer tú. No la uses en sitios en los que no confíes ni como navegador habitual.
 
-Se actualiza sola: cada versión nueva se descarga en segundo plano y se instala al cerrar el navegador. Puedes desactivarlo en el menú.
+Se actualiza sola: cada versión nueva se descarga en segundo plano y se instala al cerrar el navegador. Puedes desactivarlo en los ajustes.
 
-Todavía no funcionan: las extensiones, las ventanas privadas, la sincronización y las videollamadas.
+Todavía no funcionan: las extensiones, la sincronización y las videollamadas.
