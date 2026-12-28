@@ -47,6 +47,8 @@ OPTIONS = [
     # makes possible, and with it Media Source. `media` gets the GLib and GStreamer to build against.
     "-DUSE_GSTREAMER=ON",
     "-DENABLE_MEDIA_SOURCE=ON",
+    # The sounds of games and chat sites, which 0014-web-audio-on-windows.patch makes work.
+    "-DENABLE_WEB_AUDIO=ON",
 ]
 # The linker, alone, is of a newer LLVM than the compiler. GLib and GStreamer are loaded late
 # (0004), and the code lld-link puts before a function loaded late lost floating point arguments

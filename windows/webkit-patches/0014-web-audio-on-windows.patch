@@ -1,0 +1,157 @@
+Web Audio on Windows, through GStreamer as on Linux, when configured with -DENABLE_WEB_AUDIO=ON.
+Games, chat sites and players make their sounds with it. Needs 0003 and 0004, and a GStreamer with
+the plugins gio and interleave: a sound file is read from memory and its channels are taken apart.
+
+What 0003 left open. WebKit starts and stops the pipeline of an AudioContext by waiting for messages
+in the queue of its bus. On Windows no message gets there, so the page would have waited for ever:
+webkitGstSetElementStateSynchronously() asks for the state instead, for five seconds at most.
+Asking which sound devices there are, for the number of channels, waits for two at most.
+
+AudioBusWin.cpp: a sound that is placed in space (PannerNode, "HRTF") needs a recording, which
+other ports have in their library. Here it is a file beside the other resources.
+
+GStreamer's library for the Fourier transform is loaded late like the others.
+
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index 63eeb24..b58483a 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -48,6 +48,11 @@ if (USE_GSTREAMER)
+         /DELAYLOAD:gstallocators-1.0-0.dll
+         /DELAYLOAD:gstd3d11-1.0-0.dll
+     )
++    if (ENABLE_WEB_AUDIO)
++        list(APPEND WebCore_SOURCES platform/audio/win/AudioBusWin.cpp)
++        target_link_options(GStreamerLoadedLate INTERFACE /DELAYLOAD:gstfft-1.0-0.dll)
++        file(COPY platform/audio/resources/Composite.wav DESTINATION ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/audio)
++    endif ()
+     list(APPEND WebCore_PRIVATE_LIBRARIES GStreamerLoadedLate)
+ endif ()
+ 
+diff --git a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
+index bc6ab80..9016c3f 100644
+--- a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
++++ b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
+@@ -81,7 +81,13 @@ static unsigned long maximumNumberOfOutputChannels()
+ #if GST_CHECK_VERSION(1, 28, 0)
+         if (started) {
+             GRefPtr bus = adoptGRef(gst_device_monitor_get_bus(monitor.get()));
+-            [[maybe_unused]] GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), GST_CLOCK_TIME_NONE, GST_MESSAGE_DEVICE_MONITOR_STARTED));
++            [[maybe_unused]] GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(),
++#if OS(WINDOWS)
++                2 * GST_SECOND, // The page's main thread waits here: not for ever.
++#else
++                GST_CLOCK_TIME_NONE,
++#endif
++                GST_MESSAGE_DEVICE_MONITOR_STARTED));
+             GST_DEBUG_OBJECT(monitor.get(), "Device monitor startup completed");
+         }
+ #endif
+diff --git a/Source/WebCore/platform/audio/win/AudioBusWin.cpp b/Source/WebCore/platform/audio/win/AudioBusWin.cpp
+new file mode 100644
+index 0000000..fbf9e07
+--- /dev/null
++++ b/Source/WebCore/platform/audio/win/AudioBusWin.cpp
+@@ -0,0 +1,43 @@
++/*
++ * Copyright (C) 2026 R3dWolfie
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ */
++
++#include "config.h"
++#include "AudioBus.h"
++
++#if ENABLE(WEB_AUDIO) && USE(GSTREAMER)
++
++#include "AudioFileReader.h"
++#include "WebCoreBundleWin.h"
++#include <wtf/FileSystem.h>
++
++namespace WebCore {
++
++// The sound of a room from every direction, which places a sound in space. The GTK port has it
++// in its library; here it lies beside the other resources.
++RefPtr<AudioBus> AudioBus::loadPlatformResource(StringView name, float sampleRate)
++{
++    auto path = webKitBundlePath(name, "wav"_s, "audio"_s);
++    if (path.isNull())
++        return nullptr;
++
++    auto data = FileSystem::readEntireFile(path);
++    if (!data)
++        return nullptr;
++
++    return createBusFromInMemoryAudioFile(data->span(), false, sampleRate);
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(WEB_AUDIO) && USE(GSTREAMER)
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+index a4ac15e..eabe064 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+@@ -478,7 +478,11 @@ bool ensureGStreamerInitialized()
+         // first call, and a library that is missing would crash the process at that call.
+         // (Looking up at the first call is safe by itself only with lld-link of LLVM 21 or later,
+         // https://llvm.org/bz52599, which is what this is to be linked with.)
+-        for (auto* library : { "glib-2.0-0.dll", "gobject-2.0-0.dll", "gstreamer-1.0-0.dll", "gstbase-1.0-0.dll", "gstapp-1.0-0.dll", "gstaudio-1.0-0.dll", "gstvideo-1.0-0.dll", "gstpbutils-1.0-0.dll", "gsttag-1.0-0.dll" }) {
++        for (auto* library : { "glib-2.0-0.dll", "gobject-2.0-0.dll", "gstreamer-1.0-0.dll", "gstbase-1.0-0.dll", "gstapp-1.0-0.dll", "gstaudio-1.0-0.dll", "gstvideo-1.0-0.dll", "gstpbutils-1.0-0.dll", "gsttag-1.0-0.dll",
++#if ENABLE(WEB_AUDIO)
++            "gstfft-1.0-0.dll",
++#endif
++            }) {
+             if (__HrLoadAllImportsForDll(library) < 0) {
+                 WTFLogAlways("GStreamer cannot be used: %s could not be loaded.", library);
+                 return;
+@@ -1411,6 +1415,20 @@ bool webkitGstSetElementStateSynchronously(GstElement* pipeline, GstState target
+     if (result == GST_STATE_CHANGE_FAILURE)
+         return false;
+ 
++#if !USE(GLIB_EVENT_LOOP)
++    // The messages of a pipeline never enter the queue of its bus here, see
++    // connectSimpleBusMessageCallback(), so waiting for one would not end. The state is asked for
++    // instead, for a limited time. Errors get to the pipeline's callback by themselves, and the
++    // latency, which the caller would have worked out anew at a message, is worked out here.
++    UNUSED_PARAM(messageHandler);
++    auto deadline = MonotonicTime::now() + 5_s;
++    while (result == GST_STATE_CHANGE_ASYNC && MonotonicTime::now() < deadline)
++        result = gst_element_get_state(pipeline, &currentState, nullptr, 50 * GST_MSECOND);
++    if (result == GST_STATE_CHANGE_FAILURE || result == GST_STATE_CHANGE_ASYNC)
++        return false;
++    if (targetState == GST_STATE_PLAYING)
++        gst_bin_recalculate_latency(GST_BIN_CAST(pipeline));
++#else
+     if (result == GST_STATE_CHANGE_ASYNC) {
+         while (GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), GST_CLOCK_TIME_NONE, GST_MESSAGE_STATE_CHANGED))) {
+             if (!messageHandler(message.get()))
+@@ -1424,6 +1442,7 @@ bool webkitGstSetElementStateSynchronously(GstElement* pipeline, GstState target
+                 return true;
+         }
+     }
++#endif
+     return true;
+ }
+ 
+diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
+index 8efff34..48a7fa3 100644
+--- a/Source/cmake/OptionsWin.cmake
++++ b/Source/cmake/OptionsWin.cmake
+@@ -134,7 +134,7 @@ SET_AND_EXPOSE_TO_BUILD(USE_THEME_ADWAITA ON)
+ if (USE_GSTREAMER)
+     # GLib as a library only: the event loop, files and sockets stay the Windows ones.
+     find_package(GLib 2.70.0 REQUIRED COMPONENTS Object Gio Module)
+-    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS app audio d3d11 pbutils tag video)
++    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS app audio d3d11 fft pbutils tag video)
+     # For every target: headers that all of them include (SharedBuffer.h, wtf/glib/GRefPtr.h)
+     # include GLib's and GStreamer's.
+     include_directories(SYSTEM ${GLib_INCLUDE_DIRS} ${GSTREAMER_INCLUDE_DIRS})
