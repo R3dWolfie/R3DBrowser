@@ -5,6 +5,8 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- The address bar no longer loses the "/" when you type on after a completed site: "youtube.com/watch"
+  became "youtube.comwatch/" and was searched for.
 - Windows: fingerprinting protection, as on Linux. What a site reads back from a canvas, WebGL or
   audio has a little noise in it, the same all session on that site and different on the next, and
   every site is told of a common screen size. "Fingerprinting Protection" in the menu switches it off.

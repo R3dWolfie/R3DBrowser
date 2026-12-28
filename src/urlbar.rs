@@ -306,6 +306,22 @@ mod tests {
             until("completion", || bar.entry.text() == "youtube.com/").await;
             assert_eq!(bar.entry.selection_bounds(), Some((3, 12)));
             assert_eq!(bar.items()[0], Item::Visit { url: "https://www.youtube.com/".into(), title: "YouTube".into() });
+            // Typed to its end, slash and all, the completed part is the user's own: the next
+            // letter comes after it and does not replace it.
+            let keys = crate::testing::Input::new();
+            let typed = async |text: &str| {
+                for letter in text.chars() {
+                    let name = letter.to_string();
+                    keys.key(match letter { '.' => "period", '/' => "slash", _ => &name }, &[]);
+                    crate::testing::pause(60).await;
+                }
+            };
+            typed("tube.com/watch").await;
+            assert_eq!(bar.entry.text(), "youtube.com/watch");
+            bar.entry.set_text("");
+            settle().await;
+            type_text(&bar, "you");
+            until("completion again", || bar.entry.text() == "youtube.com/").await;
             until("history", || pages(&bar) == ["youtube.com/watch?v=dQw4w9WgXcQ"]).await;
             shot("3-completion").await;
             // Backspace takes the completion away and it does not come straight back.

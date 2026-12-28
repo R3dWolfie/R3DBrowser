@@ -471,8 +471,11 @@ impl<H: Host> UrlBar<H> {
     /// Selects the completed part again. On X11 it can lose its selection a moment after getting
     /// it: giving up the selection before, as the user typed over it, is reported late and taken
     /// to be about this one. Typing on would then add to the completion, not replace it.
+    ///
+    /// Not while a keystroke waits for its answer: whoever types the completed part themselves
+    /// leaves the same text, and the next letter would replace what they typed.
     fn reselect(&self) {
-        if self.completing() && self.entry.selection_bounds().is_none() {
+        if self.completing() && !self.stale.get() && self.entry.selection_bounds().is_none() {
             self.entry.select_region(self.input.borrow().chars().count() as i32, -1);
         }
     }
