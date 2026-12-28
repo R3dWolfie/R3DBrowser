@@ -1,12 +1,13 @@
 //! The window: tabs, toolbar, commands, and what is remembered between starts.
 use crate::blocker::Blocker;
 use crate::history::{self, Places};
-use crate::settings::{ACCENTS, Fingerprinting, SEARCH_ENGINES, Scheme, Settings};
+use crate::settings::{ACCENTS, Autoplay, Fingerprinting, SEARCH_ENGINES, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::passwords::Vault;
-use crate::webkit::{Engine, Ref, View};
-use crate::{address, crash, dialogs, fingerprint, keys, password_window, update};
+use crate::tabs::TabMenu;
+use crate::webkit::{Engine, Ref, Scripts, View};
+use crate::{address, crash, default_browser, dialogs, fingerprint, keys, password_window, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -37,10 +38,17 @@ const fn action(name: &'static str, keys: &'static [&'static str], run: fn(&Rc<B
 const ACTIONS: &[Action] = &[
     action("new-tab", &["<Ctrl>t"], |b| b.open("", true)),
     action("close-tab", &["<Ctrl>w"], |b| {
-        if let Some(page) = b.tabs.selected_page() {
-            b.close_page(&page);
+        if let Some(tab) = b.target() {
+            b.close_page(tab.page());
         }
     }),
+    action("close-other-tabs", &[], |b| b.close_other_tabs()),
+    action("close-tabs-right", &[], |b| b.close_tabs_to_the_right()),
+    action("new-tab-right", &[], |b| b.new_tab_to_the_right()),
+    action("duplicate-tab", &[], |b| b.duplicate_tab()),
+    action("tab-reload", &[], |b| b.reload_tab()),
+    action("mute-tab", &["<Ctrl>m"], |b| b.toggle_mute()),
+    action("sleep-tab", &[], |b| b.sleep_tab()),
     action("close-window", &["<Ctrl><Shift>w", "<Ctrl>q"], |b| b.window.close()),
     action("reopen-tab", &["<Ctrl><Shift>t"], |b| {
         let last = b.closed.borrow_mut().pop();
@@ -50,6 +58,8 @@ const ACTIONS: &[Action] = &[
     }),
     action("next-tab", &["<Ctrl>Tab", "<Ctrl>Page_Down"], |b| b.cycle_tab(1)),
     action("previous-tab", &["<Ctrl><Shift>Tab", "<Ctrl>Page_Up"], |b| b.cycle_tab(-1)),
+    action("move-tab-right", &["<Ctrl><Shift>Page_Down"], |b| b.move_tab(true)),
+    action("move-tab-left", &["<Ctrl><Shift>Page_Up"], |b| b.move_tab(false)),
     action("tab-1", &["<Ctrl>1"], |b| b.select_tab(0)),
     action("tab-2", &["<Ctrl>2"], |b| b.select_tab(1)),
     action("tab-3", &["<Ctrl>3"], |b| b.select_tab(2)),
@@ -77,6 +87,7 @@ const ACTIONS: &[Action] = &[
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
     action("passwords", &[], password_window::open),
+    action("default-browser", &[], |b| b.make_default()),
     action("check-for-updates", &[], |b| b.check_for_updates(true)),
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
@@ -99,14 +110,19 @@ enum Noted {
     /// A new version is ready: the button closes the browser for it, and opens it again.
     Update,
     Crashes(crash::Found),
+    /// Windows is to open links with this browser.
+    Default,
     /// A crash report was sent without asking: the button stops that.
     Sent,
 }
 
 pub struct Browser {
     window: adw::ApplicationWindow,
-    tabs: adw::TabView,
-    all: RefCell<Vec<Rc<Tab>>>,
+    pub tabs: adw::TabView,
+    pub all: RefCell<Vec<Rc<Tab>>>,
+    /// The tab in front, as of when `selected` last ran.
+    pub front: RefCell<Weak<Tab>>,
+    pub tab_menu: TabMenu,
     /// History and bookmarks, in the same file and tables as on Linux.
     store: Store,
     places: Rc<Places>,
@@ -240,6 +256,8 @@ impl Browser {
             window,
             tabs,
             all: RefCell::default(),
+            front: RefCell::default(),
+            tab_menu: TabMenu::default(),
             store,
             places,
             bar,
@@ -271,6 +289,7 @@ impl Browser {
         });
         browser.apply_theme();
         browser.connect(app);
+        browser.connect_tabs();
         menu.connect_active_notify(clone!(
             #[weak]
             browser,
@@ -329,13 +348,22 @@ impl Browser {
             if let Some(blocker) = this.blocker.get() {
                 blocker.set_on(on);
             }
+            this.renew_scripts();
+        });
+        self.add_switch("reject-cookies", self.settings.borrow().reject_cookies, |this, on| {
+            this.settings.borrow_mut().reject_cookies = on;
+            this.renew_scripts();
         });
         self.add_switch("fingerprinting", self.protects(), |this, on| {
             this.settings.borrow_mut().fingerprinting = if on { Fingerprinting::Standard } else { Fingerprinting::Off };
-            // A page keeps what it was given when it loaded.
-            if let Some(engine) = this.engine.get() {
-                engine.set_scripts(this.protection());
-                this.with_view(|view| view.reload(false));
+            this.renew_scripts();
+        });
+        let autoplay = format!("{:?}", self.settings.borrow().autoplay);
+        self.add_choice("autoplay", autoplay, |settings, autoplay| {
+            settings.autoplay = match autoplay.as_str() {
+                "Allow" => Autoplay::Allow,
+                "BlockAll" => Autoplay::BlockAll,
+                _ => Autoplay::BlockAudio,
             }
         });
         self.add_switch("auto-update", self.settings.borrow().auto_update, |this, on| this.settings.borrow_mut().auto_update = on);
@@ -459,6 +487,7 @@ impl Browser {
                         file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
                     }
                     Some(Noted::Crashes(found)) => this.ask_about_crashes(found),
+                    Some(Noted::Default) => default_browser::choose(),
                     Some(Noted::Update) => {
                         RESTART.set(true);
                         this.window.close();
@@ -552,6 +581,10 @@ impl Browser {
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
     }
 
+    pub fn tab_bar(&self) -> &gtk::Widget {
+        &self.bars[1]
+    }
+
     pub fn window(&self) -> &adw::ApplicationWindow {
         &self.window
     }
@@ -576,7 +609,7 @@ impl Browser {
     pub fn engine(self: &Rc<Self>) -> &Engine {
         self.engine.get_or_init(|| {
             let engine = Engine::new(&self.data.join("webkit"));
-            engine.set_scripts(self.protection());
+            engine.set_scripts(self.scripts());
             let settings = self.settings.borrow();
             let this = Rc::downgrade(self);
             let failed = move |why: &str| {
@@ -609,6 +642,19 @@ impl Browser {
         self.protects().then(|| self.protection.get_or_init(fingerprint::script).as_str())
     }
 
+    fn scripts(&self) -> Scripts<'_> {
+        let settings = self.settings.borrow();
+        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies }
+    }
+
+    /// After a change of what our scripts are to do. A page keeps those it was given when it loaded.
+    fn renew_scripts(&self) {
+        if let Some(engine) = self.engine.get() {
+            engine.set_scripts(self.scripts());
+            self.with_view(|view| view.reload(false));
+        }
+    }
+
     /// Runs `act` when a page may load: at once, but for the first milliseconds after WebKit has
     /// started, while the ad blocker finds its compiled lists.
     pub fn once_filters_are_read(&self, act: impl FnOnce() + 'static) {
@@ -632,7 +678,7 @@ impl Browser {
         }
     }
 
-    fn add_tab(self: &Rc<Self>, uri: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
+    pub fn add_tab(self: &Rc<Self>, uri: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let tab = Tab::new(self, uri);
         let page = self.tabs.add_page(&tab.stack, parent);
         page.set_title(if uri.is_empty() { "New Tab" } else { uri });
@@ -690,6 +736,7 @@ impl Browser {
             self.end_full_screen(); // The page that filled the screen is closed or behind another.
         }
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
+        self.note_front(&tab);
         for other in self.all.borrow().iter() {
             other.forms.in_front(Rc::ptr_eq(other, &tab));
         }
@@ -810,12 +857,12 @@ impl Browser {
 
     /// Gives the keyboard to the page, unless something here needs it: a field that is typed in, an
     /// open menu, or a window in front of this one.
-    fn settle_keyboard(self: &Rc<Self>) {
+    pub fn settle_keyboard(self: &Rc<Self>) {
         let this = self.clone();
         // Once what is going on has come to its end: a menu may lead to a new tab, a click to a field.
         glib::idle_add_local_once(move || {
             let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
-            let open = this.menu.is_active() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
+            let open = this.menu.is_active() || this.open_tab_menu().is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
             // SAFETY: plain Win32 calls.
             unsafe {
                 if open {
@@ -837,6 +884,9 @@ impl Browser {
             // SAFETY: plain Win32 call.
             if this.current().and_then(|tab| tab.view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
+                if let Some(menu) = this.open_tab_menu() {
+                    menu.popdown();
+                }
                 if let Some(popover) = this.about_site.upgrade() {
                     popover.popdown();
                 }
@@ -954,7 +1004,7 @@ impl Browser {
         }
         let number = self.notes.get() + 1;
         self.notes.set(number);
-        let seconds = if matches!(*self.noted.borrow(), Some(Noted::Update)) { 30 } else { 10 };
+        let seconds = if matches!(*self.noted.borrow(), Some(Noted::Update | Noted::Default)) { 30 } else { 10 };
         glib::timeout_add_local_once(
             std::time::Duration::from_secs(seconds),
             clone!(
@@ -967,6 +1017,35 @@ impl Browser {
                 }
             ),
         );
+    }
+
+    fn make_default(self: &Rc<Self>) {
+        if !default_browser::can_be() {
+            self.notify("This copy of R3DBrowser was not installed by its installer, so Windows does not know it.", None);
+        } else if default_browser::is() {
+            self.notify("R3DBrowser is your default browser.", None);
+        } else {
+            default_browser::choose();
+        }
+    }
+
+    /// Asks once, a while after the first start, whether links should open here.
+    pub fn offer_to_be_default(self: &Rc<Self>) {
+        if self.settings.borrow().welcomed || !default_browser::can_be() || default_browser::is() {
+            return;
+        }
+        glib::timeout_add_local_once(std::time::Duration::from_secs(15), clone!(
+            #[weak(rename_to = this)]
+            self,
+            move || {
+                // Another note can wait less than this one; it is offered again at the next start.
+                if !this.note.is_revealed() {
+                    this.settings.borrow_mut().welcomed = true;
+                    this.save_settings();
+                    this.note_with("Open links from other programs with R3DBrowser?", "Choose…", Some(Noted::Default));
+                }
+            }
+        ));
     }
 
     /// Looks for a new version shortly after the start and then once a day, for as long as the
@@ -1283,14 +1362,17 @@ fn main_menu() -> gio::Menu {
     };
     let settings = gio::Menu::new();
     settings.append(Some("Block Ads and Trackers"), Some("win.block-ads"));
+    settings.append(Some("Reject Cookie Pop-Ups"), Some("win.reject-cookies"));
     settings.append(Some("Fingerprinting Protection"), Some("win.fingerprinting"));
     settings.append(Some("Update Automatically"), Some("win.auto-update"));
+    let autoplay = [("Allow All", "Allow"), ("Block Audio", "BlockAudio"), ("Block All", "BlockAll")];
+    settings.append_submenu(Some("Autoplay"), &choices("autoplay", autoplay.map(|(n, value)| (n, value.to_string())).to_vec()));
     settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
     settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
     settings.append_submenu(Some("Theme"), &choices("scheme", ["Dark", "Light", "System"].map(|s| (s, s.to_string())).to_vec()));
     menu.append_section(None, &section(&[("Passwords…", "passwords")]));
     menu.append_section(None, &settings);
-    menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("Make Default Browser", "default-browser"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
 }
 
@@ -2241,6 +2323,115 @@ mod tests {
             }
         });
         site
+    }
+
+    /// Long pages whose title says how far down they are, and one that shows OneTrust's cookie
+    /// pop-up, whose title says which button was pressed.
+    fn serve_pages() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..length]).split(' ').nth(1).unwrap_or_default().to_string();
+                let body = match path.as_str() {
+                    "/popup" => r#"<!doctype html><title>waiting</title><h1>News</h1><div id="onetrust-consent-sdk"><div id="onetrust-banner-sdk" role="region"
+                        style="position:fixed;bottom:0;left:0;right:0;padding:20px"><p id="onetrust-policy-text">We use cookies to improve your visit.</p>
+                        <button id="onetrust-pc-btn-handler" onclick="document.title='settings'">Cookies Settings</button>
+                        <button id="onetrust-reject-all-handler" onclick="document.title='rejected'; this.closest('div').remove()">Reject All</button>
+                        <button id="onetrust-accept-btn-handler" onclick="document.title='accepted'; this.closest('div').remove()">Accept All Cookies</button></div></div>"#.to_string(),
+                    _ => format!("<!doctype html><title>x</title><body style='height:5000px'><input style='position:absolute;left:0;top:0;width:500px;height:100px'>\
+                        <script>const say = () => document.title = `Page {path} ${{Math.round(scrollY)}}`; say(); setInterval(say, 50)</script>"),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all((head + &body).as_bytes());
+            }
+        });
+        site
+    }
+
+    /// Tabs sleep, but not one that is typed in, and come back where they were; they are muted,
+    /// copied and closed; and a cookie pop-up is rejected. Needs our own build of WebKit; opens a
+    /// window for some seconds.
+    /// usage: cargo test -- --ignored tabs_sleep_and_come_back
+    #[test]
+    #[ignore]
+    fn tabs_sleep_and_come_back() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR;
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve_pages();
+        glib::MainContext::default().block_on(async {
+            let run = |command: &str| WidgetExt::activate_action(&browser.window, &format!("win.{command}"), None).unwrap();
+            browser.open(&format!("{site}/one"), true);
+            until("the first page loads", || title(&browser) == "Page /one 0").await;
+            let first = browser.current().unwrap();
+            first.load(&format!("{site}/two"));
+            until("another one in the same tab", || title(&browser) == "Page /two 0").await;
+            assert!(browser.sleepy_tabs().is_empty(), "the tab in front stays awake");
+            first.view().unwrap().call("scrollTo(0, 1500)", &[], |_| {});
+            until("it is scrolled", || title(&browser) == "Page /two 1500").await;
+            first.set_muted(true);
+
+            browser.open(&format!("{site}/three"), true);
+            until("a second tab", || title(&browser) == "Page /three 0").await;
+            until("the first one may sleep", || browser.sleepy_tabs().len() == 1).await;
+            browser.sleep_idle_tabs(Duration::from_secs(600), Duration::ZERO);
+            assert!(first.view().is_some(), "the tab used last stays a while longer");
+            browser.sleep_idle_tabs(Duration::ZERO, Duration::ZERO);
+            assert!(first.view().is_none());
+            until("it keeps its name and its icon", || first.page().title() == "Page /two 1500" && first.page().indicator_icon().is_some()).await;
+            assert_eq!(first.uri(), format!("{site}/two"));
+
+            browser.tabs.set_selected_page(first.page());
+            until("it is where it was", || title(&browser) == "Page /two 1500").await;
+            let view = first.view().unwrap();
+            until("and can go back", || view.can_go_back()).await;
+            assert!(first.is_muted());
+            run("mute-tab");
+            assert!(!first.is_muted());
+
+            run("duplicate-tab");
+            until("a copy of it", || browser.tabs.n_pages() == 4 && title(&browser) == "Page /two 1500").await;
+            let copy = browser.current().unwrap();
+            assert!(!Rc::ptr_eq(&copy, &first));
+            until("which can go back too", || copy.view().is_some_and(|view| view.can_go_back())).await;
+
+            browser.tabs.set_selected_page(first.page());
+            until("the first tab again", || title(&browser) == "Page /two 1500").await;
+            view.call("scrollTo(0, 0)", &[], |_| {});
+            until("its field shows", || title(&browser) == "Page /two 0").await;
+            for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+                unsafe { PostMessageW(view.window(), message, buttons, (50 << 16 | 100) as LParam) };
+            }
+            unsafe { PostMessageW(view.window(), WM_CHAR, 'x' as usize, 1) };
+            until("something is typed", || first.edited.get()).await;
+            browser.tabs.set_selected_page(copy.page());
+            until("the copy is in front", || title(&browser) == "Page /two 1500").await;
+            browser.sleep_idle_tabs(Duration::ZERO, Duration::ZERO);
+            assert!(first.view().is_some(), "what is typed is not lost");
+
+            run("close-other-tabs");
+            until("one tab is left", || browser.tabs.n_pages() == 1).await;
+            assert!(Rc::ptr_eq(&browser.current().unwrap(), &copy));
+            copy.load(&format!("{site}/popup"));
+            until("the pop-up is rejected", || title(&browser) == "rejected").await;
+        });
+        println!("tabs_sleep_and_come_back passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 
     /// Signs in as a person does, keeps the login, has it filled in again, and picks one of two

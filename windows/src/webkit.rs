@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::ptr::null;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use r3dbrowser_core::consent;
+use r3dbrowser_core::settings::Autoplay;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, MSG, MoveWindow, SW_HIDE, SW_SHOWNA, ShowWindow};
@@ -116,15 +118,25 @@ api! {
     WKPageSetPageZoomFactor(Ref, f64);
     WKPageFindString(Ref, Ref, u32, u32);
     WKPageHideFindUI(Ref);
+    WKPageIsPlayingAudio(Ref) -> bool;
+    WKPageGetMediaState(Ref) -> u32;
+    WKPageSetMuted(Ref, u32);
+    WKPageCopySessionState(Ref, *const c_void, *const c_void) -> Ref;
+    WKPageRestoreFromSessionState(Ref, Ref);
     WKPageGetInspector(Ref) -> Ref;
     WKInspectorShow(Ref);
     WKNavigationResponseCanShowMIMEType(Ref) -> bool;
     WKNavigationActionShouldPerformDownload(Ref) -> bool;
+    WKNavigationActionCopyRequest(Ref) -> Ref;
+    WKURLRequestCopyURL(Ref) -> Ref;
+    WKWebsitePoliciesCreate() -> Ref;
+    WKWebsitePoliciesSetAutoplayPolicy(Ref, u32);
     WKNavigationResponseCopyResponse(Ref) -> Ref;
     WKURLResponseIsAttachment(Ref) -> bool;
     WKNavigationResponseCopyFrameInfo(Ref) -> Ref;
     WKFrameInfoGetIsMainFrame(Ref) -> bool;
     WKFramePolicyListenerUse(Ref);
+    WKFramePolicyListenerUseWithPolicies(Ref, Ref);
     WKFramePolicyListenerDownload(Ref);
     WKDownloadSetClient(Ref, *const DownloadClient);
     WKAuthenticationChallengeGetDecisionListener(Ref) -> Ref;
@@ -246,7 +258,9 @@ struct UiClient {
     v0_after_key: [Unused; 9],
     window_frame: extern "C" fn(Ref, Info) -> Rect,
     v0_after_frame: [Unused; 15],
-    v1_to_v5: [Unused; 19],
+    v1_to_v5: [Unused; 12],
+    playing_audio_changed: extern "C" fn(Ref, Info),
+    v5_after_audio: [Unused; 6],
     create_new_page: extern "C" fn(Ref, Ref, Ref, Ref, Info) -> Ref,
     run_alert: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
     run_confirm: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
@@ -303,7 +317,7 @@ pub type Answer = Box<dyn FnOnce(Option<String>)>;
 
 /// What a page tells the tab that shows it.
 pub trait Events {
-    /// The title, address, progress, or what Back and Forward can do has changed.
+    /// The title, address, progress, sound, or what Back and Forward can do has changed.
     fn changed(&self);
     fn started(&self);
     /// A page has begun to arrive and takes the place of the one before.
@@ -316,6 +330,14 @@ pub trait Events {
     fn close(&self);
     /// Our own script says something, in a page of `origin`. No script of the page can.
     fn message(&self, _origin: &str, _text: &str) {}
+    /// The watch for cookie pop-ups has seen one. The answer says what to do about it.
+    fn cookie_popup(&self, _message: &str) -> Option<String> {
+        None
+    }
+    /// Whether the page at this address may start video and sound by itself.
+    fn autoplay(&self, _uri: &str) -> Autoplay {
+        Autoplay::BlockAudio
+    }
     /// A key press neither the page nor WebKit used.
     fn key(&self, message: &MSG);
     /// `answer` has to be called in the end; `None` stands for Cancel.
@@ -352,6 +374,10 @@ extern "C" fn changed(info: Info) {
     }
 }
 
+extern "C" fn playing_audio_changed(_: Ref, info: Info) {
+    changed(info);
+}
+
 extern "C" fn did_start(_: Ref, _: Ref, _: Ref, info: Info) {
     if let Some(tab) = tab(info) {
         tab.started();
@@ -378,8 +404,21 @@ extern "C" fn did_crash(_: Ref, info: Info) {
     }
 }
 
-extern "C" fn decide_action(_: Ref, action: Ref, listener: Ref, _: Ref, _: Info) {
-    decide(listener, wk!(WKNavigationActionShouldPerformDownload(action))); // A link with "download".
+extern "C" fn decide_action(_: Ref, action: Ref, listener: Ref, _: Ref, info: Info) {
+    if wk!(WKNavigationActionShouldPerformDownload(action)) {
+        return wk!(WKFramePolicyListenerDownload(listener)); // A link with "download".
+    }
+    let request = Owned(wk!(WKNavigationActionCopyRequest(action)));
+    let uri = url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0);
+    // kWKWebsiteAutoplayPolicyAllow, -AllowWithoutSound and -Deny.
+    let autoplay = match tab(info).map_or(Autoplay::BlockAudio, |tab| tab.autoplay(&uri)) {
+        Autoplay::Allow => 1,
+        Autoplay::BlockAudio => 2,
+        Autoplay::BlockAll => 3,
+    };
+    let policies = Owned(wk!(WKWebsitePoliciesCreate()));
+    wk!(WKWebsitePoliciesSetAutoplayPolicy(policies.0, autoplay));
+    wk!(WKFramePolicyListenerUseWithPolicies(listener, policies.0));
 }
 
 extern "C" fn decide_response(_: Ref, response: Ref, listener: Ref, _: Ref, _: Info) {
@@ -541,6 +580,20 @@ extern "C" fn posted(message: Ref, reply: Ref, _: Info) {
     wk!(WKCompletionListenerComplete(reply, null()));
 }
 
+/// The watch for cookie pop-ups asks, from any frame, what to do about the one it has seen.
+extern "C" fn popup_seen(message: Ref, reply: Ref, _: Info) {
+    let (body, frame) = (wk!(WKScriptMessageGetBody(message)), wk!(WKScriptMessageGetFrameInfo(message)));
+    let mut answer = None;
+    if !body.is_null() && wk!(WKGetTypeID(body)) == wk!(WKStringGetTypeID()) {
+        let page = wk!(WKFrameInfoGetPage(frame));
+        let id = PAGES.with_borrow(|pages| pages.get(&page).copied());
+        let tab = id.and_then(|id| TABS.with_borrow(|tabs| tabs.get(&id).cloned()));
+        answer = tab.and_then(|tab| tab.cookie_popup(&text_of(body)));
+    }
+    let answer = answer.map(|answer| string(&answer));
+    wk!(WKCompletionListenerComplete(reply, answer.as_ref().map_or(null(), |answer| answer.0)));
+}
+
 type Called = Box<dyn FnOnce(Option<String>)>;
 
 extern "C" fn called(result: Ref, _: Ref, done: *mut c_void) {
@@ -548,6 +601,15 @@ extern "C" fn called(result: Ref, _: Ref, done: *mut c_void) {
     let done = unsafe { Box::from_raw(done.cast::<Called>()) };
     let text = !result.is_null() && wk!(WKGetTypeID(result)) == wk!(WKStringGetTypeID());
     done(text.then(|| text_of(result)));
+}
+
+/// What our scripts are to do in every page.
+pub struct Scripts<'a> {
+    /// The script of fingerprint.rs, if sites are to be kept from recognising this computer.
+    pub protection: Option<&'a str>,
+    /// Take YouTube's ads out of what its player is given: they come from where its videos do.
+    pub block_ads: bool,
+    pub reject_cookies: bool,
 }
 
 /// What all pages share: cookies, caches and the pool of page processes.
@@ -588,12 +650,13 @@ impl Engine {
         let content = Owned(wk!(WKUserContentControllerCreate()));
         wk!(WKPageConfigurationSetUserContentController(configuration.0, content.0));
         wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, string(WORLD).0, string(WORLD).0, posted, null()));
+        let (handler, world) = (string(consent::HANDLER), string(consent::WORLD));
+        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, handler.0, world.0, popup_seen, null()));
         Self { configuration, content }
     }
 
-    /// Gives the documents that are made from now on our scripts, and the one of fingerprint.rs if
-    /// they are to be protected. Not a page that is there already.
-    pub fn set_scripts(&self, protection: Option<&str>) {
+    /// Gives the documents that are made from now on our scripts. Not a page that is there already.
+    pub fn set_scripts(&self, scripts: Scripts) {
         wk!(WKUserContentControllerRemoveAllUserScripts(self.content.0));
         let add = |source: &str, main_frame_only| {
             let script = Owned(wk!(WKUserScriptCreateWithSource(string(source).0, AT_DOCUMENT_START, main_frame_only)));
@@ -601,11 +664,21 @@ impl Engine {
         };
         // A script added this way runs on every site, so it looks itself where it is.
         add(include_str!("youtube.js"), true);
+        if scripts.block_ads {
+            let source = include_str!("../../src/youtube.js");
+            add(&format!("if (/(^|\\.)youtube(-nocookie)?\\.com$/.test(location.hostname)) {{\n{source}\n}}"), false);
+        }
+        if scripts.reject_cookies {
+            // Every frame: some platforms show their pop-up in one of their own.
+            let source = string(&format!("if (/^https?:$/.test(location.protocol)) {}", consent::script()));
+            let script = Owned(wk!(WKUserScriptCreateWithSourceInWorld(source.0, AT_DOCUMENT_START, false, string(consent::WORLD).0)));
+            wk!(WKUserContentControllerAddUserScript(self.content.0, script.0));
+        }
         // Finds login forms, in the page itself and not in what it embeds.
         let forms = string(include_str!("../../src/page.js"));
         let forms = Owned(wk!(WKUserScriptCreateWithSourceInWorld(forms.0, AT_DOCUMENT_END, true, string(WORLD).0)));
         wk!(WKUserContentControllerAddUserScript(self.content.0, forms.0));
-        if let Some(protection) = protection {
+        if let Some(protection) = scripts.protection {
             add(protection, false);
         }
     }
@@ -669,6 +742,9 @@ impl Rules {
 /// knows newer ones.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15";
 
+/// Where a page was: the addresses before and after it, and how far it was scrolled.
+pub struct Session(Owned);
+
 /// One page, drawn in a child window of `parent`.
 pub struct View {
     view: Owned,
@@ -729,7 +805,9 @@ impl View {
             v0_after_key: [null(); 9],
             window_frame,
             v0_after_frame: [null(); 15],
-            v1_to_v5: [null(); 19],
+            v1_to_v5: [null(); 12],
+            playing_audio_changed,
+            v5_after_audio: [null(); 6],
             create_new_page,
             run_alert,
             run_confirm,
@@ -808,6 +886,32 @@ impl View {
     pub fn load(&self, uri: &str) {
         let url = Owned(wk!(WKURLCreateWithUTF8CString(c_text(uri).as_ptr())));
         wk!(WKPageLoadURL(self.page, url.0));
+    }
+
+    /// What to `restore` in another view to have this page again.
+    pub fn session(&self) -> Session {
+        // By default WebKit writes it down for Safari, which on Windows leaves nothing. The lowest bit
+        // of the pointer for the filter, of which there is none here, asks for the thing itself.
+        Session(Owned(wk!(WKPageCopySessionState(self.page, std::ptr::without_provenance(1), null()))))
+    }
+
+    /// Loads the page of a session, with what came before and after it.
+    pub fn restore(&self, session: &Session) {
+        wk!(WKPageRestoreFromSessionState(self.page, session.0.0));
+    }
+
+    pub fn plays_sound(&self) -> bool {
+        wk!(WKPageIsPlayingAudio(self.page))
+    }
+
+    /// Whether the page listens, watches, or shows the screen to someone.
+    pub fn captures(&self) -> bool {
+        const DEVICES: u32 = 0b11_1111_1100; // kWKMediaHasActiveAudioCaptureDevice and those after it.
+        wk!(WKPageGetMediaState(self.page)) & DEVICES != 0
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        wk!(WKPageSetMuted(self.page, u32::from(muted))); // kWKMediaAudioMuted
     }
 
     pub fn stop(&self) {
@@ -914,6 +1018,7 @@ mod tests {
         assert_eq!(offset_of!(UiClient, close), (1 + 3) * word);
         assert_eq!(offset_of!(UiClient, did_not_handle_key), (1 + 13) * word);
         assert_eq!(offset_of!(UiClient, window_frame), (1 + 23) * word);
+        assert_eq!(offset_of!(UiClient, playing_audio_changed), (1 + 51) * word);
         assert_eq!(offset_of!(UiClient, create_new_page), (1 + 58) * word);
         assert_eq!(offset_of!(UiClient, run_prompt), (1 + 61) * word);
         assert_eq!(size_of::<UiClient>(), (1 + 73) * word); // Version 13 ends with slot 72.

@@ -167,6 +167,9 @@ impl Browser {
     /// Something `page.js` says about the forms in a page of `origin`.
     pub fn form_message(self: &Rc<Self>, tab: &Rc<Tab>, origin: &str, message: &str) {
         let Ok(message) = serde_json::from_str::<Value>(message) else { return };
+        if message["type"] == "edited" {
+            return tab.edited.set(true);
+        }
         let Some(origin) = passwords::origin(origin) else { return };
         let text = |key: &str| message[key].as_str().unwrap_or_default().to_string();
         let state = &tab.forms;

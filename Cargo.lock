@@ -1564,6 +1564,7 @@ dependencies = [
  "glib",
  "libloading",
  "minisign-verify",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

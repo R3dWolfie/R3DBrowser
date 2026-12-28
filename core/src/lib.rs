@@ -1,6 +1,7 @@
 //! What every version of R3DBrowser shares below its interface. Nothing here knows GTK or WebKit,
 //! and nothing decides where the profile is: each shell hands its data directory in.
 pub mod address;
+pub mod consent;
 pub mod crash;
 #[cfg(feature = "filters")]
 pub mod filters;

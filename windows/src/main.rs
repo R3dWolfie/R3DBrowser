@@ -6,6 +6,7 @@ mod backdrop;
 mod blocker;
 mod browser;
 mod crash;
+mod default_browser;
 mod dialogs;
 mod fingerprint;
 mod import;
@@ -15,6 +16,7 @@ mod password_window;
 mod passwords;
 mod single;
 mod tab;
+mod tabs;
 mod update;
 mod webkit;
 mod wheel;
@@ -102,6 +104,7 @@ fn main() -> glib::ExitCode {
             let browser = Browser::new(gtk, &data);
             browser.look_for_crashes(&[5]);
             browser.keep_updated();
+            browser.offer_to_be_default();
             browser
         });
         let open = {

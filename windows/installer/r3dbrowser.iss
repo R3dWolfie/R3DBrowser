@@ -23,6 +23,7 @@ SolidCompression=yes
 WizardStyle=modern
 InfoBeforeFile=before.txt
 CloseApplications=yes
+ChangesAssociations=yes
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -42,6 +43,28 @@ Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs crea
 [Icons]
 Name: "{autoprograms}\R3DBrowser"; Filename: "{app}\R3DBrowser.exe"
 Name: "{autodesktop}\R3DBrowser"; Filename: "{app}\R3DBrowser.exe"; Tasks: desktop
+
+; What makes Windows offer this program where it asks which one opens links (windows/src/default_browser.rs).
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\R3DBrowserURL"; ValueType: string; ValueData: "R3DBrowser link"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\R3DBrowserURL"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\R3DBrowserURL\DefaultIcon"; ValueType: string; ValueData: "{app}\R3DBrowser.exe,0"
+Root: HKCU; Subkey: "Software\Classes\R3DBrowserURL\shell\open\command"; ValueType: string; ValueData: """{app}\R3DBrowser.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\R3DBrowserHTML"; ValueType: string; ValueData: "R3DBrowser page"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\R3DBrowserHTML\DefaultIcon"; ValueType: string; ValueData: "{app}\R3DBrowser.exe,0"
+Root: HKCU; Subkey: "Software\Classes\R3DBrowserHTML\shell\open\command"; ValueType: string; ValueData: """{app}\R3DBrowser.exe"" ""%1"""
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser"; ValueType: string; ValueData: "R3DBrowser"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\DefaultIcon"; ValueType: string; ValueData: "{app}\R3DBrowser.exe,0"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\shell\open\command"; ValueType: string; ValueData: """{app}\R3DBrowser.exe"""
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "R3DBrowser"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\R3DBrowser.exe,0"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A fast, light web browser"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\StartMenu"; ValueType: string; ValueName: "StartMenuInternet"; ValueData: "R3DBrowser"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "R3DBrowserURL"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "R3DBrowserURL"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "R3DBrowserHTML"
+Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "R3DBrowserHTML"
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "R3DBrowser"; ValueData: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\R3DBrowser.exe"; Description: "{cm:LaunchProgram,R3DBrowser}"; Flags: nowait postinstall skipifsilent

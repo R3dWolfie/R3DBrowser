@@ -1,13 +1,15 @@
 //! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
 use crate::browser::Browser;
-use crate::webkit::{Answer, Events, Question, Ref, View};
+use crate::webkit::{Answer, Events, Question, Ref, Session, View};
 use crate::{address, autofill, backdrop, dialogs};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
+use r3dbrowser_core::settings::Autoplay;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
 pub struct Tab {
@@ -22,6 +24,13 @@ pub struct Tab {
     view: RefCell<Option<Rc<View>>>,
     /// What the tab shows or, while it has no web page yet, will load once it is selected.
     uri: RefCell<String>,
+    /// Where its page was when it was put to sleep.
+    session: RefCell<Option<Session>>,
+    /// When it was last in front.
+    pub last_used: Cell<Instant>,
+    /// Holds something the user typed, which sleep would lose.
+    pub edited: Cell<bool>,
+    muted: Cell<bool>,
     failed: Cell<bool>,
     queued: Cell<bool>,
     /// The address last counted in history, so that a page is one visit however often it changes.
@@ -47,6 +56,10 @@ impl Tab {
             error,
             view: RefCell::default(),
             uri: RefCell::new(uri.into()),
+            session: RefCell::default(),
+            last_used: Cell::new(Instant::now()),
+            edited: Cell::default(),
+            muted: Cell::default(),
             failed: Cell::default(),
             queued: Cell::default(),
             recorded: RefCell::default(),
@@ -116,6 +129,13 @@ impl Tab {
 
     pub fn load(self: &Rc<Self>, uri: &str) {
         self.uri.replace(uri.into());
+        self.session.take(); // That was another page.
+        let uri = uri.to_string();
+        self.show(move |view| view.load(&uri));
+    }
+
+    /// Shows a page, once the filters of an earlier run are at work, as on Linux.
+    fn show(self: &Rc<Self>, load: impl FnOnce(&View) + 'static) {
         self.failed.set(false);
         let Some(browser) = self.browser.upgrade() else { return };
         let view = self.view().unwrap_or_else(|| {
@@ -124,11 +144,10 @@ impl Tab {
             view
         });
         self.stack.set_visible_child_name("web");
-        // As on Linux, no page loads before the filters of an earlier run are at work.
-        let (view, uri) = (Rc::downgrade(&view), uri.to_string());
+        let view = Rc::downgrade(&view);
         browser.once_filters_are_read(move || {
             if let Some(view) = view.upgrade() {
-                view.load(&uri);
+                load(&view);
             }
         });
         self.changed();
@@ -158,17 +177,57 @@ impl Tab {
             }),
         );
         view.set_visible(self.area.is_mapped());
+        view.set_muted(self.muted.get());
         self.view.replace(Some(view));
         self.stack.set_visible_child_name("web");
         self.place();
     }
 
-    /// Loads a tab that was only restored by name, now that it is looked at.
+    /// Loads a tab that sleeps, or was only restored by name, now that it is looked at.
     pub fn wake(self: &Rc<Self>) {
-        if self.view.borrow().is_none() && !self.is_blank() {
-            let uri = self.uri();
-            self.load(&uri);
+        if self.view.borrow().is_some() || self.is_blank() {
+            return;
         }
+        match self.session.take() {
+            Some(session) => self.show(move |view| view.restore(&session)),
+            None => self.load(&self.uri()),
+        }
+    }
+
+    /// Lets go of the page and its process, but not of where it was.
+    pub fn sleep(&self) {
+        let Some(view) = self.view.take() else { return };
+        self.close_list();
+        if !self.failed.take() {
+            self.session.replace(Some(view.session()));
+        }
+        self.edited.set(false);
+        self.stack.set_visible_child_name("web");
+        drop(view); // Its window goes with it, and the process once no other tab is in it.
+        self.changed();
+    }
+
+    /// Whether nothing is lost if this tab sleeps. The one in front is not asked.
+    pub fn may_sleep(&self) -> bool {
+        self.view().is_some_and(|view| view.progress() >= 1.0 && !view.plays_sound() && !view.captures()) && !self.edited.get() && !self.page().is_pinned()
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.get()
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.set(muted);
+        if let Some(view) = self.view() {
+            view.set_muted(muted);
+        }
+        self.changed();
+    }
+
+    /// A tab that is to show the page of another one, once it is looked at.
+    pub fn copy_from(&self, other: &Tab) {
+        self.session.replace(other.view().filter(|_| !other.failed()).map(|view| view.session()));
+        self.page().set_title(&other.page().title());
     }
 
     /// Puts WebKit's window over the empty area, in real pixels.
@@ -234,8 +293,18 @@ impl Tab {
             }
         }
         let title = view.as_ref().map(|v| v.title()).filter(|t| !t.is_empty() && !self.failed.get());
+        // A tab that sleeps keeps the title it had.
+        let title = title.or_else(|| (view.is_none() && !self.is_blank()).then(|| self.page().title().into()));
         let title = title.unwrap_or_else(|| if self.is_blank() { "New Tab".into() } else { self.uri() });
         self.page().set_title(&title);
+        let sound = match view.as_ref().is_some_and(|view| view.plays_sound()) {
+            _ if self.muted.get() => Some("audio-volume-muted-symbolic"),
+            true => Some("audio-volume-high-symbolic"),
+            false => None,
+        };
+        self.page().set_indicator_icon(sound.map(gtk::gio::ThemedIcon::new).as_ref());
+        self.page().set_indicator_activatable(sound.is_some());
+        self.page().set_indicator_tooltip(if self.muted.get() { "Unmute Tab" } else { "Mute Tab" });
         self.page().set_loading(view.is_some_and(|v| v.progress() < 1.0) && !self.failed.get());
         browser.tab_changed(self);
     }
@@ -273,6 +342,7 @@ impl Events for Link {
                 backdrop::arrived(view.window());
             }
             tab.close_list(); // It was for a field of the page before.
+            tab.edited.set(false);
         });
     }
 
@@ -282,6 +352,15 @@ impl Events for Link {
             let (origin, text) = (origin.to_string(), text.to_string());
             glib::idle_add_local_once(move || browser.form_message(&tab, &origin, &text));
         });
+    }
+
+    fn cookie_popup(&self, message: &str) -> Option<String> {
+        let on = self.0.upgrade()?.browser.upgrade()?.settings.borrow().reject_cookies;
+        r3dbrowser_core::consent::answer(message, on)
+    }
+
+    fn autoplay(&self, _uri: &str) -> Autoplay {
+        self.0.upgrade().and_then(|tab| tab.browser.upgrade()).map_or(Autoplay::BlockAudio, |browser| browser.settings.borrow().autoplay)
     }
 
     fn failed(&self, uri: &str, code: i32, why: &str) {
