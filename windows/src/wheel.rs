@@ -4,7 +4,8 @@
 //!
 //! The same hook keeps Esc from a page that fills the screen, so that no page can hold on to it.
 //! WebKit would end full screen on Esc by itself, but looks for a kind of key press that its
-//! Windows port never sends. And it notes what else is held with a key, see keys.rs.
+//! Windows port never sends. And it notes what else is held with a key, see keys.rs, and tells
+//! when the page got the keyboard.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,7 +13,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_SYSKEYDOWN, WM_TIMER, WNDPROC,
+    WM_SETFOCUS, WM_SYSKEYDOWN, WM_TIMER, WNDPROC,
 };
 
 /// Any number WebKit does not use for timers of its own.
@@ -24,6 +25,7 @@ struct State {
     /// WebKit's own window procedure.
     webkit: WNDPROC,
     escape: Rc<dyn Fn() -> bool>,
+    focused: Rc<dyn Fn()>,
     /// What is still to be scrolled, in wheel units.
     left: i32,
     /// The keys held and the position of the last notch, passed on with each part.
@@ -42,13 +44,13 @@ fn part(left: i32) -> i32 {
 }
 
 /// Makes the wheel glide over the window of a page, and asks `escape` first when Esc is pressed
-/// there: if it says yes, the page does not hear of it.
-pub fn hook(window: HWND, escape: Rc<dyn Fn() -> bool>) {
+/// there: if it says yes, the page does not hear of it. Calls `focused` when the page gets the keyboard.
+pub fn hook(window: HWND, escape: Rc<dyn Fn() -> bool>, focused: Rc<dyn Fn()>) {
     // SAFETY: the window was just made, on this thread.
     let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     // SAFETY: what Windows gave as the window procedure is one.
     let webkit = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
-    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, escape, left: 0, keys: 0, at: 0 }));
+    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, escape, focused, left: 0, keys: 0, at: 0 }));
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -66,6 +68,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             let escape = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.escape.clone()));
             let ours = wparam == usize::from(VK_ESCAPE) && message == WM_KEYDOWN && escape.is_some_and(|escape| escape());
             if ours { 0 } else { pass(message, wparam, crate::keys::note(lparam)) }
+        }
+        WM_SETFOCUS => {
+            if let Some(focused) = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.focused.clone())) {
+                focused();
+            }
+            pass(message, wparam, lparam)
         }
         WM_MOUSEWHEEL => {
             let delta = i32::from((wparam >> 16) as i16);

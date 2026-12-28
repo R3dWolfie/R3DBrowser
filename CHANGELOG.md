@@ -9,7 +9,10 @@ release whose number is higher than its own.
   became "youtube.comwatch/" and was searched for.
 - Windows: shortcuts work on a page that is busy. Ctrl was looked for only once the page handed the
   key back, and by then it was often let go, so Ctrl+T or Ctrl+F did nothing.
-- Windows: the page has the keyboard again after the menu was open.
+- Windows: the page keeps the keyboard. After the menu, a click on the toolbar, or a while in another
+  program, what you typed went nowhere until you clicked the page.
+- Windows: a click on the page closes the menu.
+- Windows: the browser is the window you type in when the installer has opened it.
 - Windows: fingerprinting protection, as on Linux. What a site reads back from a canvas, WebGL or
   audio has a little noise in it, the same all session on that site and different on the next, and
   every site is told of a common screen size. "Fingerprinting Protection" in the menu switches it off.

@@ -62,6 +62,32 @@ var
   Updating: TFileStream;
   Home: String;
 
+function GetForegroundWindow: HWND;
+  external 'GetForegroundWindow@user32.dll stdcall';
+
+// As [Run] says, Setup would hide itself and then open the browser, which takes a few seconds. By
+// then another program is in front, and Windows does not let the browser pass it. So it is opened
+// here, and Setup stays until its window has come, or the user has gone elsewhere.
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Code, Waited: Integer;
+  Front: HWND;
+begin
+  Result := True;
+  if (CurPageID <> wpFinished) or (WizardForm.RunList.Items.Count = 0) or not WizardForm.RunList.Checked[0] then
+    Exit;
+  Front := GetForegroundWindow;
+  if not Exec(ExpandConstant('{app}\R3DBrowser.exe'), '', ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code) then
+    Exit;
+  WizardForm.RunList.Checked[0] := False;
+  Waited := 0;
+  while (GetForegroundWindow = Front) and (Waited < 15000) do
+  begin
+    Sleep(50);
+    Waited := Waited + 50;
+  end;
+end;
+
 function IsUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';

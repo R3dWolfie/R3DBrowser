@@ -144,8 +144,16 @@ impl Tab {
                 page.redraw();
             }
         });
-        let browser = self.browser.clone();
-        crate::wheel::hook(view.window(), Rc::new(move || browser.upgrade().is_some_and(|browser| browser.escape())));
+        let (escape, focused) = (self.browser.clone(), self.browser.clone());
+        crate::wheel::hook(
+            view.window(),
+            Rc::new(move || escape.upgrade().is_some_and(|browser| browser.escape())),
+            Rc::new(move || {
+                if let Some(browser) = focused.upgrade() {
+                    browser.page_has_keyboard();
+                }
+            }),
+        );
         view.set_visible(self.area.is_mapped());
         self.view.replace(Some(view));
         self.stack.set_visible_child_name("web");

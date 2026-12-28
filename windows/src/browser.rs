@@ -17,7 +17,7 @@ use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, ReleaseCapture, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongPtrW, MSG, SetWindowLongPtrW, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CLIPCHILDREN,
 };
@@ -118,6 +118,8 @@ pub struct Browser {
     forward: gtk::Button,
     reload: gtk::Button,
     menu: gtk::MenuButton,
+    /// What is told about a site when its lock is clicked.
+    about_site: glib::WeakRef<gtk::Popover>,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
     note: adw::Banner,
@@ -245,6 +247,7 @@ impl Browser {
             forward,
             reload,
             menu: menu.clone(),
+            about_site: glib::WeakRef::new(),
             find,
             find_entry,
             note,
@@ -279,6 +282,16 @@ impl Browser {
         unsafe {
             let style = GetWindowLongPtrW(browser.hwnd(), GWL_STYLE);
             SetWindowLongPtrW(browser.hwnd(), GWL_STYLE, style | WS_CLIPCHILDREN as isize);
+        }
+        // Windows gives the keyboard to this window, not to the page, when the user comes back from
+        // another program or changes the window's size. (GTK's `is-active` is something else: it
+        // turns true whenever this window takes the keyboard from the page.)
+        if let Some(surface) = browser.window.surface().and_downcast::<gdk::Toplevel>() {
+            surface.connect_state_notify(clone!(
+                #[weak]
+                browser,
+                move |_| browser.settle_keyboard()
+            ));
         }
         browser.restore();
         browser
@@ -349,6 +362,21 @@ impl Browser {
             move |_, _, _, _| this.take_keyboard()
         ));
         self.window.add_controller(click);
+        // Afterwards the page has it again. Not from the gesture: a button that is clicked ends it.
+        let release = gtk::EventControllerLegacy::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        release.connect_event(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, event| {
+                if event.event_type() == gdk::EventType::ButtonRelease {
+                    this.settle_keyboard();
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        self.window.add_controller(release);
 
         self.tabs.connect_selected_page_notify(clone!(
             #[weak(rename_to = this)]
@@ -448,31 +476,10 @@ impl Browser {
                 }
             }
         ));
-        // The page gets the keyboard back, which its window lost to the menu's, unless something was
-        // chosen that needs it here, such as a new tab.
         self.menu.connect_active_notify(clone!(
             #[weak(rename_to = this)]
             self,
-            move |menu| {
-                if !menu.is_active() {
-                    glib::idle_add_local_once(move || {
-                        if !GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>()) {
-                            this.focus_page();
-                        }
-                    });
-                }
-            }
-        ));
-        self.window.connect_is_active_notify(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |window| {
-                // Windows gives the keyboard to this window, not to the page, when the user comes
-                // back from another program. The page needs it: Esc has to work.
-                if window.is_active() && this.full_screen.borrow().is_some() {
-                    glib::idle_add_local_once(move || this.focus_page());
-                }
-            }
+            move |_| this.settle_keyboard()
         ));
         self.window.connect_close_request(clone!(
             #[weak(rename_to = this)]
@@ -784,6 +791,43 @@ impl Browser {
         self.end_full_screen();
         // SAFETY: the window exists.
         unsafe { SetFocus(self.hwnd()) };
+    }
+
+    /// Gives the keyboard to the page, unless something here needs it: a field that is typed in, an
+    /// open menu, or a window in front of this one.
+    fn settle_keyboard(self: &Rc<Self>) {
+        let this = self.clone();
+        // Once what is going on has come to its end: a menu may lead to a new tab, a click to a field.
+        glib::idle_add_local_once(move || {
+            let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
+            let open = this.menu.is_active() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
+            // SAFETY: plain Win32 calls.
+            unsafe {
+                if open {
+                    // GTK keeps the mouse to itself for as long as a menu is open. A click on the
+                    // page would be lost, and the menu would stay.
+                    ReleaseCapture();
+                } else if !typing && GetActiveWindow() == this.hwnd() {
+                    this.focus_page();
+                }
+            }
+        });
+    }
+
+    /// The page got the keyboard, from a click for example, so no field here is typed in any more,
+    /// and a menu that is open is done with.
+    pub fn page_has_keyboard(self: &Rc<Self>) {
+        let this = self.clone();
+        glib::idle_add_local_once(move || {
+            // SAFETY: plain Win32 call.
+            if this.current().and_then(|tab| tab.view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
+                this.menu.popdown();
+                if let Some(popover) = this.about_site.upgrade() {
+                    popover.popdown();
+                }
+                GtkWindowExt::set_focus(&this.window, None::<&gtk::Widget>);
+            }
+        });
     }
 
     fn focus_address(&self) {
@@ -1180,7 +1224,14 @@ impl Host for Browser {
     }
 
     /// Nothing can be set for one site here yet.
-    fn identity_rows(self: &Rc<Self>, _: &str, _: Security, _: &gtk::Box, _: &gtk::Popover) {}
+    fn identity_rows(self: &Rc<Self>, _: &str, _: Security, _: &gtk::Box, popover: &gtk::Popover) {
+        self.about_site.set(Some(popover));
+        popover.connect_closed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.settle_keyboard()
+        ));
+    }
 }
 
 fn main_menu() -> gio::Menu {
@@ -1227,7 +1278,7 @@ mod tests {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel, ReleaseDC, SelectObject};
     use windows_sys::Win32::Storage::Xps::PrintWindow;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_ESCAPE, VK_F11};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_ESCAPE, VK_F11};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetSystemMetrics, GetWindowRect, IsWindowVisible, PostMessageW, SendMessageW, SM_CXSCREEN, SM_CYSCREEN, WM_KEYUP,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PRINTCLIENT,
@@ -1557,8 +1608,40 @@ mod tests {
             glib::timeout_future(Duration::from_millis(300)).await;
             browser.menu.popdown();
             until("the page has the keyboard again", on_page).await;
-            // A page that is busy hands a key back long after Ctrl was let go.
+            // So does coming back from another program, or making the window larger.
+            let typing = || GtkWindowExt::focus(&browser.window).is_some_and(|widget| widget.is::<gtk::Text>());
+            glib::timeout_future(Duration::from_millis(500)).await; // The menu is gone for good.
+            browser.take_keyboard(); // As a mouse button does that goes down on the toolbar.
+            glib::timeout_future(Duration::from_millis(300)).await;
+            assert!(!on_page(), "it stays here until the button is up, or a menu would open without it");
+            browser.window.maximize();
+            until("the page of a larger window has the keyboard", on_page).await;
+            browser.window.unmaximize();
+            browser.window.minimize();
+            glib::timeout_future(Duration::from_secs(1)).await;
+            assert!(!on_page());
+            browser.window.unminimize();
+            browser.window.present();
+            until("the page has the keyboard when the window is back", on_page).await;
+            // The address bar keeps it while it is typed in, until the page is clicked.
+            browser.focus_address();
+            browser.settle_keyboard();
+            glib::timeout_future(Duration::from_millis(300)).await;
+            assert!(typing() && !on_page(), "the address bar keeps the keyboard");
+            unsafe { SetFocus(browser.current().unwrap().view().unwrap().window()) }; // As WebKit does on a click.
+            until("the address bar is not typed in any more", || !typing()).await;
+            assert!(on_page());
             go("/busy", "Busy").await;
+            // A click on the page closes the menu.
+            browser.take_keyboard();
+            browser.menu.popup();
+            until("the menu is open, and a click can reach the page", || browser.menu.is_active() && unsafe { GetCapture() }.is_null()).await;
+            glib::timeout_future(Duration::from_millis(300)).await;
+            assert!(browser.menu.is_active() && !on_page(), "and it stays open");
+            click(&browser);
+            until("a click on the page closes the menu", || !browser.menu.is_active()).await;
+            until("and the page has the keyboard", on_page).await;
+            // A page that is busy hands a key back long after Ctrl was let go.
             ctrl_for(&browser, b'T', 60).await;
             until("a short Ctrl+T on a busy page opens a tab", || browser.tabs.n_pages() == 2).await;
             browser.close_page(browser.current().unwrap().page());
