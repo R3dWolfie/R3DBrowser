@@ -111,6 +111,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
 | `windows/src/backdrop.rs` | The colour a page's window has while there is nothing of the page to show, where WebKit paints transparent pixels |
+| `windows/src/keys.rs` | Which of Ctrl, Shift and Alt were held with a key a page hands back |
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks, and Esc in full screen |
 | `windows/src/youtube.js` | Hides the blurred picture behind YouTube's player, which was drawn again with every frame |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |

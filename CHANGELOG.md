@@ -7,6 +7,9 @@ release whose number is higher than its own.
 
 - The address bar no longer loses the "/" when you type on after a completed site: "youtube.com/watch"
   became "youtube.comwatch/" and was searched for.
+- Windows: shortcuts work on a page that is busy. Ctrl was looked for only once the page handed the
+  key back, and by then it was often let go, so Ctrl+T or Ctrl+F did nothing.
+- Windows: the page has the keyboard again after the menu was open.
 - Windows: fingerprinting protection, as on Linux. What a site reads back from a canvas, WebGL or
   audio has a little noise in it, the same all session on that site and different on the next, and
   every site is told of a common screen size. "Fingerprinting Protection" in the menu switches it off.

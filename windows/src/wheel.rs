@@ -4,7 +4,7 @@
 //!
 //! The same hook keeps Esc from a page that fills the screen, so that no page can hold on to it.
 //! WebKit would end full screen on Esc by itself, but looks for a kind of key press that its
-//! Windows port never sends.
+//! Windows port never sends. And it notes what else is held with a key, see keys.rs.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_TIMER, WNDPROC,
+    WM_SYSKEYDOWN, WM_TIMER, WNDPROC,
 };
 
 /// Any number WebKit does not use for timers of its own.
@@ -62,9 +62,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
         unsafe { CallWindowProcW(webkit, window, message, wparam, lparam) }
     };
     match message {
-        WM_KEYDOWN if wparam == usize::from(VK_ESCAPE) => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let escape = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.escape.clone()));
-            if escape.is_some_and(|escape| escape()) { 0 } else { pass(message, wparam, lparam) }
+            let ours = wparam == usize::from(VK_ESCAPE) && message == WM_KEYDOWN && escape.is_some_and(|escape| escape());
+            if ours { 0 } else { pass(message, wparam, crate::keys::note(lparam)) }
         }
         WM_MOUSEWHEEL => {
             let delta = i32::from((wparam >> 16) as i16);

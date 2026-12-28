@@ -7,6 +7,7 @@ mod browser;
 mod crash;
 mod dialogs;
 mod fingerprint;
+mod keys;
 mod net;
 mod single;
 mod tab;

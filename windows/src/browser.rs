@@ -5,7 +5,7 @@ use crate::settings::{ACCENTS, Fingerprinting, SEARCH_ENGINES, Scheme, Settings}
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::webkit::{Engine, Ref, View};
-use crate::{address, crash, dialogs, fingerprint, update};
+use crate::{address, crash, dialogs, fingerprint, keys, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -17,7 +17,7 @@ use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongPtrW, MSG, SetWindowLongPtrW, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CLIPCHILDREN,
 };
@@ -117,7 +117,6 @@ pub struct Browser {
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
-    #[cfg(test)]
     menu: gtk::MenuButton,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
@@ -145,22 +144,6 @@ pub struct Browser {
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tip).action_name(format!("win.{action}")).build()
-}
-
-/// The modifiers held down, as GTK names them.
-fn modifiers() -> gdk::ModifierType {
-    let mut held = gdk::ModifierType::empty();
-    for (key, modifier) in [
-        (VK_CONTROL, gdk::ModifierType::CONTROL_MASK),
-        (VK_SHIFT, gdk::ModifierType::SHIFT_MASK),
-        (VK_MENU, gdk::ModifierType::ALT_MASK),
-    ] {
-        // SAFETY: only reads the keyboard state of this thread.
-        if unsafe { GetKeyState(key.into()) } < 0 {
-            held |= modifier;
-        }
-    }
-    held
 }
 
 /// The command for a key, if it has one. `key` is the one without Shift, such as "t" or "1".
@@ -261,7 +244,6 @@ impl Browser {
             back,
             forward,
             reload,
-            #[cfg(test)]
             menu: menu.clone(),
             find,
             find_entry,
@@ -463,6 +445,21 @@ impl Browser {
             move |window| {
                 if !window.is_fullscreen() {
                     this.end_full_screen(); // F11, or Windows itself.
+                }
+            }
+        ));
+        // The page gets the keyboard back, which its window lost to the menu's, unless something was
+        // chosen that needs it here, such as a new tab.
+        self.menu.connect_active_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |menu| {
+                if !menu.is_active() {
+                    glib::idle_add_local_once(move || {
+                        if !GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>()) {
+                            this.focus_page();
+                        }
+                    });
                 }
             }
         ));
@@ -864,7 +861,7 @@ impl Browser {
             return;
         }
         let key = WidgetExt::display(&self.window).translate_key(message.wParam as u32, gdk::ModifierType::empty(), 0);
-        if let Some(action) = key.and_then(|(key, ..)| command(key, modifiers())) {
+        if let Some(action) = key.and_then(|(key, ..)| command(key, keys::held(message.lParam))) {
             let this = self.clone();
             glib::idle_add_local_once(move || (action.run)(&this));
         }
@@ -1230,7 +1227,7 @@ mod tests {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetPixel, ReleaseDC, SelectObject};
     use windows_sys::Win32::Storage::Xps::PrintWindow;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState, VK_ESCAPE, VK_F11};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_ESCAPE, VK_F11};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetSystemMetrics, GetWindowRect, IsWindowVisible, PostMessageW, SendMessageW, SM_CXSCREEN, SM_CYSCREEN, WM_KEYUP,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PRINTCLIENT,
@@ -1256,6 +1253,8 @@ mod tests {
                         ("", "<title>Slow</title><body style='background:teal'>".into())
                     }
                     "/two" => ("", "<title>Two</title>needle needle".into()),
+                    // It takes its time over every key.
+                    "/busy" => ("", "<title>Busy</title><script>onkeydown = () => { const end = performance.now() + 500; while (performance.now() < end); }</script>".into()),
                     "/card" => {
                         let turn = "setTimeout(() => { card.style.willChange = 'transform'; setTimeout(() => document.title = 'Card', 300) }, 300)";
                         ("", format!("<body style='margin:0'><div id='card' style='height:100vh;background:teal'></div><script>{turn}</script>"))
@@ -1388,6 +1387,11 @@ mod tests {
 
     /// Presses Ctrl and a key inside the page.
     async fn ctrl(browser: &Browser, key: u8) {
+        ctrl_for(browser, key, 700).await;
+    }
+
+    /// The same, held for so many milliseconds.
+    async fn ctrl_for(browser: &Browser, key: u8, held: u64) {
         let window = browser.current().unwrap().view().unwrap().window();
         let mut keys = [0u8; 256];
         unsafe {
@@ -1395,7 +1399,7 @@ mod tests {
             keys[VK_CONTROL as usize] = 0x80;
             SetKeyboardState(keys.as_ptr());
             PostMessageW(window, WM_KEYDOWN, key.into(), 1);
-            glib::timeout_future(Duration::from_millis(700)).await;
+            glib::timeout_future(Duration::from_millis(held)).await;
             PostMessageW(window, WM_KEYUP, key.into(), 1);
             keys[VK_CONTROL as usize] = 0;
             SetKeyboardState(keys.as_ptr());
@@ -1544,6 +1548,21 @@ mod tests {
             browser.window.unminimize();
             browser.window.present();
             until("so can a window that was minimized", || is_teal(&browser)).await;
+            // The menu takes the keyboard, and the page has it again once the menu is closed.
+            let on_page = || unsafe { GetFocus() } == browser.current().unwrap().view().unwrap().window();
+            browser.focus_page();
+            until("the page has the keyboard", on_page).await;
+            browser.menu.popup();
+            until("the menu is open", || browser.menu.is_active()).await;
+            glib::timeout_future(Duration::from_millis(300)).await;
+            browser.menu.popdown();
+            until("the page has the keyboard again", on_page).await;
+            // A page that is busy hands a key back long after Ctrl was let go.
+            go("/busy", "Busy").await;
+            ctrl_for(&browser, b'T', 60).await;
+            until("a short Ctrl+T on a busy page opens a tab", || browser.tabs.n_pages() == 2).await;
+            browser.close_page(browser.current().unwrap().page());
+            until("one tab again", || browser.tabs.n_pages() == 1).await;
             // The graphics card takes this page over after WebKit has painted it once.
             go("/card", "Card").await;
             until("a page the graphics card draws can be seen", || is_teal(&browser)).await;
