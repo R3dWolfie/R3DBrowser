@@ -123,6 +123,10 @@ api! {
     WKPageSetMuted(Ref, u32);
     WKPageCopySessionState(Ref, *const c_void, *const c_void) -> Ref;
     WKPageRestoreFromSessionState(Ref, Ref);
+    WKPageGetMainFrame(Ref) -> Ref;
+    WKPageComputePagesForPrinting(Ref, Ref, PrintInfo, extern "C" fn(*const Rect, u32, f64, Ref, *mut c_void), *mut c_void);
+    WKPageDrawPrintedPage(Ref, Ref, PrintInfo, u32, u32, u32, extern "C" fn(*const u8, u32, *mut c_void), *mut c_void);
+    WKPageEndPrinting(Ref);
     WKPageGetInspector(Ref) -> Ref;
     WKInspectorShow(Ref);
     WKNavigationResponseCanShowMIMEType(Ref) -> bool;
@@ -257,7 +261,9 @@ struct UiClient {
     did_not_handle_key: extern "C" fn(Ref, *const MSG, Info),
     v0_after_key: [Unused; 9],
     window_frame: extern "C" fn(Ref, Info) -> Rect,
-    v0_after_frame: [Unused; 15],
+    v0_after_frame: [Unused; 11],
+    print_frame: extern "C" fn(Ref, Ref, Info),
+    v0_after_print: [Unused; 3],
     v1_to_v5: [Unused; 12],
     playing_audio_changed: extern "C" fn(Ref, Info),
     v5_after_audio: [Unused; 6],
@@ -292,6 +298,21 @@ struct DownloadClient {
 /// `WKRect`: left, top, width and height.
 #[repr(C)]
 struct Rect([f64; 4]);
+
+/// The part of a sheet of paper that is printed on, in points.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PrintInfo {
+    scale: f32,
+    width: f32,
+    height: f32,
+}
+
+impl PrintInfo {
+    fn of((width, height): (f64, f64)) -> Self {
+        Self { scale: 1.0, width: width as f32, height: height as f32 }
+    }
+}
 
 /// Named "for testing" in WebKit, but the only way to hear of full screen. On Windows it takes our
 /// own build, with `0005-full-screen-on-windows.patch`: any other answers every page with no.
@@ -338,6 +359,8 @@ pub trait Events {
     fn autoplay(&self, _uri: &str) -> Autoplay {
         Autoplay::BlockAudio
     }
+    /// The page wants this frame of it printed.
+    fn print(&self, _frame: Frame) {}
     /// A key press neither the page nor WebKit used.
     fn key(&self, message: &MSG);
     /// `answer` has to be called in the end; `None` stands for Cancel.
@@ -372,6 +395,33 @@ extern "C" fn changed(info: Info) {
     if let Some(tab) = tab(info) {
         tab.changed();
     }
+}
+
+extern "C" fn print_frame(_: Ref, frame: Ref, info: Info) {
+    if let Some(tab) = tab(info) {
+        tab.print(Frame(Owned(wk!(WKRetain(frame)))));
+    }
+}
+
+/// How high each sheet is for a width of one.
+type LaidOut = Box<dyn FnOnce(Vec<f64>)>;
+
+extern "C" fn laid_out(sheets: *const Rect, count: u32, _: f64, _: Ref, done: *mut c_void) {
+    // SAFETY: the pointer `View::lay_out` made, which WebKit hands back exactly once, and as many
+    // rectangles as it says.
+    let (done, sheets) = unsafe { (Box::from_raw(done.cast::<LaidOut>()), if sheets.is_null() { &[] } else { std::slice::from_raw_parts(sheets, count as usize) }) };
+    done(sheets.iter().map(|Rect([_, _, width, height])| height / width.max(1.0)).collect());
+}
+
+/// Rows of four bytes for each pixel, blue first, and how long a row is.
+type Image = Option<(Vec<u8>, u32)>;
+
+extern "C" fn sheet_drawn(pixels: *const u8, stride: u32, done: *mut c_void) {
+    // SAFETY: the pointer `View::draw_sheet` made, which WebKit hands back exactly once. The pixels
+    // are as many rows as it asked for.
+    let (rows, done) = *unsafe { Box::from_raw(done.cast::<(u32, Box<dyn FnOnce(Image)>)>()) };
+    let image = (!pixels.is_null()).then(|| unsafe { std::slice::from_raw_parts(pixels, stride as usize * rows as usize) }.to_vec());
+    done(image.map(|image| (image, stride)));
 }
 
 extern "C" fn playing_audio_changed(_: Ref, info: Info) {
@@ -742,6 +792,9 @@ impl Rules {
 /// knows newer ones.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15";
 
+/// A frame of a page, or the page itself.
+pub struct Frame(Owned);
+
 /// Where a page was: the addresses before and after it, and how far it was scrolled.
 pub struct Session(Owned);
 
@@ -804,7 +857,9 @@ impl View {
             did_not_handle_key,
             v0_after_key: [null(); 9],
             window_frame,
-            v0_after_frame: [null(); 15],
+            v0_after_frame: [null(); 11],
+            print_frame,
+            v0_after_print: [null(); 3],
             v1_to_v5: [null(); 12],
             playing_audio_changed,
             v5_after_audio: [null(); 6],
@@ -898,6 +953,27 @@ impl View {
     /// Loads the page of a session, with what came before and after it.
     pub fn restore(&self, session: &Session) {
         wk!(WKPageRestoreFromSessionState(self.page, session.0.0));
+    }
+
+    pub fn main_frame(&self) -> Frame {
+        let frame = wk!(WKPageGetMainFrame(self.page));
+        Frame(Owned(wk!(WKRetain(frame))))
+    }
+
+    /// Lays a frame out for paper of this width and height, in points, until `end_printing`.
+    pub fn lay_out(&self, frame: &Frame, paper: (f64, f64), done: impl FnOnce(Vec<f64>) + 'static) {
+        let done = Box::into_raw(Box::new(Box::new(done) as LaidOut)).cast();
+        wk!(WKPageComputePagesForPrinting(self.page, frame.0.0, PrintInfo::of(paper), laid_out, done));
+    }
+
+    /// Draws a sheet of what was laid out, in this many pixels.
+    pub fn draw_sheet(&self, frame: &Frame, paper: (f64, f64), number: u32, (width, height): (u32, u32), done: impl FnOnce(Image) + 'static) {
+        let done = Box::into_raw(Box::new((height, Box::new(done) as Box<dyn FnOnce(Image)>))).cast();
+        wk!(WKPageDrawPrintedPage(self.page, frame.0.0, PrintInfo::of(paper), number, width, height, sheet_drawn, done));
+    }
+
+    pub fn end_printing(&self) {
+        wk!(WKPageEndPrinting(self.page));
     }
 
     pub fn plays_sound(&self) -> bool {
@@ -1018,6 +1094,7 @@ mod tests {
         assert_eq!(offset_of!(UiClient, close), (1 + 3) * word);
         assert_eq!(offset_of!(UiClient, did_not_handle_key), (1 + 13) * word);
         assert_eq!(offset_of!(UiClient, window_frame), (1 + 23) * word);
+        assert_eq!(offset_of!(UiClient, print_frame), (1 + 35) * word);
         assert_eq!(offset_of!(UiClient, playing_audio_changed), (1 + 51) * word);
         assert_eq!(offset_of!(UiClient, create_new_page), (1 + 58) * word);
         assert_eq!(offset_of!(UiClient, run_prompt), (1 + 61) * word);

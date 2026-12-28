@@ -5,6 +5,17 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: background tabs go to sleep after a minute, as on Linux, and give their memory back. They
+  come back where they were. A tab that plays sound, uses the camera or holds typed text stays awake.
+- Windows: a right click on a tab has a menu: copy it, mute it, put it to sleep, close the others or
+  those to the right. A tab that makes sound shows an icon, and a click on that mutes it (Ctrl+M).
+- Windows: YouTube's ads are gone, cookie pop-ups are rejected, and sound waits for a click, as on
+  Linux. The menu has a switch for each.
+- Windows: R3DBrowser can be the default browser. It asks once, and "Make Default Browser" in the menu
+  opens the page of Windows' settings for it.
+- Windows: printing (Ctrl+P), also when a page asks for it.
+- Windows: PDFs open in the browser and are no longer downloaded.
+- Windows: what a page sends as plain bytes is no longer labelled as a form.
 - Windows: sites are told which browser and which Windows this is, in the same words as on Linux. They
   were told of Windows 8 and of no browser by name.
 - Windows: a link clicked in another program brings the browser to the front. It opened in a tab, but

@@ -49,6 +49,8 @@ OPTIONS = [
     "-DENABLE_MEDIA_SOURCE=ON",
     # The sounds of games and chat sites, which 0014-web-audio-on-windows.patch makes work.
     "-DENABLE_WEB_AUDIO=ON",
+    # The viewer for PDFs, which 0018-pdf-viewer-on-windows.patch lets find its files.
+    "-DENABLE_PDFJS=ON",
 ]
 # The linker, alone, is of a newer LLVM than the compiler. GLib and GStreamer are loaded late
 # (0004), and the code lld-link puts before a function loaded late lost floating point arguments
@@ -462,6 +464,11 @@ def package(root, folder):
     files += [(Path("bin", file.relative_to(built)).as_posix(), file.read_bytes()) for file in sorted(built.rglob("*"))
               if file.is_file() and file.suffix not in (".ilk", ".pdb", ".lib", ".exp")]
     files += [(f"bin/{file.name}", file.read_bytes()) for file in sorted(runtime.glob("*.dll"))]
+    # PDF.js, as WebKit's source has it, and what WebKit adds to it.
+    sources = root / "src" / "Source"
+    for start, place in ((sources / "ThirdParty/pdfjs", ""), (sources / "WebCore/Modules/pdfjs-extras", "extras")):
+        wanted = [file for file in sorted(start.rglob("*")) if file.is_file() and file.suffix not in (".cmake", ".webkit")]
+        files += [(Path("bin/WebKit.resources/pdfjs", place, file.relative_to(start)).as_posix(), file.read_bytes()) for file in wanted]
     with zipfile.ZipFile(archive, "w") as zip:
         for name, content in files:
             zip.writestr(zipfile.ZipInfo(name), content, zipfile.ZIP_DEFLATED, 9)

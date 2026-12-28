@@ -14,6 +14,7 @@ mod keys;
 mod net;
 mod password_window;
 mod passwords;
+mod print;
 mod single;
 mod tab;
 mod tabs;

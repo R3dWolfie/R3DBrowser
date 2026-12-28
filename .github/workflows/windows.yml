@@ -133,6 +133,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture tabs_sleep_and_come_back
+      - name: Test that pages are printed and PDFs shown
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture pages_are_printed_and_pdfs_shown
       - name: Test that content rules block a request
         # Fails with WebKit's own build, which has content rule lists switched off: the ad blocker
         # needs the build of ours that webkit-build.txt names.

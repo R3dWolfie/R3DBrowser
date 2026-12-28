@@ -1,6 +1,6 @@
 //! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
 use crate::browser::Browser;
-use crate::webkit::{Answer, Events, Question, Ref, Session, View};
+use crate::webkit::{Answer, Events, Frame, Question, Ref, Session, View};
 use crate::{address, autofill, backdrop, dialogs};
 use adw::prelude::*;
 use gtk::glib;
@@ -397,6 +397,14 @@ impl Events for Link {
         self.with(|tab, browser| {
             let page = tab.page().clone();
             glib::idle_add_local_once(move || browser.close_page(&page));
+        });
+    }
+
+    fn print(&self, frame: Frame) {
+        self.with(|tab, browser| {
+            if let Some(view) = tab.view() {
+                browser.print(&view, Some(frame), &tab.page().title(), None);
+            }
         });
     }
 

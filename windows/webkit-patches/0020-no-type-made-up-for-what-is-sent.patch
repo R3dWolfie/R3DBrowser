@@ -1,0 +1,18 @@
+A page that sends raw bytes says nothing about their type, and no browser does so for it. curl adds
+"Content-Type: application/x-www-form-urlencoded", which was only taken out again when nothing was sent.
+
+To try it: fetch(address, { method: "POST", body: new Uint8Array(3) }), and look at what arrives.
+
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+index d6a59ce..53fee1f 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
++++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+@@ -572,7 +572,7 @@ void CurlRequest::setupPOST()
+     m_curlHandle->setReadCallbackFunction(willSendDataCallback, this);
+ 
+     // Override the default POST Content-Type: header
+-    if (!m_request.hasHTTPHeader(HTTPHeaderName::ContentType) && !totalSize)
++    if (!m_request.hasHTTPHeader(HTTPHeaderName::ContentType))
+         m_curlHandle->removeRequestHeader("Content-Type"_s);
+ 
+     // Disable a "Expect: 100-continue" header

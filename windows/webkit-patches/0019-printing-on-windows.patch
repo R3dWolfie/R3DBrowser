@@ -1,0 +1,144 @@
+Printing. WebKit lays a page out for paper on every port, but only those of Apple and GTK draw the sheets.
+Here the browser asks for them one at a time, as images of the size the printer wants, and does the rest
+itself: the dialog, and handing them to the printer.
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index 99f0b3e..01c16a9 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -112,6 +112,7 @@
+ #include <WebCore/SecurityOrigin.h>
+ #include <WebCore/SecurityOriginData.h>
+ #include <WebCore/SerializedCryptoKeyWrap.h>
++#include <WebCore/ShareableBitmap.h>
+ #include <WebCore/SharedBuffer.h>
+ #include <WebCore/WindowFeatures.h>
+ #include <wtf/Borrow.h>
+@@ -3023,6 +3024,17 @@ void WKPageDrawPagesToPDF(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo print
+ }
+ #endif
+ 
++#if PLATFORM(WIN)
++void WKPageDrawPrintedPage(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo printInfo, uint32_t number, uint32_t width, uint32_t height, WKPageDrawPrintedPageFunction callback, void* context)
++{
++    CRASH_IF_SUSPENDED;
++    protect(toImpl(pageRef))->drawPrintedPage(*protect(toImpl(frame)), printInfoFromWKPrintInfo(printInfo), number, WebCore::IntSize(width, height), [callback, context](std::optional<WebCore::ShareableBitmap::Handle>&& handle) {
++        RefPtr bitmap = handle ? WebCore::ShareableBitmap::create(WTF::move(*handle), WebCore::SharedMemory::Protection::ReadOnly) : nullptr;
++        callback(bitmap ? bitmap->span().data() : nullptr, bitmap ? bitmap->bytesPerRow() : 0, context);
++    });
++}
++#endif
++
+ void WKPageBeginPrinting(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo printInfo)
+ {
+     CRASH_IF_SUSPENDED;
+diff --git a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+index 05f373b..b0166b4 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
++++ b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+@@ -84,6 +84,11 @@ WK_EXPORT void WKPageBeginPrinting(WKPageRef page, WKFrameRef frame, WKPrintInfo
+ WK_EXPORT void WKPageDrawPagesToPDF(WKPageRef page, WKFrameRef frame, WKPrintInfo printInfo, uint32_t first, uint32_t count, WKPageDrawToPDFFunction callback, void* context);
+ WK_EXPORT void WKPageEndPrinting(WKPageRef page);
+ 
++// Windows only. A page of those WKPageComputePagesForPrinting found, on white, as an image of this size:
++// rows of pixels from the top, four bytes each, blue first. Null if there is no such page.
++typedef void (*WKPageDrawPrintedPageFunction)(const uint8_t* pixels, uint32_t bytesPerRow, void* functionContext);
++WK_EXPORT void WKPageDrawPrintedPage(WKPageRef page, WKFrameRef frame, WKPrintInfo printInfo, uint32_t number, uint32_t width, uint32_t height, WKPageDrawPrintedPageFunction callback, void* context);
++
+ WK_EXPORT bool WKPageGetIsControlledByAutomation(WKPageRef page);
+ WK_EXPORT void WKPageSetControlledByAutomation(WKPageRef page, bool controlled);
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index b955aae..59abf7b 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -20785,6 +20785,13 @@ void WebPageProxy::drawPagesForPrinting(WebFrameProxy& frame, const PrintInfo& p
+     else
+         sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPagesForPrinting(frameID, printInfo), WTF::move(callback));
+ }
++#elif PLATFORM(WIN)
++void WebPageProxy::drawPrintedPage(WebFrameProxy& frame, const PrintInfo& printInfo, uint32_t number, const IntSize& imageSize, CompletionHandler<void(std::optional<ShareableBitmap::Handle>&&)>&& callback)
++{
++    auto frameID = frame.frameID();
++    m_printingFrameID = frameID;
++    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPrintedPage(frameID, printInfo, number, imageSize), WTF::move(callback));
++}
+ #endif
+ 
+ #if PLATFORM(COCOA)
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 5af4605..0f957e1 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -2225,6 +2225,8 @@ public:
+ #endif
+ #elif PLATFORM(GTK)
+     void drawPagesForPrinting(WebFrameProxy&, const PrintInfo&, CompletionHandler<void(std::optional<WebCore::SharedMemoryHandle>&&, WebCore::ResourceError&&)>&&);
++#elif PLATFORM(WIN)
++    void drawPrintedPage(WebFrameProxy&, const PrintInfo&, uint32_t number, const WebCore::IntSize&, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
+ #endif
+ 
+     NODELETE const PageLoadState& pageLoadState() const LIFETIME_BOUND;
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 6c841c5..03229ce 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -8140,6 +8140,28 @@ void WebPage::pdfSnapshotAtSize(LocalFrame& localMainFrame, GraphicsContext& con
+     }
+ }
+ 
++#if PLATFORM(WIN)
++void WebPage::drawPrintedPage(FrameIdentifier frameID, const PrintInfo& printInfo, uint32_t number, const IntSize& imageSize, CompletionHandler<void(std::optional<ShareableBitmapHandle>&&)>&& completionHandler)
++{
++    PrintContextAccessScope scope { *this };
++    if (!m_printContext)
++        beginPrinting(frameID, printInfo);
++    RefPtr printContext = m_printContext;
++    if (!printContext || number >= printContext->pageCount() || imageSize.isEmpty())
++        return completionHandler(std::nullopt);
++
++    RefPtr bitmap = ShareableBitmap::create({ imageSize });
++    if (!bitmap)
++        return completionHandler(std::nullopt);
++    if (auto context = bitmap->createGraphicsContext()) {
++        context->fillRect(FloatRect { { }, imageSize }, Color::white);
++        printContext->spoolPage(*context, number, imageSize.width());
++    } else
++        return completionHandler(std::nullopt);
++    completionHandler(bitmap->createHandle(SharedMemory::Protection::ReadOnly));
++}
++#endif
++
+ #if PLATFORM(GTK)
+ void WebPage::drawPagesForPrinting(FrameIdentifier frameID, const PrintInfo& printInfo, CompletionHandler<void(std::optional<SharedMemory::Handle>&&, WebCore::ResourceError&&)>&& completionHandler)
+ {
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index 25f4dd7..dca56fd 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -1629,6 +1629,10 @@ public:
+     void drawPrintingToSnapshotiOS(RemoteSnapshotIdentifier, WebCore::FrameIdentifier, const PrintInfo&, CompletionHandler<void(bool)>&&);
+ #endif
+ 
++#if PLATFORM(WIN)
++    void drawPrintedPage(WebCore::FrameIdentifier, const PrintInfo&, uint32_t number, const WebCore::IntSize&, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
++#endif
++
+ #if PLATFORM(GTK)
+     void drawPagesForPrinting(WebCore::FrameIdentifier, const PrintInfo&, CompletionHandler<void(std::optional<WebCore::SharedMemoryHandle>&&, WebCore::ResourceError&&)>&&);
+     void drawPagesForPrintingDuringDOMPrintOperation(WebCore::FrameIdentifier frameID, const PrintInfo& printInfo, CompletionHandler<void(std::optional<WebCore::SharedMemoryHandle>&&, WebCore::ResourceError&&)>&& completionHandler) { drawPagesForPrinting(frameID, printInfo, WTF::move(completionHandler)); }
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+index f4d80ee..13148bf 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+@@ -584,6 +584,10 @@ messages -> WebPage WantsAsyncDispatchMessage {
+     DrawPagesForPrintingDuringDOMPrintOperation(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo) -> (std::optional<WebCore::SharedMemory::Handle> data, WebCore::ResourceError error) AllowedWhenWaitingForSyncReplyDuringUnboundedIPC
+ #endif
+ 
++#if PLATFORM(WIN)
++    DrawPrintedPage(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo, uint32_t number, WebCore::IntSize imageSize) -> (std::optional<WebCore::ShareableBitmapHandle> image)
++#endif
++
+     DrawToSnapshot(std::optional<WebCore::FloatRect> rect, bool allowTransparentBackground, WebKit::RemoteSnapshotIdentifier snapshotIdentifier) -> (bool success)
+ 
+     # Media

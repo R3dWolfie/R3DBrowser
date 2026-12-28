@@ -809,6 +809,12 @@ To try YouTube in a virtual machine, set its clock to the time zone its internet
 another, YouTube's check for robots fails and videos end after about 45 seconds with "Something went wrong";
 the Linux version does the same when started with `TZ=UTC`.
 
+PDFs are `0018`. WebKit brings PDF.js and shows a PDF with it on Linux; the option `ENABLE_PDFJS` builds
+that for Windows too, and the patch finds its files, which `build-webkit.py` puts into
+`WebKit.resources/pdfjs`. Printing is `0019`: WebKit lays a page out for paper everywhere, but for Windows it
+had no way to draw the sheets. The browser asks for them one by one, as images of up to 300 dots per inch
+(`windows/src/print.rs`), so text in a printed PDF file cannot be selected.
+
 Certificates are `0017`. curl gives LibreSSL the roots that are in Windows' store, and a new Windows
 has some two dozen; the rest of those it trusts come from Microsoft when Windows itself checks a chain.
 What LibreSSL refuses for want of a root is therefore shown to Windows (`CertificateTrustWin.cpp`). No

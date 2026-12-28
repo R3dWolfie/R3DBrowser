@@ -1,0 +1,135 @@
+PDFs are shown, with PDF.js, as WebKitGTK and WPE show them. WebKit has the viewer for every port
+(-DENABLE_PDFJS=ON), but takes its files from a library of GLib's, which only those two have. Here they
+are read from WebKit.resources/pdfjs, where build-webkit.py puts them.
+
+The viewer runs in a frame of its own address, webkit-pdfjs-viewer://, that nothing but a PDF document
+can load, and in the page's own process like any page.
+
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index a08b9be..9dcbdd0 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -5125,7 +5125,7 @@ PDFJSViewerEnabled:
+   defaultValue:
+     default: false
+     WebKit:
+-      "PLATFORM(GTK) || PLATFORM(WPE)": true
++      "PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)": true
+       default: false
+   disableInLockdownMode: true
+   securityOverridableValues: [ false ]
+diff --git a/Source/WebCore/html/PDFJSDocument.cpp b/Source/WebCore/html/PDFJSDocument.cpp
+index e0c04db..1f06524 100644
+--- a/Source/WebCore/html/PDFJSDocument.cpp
++++ b/Source/WebCore/html/PDFJSDocument.cpp
+@@ -248,7 +248,7 @@ void PDFJSDocument::injectStyleAndContentScript()
+     link->setAttribute(relAttr, "stylesheet"_s);
+ #if PLATFORM(COCOA)
+     link->setAttribute(hrefAttr, "webkit-pdfjs-viewer://pdfjs/extras/cocoa/style.css"_s);
+-#elif PLATFORM(GTK) || PLATFORM(WPE)
++#elif PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+     link->setAttribute(hrefAttr, "webkit-pdfjs-viewer://pdfjs/extras/adwaita/style.css"_s);
+ #endif
+     contentDocument->head()->appendChild(link);
+diff --git a/Source/WebCore/loader/ResourceLoader.cpp b/Source/WebCore/loader/ResourceLoader.cpp
+index e799f49..afb2d21 100644
+--- a/Source/WebCore/loader/ResourceLoader.cpp
++++ b/Source/WebCore/loader/ResourceLoader.cpp
+@@ -67,6 +67,7 @@
+ #include "SubresourceLoader.h"
+ #include <wtf/Borrow.h>
+ #include <wtf/CompletionHandler.h>
++#include <wtf/MainThread.h>
+ #include <wtf/Ref.h>
+ #include <wtf/text/MakeString.h>
+ 
+@@ -85,6 +86,11 @@
+ #define RESOURCELOADER_RELEASE_LOG(fmt, ...) RELEASE_LOG(Network, "%p - [pageID=%" PRIu64 ", frameID=%" PRIu64 ", frameLoader=%p, resourceID=%" PRIu64 "] ResourceLoader::" fmt, this, PAGE_ID, FRAME_ID, this->frameLoader(), identifier() ? identifier()->toUInt64() : 0, ##__VA_ARGS__)
+ #define RESOURCELOADER_RELEASE_LOG_FORWARDABLE(fmt, ...) RELEASE_LOG_FORWARDABLE(Network, fmt, PAGE_ID, FRAME_ID, identifier() ? identifier()->toUInt64() : 0, ##__VA_ARGS__)
+ 
++#if ENABLE(PDFJS) && PLATFORM(WIN)
++#include "WebCoreBundleWin.h"
++#include <wtf/FileSystem.h>
++#endif
++
+ namespace WebCore {
+ 
+ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(CoreResourceLoader);
+@@ -265,6 +271,11 @@ void ResourceLoader::start()
+         loadGResource();
+         return;
+     }
++#elif ENABLE(PDFJS)
++    if (isPDFJSResourceLoad()) {
++        loadPDFJSResource();
++        return;
++    }
+ #endif
+ 
+     RefPtr subresourceLoader = dynamicDowncast<SubresourceLoader>(*this);
+@@ -962,6 +973,52 @@ bool ResourceLoader::isQuickLookResource() const
+ }
+ #endif
+ 
++#if ENABLE(PDFJS) && PLATFORM(WIN)
++// The files of PDF.js are beside WebKit's own, in the folder WebKit.resources.
++void ResourceLoader::loadPDFJSResource()
++{
++    static constexpr std::array types {
++        std::pair { ".css"_s, "text/css"_s },
++        std::pair { ".gif"_s, "image/gif"_s },
++        std::pair { ".html"_s, "text/html"_s },
++        std::pair { ".js"_s, "text/javascript"_s },
++        std::pair { ".json"_s, "application/json"_s },
++        std::pair { ".mjs"_s, "text/javascript"_s },
++        std::pair { ".svg"_s, "image/svg+xml"_s },
++        std::pair { ".ttf"_s, "font/ttf"_s },
++    };
++
++    // Later: whoever asks is not ready for the answer yet.
++    callOnMainThread([this, protectedThis = Ref { *this }, url = m_request.url()] {
++        if (reachedTerminalState() || wasCancelled())
++            return;
++
++        auto path = url.path();
++        std::optional<Vector<uint8_t>> contents;
++        if (!path.contains(".."_s)) {
++            if (auto file = webKitBundlePath(makeString("pdfjs"_s, path)); !file.isNull())
++                contents = FileSystem::readEntireFile(file.impl());
++        }
++        if (!contents) {
++            didFail(ResourceError(errorDomainWebKitInternal, 0, url, "No such file of PDF.js"_s));
++            return;
++        }
++
++        auto type = "application/octet-stream"_s;
++        for (auto& [extension, known] : types) {
++            if (path.endsWith(extension))
++                type = known;
++        }
++        ResourceResponse response { URL { url }, String { type }, static_cast<long long>(contents->size()), String { } };
++        response.setHTTPStatusCode(200);
++        response.setHTTPStatusText("OK"_s);
++        response.setHTTPHeaderField(HTTPHeaderName::ContentType, String { type });
++        response.setSource(ResourceResponse::Source::Network);
++        deliverResponseAndData(WTF::move(response), SharedBuffer::create(WTF::move(*contents)));
++    });
++}
++#endif
++
+ bool ResourceLoader::isPDFJSResourceLoad() const
+ {
+ #if ENABLE(PDFJS)
+diff --git a/Source/WebCore/loader/ResourceLoader.h b/Source/WebCore/loader/ResourceLoader.h
+index 95ca1ec..d2a87b2 100644
+--- a/Source/WebCore/loader/ResourceLoader.h
++++ b/Source/WebCore/loader/ResourceLoader.h
+@@ -238,6 +238,8 @@ private:
+ 
+ #if USE(SOUP)
+     void loadGResource();
++#elif ENABLE(PDFJS)
++    void loadPDFJSResource();
+ #endif
+ 
+     ResourceRequest m_request;

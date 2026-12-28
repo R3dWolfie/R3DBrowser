@@ -81,6 +81,7 @@ const ACTIONS: &[Action] = &[
         _ => b.reload(false),
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
+    action("print", &["<Ctrl>p"], |b| b.print_page()),
     action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
     action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
@@ -159,6 +160,10 @@ pub struct Browser {
     logo: gdk::Texture,
     data: PathBuf,
     saving: Cell<bool>,
+    /// There is a print dialog, or something is being printed.
+    pub printing: Cell<bool>,
+    /// The printer and paper chosen last.
+    pub print_settings: RefCell<Option<gtk::PrintSettings>>,
     /// Whether the page in front is still loading.
     loading: Cell<bool>,
 }
@@ -285,6 +290,8 @@ impl Browser {
             logo,
             data: data.into(),
             saving: Cell::default(),
+            printing: Cell::default(),
+            print_settings: RefCell::default(),
             loading: Cell::default(),
         });
         browser.apply_theme();
@@ -1350,7 +1357,7 @@ fn main_menu() -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     let choices = |name: &str, items: Vec<(&str, String)>| {
         let choices = gio::Menu::new();
         for (label, value) in items {
@@ -2342,10 +2349,13 @@ mod tests {
                         <button id="onetrust-pc-btn-handler" onclick="document.title='settings'">Cookies Settings</button>
                         <button id="onetrust-reject-all-handler" onclick="document.title='rejected'; this.closest('div').remove()">Reject All</button>
                         <button id="onetrust-accept-btn-handler" onclick="document.title='accepted'; this.closest('div').remove()">Accept All Cookies</button></div></div>"#.to_string(),
+                    "/file.pdf" => "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+                        3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]>>endobj\ntrailer<</Root 1 0 R>>\n".to_string(),
                     _ => format!("<!doctype html><title>x</title><body style='height:5000px'><input style='position:absolute;left:0;top:0;width:500px;height:100px'>\
                         <script>const say = () => document.title = `Page {path} ${{Math.round(scrollY)}}`; say(); setInterval(say, 50)</script>"),
                 };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let kind = if path.ends_with(".pdf") { "application/pdf" } else { "text/html" };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = stream.write_all((head + &body).as_bytes());
             }
         });
@@ -2397,7 +2407,8 @@ mod tests {
             assert_eq!(first.uri(), format!("{site}/two"));
 
             browser.tabs.set_selected_page(first.page());
-            until("it is where it was", || title(&browser) == "Page /two 1500").await;
+            // The tab itself has kept its title, so the page is asked.
+            until("it is where it was", || first.view().is_some_and(|view| view.title() == "Page /two 1500")).await;
             let view = first.view().unwrap();
             until("and can go back", || view.can_go_back()).await;
             assert!(first.is_muted());
@@ -2405,8 +2416,9 @@ mod tests {
             assert!(!first.is_muted());
 
             run("duplicate-tab");
-            until("a copy of it", || browser.tabs.n_pages() == 4 && title(&browser) == "Page /two 1500").await;
+            until("a copy of it", || browser.tabs.n_pages() == 4).await;
             let copy = browser.current().unwrap();
+            until("which shows the same", || copy.view().is_some_and(|view| view.title() == "Page /two 1500")).await;
             assert!(!Rc::ptr_eq(&copy, &first));
             until("which can go back too", || copy.view().is_some_and(|view| view.can_go_back())).await;
 
@@ -2431,6 +2443,63 @@ mod tests {
             until("the pop-up is rejected", || title(&browser) == "rejected").await;
         });
         println!("tabs_sleep_and_come_back passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// A page is printed into a PDF file, and a PDF is shown and not downloaded. Needs our own build of
+    /// WebKit, with 0018 and 0019; opens a window for some seconds.
+    /// usage: cargo test -- --ignored pages_are_printed_and_pdfs_shown
+    #[test]
+    #[ignore]
+    fn pages_are_printed_and_pdfs_shown() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.settings.borrow_mut().download_dir = data.path().join("downloads").to_string_lossy().into();
+        browser.present();
+        let site = serve_pages();
+        glib::MainContext::default().block_on(async {
+            browser.open(&format!("{site}/long"), true);
+            until("the page loads", || title(&browser) == "Page /long 0").await;
+            let view = browser.current().unwrap().view().unwrap();
+            let sheets = Rc::new(RefCell::new(None));
+            let seen = sheets.clone();
+            view.lay_out(&view.main_frame(), (595.0, 842.0), move |found| drop(seen.replace(Some(found))));
+            until("it is laid out for paper", || sheets.borrow().is_some()).await;
+            let found = sheets.take().unwrap();
+            println!("sheets, as high as a width of one: {found:?}");
+            assert!(found.len() > 2 && found.iter().all(|ratio| (1.0..1.6).contains(ratio)));
+            view.end_printing();
+
+            let file = data.path().join("printed.pdf");
+            browser.print(&view, None, "A page", Some(&file));
+            until("it is printed", || !browser.printing.get() && file.exists()).await;
+            let printed = std::fs::read(&file).unwrap();
+            println!("{} bytes", printed.len());
+            assert!(printed.starts_with(b"%PDF") && printed.len() > 2000);
+            until("the page is back on the screen", || title(&browser) == "Page /long 0").await;
+
+            browser.open(&format!("{site}/file.pdf"), true);
+            let shown = Rc::new(RefCell::new(String::new()));
+            until("the PDF is shown", || {
+                let said = shown.clone();
+                if let Some(view) = browser.current().and_then(|tab| tab.view()) {
+                    view.call("return `${document.contentType} ${document.querySelector('iframe')?.src}`", &[], move |text| drop(said.replace(text.unwrap_or_default())));
+                }
+                shown.borrow().starts_with("application/pdf webkit-pdfjs-viewer://pdfjs/web/viewer.html")
+            }).await;
+            assert!(!data.path().join("downloads").exists(), "nothing is downloaded");
+        });
+        println!("pages_are_printed_and_pdfs_shown passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 

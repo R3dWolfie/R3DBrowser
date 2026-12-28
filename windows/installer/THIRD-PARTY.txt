@@ -15,6 +15,10 @@ by this project with gvsbuild. It plays video and sound. LGPL 2.1 or later; the 
 the AV1 plugin MIT or Apache 2.0. Its libraries are files of their own beside the program.
   Sources and how it is built: https://github.com/R3dWolfie/R3DBrowser/blob/master/windows/gstreamer-build.txt
 
+PDF.js, which shows PDFs, as WebKit's source has it. Apache 2.0. https://github.com/mozilla/pdf.js
+
+Autoconsent 19.3.0 by DuckDuckGo, which rejects cookie pop-ups. MPL 2.0. https://github.com/duckduckgo/autoconsent
+
 Adwaita icon theme. LGPL 3 or CC BY-SA 3.0. https://gitlab.gnome.org/GNOME/adwaita-icon-theme
 
 Microsoft Visual C++ runtime. Microsoft's redistribution terms.
