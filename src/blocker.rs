@@ -5,7 +5,7 @@
 //! against every request, which took 100 ms per page, so they are looked up by site here.
 use anyhow::{Context, Result};
 use futures_channel::oneshot::{self, Receiver};
-use r3dbrowser_core::filters::{Kept, MAX_LIST, SiteHiding, VERSION, convert, hiding_css};
+use r3dbrowser_core::filters::{HTTPS_ONLY, Kept, MAX_LIST, SiteHiding, VERSION, convert, hiding_css};
 // The lists and what is kept of them are the same on Windows.
 pub use r3dbrowser_core::filters::{LISTS, Lists};
 use gtk::{gio, glib};
@@ -13,17 +13,6 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::SystemTime;
 use webkit6::{UserContentFilter, UserContentFilterStore};
-
-/// Loads `http://` addresses over HTTPS before anything is sent. Local names, bare IP addresses
-/// and addresses with a port are left alone: those are routers, printers and work in progress.
-const HTTPS_ONLY: &str = r#"[
-    {"trigger": {"url-filter": "^http://[^/:]+\\.[a-z][a-z0-9-]*/"}, "action": {"type": "make-https"}},
-    {"trigger": {"url-filter": "^http://[^/:]+\\.local/"}, "action": {"type": "ignore-previous-rules"}},
-    {"trigger": {"url-filter": "^http://[^/:]+\\.localhost/"}, "action": {"type": "ignore-previous-rules"}},
-    {"trigger": {"url-filter": "^http://[^/:]+\\.lan/"}, "action": {"type": "ignore-previous-rules"}},
-    {"trigger": {"url-filter": "^http://[^/:]+\\.internal/"}, "action": {"type": "ignore-previous-rules"}},
-    {"trigger": {"url-filter": "^http://[^/:]+\\.home\\.arpa/"}, "action": {"type": "ignore-previous-rules"}}
-]"#;
 
 pub struct Blocker {
     store: UserContentFilterStore,

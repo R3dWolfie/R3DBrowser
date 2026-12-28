@@ -1,6 +1,7 @@
 //! The window: tabs, toolbar, commands, and what is remembered between starts.
 use crate::blocker::Blocker;
 use crate::history::{self, Places};
+use crate::shared::{Kept, KeptWindow, Shared};
 use crate::settings::{ACCENTS, Autoplay, Fingerprinting, SEARCH_ENGINES, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
@@ -15,7 +16,8 @@ use gtk::{gdk, gio, glib};
 use r3dbrowser_core::filters::Lists;
 use r3dbrowser_widgets::icons;
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
-use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
+use std::cell::{Cell, Ref as Borrowed, RefCell};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use windows_sys::Win32::Foundation::HWND;
@@ -48,8 +50,14 @@ const ACTIONS: &[Action] = &[
     action("duplicate-tab", &[], |b| b.duplicate_tab()),
     action("tab-reload", &[], |b| b.reload_tab()),
     action("mute-tab", &["<Ctrl>m"], |b| b.toggle_mute()),
+    action("pin-tab", &[], |b| b.toggle_pin()),
+    action("move-tab-to-window", &[], |b| b.move_tab_to_new_window()),
+    action("downloads", &["<Ctrl>j", "<Ctrl><Shift>y"], |b| b.show_downloads()),
     action("sleep-tab", &[], |b| b.sleep_tab()),
-    action("close-window", &["<Ctrl><Shift>w", "<Ctrl>q"], |b| b.window.close()),
+    action("new-window", &["<Ctrl>n"], |b| drop(b.open_window(false))),
+    action("new-private-window", &["<Ctrl><Shift>p"], |b| drop(b.open_window(true))),
+    action("close-window", &["<Ctrl><Shift>w"], |b| b.window.close()),
+    action("quit", &["<Ctrl>q"], |b| b.quit()),
     action("reopen-tab", &["<Ctrl><Shift>t"], |b| {
         let last = b.closed.borrow_mut().pop();
         if let Some(uri) = last {
@@ -124,9 +132,9 @@ pub struct Browser {
     /// The tab in front, as of when `selected` last ran.
     pub front: RefCell<Weak<Tab>>,
     pub tab_menu: TabMenu,
-    /// History and bookmarks, in the same file and tables as on Linux.
-    store: Store,
-    places: Rc<Places>,
+    /// Nothing done in this window is remembered.
+    pub private: bool,
+    shared: Rc<Shared>,
     bar: Rc<UrlBar<Browser>>,
     /// The bookmarks as the menu lists them.
     bookmarks: gio::Menu,
@@ -137,6 +145,9 @@ pub struct Browser {
     forward: gtk::Button,
     reload: gtk::Button,
     menu: gtk::MenuButton,
+    pub downloads_button: gtk::MenuButton,
+    /// Sites where a private window blocks ads differently from the saved choice.
+    flipped: RefCell<BTreeSet<String>>,
     /// What is told about a site when its lock is clicked.
     about_site: glib::WeakRef<gtk::Popover>,
     find: gtk::SearchBar,
@@ -144,28 +155,22 @@ pub struct Browser {
     note: adw::Banner,
     /// What the note's button does: shows a download in its folder, or asks about a crash.
     noted: RefCell<Option<Noted>>,
-    protection: OnceCell<String>,
-    /// Crashes are being looked for, or asked about: not again until that is over.
-    crashes: Cell<bool>,
     /// Counts the notes, so that each is only hidden by its own timer.
     notes: Cell<u32>,
     /// Addresses of closed tabs, the last one at the end.
     closed: RefCell<Vec<String>>,
-    engine: OnceCell<Engine>,
-    /// Starts with WebKit. Absent with a WebKit that cannot block, as its own build for Windows.
-    blocker: OnceCell<Rc<Blocker>>,
-    pub settings: RefCell<Settings>,
-    vault: OnceCell<Vault>,
-    css: gtk::CssProvider,
-    logo: gdk::Texture,
-    data: PathBuf,
-    saving: Cell<bool>,
     /// There is a print dialog, or something is being printed.
     pub printing: Cell<bool>,
-    /// The printer and paper chosen last.
-    pub print_settings: RefCell<Option<gtk::PrintSettings>>,
     /// Whether the page in front is still loading.
     loading: Cell<bool>,
+}
+
+impl std::ops::Deref for Browser {
+    type Target = Rc<Shared>;
+
+    fn deref(&self) -> &Rc<Shared> {
+        &self.shared
+    }
 }
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
@@ -180,15 +185,41 @@ fn command(key: gdk::Key, held: gdk::ModifierType) -> Option<&'static Action> {
 }
 
 impl Browser {
+    /// The browser as it was when it was closed. Returns the window that was used last.
     pub fn new(app: &adw::Application, data: &Path) -> Rc<Self> {
-        let settings = Settings::load(&data.join("settings.json"));
-        let file = data.join("browser.db");
-        let opened = Store::open(&file).and_then(|store| Ok((store, Places::new(&file)?)));
-        let (store, places) = opened.unwrap_or_else(|why| {
-            dialogs::fatal(&format!("{}: {why:#}", file.display()));
-            std::process::exit(1)
-        });
-        let logo = gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../../data/logo.png"))).expect("the logo is a PNG");
+        let shared = Shared::open(data);
+        let mut saved = shared.saved_tabs();
+        // The first start, or one after a start with nothing open.
+        if saved.is_empty() {
+            saved.push((Vec::new(), 0));
+        }
+        let mut last = None;
+        for (tabs, front) in &saved {
+            let window = Self::build(app, shared.clone(), false);
+            window.restore(tabs, *front);
+            if let Some(before) = last.replace(window) {
+                Self::present(&before);
+            }
+        }
+        last.expect("there is at least one")
+    }
+
+    /// Another window, without a tab.
+    pub fn empty_window(&self, private: bool) -> Rc<Self> {
+        let app = self.window.application().and_downcast().expect("every window has one");
+        Self::build(&app, self.shared.clone(), private)
+    }
+
+    /// Another window with a blank tab.
+    pub fn open_window(&self, private: bool) -> Rc<Self> {
+        let window = self.empty_window(private);
+        window.open("", true);
+        window.present();
+        window
+    }
+
+    fn build(app: &adw::Application, shared: Rc<Shared>, private: bool) -> Rc<Self> {
+        let settings = shared.settings.borrow().clone();
         let tabs = adw::TabView::new();
         let back = button("go-previous-symbolic", "Back", "back");
         let forward = button("go-next-symbolic", "Forward", "forward");
@@ -219,6 +250,8 @@ impl Browser {
         header.pack_start(&forward);
         header.pack_start(&reload);
         header.pack_end(&menu);
+        let downloads_button = gtk::MenuButton::builder().icon_name("folder-download-symbolic").tooltip_text("Downloads").visible(false).build();
+        header.pack_end(&downloads_button);
 
         let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
         let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -254,17 +287,18 @@ impl Browser {
             .content(&toolbar)
             .build();
         window.set_size_request(480, 320);
+        if private {
+            window.add_css_class("private");
+        }
 
-        let css = gtk::CssProvider::new();
-        gtk::style_context_add_provider_for_display(&WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         let browser = Rc::new(Self {
             window,
             tabs,
             all: RefCell::default(),
             front: RefCell::default(),
             tab_menu: TabMenu::default(),
-            store,
-            places,
+            private,
+            shared,
             bar,
             bookmarks,
             bars,
@@ -273,30 +307,23 @@ impl Browser {
             forward,
             reload,
             menu: menu.clone(),
+            downloads_button,
+            flipped: RefCell::default(),
             about_site: glib::WeakRef::new(),
             find,
             find_entry,
             note,
             noted: RefCell::default(),
-            protection: OnceCell::new(),
-            crashes: Cell::default(),
             notes: Cell::default(),
             closed: RefCell::default(),
-            engine: OnceCell::new(),
-            blocker: OnceCell::new(),
-            settings: RefCell::new(settings),
-            vault: OnceCell::new(),
-            css,
-            logo,
-            data: data.into(),
-            saving: Cell::default(),
             printing: Cell::default(),
-            print_settings: RefCell::default(),
             loading: Cell::default(),
         });
+        browser.shared.windows.borrow_mut().push(browser.clone());
         browser.apply_theme();
         browser.connect(app);
         browser.connect_tabs();
+        browser.connect_downloads();
         menu.connect_active_notify(clone!(
             #[weak]
             browser,
@@ -320,10 +347,14 @@ impl Browser {
             surface.connect_state_notify(clone!(
                 #[weak]
                 browser,
-                move |_| browser.settle_keyboard()
+                move |_| {
+                    if browser.window.is_active() {
+                        browser.shared.used(&browser);
+                    }
+                    browser.settle_keyboard();
+                }
             ));
         }
-        browser.restore();
         browser
     }
 
@@ -356,6 +387,12 @@ impl Browser {
                 blocker.set_on(on);
             }
             this.renew_scripts();
+        });
+        self.add_switch("https-only", self.settings.borrow().https_only, |this, on| {
+            this.settings.borrow_mut().https_only = on;
+            if let Some(blocker) = this.blocker.get() {
+                blocker.set_https_only(on);
+            }
         });
         self.add_switch("reject-cookies", self.settings.borrow().reject_cookies, |this, on| {
             this.settings.borrow_mut().reject_cookies = on;
@@ -445,10 +482,15 @@ impl Browser {
             move |tabs, page, _| {
                 let gone = this.tab_of(page);
                 this.all.borrow_mut().retain(|tab| tab.page() != page);
-                drop(gone); // After the borrow, as this closes the web page.
+                if tabs.is_transferring_page() {
+                    this.moving.borrow_mut().extend(gone); // Another window is about to get it.
+                } else {
+                    drop(gone); // After the borrow, as this closes the web page.
+                }
                 this.save_soon();
                 if tabs.n_pages() == 0 {
-                    this.window.close();
+                    // Later: a tab that moves has to arrive first.
+                    glib::idle_add_local_once(move || this.window.close());
                 }
             }
         ));
@@ -497,7 +539,7 @@ impl Browser {
                     Some(Noted::Default) => default_browser::choose(),
                     Some(Noted::Update) => {
                         RESTART.set(true);
-                        this.window.close();
+                        this.quit();
                     }
                     Some(Noted::Sent) => {
                         this.settings.borrow_mut().send_crash_reports = false;
@@ -532,7 +574,12 @@ impl Browser {
                 }
                 this.settings.borrow_mut().maximized = window.is_maximized();
                 this.save_settings();
-                this.save_tabs();
+                let shared = this.shared.clone();
+                shared.closed(&this);
+                if !shared.windows.borrow().is_empty() {
+                    // The others go on, so this one's pages have to end by themselves.
+                    drop(this.all.take());
+                }
                 glib::Propagation::Proceed
             }
         ));
@@ -548,10 +595,21 @@ impl Browser {
                 let on = !action.state().and_then(|state| state.get::<bool>()).unwrap_or_default();
                 action.set_state(&on.to_variant());
                 set(&this, on);
+                this.tell_others(action);
                 this.save_settings();
             }
         ));
         self.window.add_action(&action);
+    }
+
+    /// The menus of the other windows show a setting as it was just chosen in this one.
+    fn tell_others(&self, chosen: &gio::SimpleAction) {
+        for other in self.others(self) {
+            let action = other.window.lookup_action(&chosen.name()).and_downcast::<gio::SimpleAction>();
+            if let (Some(action), Some(state)) = (action, chosen.state()) {
+                action.set_state(&state);
+            }
+        }
     }
 
     /// A setting picked from a list in the menu.
@@ -564,6 +622,7 @@ impl Browser {
                 let Some(value) = value.and_then(|v| v.get::<String>()) else { return };
                 action.set_state(&value.to_variant());
                 set(&mut this.settings.borrow_mut(), value);
+                this.tell_others(action);
                 this.apply_theme();
                 this.save_settings();
             }
@@ -625,6 +684,9 @@ impl Browser {
                 }
             };
             if let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed) {
+                if settings.https_only {
+                    blocker.set_https_only(true);
+                }
                 let _ = self.blocker.set(blocker);
             }
             engine
@@ -679,6 +741,50 @@ impl Browser {
         self.tabs.selected_page().and_then(|page| self.tab_of(&page))
     }
 
+    /// A line in what is told about a site, with a switch that also closes it.
+    fn site_switch(self: &Rc<Self>, content: &gtk::Box, popover: &gtk::Popover, text: &str, on: bool, set: impl Fn(&Rc<Self>, bool) + 'static) -> gtk::Switch {
+        let switch = gtk::Switch::builder().active(on).valign(gtk::Align::Center).build();
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        line.append(&gtk::Label::builder().label(text).xalign(0.0).hexpand(true).build());
+        line.append(&switch);
+        content.append(&line);
+        switch.connect_active_notify(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[weak]
+            popover,
+            move |switch| {
+                set(&this, switch.is_active());
+                popover.popdown();
+            }
+        ));
+        switch
+    }
+
+    /// Whether ads are left alone on a site. A private window knows the saved answers, and keeps its own to itself.
+    pub fn ads_allowed(&self, host: &str) -> bool {
+        self.store.is_unblocked(host) != self.flipped.borrow().contains(host)
+    }
+
+    fn toggle_blocking(&self) {
+        let Some(host) = self.current().map(|tab| address::host(&tab.uri())).filter(|host| !host.is_empty()) else { return };
+        if !self.private {
+            let _ = self.store.set_unblocked(&host, !self.store.is_unblocked(&host));
+        } else if !self.flipped.borrow_mut().remove(&host) {
+            self.flipped.borrow_mut().insert(host.to_string());
+        }
+        self.with_view(|view| view.reload(false));
+    }
+
+    fn show_downloads(&self) {
+        if self.downloads_button.is_visible() {
+            self.take_keyboard();
+            self.downloads_button.popup();
+        } else {
+            gtk::FileLauncher::new(Some(&gio::File::for_path(self.download_dir()))).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
+        }
+    }
+
     fn with_view(&self, act: impl FnOnce(&View)) {
         if let Some(view) = self.current().and_then(|tab| tab.view()) {
             act(&view);
@@ -689,6 +795,7 @@ impl Browser {
         let tab = Tab::new(self, uri);
         let page = self.tabs.add_page(&tab.stack, parent);
         page.set_title(if uri.is_empty() { "New Tab" } else { uri });
+        page.set_icon(self.icons.of(uri).as_ref());
         tab.set_page(page);
         self.all.borrow_mut().push(tab.clone());
         self.save_soon();
@@ -788,7 +895,7 @@ impl Browser {
             _ => Security::Local,
         };
         self.bar.show(&uri, security, !uri.is_empty() && self.store.is_bookmarked(&uri));
-        self.window.set_title(Some(&format!("{} - R3DBrowser", tab.page().title())));
+        self.window.set_title(Some(&format!("{} - R3DBrowser{}", tab.page().title(), if self.private { " (Private)" } else { "" })));
     }
 
     fn reload(&self, without_cache: bool) {
@@ -869,7 +976,7 @@ impl Browser {
         // Once what is going on has come to its end: a menu may lead to a new tab, a click to a field.
         glib::idle_add_local_once(move || {
             let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
-            let open = this.menu.is_active() || this.open_tab_menu().is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
+            let open = this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
             // SAFETY: plain Win32 calls.
             unsafe {
                 if open {
@@ -891,6 +998,7 @@ impl Browser {
             // SAFETY: plain Win32 call.
             if this.current().and_then(|tab| tab.view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
+                this.downloads_button.popdown();
                 if let Some(menu) = this.open_tab_menu() {
                     menu.popdown();
                 }
@@ -919,6 +1027,9 @@ impl Browser {
 
     /// Counts a page that has loaded as visited, or gives the visit the title that came later.
     pub fn visited(&self, uri: &str, title: &str, first: bool) {
+        if self.private {
+            return;
+        }
         if first {
             if let Err(why) = self.store.visit(uri, title) {
                 eprintln!("could not write history: {why:#}");
@@ -1058,20 +1169,23 @@ impl Browser {
     /// Looks for a new version shortly after the start and then once a day, for as long as the
     /// setting is on.
     pub fn keep_updated(self: &Rc<Self>) {
-        let this = Rc::downgrade(self);
+        let shared = Rc::downgrade(&self.shared);
         glib::spawn_future_local(async move {
             // Let the page that is open load first.
             glib::timeout_future_seconds(20).await;
             let mut last = None::<std::time::SystemTime>;
             loop {
-                let Some(this) = this.upgrade() else { return };
+                let Some(shared) = shared.upgrade() else { return };
                 // The clock on the wall, not a timer: a laptop may sleep through most of a day.
                 let due = last.is_none_or(|t| t.elapsed().map_or(true, |age| age.as_secs() >= 24 * 3600));
-                if due && this.settings.borrow().auto_update {
+                if due
+                    && shared.settings.borrow().auto_update
+                    && let Some(this) = shared.front()
+                {
                     last = Some(std::time::SystemTime::now());
                     this.check_for_updates(false);
                 }
-                drop(this);
+                drop(shared);
                 glib::timeout_future_seconds(3600).await;
             }
         });
@@ -1221,43 +1335,26 @@ impl Browser {
         gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).css_classes(["new-tab"]).build().upcast()
     }
 
-    fn restore(self: &Rc<Self>) {
-        let saved = std::fs::read(self.data.join("tabs.json")).ok().and_then(|json| serde_json::from_slice(&json).ok());
-        let (tabs, selected): (Vec<(String, String)>, i32) = saved.unwrap_or_default();
-        for (uri, title) in &tabs {
+    fn restore(self: &Rc<Self>, tabs: &[Kept], front: i32) {
+        for kept in tabs {
             // It loads once it is looked at; until then the title is all there is to show.
-            self.add_tab(uri, None).page().set_title(title);
+            let tab = self.add_tab(&kept.uri, None);
+            tab.page().set_title(&kept.title);
+            self.tabs.set_page_pinned(tab.page(), kept.pinned);
         }
         if tabs.is_empty() {
             self.open("", true);
         }
-        self.select_tab(selected);
+        self.select_tab(front);
     }
 
-    /// Soon and not at once, as a page that loads changes many things in a row. A crash then
-    /// costs at most the last seconds.
-    fn save_soon(self: &Rc<Self>) {
-        if !self.saving.replace(true) {
-            let this = Rc::downgrade(self);
-            glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
-                if let Some(this) = this.upgrade().filter(|b| b.saving.get()) {
-                    this.save_tabs();
-                }
-            });
-        }
-    }
-
-    fn save_tabs(&self) {
-        self.saving.set(false);
+    /// The tabs of this window, for the next start.
+    pub fn to_keep(&self) -> KeptWindow {
         let pages = (0..self.tabs.n_pages()).map(|at| self.tabs.nth_page(at));
         let tabs: Vec<_> = pages.filter_map(|page| self.tab_of(&page)).filter(|tab| !tab.is_blank()).collect();
-        let selected = self.current().and_then(|now| tabs.iter().position(|tab| Rc::ptr_eq(tab, &now))).unwrap_or(0);
-        let tabs: Vec<_> = tabs.iter().map(|tab| (tab.uri(), tab.page().title().to_string())).collect();
-        let (path, new) = (self.data.join("tabs.json"), self.data.join("tabs.new"));
-        let saved = std::fs::write(&new, serde_json::json!([tabs, selected]).to_string()).and_then(|()| std::fs::rename(new, path));
-        if let Err(why) = saved {
-            eprintln!("could not save the open tabs: {why}");
-        }
+        let front = self.current().and_then(|now| tabs.iter().position(|tab| Rc::ptr_eq(tab, &now))).unwrap_or(0);
+        let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned() };
+        (tabs.iter().map(keep).collect(), front as i32)
     }
 
     /// The saved logins. The file is opened, and made, when they are first asked for.
@@ -1270,12 +1367,6 @@ impl Browser {
 
     pub fn data(&self) -> &Path {
         &self.data
-    }
-
-    pub fn save_settings(&self) {
-        if let Err(why) = self.settings.borrow().save(&self.data.join("settings.json")) {
-            eprintln!("could not save the settings: {why}");
-        }
     }
 }
 
@@ -1292,18 +1383,19 @@ impl Host for Browser {
         self.settings.borrow()
     }
 
-    /// There are no private windows here yet.
     fn private(&self) -> bool {
-        false
+        self.private
     }
 
     fn open_pages(&self) -> Vec<(String, String)> {
         self.all.borrow().iter().map(|tab| (tab.uri(), tab.page().title().into())).collect()
     }
 
-    /// WebKit's interface here gives no site icons, so every site has its letter.
     fn icon(&self, url: &str, size: i32) -> gtk::Widget {
-        icons::placeholder(url, size)
+        match self.icons.of(url) {
+            Some(icon) => gtk::Image::builder().paintable(&icon).pixel_size(size).build().upcast(),
+            None => icons::placeholder(url, size),
+        }
     }
 
     fn navigate(self: &Rc<Self>, url: &str) {
@@ -1336,8 +1428,24 @@ impl Host for Browser {
         Browser::toggle_bookmark(self);
     }
 
-    /// Nothing can be set for one site here yet.
-    fn identity_rows(self: &Rc<Self>, _: &str, _: Security, _: &gtk::Box, popover: &gtk::Popover) {
+    fn identity_rows(self: &Rc<Self>, uri: &str, _: Security, content: &gtk::Box, popover: &gtk::Popover) {
+        let host = address::host(uri);
+        if !host.is_empty() {
+            let everywhere = self.settings.borrow().block_ads;
+            let text = if everywhere { "Block ads on this site" } else { "Ad blocking is off in the menu" };
+            content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            let blocks = self.site_switch(content, popover, text, everywhere && !self.ads_allowed(&host), |this, _| this.toggle_blocking());
+            blocks.set_sensitive(everywhere);
+        }
+        if !self.private && r3dbrowser_core::logins::origin(uri).is_some() {
+            let allowed = r3dbrowser_core::autoplay::policy(&self.settings.borrow(), uri, false) == Autoplay::Allow;
+            let uri = uri.to_string();
+            self.site_switch(content, popover, "Autoplay on this site", allowed, move |this, on| {
+                r3dbrowser_core::autoplay::set_site(&mut this.settings.borrow_mut(), &uri, on);
+                this.save_settings();
+                this.with_view(|view| view.reload(false));
+            });
+        }
         self.about_site.set(Some(popover));
         popover.connect_closed(clone!(
             #[weak(rename_to = this)]
@@ -1356,7 +1464,7 @@ fn main_menu() -> gio::Menu {
         }
         section
     };
-    menu.append_section(None, &section(&[("New Tab", "new-tab"), ("Reopen Closed Tab", "reopen-tab")]));
+    menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     let choices = |name: &str, items: Vec<(&str, String)>| {
         let choices = gio::Menu::new();
@@ -1369,6 +1477,7 @@ fn main_menu() -> gio::Menu {
     };
     let settings = gio::Menu::new();
     settings.append(Some("Block Ads and Trackers"), Some("win.block-ads"));
+    settings.append(Some("HTTPS Only"), Some("win.https-only"));
     settings.append(Some("Reject Cookie Pop-Ups"), Some("win.reject-cookies"));
     settings.append(Some("Fingerprinting Protection"), Some("win.fingerprinting"));
     settings.append(Some("Update Automatically"), Some("win.auto-update"));
@@ -1818,9 +1927,9 @@ mod tests {
             go("/", "Shop").await;
 
             browser.save_tabs();
-            let saved = std::fs::read_to_string(data.path().join("tabs.json")).unwrap();
-            assert_eq!(saved, format!("[[[\"{site}/\",\"Shop\"]],0]"));
-            browser.restore();
+            let saved = browser.saved_tabs();
+            assert_eq!(saved.iter().map(|(tabs, front)| (tabs.len(), tabs[0].uri.clone(), tabs[0].title.as_str(), *front)).collect::<Vec<_>>(), [(1, format!("{site}/"), "Shop", 0)]);
+            browser.restore(&saved[0].0, 0);
             let restored = browser.all.borrow().last().unwrap().clone();
             assert_eq!(restored.page().title(), "Shop");
             assert!(restored.view().is_none(), "a restored tab waits until it is looked at");
@@ -2429,6 +2538,7 @@ mod tests {
             for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
                 unsafe { PostMessageW(view.window(), message, buttons, (50 << 16 | 100) as LParam) };
             }
+            glib::timeout_future(Duration::from_millis(500)).await; // The page takes the click, and the keyboard goes to the field.
             unsafe { PostMessageW(view.window(), WM_CHAR, 'x' as usize, 1) };
             until("something is typed", || first.edited.get()).await;
             browser.tabs.set_selected_page(copy.page());
@@ -2500,6 +2610,104 @@ mod tests {
             assert!(!data.path().join("downloads").exists(), "nothing is downloaded");
         });
         println!("pages_are_printed_and_pdfs_shown passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
+    /// A page that says which cookies it was sent, has an icon, and leaves a cookie of its own.
+    fn serve_cookies() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let (kind, body) = if request.starts_with("GET /icon.png") {
+                    ("image/png", include_bytes!("../../data/logo.png").to_vec())
+                } else {
+                    let sent = request.lines().find_map(|line| line.strip_prefix("Cookie: ")).unwrap_or("none");
+                    ("text/html", format!("<!doctype html><title>Cookies {sent}</title><link rel=icon sizes=512x512 href=/icon.png>").into_bytes())
+                };
+                let name = request.split(' ').nth(1).unwrap_or_default().trim_matches('/').replace(['.', '?'], "");
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nSet-Cookie: {name}=1; Max-Age=9999\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+            }
+        });
+        site
+    }
+
+    /// A private window starts without cookies, shares them with no other kind of window, and leaves
+    /// nothing behind; a tab moves into a window of its own with its page; sites have icons. Needs our
+    /// own build of WebKit; opens windows for some seconds.
+    /// usage: cargo test -- --ignored private_windows_forget
+    #[test]
+    #[ignore]
+    fn private_windows_forget() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve_cookies();
+        glib::MainContext::default().block_on(async {
+            let visited = |path: &str| history::list(&browser.store.db, "", 0, 100).unwrap().iter().any(|visit| visit.url.ends_with(path));
+            browser.open(&format!("{site}/plain"), true);
+            until("a first visit", || title(&browser) == "Cookies none").await;
+            until("the tab has the site's icon", || browser.current().unwrap().page().icon().is_some()).await;
+            assert!(browser.icons.of(&site).is_some(), "and it is kept");
+            browser.open(&format!("{site}/again"), true);
+            until("a second one", || title(&browser) == "Cookies plain=1").await;
+            until("both are in history", || visited("/plain") && visited("/again")).await;
+
+            let private = browser.open_window(true);
+            assert!(private.private && browser.windows.borrow().len() == 2);
+            private.open(&format!("{site}/secret"), true);
+            until("a private window knows no cookies", || title(&private) == "Cookies none").await;
+            private.open(&format!("{site}/more"), true);
+            until("but keeps its own while it is open", || title(&private) == "Cookies secret=1").await;
+            browser.open(&format!("{site}/third"), true);
+            until("which no other window sees", || title(&browser) == "Cookies plain=1; again=1").await;
+            assert!(!visited("/secret") && !visited("/more"));
+            assert!(browser.saved_tabs().is_empty() || browser.saved_tabs().len() == 1);
+            browser.save_tabs();
+            let saved = std::fs::read_to_string(data.path().join("tabs.json")).unwrap();
+            assert!(saved.contains("/third") && !saved.contains("/secret") && !saved.contains("/more"), "{saved}");
+            assert!(browser.front().is_some_and(|front| !front.private), "links from outside do not go there");
+
+            private.window.close();
+            until("it is closed", || browser.windows.borrow().len() == 1).await;
+            drop(private);
+            let private = browser.open_window(true);
+            private.open(&format!("{site}/new"), true);
+            until("the next one starts from nothing", || title(&private) == "Cookies none").await;
+            private.window.close();
+            until("and is closed too", || browser.windows.borrow().len() == 1).await;
+            drop(private);
+
+            let moved = browser.current().unwrap();
+            let page = moved.view().unwrap().window();
+            WidgetExt::activate_action(&browser.window, "win.move-tab-to-window", None).unwrap();
+            until("the tab has a window of its own", || browser.windows.borrow().len() == 2).await;
+            let other = browser.windows.borrow().iter().find(|window| !Rc::ptr_eq(window, &browser)).cloned().unwrap();
+            until("and is in front there", || other.current().is_some_and(|tab| Rc::ptr_eq(&tab, &moved))).await;
+            assert_eq!(moved.view().unwrap().window(), page, "the page went along and was not loaded again");
+            assert!(!browser.all.borrow().iter().any(|tab| Rc::ptr_eq(tab, &moved)));
+            browser.save_tabs();
+            assert_eq!(browser.saved_tabs().len(), 2, "both windows come back");
+            other.window.close();
+            until("it closes alone", || browser.windows.borrow().len() == 1).await;
+            assert!(browser.window.is_visible());
+        });
+        println!("private_windows_forget passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 

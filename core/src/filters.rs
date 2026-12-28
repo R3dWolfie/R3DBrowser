@@ -16,6 +16,16 @@ pub const LISTS: &[(&str, &str, &str)] = &[
     ("uBlock filters", "Ads that slip through, pop-ups, cookie tricks", "https://ublockorigin.github.io/uAssets/filters/filters.min.txt"),
     ("uBlock privacy", "More trackers", "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt"),
 ];
+/// Loads `http://` addresses over HTTPS before anything is sent. Local names, bare IP addresses
+/// and addresses with a port are left alone: those are routers, printers and work in progress.
+pub const HTTPS_ONLY: &str = r#"[
+    {"trigger": {"url-filter": "^http://[^/:]+\\.[a-z][a-z0-9-]*/"}, "action": {"type": "make-https"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.local/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.localhost/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.lan/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.internal/"}, "action": {"type": "ignore-previous-rules"}},
+    {"trigger": {"url-filter": "^http://[^/:]+\\.home\\.arpa/"}, "action": {"type": "ignore-previous-rules"}}
+]"#;
 /// Fixes for pages the lists above break. Used whenever one of them is.
 const UNBREAK: &str = "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt";
 const MAX_AGE: Duration = Duration::from_secs(4 * 24 * 3600);

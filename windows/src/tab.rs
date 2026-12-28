@@ -1,19 +1,20 @@
 //! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
 use crate::browser::Browser;
-use crate::webkit::{Answer, Events, Frame, Question, Ref, Session, View};
+use crate::webkit::{Answer, Cancel, Events, Frame, Progress, Question, Ref, Session, SiteRules, View};
 use crate::{address, autofill, backdrop, dialogs};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
 use r3dbrowser_core::settings::Autoplay;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
 pub struct Tab {
-    browser: Weak<Browser>,
+    /// The window it is in.
+    window: RefCell<Weak<Browser>>,
     /// What it remembers for filling in logins. Before `stack`, which its lists hang on.
     pub forms: autofill::State,
     page: OnceCell<adw::TabPage>,
@@ -48,7 +49,7 @@ impl Tab {
         stack.add_named(&error, Some("error"));
         stack.set_visible_child_name(if uri.is_empty() { "blank" } else { "web" });
         let tab = Rc::new(Self {
-            browser: Rc::downgrade(browser),
+            window: RefCell::new(Rc::downgrade(browser)),
             forms: autofill::State::default(),
             page: OnceCell::new(),
             stack,
@@ -103,6 +104,23 @@ impl Tab {
         tab
     }
 
+    pub fn browser(&self) -> Option<Rc<Browser>> {
+        self.window.borrow().upgrade()
+    }
+
+    /// It was dragged or sent into another window. A private one shares no page with the others:
+    /// there it is loaded anew, as someone who was never there.
+    pub fn move_to(self: &Rc<Self>, browser: &Rc<Browser>) {
+        let private = self.window.replace(Rc::downgrade(browser)).upgrade().is_some_and(|before| before.private);
+        if private != browser.private {
+            self.sleep();
+            self.session.take();
+        } else if let Some(view) = self.view() {
+            view.move_to(browser.hwnd());
+        }
+        self.changed();
+    }
+
     pub fn set_page(&self, page: adw::TabPage) {
         self.page.set(page).expect("a tab has one page");
     }
@@ -137,9 +155,9 @@ impl Tab {
     /// Shows a page, once the filters of an earlier run are at work, as on Linux.
     fn show(self: &Rc<Self>, load: impl FnOnce(&View) + 'static) {
         self.failed.set(false);
-        let Some(browser) = self.browser.upgrade() else { return };
+        let Some(browser) = self.browser() else { return };
         let view = self.view().unwrap_or_else(|| {
-            let view = View::new(browser.engine(), browser.hwnd(), Rc::new(Link(Rc::downgrade(self))));
+            let view = View::new(browser.engine(), browser.private, browser.hwnd(), Rc::new(Link(Rc::downgrade(self))));
             self.put(view.clone(), true);
             view
         });
@@ -154,24 +172,24 @@ impl Tab {
     }
 
     /// Shows a page WebKit made, as for a link that opens a new tab.
-    pub fn adopt(&self, view: Rc<View>) {
+    pub fn adopt(self: &Rc<Self>, view: Rc<View>) {
         // It may never load anything: a script can write into it as it is.
         self.put(view, false);
     }
 
-    fn put(&self, view: Rc<View>, empty: bool) {
+    fn put(self: &Rc<Self>, view: Rc<View>, empty: bool) {
         let page = Rc::downgrade(&view);
         backdrop::lay(view.window(), empty, move || {
             if let Some(page) = page.upgrade() {
                 page.redraw();
             }
         });
-        let (keys, focused) = (self.browser.clone(), self.browser.clone());
+        let (keys, focused) = (Rc::downgrade(self), Rc::downgrade(self));
         crate::wheel::hook(
             view.window(),
-            Rc::new(move |key| keys.upgrade().is_some_and(|browser| browser.page_key(key))),
+            Rc::new(move |key| keys.upgrade().and_then(|tab| tab.browser()).is_some_and(|browser| browser.page_key(key))),
             Rc::new(move || {
-                if let Some(browser) = focused.upgrade() {
+                if let Some(browser) = focused.upgrade().and_then(|tab| tab.browser()) {
                     browser.page_has_keyboard();
                 }
             }),
@@ -256,7 +274,7 @@ impl Tab {
     /// Many of these arrive at once while a page loads, some in the middle of a call to WebKit.
     /// They are gathered and dealt with when the main loop is next idle.
     fn changed(&self) {
-        let (Some(browser), Some(page)) = (self.browser.upgrade(), self.page.get()) else { return };
+        let (Some(browser), Some(page)) = (self.browser(), self.page.get()) else { return };
         if !self.queued.replace(true) {
             let page = page.clone();
             glib::idle_add_local_once(move || {
@@ -316,7 +334,7 @@ pub struct Link(pub Weak<Tab>);
 impl Link {
     fn with(&self, act: impl FnOnce(Rc<Tab>, Rc<Browser>)) {
         if let Some(tab) = self.0.upgrade()
-            && let Some(browser) = tab.browser.upgrade()
+            && let Some(browser) = tab.browser()
         {
             act(tab, browser);
         }
@@ -343,6 +361,11 @@ impl Events for Link {
             }
             tab.close_list(); // It was for a field of the page before.
             tab.edited.set(false);
+            // Until the new page has said which icon is its own.
+            if let Some(browser) = tab.browser() {
+                let uri = tab.view().map(|view| view.uri()).unwrap_or_default();
+                tab.page().set_icon(browser.icons.of(&uri).as_ref());
+            }
         });
     }
 
@@ -355,12 +378,20 @@ impl Events for Link {
     }
 
     fn cookie_popup(&self, message: &str) -> Option<String> {
-        let on = self.0.upgrade()?.browser.upgrade()?.settings.borrow().reject_cookies;
+        let (tab, browser) = self.0.upgrade().and_then(|tab| Some((tab.clone(), tab.browser()?)))?;
+        // Where ads are allowed, pop-ups are left alone too: it is the way out for a site that this breaks.
+        let on = browser.settings.borrow().reject_cookies && !browser.ads_allowed(&address::host(&tab.uri()));
         r3dbrowser_core::consent::answer(message, on)
     }
 
-    fn autoplay(&self, _uri: &str) -> Autoplay {
-        self.0.upgrade().and_then(|tab| tab.browser.upgrade()).map_or(Autoplay::BlockAudio, |browser| browser.settings.borrow().autoplay)
+    fn rules(&self, uri: &str) -> SiteRules {
+        match self.0.upgrade().and_then(|tab| tab.browser()) {
+            Some(browser) => SiteRules {
+                autoplay: r3dbrowser_core::autoplay::policy(&browser.settings.borrow(), uri, browser.private),
+                blocks_ads: !browser.ads_allowed(&address::host(uri)),
+            },
+            None => SiteRules { autoplay: Autoplay::BlockAudio, blocks_ads: true },
+        }
     }
 
     fn failed(&self, uri: &str, code: i32, why: &str) {
@@ -413,7 +444,7 @@ impl Events for Link {
     }
 
     fn ask(&self, site: &str, question: Question, answer: Answer) {
-        match self.0.upgrade().and_then(|tab| tab.browser.upgrade()) {
+        match self.0.upgrade().and_then(|tab| tab.browser()) {
             // Later: a window made while WebKit is still calling freezes the program.
             Some(browser) => {
                 let site = site.to_string();
@@ -451,16 +482,12 @@ impl Events for Link {
         });
     }
 
-    fn download_path(&self, suggested: &str) -> Option<PathBuf> {
-        let folder = self.0.upgrade()?.browser.upgrade()?.download_dir();
+    fn download(&self, from: &str, suggested: &str, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
+        let browser = self.0.upgrade()?.browser()?;
+        let folder = browser.download_dir();
         std::fs::create_dir_all(&folder).ok()?;
-        Some(address::free_path(&folder, &windows_name(suggested)))
-    }
-
-    fn download_done(&self, path: Option<&Path>, why: &str) {
-        let name = path.and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy();
-        let note = if path.is_some() { format!("Downloaded {name}") } else { format!("Download failed: {why}") };
-        self.with(|_, browser| browser.notify(&note, path));
+        let path = address::free_path(&folder, &windows_name(suggested));
+        Some((path.clone(), browser.download(path, from.into(), cancel)))
     }
 }
 

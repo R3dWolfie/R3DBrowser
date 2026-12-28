@@ -8,13 +8,16 @@ mod browser;
 mod crash;
 mod default_browser;
 mod dialogs;
+mod downloads;
 mod fingerprint;
+mod icons;
 mod import;
 mod keys;
 mod net;
 mod password_window;
 mod passwords;
 mod print;
+mod shared;
 mod single;
 mod tab;
 mod tabs;
@@ -24,6 +27,7 @@ mod wheel;
 
 use adw::prelude::*;
 use browser::Browser;
+use shared::Shared;
 use gtk::{gio, glib};
 // What this version shares with the Linux one.
 use r3dbrowser_core::{address, history, settings, store};
@@ -98,20 +102,23 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     let gtk = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::NON_UNIQUE).build();
-    let browser: OnceCell<Rc<Browser>> = OnceCell::new();
+    let shared: OnceCell<Rc<Shared>> = OnceCell::new();
     let profile = data.clone();
     gtk.connect_activate(move |gtk| {
-        let browser = browser.get_or_init(|| {
+        let shared = shared.get_or_init(|| {
             let browser = Browser::new(gtk, &data);
             browser.look_for_crashes(&[5]);
             browser.keep_updated();
             browser.offer_to_be_default();
-            browser
+            Rc::clone(&browser)
         });
         let open = {
-            let browser = Rc::downgrade(browser);
+            let shared = Rc::downgrade(shared);
             move |addresses: Vec<String>| {
-                let Some(browser) = browser.upgrade() else { return };
+                let Some(shared) = shared.upgrade() else { return };
+                // Links from other programs are not for a private window.
+                let any = shared.windows.borrow().last().cloned();
+                let Some(browser) = shared.front().or_else(|| any.map(|private| private.open_window(false))) else { return };
                 for address in &addresses {
                     browser.open_or_fill(address);
                 }

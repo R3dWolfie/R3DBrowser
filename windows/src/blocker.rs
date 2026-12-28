@@ -11,7 +11,7 @@ use crate::webkit::{Engine, RuleList, Rules};
 use anyhow::{Context, Result, anyhow};
 use futures_channel::oneshot;
 use gtk::{gio, glib};
-use r3dbrowser_core::filters::{Kept, Lists, MAX_LIST, VERSION, convert};
+use r3dbrowser_core::filters::{HTTPS_ONLY, Kept, Lists, MAX_LIST, VERSION, convert};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,6 +25,9 @@ pub struct Blocker {
     /// The compiled lists, at work in every page while `on`.
     lists: RefCell<Vec<RuleList>>,
     on: Cell<bool>,
+    /// The list that loads addresses over HTTPS, once that was asked for, and whether it is now.
+    https: RefCell<Option<RuleList>>,
+    https_only: Cell<bool>,
     /// Whether pages may load: the lists of an earlier run are at work, or there are none to wait for.
     read: Cell<bool>,
     /// What waits for that.
@@ -48,6 +51,8 @@ impl Blocker {
             kept,
             lists: RefCell::default(),
             on: Cell::new(on),
+            https: RefCell::default(),
+            https_only: Cell::default(),
             // With no lists to find, or none to use, pages have nothing to wait for.
             read: Cell::new(!on || known.is_empty()),
             waiting: RefCell::default(),
@@ -142,8 +147,23 @@ impl Blocker {
         self.apply();
     }
 
+    /// Whether addresses are loaded over HTTPS even if they say otherwise.
+    pub fn set_https_only(self: &Rc<Self>, on: bool) {
+        self.https_only.set(on);
+        if !on || self.https.borrow().is_some() {
+            return self.apply();
+        }
+        let this = self.clone();
+        self.rules.compile(&format!("{VERSION}-https-only"), HTTPS_ONLY.into(), move |list| {
+            this.https.replace(list);
+            this.apply();
+        });
+    }
+
     fn apply(&self) {
-        if self.on.get() { self.rules.set(&self.lists.borrow()) } else { self.rules.set(&[]) }
+        let (lists, https) = (self.lists.borrow(), self.https.borrow());
+        let lists = lists.iter().filter(|_| self.on.get());
+        self.rules.set(lists.chain(https.iter().filter(|_| self.https_only.get())));
     }
 
     /// Downloads the lists and compiles them. If that fails, the lists in use stay.

@@ -36,6 +36,30 @@ impl Browser {
                 this.settle_keyboard(); // It is about to open, or closed.
             }
         ));
+        // A tab that is dragged out of the window gets one of its own.
+        self.tabs.connect_create_window(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            None,
+            move |_| {
+                let window = this.empty_window(this.private);
+                window.present();
+                Some(window.tabs.clone())
+            }
+        ));
+        self.tabs.connect_page_attached(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, page, _| {
+                let arrived = this.moving.borrow().iter().position(|tab| tab.page() == page);
+                if let Some(at) = arrived {
+                    let tab = this.moving.borrow_mut().remove(at);
+                    this.all.borrow_mut().push(tab.clone());
+                    tab.move_to(&this);
+                }
+            }
+        ));
         // The icon of a tab that makes sound.
         self.tabs.connect_indicator_activated(clone!(
             #[weak(rename_to = this)]
@@ -93,8 +117,10 @@ impl Browser {
             ("New Tab to the Right", "new-tab-right"),
             ("Reload", "tab-reload"),
             ("Duplicate", "duplicate-tab"),
+            (if tab.page().is_pinned() { "Unpin" } else { "Pin" }, "pin-tab"),
             (if tab.is_muted() { "Unmute" } else { "Mute" }, "mute-tab"),
             ("Put to Sleep", "sleep-tab"),
+            ("Move to New Window", "move-tab-to-window"),
         ]);
         section(&[
             ("Close", "close-tab"),
@@ -113,7 +139,8 @@ impl Browser {
         let Some(tab) = self.target() else { return };
         let new = self.add_tab("", Some(tab.page()));
         // Directly next to it, not after the tabs it opened earlier.
-        self.tabs.reorder_page(new.page(), self.tabs.page_position(tab.page()) + 1);
+        let position = self.tabs.page_position(tab.page()) + 1;
+        self.tabs.reorder_page(new.page(), position.max(self.tabs.n_pinned_pages()));
         self.tabs.set_selected_page(new.page());
     }
 
@@ -141,6 +168,39 @@ impl Browser {
         }
     }
 
+    pub fn toggle_pin(self: &Rc<Self>) {
+        if let Some(tab) = self.target() {
+            self.tabs.set_page_pinned(tab.page(), !tab.page().is_pinned());
+            self.save_soon();
+        }
+    }
+
+    pub fn move_tab_to_new_window(&self) {
+        let Some(tab) = self.target().filter(|_| self.tabs.n_pages() > 1) else { return };
+        let window = self.empty_window(self.private);
+        self.tabs.set_page_pinned(tab.page(), false);
+        self.tabs.transfer_page(tab.page(), &window.tabs, 0);
+        window.present();
+    }
+
+    /// Gives a tab the icon its page named, once it is fetched.
+    pub fn find_icon(self: &Rc<Self>, tab: &Rc<Tab>, page: String, addresses: Vec<String>) {
+        if address::host(&page) != address::host(&tab.uri()) {
+            return; // It has gone on to another site.
+        }
+        let (icons, private) = (self.icons.clone(), self.private);
+        glib::spawn_future_local(clone!(
+            #[weak]
+            tab,
+            async move {
+                let icon = icons.fetch(page.clone(), addresses, private).await;
+                if address::host(&page) == address::host(&tab.uri()) {
+                    tab.page().set_icon(icon.as_ref());
+                }
+            }
+        ));
+    }
+
     pub fn sleep_tab(self: &Rc<Self>) {
         let Some(tab) = self.target() else { return };
         if self.current().is_some_and(|front| Rc::ptr_eq(&front, &tab)) {
@@ -151,14 +211,14 @@ impl Browser {
 
     pub fn close_other_tabs(&self) {
         let Some(keep) = self.target() else { return };
-        for tab in self.in_order().iter().filter(|tab| !Rc::ptr_eq(tab, &keep)) {
+        for tab in self.in_order().iter().filter(|tab| !Rc::ptr_eq(tab, &keep) && !tab.page().is_pinned()) {
             self.close_page(tab.page());
         }
     }
 
     pub fn close_tabs_to_the_right(&self) {
         let Some(from) = self.target() else { return };
-        for tab in self.in_order().iter().skip_while(|tab| !Rc::ptr_eq(tab, &from)).skip(1) {
+        for tab in self.in_order().iter().skip_while(|tab| !Rc::ptr_eq(tab, &from)).skip(1).filter(|tab| !tab.page().is_pinned()) {
             self.close_page(tab.page());
         }
     }

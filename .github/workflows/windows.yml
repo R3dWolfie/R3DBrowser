@@ -139,6 +139,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture pages_are_printed_and_pdfs_shown
+      - name: Test that private windows forget
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture private_windows_forget
       - name: Test that content rules block a request
         # Fails with WebKit's own build, which has content rule lists switched off: the ad blocker
         # needs the build of ours that webkit-build.txt names.

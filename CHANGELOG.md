@@ -5,6 +5,15 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: private windows (Ctrl+Shift+P). They start without cookies, keep nothing, and forget what
+  they knew once the last one closes.
+- Windows: more than one window (Ctrl+N). A tab can be dragged out into a window of its own or into
+  another one, and all windows come back at the next start.
+- Windows: tabs, history and the address bar show the icons of sites, and tabs can be pinned.
+- Windows: a list of downloads behind a button of the toolbar (Ctrl+J), which can also cancel one. What
+  is downloaded is marked as coming from the internet, so that Windows warns before it runs a program.
+- Windows: HTTPS-only mode, and under the lock in the address bar switches for ads and for autoplay on
+  one site.
 - Windows: background tabs go to sleep after a minute, as on Linux, and give their memory back. They
   come back where they were. A tab that plays sound, uses the camera or holds typed text stays awake.
 - Windows: a right click on a tab has a menu: copy it, mute it, put it to sleep, close the others or

@@ -2,30 +2,16 @@
 //! told what holds for the site a tab is going to. A click on a video always plays it.
 use crate::browser::Browser;
 use crate::passwords;
-use crate::settings::{Autoplay, Settings};
+use crate::settings::Autoplay;
 use adw::prelude::*;
 use gtk::glib::{self, clone};
 use std::rc::Rc;
 use webkit6::prelude::*;
 use webkit6::{AutoplayPolicy, NavigationPolicyDecision, PolicyDecision, PolicyDecisionType, WebsitePolicies};
 
-/// The name of a site's own answer in `Settings::permissions`.
-pub const KIND: &str = "autoplay";
+pub use r3dbrowser_core::autoplay::{KIND, policy, set_site};
 
 pub const CHOICES: &[(&str, Autoplay)] = &[("Allow all", Autoplay::Allow), ("Block audio", Autoplay::BlockAudio), ("Block all", Autoplay::BlockAll)];
-
-/// What holds for a page at `uri`: the site's own answer, or else the setting. A private window
-/// does not use what is remembered for sites.
-pub fn policy(settings: &Settings, uri: &str, private: bool) -> Autoplay {
-    let origin = passwords::origin(uri).filter(|_| !private);
-    let site = origin.and_then(|origin| settings.permissions.get(&origin)?.get(KIND).copied());
-    match site {
-        Some(true) => Autoplay::Allow,
-        // Blocked for this site while the setting allows everything: as the default does.
-        Some(false) if settings.autoplay == Autoplay::Allow => Autoplay::BlockAudio,
-        _ => settings.autoplay,
-    }
-}
 
 /// Lets a navigation go on with the autoplay rule of the site it goes to. Returns whether the
 /// decision was made here. WebKit blocks audio by itself, so that choice costs nothing.
@@ -42,22 +28,6 @@ pub fn decide(browser: &Browser, decision: &PolicyDecision, kind: PolicyDecision
     };
     decision.use_with_policies(&WebsitePolicies::builder().autoplay(policy).build());
     true
-}
-
-/// Remembers whether the site at `uri` may play by itself. An answer that says what the setting
-/// says already is not kept.
-pub fn set_site(settings: &mut Settings, uri: &str, allow: bool) {
-    let Some(origin) = passwords::origin(uri) else { return };
-    if allow == (settings.autoplay == Autoplay::Allow) {
-        if let Some(site) = settings.permissions.get_mut(&origin) {
-            site.remove(KIND);
-            if site.is_empty() {
-                settings.permissions.remove(&origin);
-            }
-        }
-    } else {
-        settings.permissions.entry(origin).or_default().insert(KIND.into(), allow);
-    }
 }
 
 /// The line in the panel under the address bar's lock that allows autoplay on the site shown.
@@ -87,6 +57,7 @@ pub fn site_row(browser: &Rc<Browser>, uri: &str, popover: &gtk::Popover) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
     use crate::testing::{self, Input, page, pause, serve, until};
 
     #[test]

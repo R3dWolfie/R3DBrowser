@@ -4,10 +4,10 @@
 #[allow(dead_code)]
 mod webkit;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
-use webkit::{Answer, Engine, Events, Question, Ref, View};
+use webkit::{Answer, Cancel, Engine, Events, Progress, Question, Ref, View};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -38,10 +38,9 @@ impl Events for Log {
         ready()
     }
     fn left_full_screen(&self) {}
-    fn download_path(&self, _: &str) -> Option<PathBuf> {
+    fn download(&self, _: &str, _: &str, _: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
         None
     }
-    fn download_done(&self, _: Option<&Path>, _: &str) {}
 }
 
 extern "system" fn window(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -67,7 +66,7 @@ fn main() {
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
         CreateWindowExW(0, name.as_ptr(), name.as_ptr(), style, 80, 80, 1100, 800, null_mut(), null_mut(), null_mut(), null())
     };
-    let view = View::new(&engine, hwnd, Rc::new(Log));
+    let view = View::new(&engine, false, hwnd, Rc::new(Log));
     view.place(0, 0, 1084, 761);
     view.set_visible(true);
     view.load(&address);

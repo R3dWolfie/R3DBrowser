@@ -170,6 +170,10 @@ impl Browser {
         if message["type"] == "edited" {
             return tab.edited.set(true);
         }
+        if message["type"] == "icons" {
+            let addresses = message["addresses"].as_array().into_iter().flatten().filter_map(|address| address.as_str().map(String::from)).collect();
+            return self.find_icon(tab, message["page"].as_str().unwrap_or_default().into(), addresses);
+        }
         let Some(origin) = passwords::origin(origin) else { return };
         let text = |key: &str| message[key].as_str().unwrap_or_default().to_string();
         let state = &tab.forms;
@@ -288,7 +292,7 @@ impl Browser {
 
     fn offers_for(&self, origin: &str) -> bool {
         let settings = self.settings.borrow();
-        settings.offer_passwords && !settings.never_save.contains(origin)
+        settings.offer_passwords && !settings.never_save.contains(origin) && !self.private
     }
 
     fn open_list(self: &Rc<Self>, tab: &Rc<Tab>, origin: String, field: &Value) {

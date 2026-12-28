@@ -56,6 +56,7 @@ api! {
     WKWebsiteDataStoreConfigurationSetServiceWorkerRegistrationDirectory(Ref, Ref);
     WKWebsiteDataStoreConfigurationSetCookieStorageFile(Ref, Ref);
     WKWebsiteDataStoreCreateWithConfiguration(Ref) -> Ref;
+    WKWebsiteDataStoreCreateNonPersistentDataStore() -> Ref;
     WKWebsiteDataStoreEnableDefaultNetworkProxySettings(Ref);
     WKContextConfigurationCreate() -> Ref;
     WKContextCreateWithConfiguration(Ref) -> Ref;
@@ -93,6 +94,7 @@ api! {
     WKViewGetWindow(Ref) -> HWND;
     WKViewGetPage(Ref) -> Ref;
     WKViewSetIsInWindow(Ref, bool);
+    WKViewSetParentWindow(Ref, HWND);
     WKPageSetPageNavigationClient(Ref, *const NavigationClient);
     WKPageSetPageUIClient(Ref, *const UiClient);
     WKPageSetPageStateClient(Ref, *const StateClient);
@@ -135,6 +137,7 @@ api! {
     WKURLRequestCopyURL(Ref) -> Ref;
     WKWebsitePoliciesCreate() -> Ref;
     WKWebsitePoliciesSetAutoplayPolicy(Ref, u32);
+    WKWebsitePoliciesSetContentBlockersEnabled(Ref, bool);
     WKNavigationResponseCopyResponse(Ref) -> Ref;
     WKURLResponseIsAttachment(Ref) -> bool;
     WKNavigationResponseCopyFrameInfo(Ref) -> Ref;
@@ -143,6 +146,8 @@ api! {
     WKFramePolicyListenerUseWithPolicies(Ref, Ref);
     WKFramePolicyListenerDownload(Ref);
     WKDownloadSetClient(Ref, *const DownloadClient);
+    WKDownloadCopyRequest(Ref) -> Ref;
+    WKDownloadCancel(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKAuthenticationChallengeGetDecisionListener(Ref) -> Ref;
     WKAuthenticationDecisionListenerCancel(Ref);
     WKSecurityOriginCopyToString(Ref) -> Ref;
@@ -355,9 +360,9 @@ pub trait Events {
     fn cookie_popup(&self, _message: &str) -> Option<String> {
         None
     }
-    /// Whether the page at this address may start video and sound by itself.
-    fn autoplay(&self, _uri: &str) -> Autoplay {
-        Autoplay::BlockAudio
+    /// What holds for the page at this address.
+    fn rules(&self, _uri: &str) -> SiteRules {
+        SiteRules { autoplay: Autoplay::BlockAudio, blocks_ads: true }
     }
     /// The page wants this frame of it printed.
     fn print(&self, _frame: Frame) {}
@@ -373,8 +378,32 @@ pub trait Events {
     fn enter_full_screen(&self, ready: Box<dyn FnOnce()>);
     /// It no longer does. This can come more than once, and for a page that never did.
     fn left_full_screen(&self);
-    fn download_path(&self, suggested: &str) -> Option<PathBuf>;
-    fn download_done(&self, path: Option<&Path>, why: &str);
+    /// A download starts: where its file goes, and who hears of it from then on.
+    fn download(&self, from: &str, suggested: &str, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)>;
+}
+
+pub struct SiteRules {
+    /// Whether it may start video and sound by itself.
+    pub autoplay: Autoplay,
+    pub blocks_ads: bool,
+}
+
+/// What a download tells, also after its tab is closed.
+pub trait Progress {
+    /// So many bytes, of so many; none or fewer if the server does not say.
+    fn received(&self, received: i64, total: i64);
+    /// `why` it failed, if it did.
+    fn ended(&self, why: Option<&str>);
+}
+
+/// The way to end a download early.
+pub struct Cancel(Owned);
+
+impl Cancel {
+    pub fn now(&self) {
+        extern "C" fn done(_: Ref, _: *const c_void) {}
+        wk!(WKDownloadCancel(self.0.0, null(), done));
+    }
 }
 
 thread_local! {
@@ -384,7 +413,7 @@ thread_local! {
     /// Which of them a page of WebKit's belongs to.
     static PAGES: RefCell<HashMap<Ref, usize>> = RefCell::default();
     static NEXT: Cell<usize> = const { Cell::new(1) };
-    static DOWNLOADS: RefCell<HashMap<Ref, PathBuf>> = RefCell::default();
+    static DOWNLOADS: RefCell<HashMap<Ref, Rc<dyn Progress>>> = RefCell::default();
 }
 
 fn tab(info: Info) -> Option<Rc<dyn Events>> {
@@ -460,14 +489,16 @@ extern "C" fn decide_action(_: Ref, action: Ref, listener: Ref, _: Ref, info: In
     }
     let request = Owned(wk!(WKNavigationActionCopyRequest(action)));
     let uri = url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0);
+    let rules = tab(info).map(|tab| tab.rules(&uri)).unwrap_or(SiteRules { autoplay: Autoplay::BlockAudio, blocks_ads: true });
     // kWKWebsiteAutoplayPolicyAllow, -AllowWithoutSound and -Deny.
-    let autoplay = match tab(info).map_or(Autoplay::BlockAudio, |tab| tab.autoplay(&uri)) {
+    let autoplay = match rules.autoplay {
         Autoplay::Allow => 1,
         Autoplay::BlockAudio => 2,
         Autoplay::BlockAll => 3,
     };
     let policies = Owned(wk!(WKWebsitePoliciesCreate()));
     wk!(WKWebsitePoliciesSetAutoplayPolicy(policies.0, autoplay));
+    wk!(WKWebsitePoliciesSetContentBlockersEnabled(policies.0, rules.blocks_ads));
     wk!(WKFramePolicyListenerUseWithPolicies(listener, policies.0));
 }
 
@@ -512,26 +543,34 @@ fn start_download(download: Ref, info: Info) {
 }
 
 extern "C" fn decide_destination(download: Ref, _: Ref, suggested: Ref, info: Info) -> Ref {
-    let Some(path) = tab(info).and_then(|tab| tab.download_path(&text_of(suggested))) else { return null() };
+    let request = Owned(wk!(WKDownloadCopyRequest(download)));
+    let from = if request.0.is_null() { String::new() } else { url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0) };
+    let started = tab(info).and_then(|tab| tab.download(&from, &text_of(suggested), Cancel(Owned(wk!(WKRetain(download))))));
+    let Some((path, progress)) = started else { return null() };
     let name = string(&path.to_string_lossy());
-    DOWNLOADS.with_borrow_mut(|all| all.insert(download, path));
+    DOWNLOADS.with_borrow_mut(|all| all.insert(download, progress));
     wk!(WKRetain(name.0)) // WebKit takes over this reference.
 }
 
-extern "C" fn did_write(_: Ref, _: c_longlong, _: c_longlong, _: c_longlong, _: Info) {}
-
-extern "C" fn download_finished(download: Ref, info: Info) {
-    let path = DOWNLOADS.with_borrow_mut(|all| all.remove(&download));
-    if let Some(tab) = tab(info) {
-        tab.download_done(path.as_deref(), "");
+extern "C" fn did_write(download: Ref, _: c_longlong, received: c_longlong, total: c_longlong, _: Info) {
+    if let Some(progress) = DOWNLOADS.with_borrow(|all| all.get(&download).cloned()) {
+        progress.received(received, total);
     }
 }
 
-extern "C" fn download_failed(download: Ref, error: Ref, _: Ref, info: Info) {
-    DOWNLOADS.with_borrow_mut(|all| all.remove(&download));
-    if let Some(tab) = tab(info) {
-        tab.download_done(None, &text_of(Owned(wk!(WKErrorCopyLocalizedDescription(error))).0));
+fn download_ended(download: Ref, why: Option<&str>) {
+    let progress = DOWNLOADS.with_borrow_mut(|all| all.remove(&download));
+    if let Some(progress) = progress {
+        progress.ended(why);
     }
+}
+
+extern "C" fn download_finished(download: Ref, _: Info) {
+    download_ended(download, None);
+}
+
+extern "C" fn download_failed(download: Ref, error: Ref, _: Ref, _: Info) {
+    download_ended(download, Some(&text_of(Owned(wk!(WKErrorCopyLocalizedDescription(error))).0)));
 }
 
 extern "C" fn close(_: Ref, info: Info) {
@@ -665,6 +704,10 @@ pub struct Scripts<'a> {
 /// What all pages share: cookies, caches and the pool of page processes.
 pub struct Engine {
     configuration: Owned,
+    context: Owned,
+    preferences: Owned,
+    /// The same with cookies and site data that are only ever in memory, while there is a private window.
+    private: RefCell<Option<Owned>>,
     /// What is added to every page. A page that another one opens gets the same one.
     content: Owned,
 }
@@ -693,16 +736,37 @@ impl Engine {
         wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, false)); // No pop-ups without a click.
         wk!(WKPreferencesSetFullScreenEnabled(preferences.0, true));
 
+        let content = Owned(wk!(WKUserContentControllerCreate()));
+        let configuration = Self::configure(&store, &context, &preferences, &content);
+        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, string(WORLD).0, string(WORLD).0, posted, null()));
+        let (handler, world) = (string(consent::HANDLER), string(consent::WORLD));
+        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, handler.0, world.0, popup_seen, null()));
+        Self { configuration, context, preferences, private: RefCell::default(), content }
+    }
+
+    fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: &Owned) -> Owned {
         let configuration = Owned(wk!(WKPageConfigurationCreate()));
         wk!(WKPageConfigurationSetWebsiteDataStore(configuration.0, store.0));
         wk!(WKPageConfigurationSetContext(configuration.0, context.0));
         wk!(WKPageConfigurationSetPreferences(configuration.0, preferences.0));
-        let content = Owned(wk!(WKUserContentControllerCreate()));
         wk!(WKPageConfigurationSetUserContentController(configuration.0, content.0));
-        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, string(WORLD).0, string(WORLD).0, posted, null()));
-        let (handler, world) = (string(consent::HANDLER), string(consent::WORLD));
-        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, handler.0, world.0, popup_seen, null()));
-        Self { configuration, content }
+        configuration
+    }
+
+    fn configuration(&self, private: bool) -> Ref {
+        if !private {
+            return self.configuration.0;
+        }
+        self.private.borrow_mut().get_or_insert_with(|| {
+            let store = Owned(wk!(WKWebsiteDataStoreCreateNonPersistentDataStore()));
+            wk!(WKWebsiteDataStoreEnableDefaultNetworkProxySettings(store.0));
+            Self::configure(&store, &self.context, &self.preferences, &self.content)
+        }).0
+    }
+
+    /// Forgets the cookies and site data of private windows. For when the last one has closed.
+    pub fn forget_private(&self) {
+        self.private.take();
     }
 
     /// Gives the documents that are made from now on our scripts. Not a page that is there already.
@@ -714,6 +778,8 @@ impl Engine {
         };
         // A script added this way runs on every site, so it looks itself where it is.
         add(include_str!("youtube.js"), true);
+        let icon = Owned(wk!(WKUserScriptCreateWithSourceInWorld(string(include_str!("icon.js")).0, AT_DOCUMENT_END, true, string(WORLD).0)));
+        wk!(WKUserContentControllerAddUserScript(self.content.0, icon.0));
         if scripts.block_ads {
             let source = include_str!("../../src/youtube.js");
             add(&format!("if (/(^|\\.)youtube(-nocookie)?\\.com$/.test(location.hostname)) {{\n{source}\n}}"), false);
@@ -779,7 +845,7 @@ impl Rules {
     }
 
     /// Puts these lists and no others to work, in the pages that are open too.
-    pub fn set(&self, lists: &[RuleList]) {
+    pub fn set<'a>(&self, lists: impl IntoIterator<Item = &'a RuleList>) {
         wk!(WKUserContentControllerRemoveAllUserContentFilters(self.content.0));
         for list in lists {
             wk!(WKUserContentControllerAddUserContentFilter(self.content.0, list.0.0));
@@ -806,8 +872,8 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(engine: &Engine, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
-        Self::for_page(engine.configuration.0, parent, events)
+    pub fn new(engine: &Engine, private: bool, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
+        Self::for_page(engine.configuration(private), parent, events)
     }
 
     pub fn for_page(configuration: Ref, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
@@ -890,6 +956,11 @@ impl View {
 
     pub fn window(&self) -> HWND {
         wk!(WKViewGetWindow(self.view.0))
+    }
+
+    /// Puts it into another window of this program.
+    pub fn move_to(&self, parent: HWND) {
+        wk!(WKViewSetParentWindow(self.view.0, parent));
     }
 
     /// In real pixels, from the corner of the parent window.
