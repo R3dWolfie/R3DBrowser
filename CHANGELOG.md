@@ -44,6 +44,8 @@ release whose number is higher than its own.
   prepared in the background: the first page of a new profile never waits for them, and a start
   after that only looks them up, in milliseconds, before any page loads. Hiding the ads a site
   serves itself, HTTPS-only mode and exceptions for single sites are not on Windows yet.
+- Windows: Web Audio, with which games, chat sites and music players make their sounds. Our build of
+  WebKit has it switched on now; WebKit's own for Windows leaves it out.
 - Windows: videos in pages play, with GStreamer, which our build of WebKit now uses and the
   installer brings (about 6 MB more). Both the plain `<video>` and Media Source, the way YouTube
   and most video sites stream, play VP9 and Opus in tests, seeking included, and AV1 is accepted.

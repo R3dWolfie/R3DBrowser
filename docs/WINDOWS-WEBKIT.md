@@ -104,8 +104,9 @@ a test.
   Feature Pack. WebKit loads `mf.dll` late for that reason (bug 213330) and, without it, registers
   no player at all (`isAvailable()` in the player). So on N editions there is **no video or audio
   of any kind**, today and after route 1. Only route 2 would work there.
-- Web Audio is off on Windows too (`ENABLE_WEB_AUDIO` in `OptionsWin.cmake`) and has no Windows
-  backend. Sites that need it stay broken on every route except 2.
+- Web Audio is off in WebKit's own Windows build too (`ENABLE_WEB_AUDIO` in `OptionsWin.cmake`) and
+  has no Windows backend. Sites that need it stay broken on every route except 2, which has since
+  brought it: see "Web Audio" in 1a.
 
 ## 1a. Video through GStreamer
 
@@ -353,7 +354,7 @@ lines in 22 files, and its first lines say what each part is for. Against the li
 | Item | How it went |
 |---|---|
 | 1, GLib's helpers in WTF | As planned: four guards widened, three files compiled, GLib linked. `USE(GLIB)` stays off |
-| 2, messages without a GLib main loop | 15 lines, and it works: a handler on the bus takes each message as it is posted and emits its signal from WebKit's own run loop, in order. The price: nothing can pop messages from such a bus, which one function does, for Web Audio and speech only. That function needs its own answer when Web Audio is switched on |
+| 2, messages without a GLib main loop | 15 lines, and it works: a handler on the bus takes each message as it is posted and emits its signal from WebKit's own run loop, in order. The price: nothing can pop messages from such a bus, which one function does, for Web Audio and speech only. That function got its own answer with Web Audio, below |
 | 3 to 6 | As planned, a few lines each |
 | 7, the build | 30 lines of CMake. GLib and GStreamer are found through pkg-config, from a folder that holds only those two (`media` in `build-webkit.py`): the GTK bundle also has zlib, libpng and HarfBuzz, in other versions than WebKit's |
 | 8, where the plugins are | `find_gstreamer` in `windows/src/main.rs` sets it before WebKit starts, with the list of plugins kept in the profile, and puts the program's folder on the path of the page processes, whose own folder is WebKit's |
@@ -464,6 +465,27 @@ in GStreamer's build, only the small file `gstreamer-check.ps1` decodes.
 Still open for YouTube, and not to be had from GitHub's machines: its own checks of the browser,
 changes of quality in the middle of a video (appends in another size), jumps outside what is
 buffered, long videos and what they do to memory, and H.264 on a real graphics card.
+
+### Web Audio
+
+Games, chat sites and players make their sounds with it. `0014-web-audio-on-windows.patch` and
+`ENABLE_WEB_AUDIO` switch it on (December 2026). WebKit's GStreamer code for it is used as it is;
+what Windows needed:
+
+- **Starting and stopping.** WebKit waits for a message in the queue of the pipeline's bus. No
+  message gets there without a GLib main loop (item 2 above), so the page would wait for ever. On
+  Windows it asks for the pipeline's state instead, for five seconds at most.
+- **The number of channels** comes from GStreamer's list of sound devices, which is waited for on
+  the page's main thread: two seconds at most here.
+- **The sound of a room** (`Composite.wav`), with which a `PannerNode` places a sound in space, is a
+  file in `WebKit.resources\audio`. Other ports have it in their library.
+- **Five more plugins**: `gio` (a sound file is read from memory), `interleave` (its channels are
+  taken apart), and `wavparse`, `ogg` and `vorbis` for the files many games come with. They are in
+  the second build of GStreamer (`gstreamer-build.txt`).
+
+`web_audio_plays` in `windows/src/browser.rs` checks it with the page `windows/audio-test.html`:
+WAV and Vorbis are decoded, a sound on the right is louder there, one is played with its clock at
+the right speed, and stopping and starting again work.
 
 ### Upstream
 
