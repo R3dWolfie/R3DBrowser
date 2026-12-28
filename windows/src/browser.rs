@@ -252,6 +252,12 @@ impl Browser {
         header.pack_start(&forward);
         header.pack_start(&reload);
         header.pack_end(&menu);
+        if private {
+            let mark = gtk::Box::builder().spacing(6).tooltip_text("Nothing done in this window is remembered").css_classes(["private-mark"]).build();
+            mark.append(&gtk::Image::from_icon_name("view-conceal-symbolic"));
+            mark.append(&gtk::Label::new(Some("Private")));
+            header.pack_end(&mark);
+        }
         let downloads_button = gtk::MenuButton::builder().icon_name("folder-download-symbolic").tooltip_text("Downloads").visible(false).build();
         header.pack_end(&downloads_button);
 
@@ -645,7 +651,8 @@ impl Browser {
         // Only this version has the note, so its look is not in the shared style. Nothing is written
         // in a page's area: its colour is what the window over it asks for before there is a page.
         const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
-            .page-area { color: var(--window-bg-color); }";
+            .page-area { color: var(--window-bg-color); }
+            .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
     }
 
@@ -1328,6 +1335,11 @@ impl Browser {
         pill.append(&gtk::Label::new(Some("Search or enter address")));
         let search = gtk::Button::builder().child(&pill).css_classes(["search-pill"]).action_name("win.address").build();
         column.append(&adw::Clamp::builder().maximum_size(640).child(&search).build());
+        if self.private {
+            let text = "This window keeps no history, and forgets cookies and site data when the last private window closes. Downloads and bookmarks stay.";
+            let label = gtk::Label::builder().label(text).wrap(true).justify(gtk::Justification::Center).css_classes(["dim-label"]).build();
+            column.append(&adw::Clamp::builder().maximum_size(520).child(&label).build());
+        }
         let clamp = adw::Clamp::builder().maximum_size(1000).child(&column).build();
         gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).css_classes(["new-tab"]).build().upcast()
     }

@@ -13,6 +13,11 @@ use std::rc::Rc;
 /// Dots per inch. More than this no eye tells apart on paper, and a sheet of 300 takes 35 MB.
 const DOTS: f64 = 300.0;
 const POINTS: f64 = 72.0; // of which an inch has 72
+/// Pictures far down a page wait until someone scrolls there, which nobody does on paper.
+const PICTURES: &str = "const waiting = [...document.querySelectorAll('img[loading=lazy]')].filter((image) => !image.complete);
+    waiting.forEach((image) => image.loading = 'eager');
+    await Promise.race([Promise.all(waiting.map((image) => image.decode().catch(() => 0))), new Promise((go) => setTimeout(go, 5000))]);
+    return ''";
 
 impl Browser {
     /// Prints a frame of the page `view` shows, or all of it: after asking on which printer, or into a
@@ -111,13 +116,15 @@ impl Browser {
             }
             None => gtk::PrintOperationAction::PrintDialog,
         };
-        // Later: a page that asks to be printed waits for this to return.
         let this = self.clone();
-        glib::idle_add_local_once(move || {
-            if let Err(why) = job.run(action, Some(this.window())) {
-                this.printing.set(false);
-                this.notify(&format!("Could not print: {}", why.message()), None);
-            }
+        view.call(PICTURES, &[], move |_| {
+            // Later: this is called from inside WebKit, and the dialog takes its time.
+            glib::idle_add_local_once(move || {
+                if let Err(why) = job.run(action, Some(this.window())) {
+                    this.printing.set(false);
+                    this.notify(&format!("Could not print: {}", why.message()), None);
+                }
+            });
         });
     }
 
