@@ -532,7 +532,15 @@ mod tests {
                         }
                         _ => {}
                     }
-                    let ok = js(&view, check).await == "true";
+                    // Some come up a while after the page has loaded.
+                    let mut ok = false;
+                    for _ in 0..30 {
+                        ok = js(&view, check).await == "true";
+                        if ok {
+                            break;
+                        }
+                        pause(500).await;
+                    }
                     let mistakes = js(&view, "JSON.stringify(window.r3dMistakes ?? null)").await;
                     eprintln!("{mode:?} {uri}: works {ok}, title {:?}, at {:?}, canvas {before}, mistakes {mistakes}", view.title().unwrap_or_default(), view.uri().unwrap_or_default());
                     testing::shot(&format!("site-{}-{mode:?}", crate::address::host(uri))).await;

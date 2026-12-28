@@ -5,6 +5,8 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: a link clicked in another program brings the browser to the front. It opened in a tab, but
+  a browser that was running already stayed behind that program.
 - Windows: sites no longer fail to load with a certificate that Windows trusts. A new Windows has only
   a few root certificates at hand and fetches the others when it needs them; the browser saw only
   those that were there already. Now it asks Windows. Images and scripts from such servers were

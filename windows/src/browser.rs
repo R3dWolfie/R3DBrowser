@@ -20,7 +20,7 @@ use std::rc::{Rc, Weak};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, ReleaseCapture, SetFocus, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, MSG, SetWindowLongPtrW, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CLIPCHILDREN,
+    GWL_STYLE, GetWindowLongPtrW, MSG, SetForegroundWindow, SetWindowLongPtrW, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CLIPCHILDREN,
 };
 
 struct Action {
@@ -558,6 +558,10 @@ impl Browser {
 
     pub fn present(self: &Rc<Self>) {
         self.window.present();
+        // GTK gives a window that is open already the keyboard, but leaves it behind those of other
+        // programs. A link clicked there comes with the right to be in front (see single.rs).
+        // SAFETY: a plain call, for the window just shown.
+        unsafe { SetForegroundWindow(self.hwnd()) };
         self.selected();
     }
 
