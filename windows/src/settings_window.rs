@@ -100,6 +100,10 @@ pub fn open(browser: &Rc<Browser>) {
     let accents: Vec<&str> = ACCENTS.iter().map(|accent| accent.0).collect();
     let now = ACCENTS.iter().position(|accent| accent.1 == settings.accent_hue).unwrap_or(0);
     choice(&looks, "Accent colour", "", &accents, now, choose("accent", ACCENTS.iter().map(|accent| accent.1.to_string()).collect()));
+    let dark = r3dbrowser_core::dark::CHOICES;
+    let now = dark.iter().position(|choice| choice.1 == settings.dark_pages).unwrap_or(0);
+    let names: Vec<&str> = dark.iter().map(|choice| choice.0).collect();
+    choice(&looks, "Dark pages", "Shows light sites dark. The lock in the address bar has a switch for one site", &names, now, choose("dark-pages", dark.iter().map(|choice| format!("{:?}", choice.1)).collect()));
     page.add(&looks);
 
     let privacy = group("Privacy");

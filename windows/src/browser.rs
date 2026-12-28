@@ -418,6 +418,12 @@ impl Browser {
                 _ => Autoplay::BlockAudio,
             }
         });
+        let dark = format!("{:?}", self.settings.borrow().dark_pages);
+        self.add_choice("dark-pages", dark, |settings, dark| {
+            if let Some(choice) = r3dbrowser_core::dark::CHOICES.iter().find(|choice| format!("{:?}", choice.1) == dark) {
+                settings.dark_pages = choice.1;
+            }
+        });
         self.add_switch("auto-update", self.settings.borrow().auto_update, |this, on| this.settings.borrow_mut().auto_update = on);
         adw::StyleManager::default().connect_dark_notify(clone!(
             #[weak(rename_to = this)]
@@ -657,6 +663,7 @@ impl Browser {
             .page-area { color: var(--window-bg-color); }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
+        self.apply_dark_pages();
     }
 
     pub fn tab_bar(&self) -> &gtk::Widget {
@@ -725,7 +732,31 @@ impl Browser {
 
     fn scripts(&self) -> Scripts<'_> {
         let settings = self.settings.borrow();
-        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies }
+        let dark = r3dbrowser_core::dark::shared_script(&settings, adw::StyleManager::default().is_dark());
+        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark }
+    }
+
+    /// The theme or a setting has changed: every page that is open follows, without being loaded
+    /// again. A script from here reaches a page and not its frames: those that were loaded without
+    /// the look for light pages follow when they are next loaded.
+    fn apply_dark_pages(&self) {
+        let Some(engine) = self.engine.get() else { return };
+        let dark = adw::StyleManager::default().is_dark();
+        let now = Some((dark, self.scripts().dark));
+        if *self.dark.borrow() == now {
+            return;
+        }
+        self.dark.replace(now);
+        engine.set_scripts(self.scripts());
+        for tab in self.windows.borrow().iter().flat_map(|window| window.all.borrow().clone()) {
+            let Some(view) = tab.view() else { continue };
+            view.set_dark(dark);
+            if r3dbrowser_core::dark::wanted(&self.settings.borrow(), &tab.uri(), dark, false) {
+                view.call(&format!("{}\nr3dDark.start()", r3dbrowser_core::dark::source()), &[], |_| {});
+            } else {
+                view.call("globalThis.r3dDark?.stop()", &[], |_| {});
+            }
+        }
     }
 
     /// After a change of what our scripts are to do. A page keeps those it was given when it loaded.
@@ -1467,10 +1498,18 @@ impl Host for Browser {
         if !self.private && r3dbrowser_core::logins::origin(uri).is_some() {
             let allowed = r3dbrowser_core::autoplay::policy(&self.settings.borrow(), uri, false) == Autoplay::Allow;
             let uri = uri.to_string();
+            let dark_theme = adw::StyleManager::default().is_dark();
+            let dark = r3dbrowser_core::dark::wanted(&self.settings.borrow(), &uri, dark_theme, false);
+            let site = uri.clone();
             self.site_switch(content, popover, "Autoplay on this site", allowed, move |this, on| {
-                r3dbrowser_core::autoplay::set_site(&mut this.settings.borrow_mut(), &uri, on);
+                r3dbrowser_core::autoplay::set_site(&mut this.settings.borrow_mut(), &site, on);
                 this.save_settings();
                 this.with_view(|view| view.reload(false));
+            });
+            self.site_switch(content, popover, "Dark pages on this site", dark, move |this, on| {
+                r3dbrowser_core::dark::set_site(&mut this.settings.borrow_mut(), &uri, on, dark_theme);
+                this.save_settings();
+                this.apply_dark_pages();
             });
         }
         self.about_site.set(Some(popover));
@@ -2469,6 +2508,8 @@ mod tests {
                         <button id="onetrust-pc-btn-handler" onclick="document.title='settings'">Cookies Settings</button>
                         <button id="onetrust-reject-all-handler" onclick="document.title='rejected'; this.closest('div').remove()">Reject All</button>
                         <button id="onetrust-accept-btn-handler" onclick="document.title='accepted'; this.closest('div').remove()">Accept All Cookies</button></div></div>"#.to_string(),
+                    "/dark" => "<!doctype html><title>dark</title><style>body { background: #151515; color: #eee }</style>Dark by itself".into(),
+                    "/framed" => "<!doctype html><title>framed</title><body style='background:#fff;color:#111'>Light<iframe src=/one></iframe>".into(),
                     "/file.pdf" => "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
                         3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]>>endobj\ntrailer<</Root 1 0 R>>\n".to_string(),
                     _ => format!("<!doctype html><title>x</title><body style='height:5000px'><input style='position:absolute;left:0;top:0;width:500px;height:100px'>\
@@ -2480,6 +2521,76 @@ mod tests {
             }
         });
         site
+    }
+
+    /// Pages are told of a dark browser, in every process, and light ones are darkened, as the theme,
+    /// the setting and the site's switch say, without being loaded again. Needs our own build of
+    /// WebKit; opens a window for some seconds.
+    /// usage: cargo test -- --ignored light_pages_are_darkened
+    #[test]
+    #[ignore]
+    fn light_pages_are_darkened() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve_pages();
+        let other = site.replace("127.0.0.1", "localhost");
+        /// Whether the page is told of a dark browser, whether it is darkened, and its frame, and
+        /// what it was given to keep.
+        const STATE: &str = "const marked = (page) => page.documentElement.hasAttribute('r3d-dark');
+            return [document.title, matchMedia('(prefers-color-scheme: dark)').matches, marked(document), ...Array.from(frames, (frame) => marked(frame.document)), globalThis.kept].join()";
+        glib::MainContext::default().block_on(async {
+            let becomes = async |wanted: &str| {
+                let last = Rc::new(RefCell::new(String::new()));
+                let polls = Cell::new(0);
+                until(&format!("the page is {wanted}"), || {
+                    if polls.replace(polls.get() + 1) % 20 == 0 {
+                        println!("{wanted}: {}", last.borrow());
+                        let last = last.clone();
+                        browser.with_view(|view| view.call(STATE, &[], move |said| *last.borrow_mut() = said.unwrap_or("no answer".into())));
+                    }
+                    *last.borrow() == wanted
+                })
+                .await;
+            };
+            let choose = |action: &str, value: &str| WidgetExt::activate_action(&browser.window, &format!("win.{action}"), Some(&value.to_variant())).unwrap();
+            choose("scheme", "Dark");
+            browser.open(&format!("{site}/framed"), true);
+            becomes("framed,true,true,true,").await;
+            // Another site has another process, which has to hear of it as well.
+            browser.navigate(&format!("{other}/dark"));
+            becomes("dark,true,false,").await;
+            browser.navigate(&format!("{site}/framed"));
+            becomes("framed,true,true,true,").await;
+            browser.with_view(|view| view.call("globalThis.kept = 'kept'", &[], |_| {}));
+            choose("scheme", "Light");
+            becomes("framed,false,false,false,kept").await;
+            choose("dark-pages", "Always");
+            becomes("framed,false,true,true,kept").await;
+            // The switch under the lock: for this site alone, and from then on.
+            r3dbrowser_core::dark::set_site(&mut browser.settings.borrow_mut(), &site, false, false);
+            browser.apply_dark_pages();
+            becomes("framed,false,false,false,kept").await;
+            browser.navigate(&format!("{other}/framed"));
+            becomes("framed,false,true,true,").await;
+            browser.navigate(&format!("{site}/framed"));
+            becomes("framed,false,false,false,").await;
+            choose("dark-pages", "Off");
+            browser.navigate(&format!("{other}/framed"));
+            becomes("framed,false,false,false,").await;
+        });
+        println!("light_pages_are_darkened passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 
     /// Tabs sleep, but not one that is typed in, and come back where they were; they are muted,

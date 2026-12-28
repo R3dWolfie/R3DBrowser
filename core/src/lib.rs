@@ -4,6 +4,7 @@ pub mod address;
 pub mod autoplay;
 pub mod consent;
 pub mod crash;
+pub mod dark;
 #[cfg(feature = "filters")]
 pub mod filters;
 pub mod firefox;

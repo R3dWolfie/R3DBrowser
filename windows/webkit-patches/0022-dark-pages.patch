@@ -1,0 +1,143 @@
+Pages can be told that the browser is dark, and the browser can bring a style sheet of its own.
+
+`WKPageSetUseDarkAppearance`: the function WebKit has for its tests tells only the process that runs now,
+and each new one, as for the next site, started light again. The page now keeps the answer.
+
+`WKUserContentControllerAddUserStyleSheet` and `WKUserContentControllerRemoveAllUserStyleSheets`: WebKit
+has user style sheets, but the C interface had no way to them. A page's own rules cannot undo one.
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index 01c16a9..0cd22fb 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -3310,6 +3310,16 @@ void WKPageSetIgnoresViewportScaleLimits(WKPageRef pageRef, bool ignoresViewport
+ #endif
+ }
+ 
++void WKPageSetUseDarkAppearance(WKPageRef pageRef, bool useDarkAppearance)
++{
++#if PLATFORM(WIN)
++    protect(toImpl(pageRef))->setUseDarkAppearance(useDarkAppearance);
++#else
++    UNUSED_PARAM(pageRef);
++    UNUSED_PARAM(useDarkAppearance);
++#endif
++}
++
+ void WKPageSetUseDarkAppearanceForTesting(WKPageRef pageRef, bool useDarkAppearance)
+ {
+     protect(toImpl(pageRef))->setUseDarkAppearanceForTesting(useDarkAppearance);
+diff --git a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+index b0166b4..4adff61 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
++++ b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+@@ -89,6 +89,9 @@ WK_EXPORT void WKPageEndPrinting(WKPageRef page);
+ typedef void (*WKPageDrawPrintedPageFunction)(const uint8_t* pixels, uint32_t bytesPerRow, void* functionContext);
+ WK_EXPORT void WKPageDrawPrintedPage(WKPageRef page, WKFrameRef frame, WKPrintInfo printInfo, uint32_t number, uint32_t width, uint32_t height, WKPageDrawPrintedPageFunction callback, void* context);
+ 
++// Windows only. Whether pages are told that the browser is dark, now and in every process to come.
++WK_EXPORT void WKPageSetUseDarkAppearance(WKPageRef page, bool useDarkAppearance);
++
+ WK_EXPORT bool WKPageGetIsControlledByAutomation(WKPageRef page);
+ WK_EXPORT void WKPageSetControlledByAutomation(WKPageRef page, bool controlled);
+ 
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp
+index 6b352d6..4673b12 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp
+@@ -32,6 +32,7 @@
+ #include "APIFrameInfo.h"
+ #include "APIScriptMessage.h"
+ #include "APIUserScript.h"
++#include "APIUserStyleSheet.h"
+ #include "InjectUserScriptImmediately.h"
+ #include "JavaScriptEvaluationResultUIProcess.h"
+ #include "WKAPICast.h"
+@@ -81,6 +82,18 @@ void WKUserContentControllerRemoveAllUserContentFilters(WKUserContentControllerR
+ #endif
+ }
+ 
++void WKUserContentControllerAddUserStyleSheet(WKUserContentControllerRef userContentControllerRef, WKStringRef source)
++{
++    Vector<String> pages { "http://*/*"_s, "https://*/*"_s, "file:///*"_s };
++    Ref sheet = API::UserStyleSheet::create(WebCore::UserStyleSheet { toWTFString(source), URL { }, WTF::move(pages) }, API::ContentWorld::pageContentWorldSingleton());
++    protect(toImpl(userContentControllerRef))->addUserStyleSheet(sheet);
++}
++
++void WKUserContentControllerRemoveAllUserStyleSheets(WKUserContentControllerRef userContentControllerRef)
++{
++    protect(toImpl(userContentControllerRef))->removeAllUserStyleSheets();
++}
++
+ class WebScriptMessageClient : public WebScriptMessageHandler::Client {
+     WTF_MAKE_TZONE_ALLOCATED(WebScriptMessageClient);
+ public:
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h
+index f9f7c2e..1266ee0 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h
++++ b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h
+@@ -43,6 +43,10 @@ WK_EXPORT void WKUserContentControllerRemoveAllUserScripts(WKUserContentControll
+ WK_EXPORT void WKUserContentControllerAddUserContentFilter(WKUserContentControllerRef userContentController, WKUserContentFilterRef userContentFilter);
+ WK_EXPORT void WKUserContentControllerRemoveAllUserContentFilters(WKUserContentControllerRef userContentController);
+ 
++/* A user's own style sheet, for every frame of http, https and file pages. */
++WK_EXPORT void WKUserContentControllerAddUserStyleSheet(WKUserContentControllerRef userContentController, WKStringRef source);
++WK_EXPORT void WKUserContentControllerRemoveAllUserStyleSheets(WKUserContentControllerRef userContentController);
++
+ typedef void (*WKScriptMessageHandlerCallback)(WKScriptMessageRef message, WKCompletionListenerRef reply, const void *context);
+ WK_EXPORT void WKUserContentControllerAddScriptMessageHandler(WKUserContentControllerRef userContentController, WKStringRef name, WKScriptMessageHandlerCallback callback, const void* context);
+ /* Only scripts in the world of that name can post to it. */
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 59abf7b..fbd2649 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -22474,10 +22474,24 @@ void WebPageProxy::didCommitCrossSiteLoadWithDataTransferFromPrevalentResource()
+ 
+ bool WebPageProxy::useDarkAppearance() const
+ {
++#if PLATFORM(WIN)
++    return m_useDarkAppearance;
++#else
+     RefPtr pageClient = this->pageClient();
+     return pageClient && pageClient->effectiveAppearanceIsDark();
++#endif
+ }
+ 
++#if PLATFORM(WIN)
++void WebPageProxy::setUseDarkAppearance(bool useDarkAppearance)
++{
++    if (m_useDarkAppearance == useDarkAppearance)
++        return;
++    m_useDarkAppearance = useDarkAppearance;
++    effectiveAppearanceDidChange();
++}
++#endif
++
+ bool WebPageProxy::useElevatedUserInterfaceLevel() const
+ {
+     RefPtr pageClient = this->pageClient();
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 0f957e1..c6a3f20 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -1887,6 +1887,9 @@ public:
+ 
+     void effectiveAppearanceDidChange();
+     bool useDarkAppearance() const;
++#if PLATFORM(WIN)
++    void setUseDarkAppearance(bool);
++#endif
+     bool useElevatedUserInterfaceLevel() const;
+     void setUseColorAppearance(bool useDarkAppearance, bool useElevatedUserInterfaceLevel);
+     void setUseDarkAppearanceForTesting(bool);
+@@ -4950,6 +4953,10 @@ private:
+ 
+     bool m_hasNetworkRequestsInProgress { false };
+ 
++#if PLATFORM(WIN)
++    bool m_useDarkAppearance { false };
++#endif
++
+     HashSet<CheckedRef<WebProcessProxy>> m_unresponsiveProcesses;
+ 
+     HashMap<WebCore::FrameIdentifier, RefPtr<PendingPostMessages>> m_pendingPostMessages;

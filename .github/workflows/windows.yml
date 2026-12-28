@@ -133,6 +133,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture tabs_sleep_and_come_back
+      - name: Test that light pages are darkened
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture light_pages_are_darkened
       - name: Test that pages are printed and PDFs shown
         working-directory: windows
         timeout-minutes: 5

@@ -202,6 +202,7 @@ impl Tab {
     }
 
     fn put(self: &Rc<Self>, view: Rc<View>, empty: bool) {
+        view.set_dark(adw::StyleManager::default().is_dark());
         let page = Rc::downgrade(&view);
         backdrop::lay(view.window(), empty, move || {
             if let Some(page) = page.upgrade() {

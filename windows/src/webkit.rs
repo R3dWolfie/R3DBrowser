@@ -74,6 +74,9 @@ api! {
     WKUserContentControllerCreate() -> Ref;
     WKUserContentControllerAddUserScript(Ref, Ref);
     WKUserContentControllerRemoveAllUserScripts(Ref);
+    WKUserContentControllerAddUserStyleSheet(Ref, Ref);
+    WKUserContentControllerRemoveAllUserStyleSheets(Ref);
+    WKPageSetUseDarkAppearance(Ref, bool);
     WKUserContentControllerAddUserContentFilter(Ref, Ref);
     WKUserContentControllerRemoveAllUserContentFilters(Ref);
     WKUserContentExtensionStoreCreate(Ref) -> Ref;
@@ -704,6 +707,8 @@ pub struct Scripts<'a> {
     /// Take YouTube's ads out of what its player is given: they come from where its videos do.
     pub block_ads: bool,
     pub reject_cookies: bool,
+    /// Darkens light pages, if any are to be.
+    pub dark: Option<String>,
 }
 
 /// What all pages share: cookies, caches and the pool of page processes.
@@ -801,6 +806,13 @@ impl Engine {
         wk!(WKUserContentControllerAddUserScript(self.content.0, forms.0));
         if let Some(protection) = scripts.protection {
             add(protection, false);
+        }
+        wk!(WKUserContentControllerRemoveAllUserStyleSheets(self.content.0));
+        if let Some(dark) = scripts.dark {
+            // Every frame, and before the page's first script: it is looked at before it is drawn.
+            let dark = Owned(wk!(WKUserScriptCreateWithSourceInWorld(string(&dark).0, AT_DOCUMENT_START, false, string(WORLD).0)));
+            wk!(WKUserContentControllerAddUserScript(self.content.0, dark.0));
+            wk!(WKUserContentControllerAddUserStyleSheet(self.content.0, string(r3dbrowser_core::dark::STYLE).0));
         }
     }
 
@@ -992,6 +1004,11 @@ impl View {
     pub fn set_reachable(&self, reachable: bool) {
         // SAFETY: as in `place`.
         unsafe { EnableWindow(self.window(), i32::from(reachable)) };
+    }
+
+    /// Whether the page is told that the browser is dark.
+    pub fn set_dark(&self, dark: bool) {
+        wk!(WKPageSetUseDarkAppearance(self.page, dark));
     }
 
     pub fn redraw(&self) {

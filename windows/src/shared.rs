@@ -29,6 +29,8 @@ pub struct Shared {
     pub blocker: OnceCell<Rc<Blocker>>,
     /// The script of fingerprint.rs. Made once, so that a site reads the same all session.
     pub protection: OnceCell<String>,
+    /// What pages were last told: that the browser is dark, and the script that darkens light ones.
+    pub dark: RefCell<Option<(bool, Option<String>)>>,
     /// Crashes are being looked for, or asked about: not again until that is over.
     pub crashes: Cell<bool>,
     /// The printer and paper chosen last.
@@ -77,6 +79,7 @@ impl Shared {
             engine: OnceCell::new(),
             blocker: OnceCell::new(),
             protection: OnceCell::new(),
+            dark: RefCell::default(),
             crashes: Cell::default(),
             print_settings: RefCell::default(),
             css,

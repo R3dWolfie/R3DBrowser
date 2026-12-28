@@ -1,65 +1,21 @@
-//! Dark pages: light sites shown dark. WebKit already tells pages that the browser is dark, and
-//! those with a dark look of their own use it; this is for the rest. `dark.js` looks at a page
-//! once its own styles are in, and only a light one gets darkened.
+//! Dark pages: light sites shown dark, in the tabs of this version. What decides, and what runs in
+//! the pages, is in `core/src/dark.rs`.
 use crate::browser::{Browser, Tab};
 use crate::passwords;
-use crate::settings::{DarkPages, Settings};
 use adw::prelude::*;
 use gtk::gio;
 use gtk::glib::{self, clone};
+pub use r3dbrowser_core::dark::{CHOICES, KIND, set_site, wanted};
+use r3dbrowser_core::dark::{STYLE, source};
 use std::cell::OnceCell;
 use std::rc::Rc;
 use webkit6::prelude::*;
 use webkit6::{UserContentInjectedFrames, UserScript, UserScriptInjectionTime, UserStyleLevel, UserStyleSheet};
 
-/// The name of a site's own answer in `Settings::permissions`.
-pub const KIND: &str = "dark";
 /// Isolated script world, so pages cannot reach the code that darkens them.
 const WORLD: &str = "r3dbrowser-dark";
-pub const CHOICES: &[(&str, DarkPages)] = &[("Off", DarkPages::Off), ("With a dark theme", DarkPages::WithDarkTheme), ("Always", DarkPages::Always)];
 
 thread_local!(static INJECTED: OnceCell<(UserScript, UserStyleSheet)> = const { OnceCell::new() });
-
-/// What the setting says for every site: dark pages or not.
-fn everywhere(settings: &Settings, dark_theme: bool) -> bool {
-    match settings.dark_pages {
-        DarkPages::Off => false,
-        DarkPages::WithDarkTheme => dark_theme,
-        DarkPages::Always => true,
-    }
-}
-
-/// Whether a light page at `uri` is to be darkened: the site's own answer, or else the setting.
-/// Only pages of the web and files; a private window does not use what is remembered for sites.
-pub fn wanted(settings: &Settings, uri: &str, dark_theme: bool, private: bool) -> bool {
-    if !["http://", "https://", "file://"].iter().any(|scheme| uri.starts_with(scheme)) {
-        return false;
-    }
-    let origin = passwords::origin(uri).filter(|_| !private);
-    let site = origin.and_then(|origin| settings.permissions.get(&origin)?.get(KIND).copied());
-    site.unwrap_or_else(|| everywhere(settings, dark_theme))
-}
-
-/// Remembers whether the site at `uri` gets dark pages. An answer that says what the setting says
-/// already is not kept.
-pub fn set_site(settings: &mut Settings, uri: &str, on: bool, dark_theme: bool) {
-    let Some(origin) = passwords::origin(uri) else { return };
-    if on == everywhere(settings, dark_theme) {
-        if let Some(site) = settings.permissions.get_mut(&origin) {
-            site.remove(KIND);
-            if site.is_empty() {
-                settings.permissions.remove(&origin);
-            }
-        }
-    } else {
-        settings.permissions.entry(origin).or_default().insert(KIND.into(), on);
-    }
-}
-
-/// `dark.js`, in a block of its own so that it can be run again in a page that has it.
-fn source() -> String {
-    format!("{{ {} }}", include_str!("dark.js"))
-}
 
 /// Puts the look at pages into the view of `tab`, or takes it out, as the settings and the site
 /// it shows ask. `live` also acts on the page that is there now, for when a setting has changed;
@@ -82,7 +38,7 @@ pub fn apply(browser: &Browser, tab: &Tab, live: bool) {
                 let (frames, time) = (UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start);
                 let pages = ["http://*/*", "https://*/*", "file:///*"];
                 let script = UserScript::for_world(&source(), frames, time, WORLD, &pages, &[]);
-                (script, UserStyleSheet::new(include_str!("dark.css"), frames, UserStyleLevel::User, &pages, &[]))
+                (script, UserStyleSheet::new(STYLE, frames, UserStyleLevel::User, &pages, &[]))
             });
             content.add_script(script);
             content.add_style_sheet(sheet);
@@ -147,45 +103,8 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::Scheme;
+    use crate::settings::{DarkPages, Scheme};
     use crate::testing::{self, js, page, pause, serve, until};
-
-    #[test]
-    fn the_setting_the_theme_and_the_site_decide() {
-        let mut settings = Settings::default();
-        let (site, other) = ("https://news.test/today", "https://other.test/");
-        assert!(wanted(&settings, site, true, false), "with a dark theme is the default");
-        assert!(!wanted(&settings, site, false, false));
-        // Only pages of the web and files: nothing of the browser's own.
-        for own in ["", "about:blank", "webkit-extension://id/page.html", "data:text/html,x", "view-source:https://news.test/"] {
-            assert!(!wanted(&settings, own, true, false), "{own}");
-        }
-        assert!(wanted(&settings, "file:///home/me/notes.html", true, false));
-
-        // Off for one site, which leaves nothing behind when it is switched on again.
-        set_site(&mut settings, site, false, true);
-        assert!(!settings.permissions["https://news.test"][KIND]);
-        assert!(!wanted(&settings, site, true, false) && wanted(&settings, other, true, false));
-        assert!(wanted(&settings, site, true, true), "a private window uses nothing remembered");
-        settings.permissions.get_mut("https://news.test").unwrap().insert("camera".into(), true);
-        set_site(&mut settings, site, true, true);
-        assert_eq!(settings.permissions["https://news.test"].keys().collect::<Vec<_>>(), ["camera"]);
-        settings.permissions.clear();
-        set_site(&mut settings, site, true, true);
-        assert!(settings.permissions.is_empty());
-
-        // On for one site while the browser is light, or the setting is off.
-        set_site(&mut settings, site, true, false);
-        assert!(wanted(&settings, site, false, false) && !wanted(&settings, other, false, false));
-        settings.dark_pages = DarkPages::Off;
-        assert!(wanted(&settings, site, true, false) && !wanted(&settings, other, true, false));
-        settings.dark_pages = DarkPages::Always;
-        assert!(wanted(&settings, other, false, false));
-        set_site(&mut settings, site, true, false);
-        assert!(settings.permissions.is_empty(), "what the setting says already is not kept");
-        set_site(&mut settings, "about:blank", false, false);
-        assert!(settings.permissions.is_empty());
-    }
 
     const LIGHT: &str = "<!doctype html><title>light</title><body style='margin:0;background:#fff;color:#111'><p>Text</p>
         <img id=picture src=/picture.png width=40 height=40><iframe id=inner src=/frame></iframe>";
