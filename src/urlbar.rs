@@ -14,6 +14,20 @@ use std::rc::Rc;
 
 pub type UrlBar = r3dbrowser_widgets::urlbar::UrlBar<Browser>;
 
+impl r3dbrowser_widgets::history_view::Window for Browser {
+    fn below(&self) -> Option<gtk::Widget> {
+        Some(self.window.clone().upcast())
+    }
+
+    fn open_behind(self: &Rc<Self>, url: &str) {
+        self.open(url, false);
+    }
+
+    fn say(self: &Rc<Self>, text: &str) {
+        self.toast(text);
+    }
+}
+
 impl Host for Browser {
     fn store(&self) -> &Store {
         &self.app.store
@@ -141,7 +155,7 @@ impl Host for Browser {
 mod tests {
     use super::*;
     use crate::app::App;
-    use crate::history_view;
+    use r3dbrowser_widgets::history_view;
     use crate::settings::Scheme;
     use crate::store::{Bookmark, Store, Visit};
     use adw::prelude::*;

@@ -1141,6 +1141,7 @@ name = "r3dbrowser-widgets"
 version = "0.0.0"
 dependencies = [
  "gtk4",
+ "libadwaita",
  "r3dbrowser-core",
 ]
 

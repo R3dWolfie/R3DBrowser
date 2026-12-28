@@ -1,7 +1,7 @@
 //! Every command, in one table: menus, shortcuts and their settings page are all made from it.
 use crate::browser::Browser;
 use crate::dialogs;
-use crate::history_view;
+use r3dbrowser_widgets::history_view;
 use gtk::glib;
 use gtk::prelude::*;
 use std::rc::Rc;

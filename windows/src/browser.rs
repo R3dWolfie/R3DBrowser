@@ -14,7 +14,7 @@ use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
 use r3dbrowser_core::filters::Lists;
-use r3dbrowser_widgets::icons;
+use r3dbrowser_widgets::{history_view, icons};
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
 use std::cell::{Cell, Ref as Borrowed, RefCell};
 use std::collections::BTreeSet;
@@ -52,6 +52,8 @@ const ACTIONS: &[Action] = &[
     action("mute-tab", &["<Ctrl>m"], |b| b.toggle_mute()),
     action("pin-tab", &[], |b| b.toggle_pin()),
     action("move-tab-to-window", &[], |b| b.move_tab_to_new_window()),
+    action("history", &["<Ctrl>h"], history_view::show),
+    action("clear-history", &["<Ctrl><Shift>Delete"], |b| history_view::clear(b, || {})),
     action("downloads", &["<Ctrl>j", "<Ctrl><Shift>y"], |b| b.show_downloads()),
     action("sleep-tab", &[], |b| b.sleep_tab()),
     action("new-window", &["<Ctrl>n"], |b| drop(b.open_window(false))),
@@ -1370,6 +1372,21 @@ impl Browser {
     }
 }
 
+impl history_view::Window for Browser {
+    /// Nothing GTK draws can be seen on top of a page, so a dialog here has a window of its own.
+    fn below(&self) -> Option<gtk::Widget> {
+        None
+    }
+
+    fn open_behind(self: &Rc<Self>, url: &str) {
+        self.open(url, false);
+    }
+
+    fn say(self: &Rc<Self>, text: &str) {
+        self.notify(text, None);
+    }
+}
+
 impl Host for Browser {
     fn store(&self) -> &Store {
         &self.store
@@ -1486,7 +1503,7 @@ fn main_menu() -> gio::Menu {
     settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
     settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
     settings.append_submenu(Some("Theme"), &choices("scheme", ["Dark", "Light", "System"].map(|s| (s, s.to_string())).to_vec()));
-    menu.append_section(None, &section(&[("Passwords…", "passwords")]));
+    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords…", "passwords")]));
     menu.append_section(None, &settings);
     menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("Make Default Browser", "default-browser"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu

@@ -18,7 +18,6 @@ mod fingerprint;
 mod footprint;
 mod gestures;
 mod groups;
-mod history_view;
 mod import;
 mod menu;
 mod newtab;

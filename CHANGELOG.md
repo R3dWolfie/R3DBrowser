@@ -10,6 +10,8 @@ release whose number is higher than its own.
 - Windows: more than one window (Ctrl+N). A tab can be dragged out into a window of its own or into
   another one, and all windows come back at the next start.
 - Windows: tabs, history and the address bar show the icons of sites, and tabs can be pinned.
+- Windows: a page for history (Ctrl+H), by day and with search, and Clear Recent History
+  (Ctrl+Shift+Delete), as on Linux.
 - Windows: a list of downloads behind a button of the toolbar (Ctrl+J), which can also cancel one. What
   is downloaded is marked as coming from the internet, so that Windows warns before it runs a program.
 - Windows: HTTPS-only mode, and under the lock in the address bar switches for ads and for autoplay on
