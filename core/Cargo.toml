@@ -14,10 +14,14 @@ filters = ["dep:adblock"]
 
 [dependencies]
 adblock = { version = "0.13", default-features = false, features = ["content-blocking", "embedded-domain-resolver", "full-regex-handling", "single-thread"], optional = true }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1.0.105"
+getrandom = "0.4"
 gio = "0.22"
 glib = "0.22"
+libloading = "0.9.1"
 minisign-verify = "0.3"
 rusqlite = "0.44"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11"

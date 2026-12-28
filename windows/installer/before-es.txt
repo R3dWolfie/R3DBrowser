@@ -4,4 +4,4 @@ Las páginas web no se ejecutan en un entorno aislado (sandbox). Si una página 
 
 Se actualiza sola: cada versión nueva se descarga en segundo plano y se instala al cerrar el navegador. Puedes desactivarlo en el menú.
 
-Todavía no funcionan: las contraseñas guardadas, el rellenado de formularios, las extensiones, las ventanas privadas y la sincronización.
+Todavía no funcionan: las extensiones, las ventanas privadas, la sincronización y las videollamadas.

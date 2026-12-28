@@ -2,7 +2,8 @@
 //! would jump the page 100 pixels at once. The notch is handed to WebKit in smaller parts instead,
 //! as a touchpad would send it.
 //!
-//! The same hook keeps Esc from a page that fills the screen, so that no page can hold on to it.
+//! The same hook hands the browser some keys first: Esc from a page that fills the screen, so that
+//! no page can hold on to it, and those that move in the list under a login field.
 //! WebKit would end full screen on Esc by itself, but looks for a kind of key press that its
 //! Windows port never sends. And it notes what else is held with a key, see keys.rs, and tells
 //! when the page got the keyboard.
@@ -10,9 +11,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_CHAR, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
     WM_SETFOCUS, WM_SYSKEYDOWN, WM_TIMER, WNDPROC,
 };
 
@@ -24,7 +25,9 @@ const NOTCH: i32 = WHEEL_DELTA as i32;
 struct State {
     /// WebKit's own window procedure.
     webkit: WNDPROC,
-    escape: Rc<dyn Fn() -> bool>,
+    key: Rc<dyn Fn(u16) -> bool>,
+    /// The browser took the last key: the character that Windows makes of it is not for the page.
+    took: bool,
     focused: Rc<dyn Fn()>,
     /// What is still to be scrolled, in wheel units.
     left: i32,
@@ -43,14 +46,15 @@ fn part(left: i32) -> i32 {
     left.signum() * (left.abs() / 4).max(8).min(left.abs())
 }
 
-/// Makes the wheel glide over the window of a page, and asks `escape` first when Esc is pressed
-/// there: if it says yes, the page does not hear of it. Calls `focused` when the page gets the keyboard.
-pub fn hook(window: HWND, escape: Rc<dyn Fn() -> bool>, focused: Rc<dyn Fn()>) {
+/// Makes the wheel glide over the window of a page. Asks `key` first when Esc, Enter, Up or Down is
+/// pressed there alone: if it says yes, the page does not hear of it. Calls `focused` when the page
+/// gets the keyboard.
+pub fn hook(window: HWND, key: Rc<dyn Fn(u16) -> bool>, focused: Rc<dyn Fn()>) {
     // SAFETY: the window was just made, on this thread.
     let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     // SAFETY: what Windows gave as the window procedure is one.
     let webkit = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
-    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, escape, focused, left: 0, keys: 0, at: 0 }));
+    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, key, took: false, focused, left: 0, keys: 0, at: 0 }));
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -65,10 +69,19 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
     };
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            let escape = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.escape.clone()));
-            let ours = wparam == usize::from(VK_ESCAPE) && message == WM_KEYDOWN && escape.is_some_and(|escape| escape());
-            if ours { 0 } else { pass(message, wparam, crate::keys::note(lparam)) }
+            let noted = crate::keys::note(lparam);
+            let key = [VK_ESCAPE, VK_RETURN, VK_UP, VK_DOWN].into_iter().find(|key| wparam == usize::from(*key));
+            let key = key.filter(|key| message == WM_KEYDOWN && (*key == VK_ESCAPE || crate::keys::held(noted).is_empty()));
+            let ask = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.key.clone()));
+            let ours = key.zip(ask).is_some_and(|(key, ask)| ask(key));
+            WINDOWS.with_borrow_mut(|all| {
+                if let Some(state) = all.get_mut(&window.addr()) {
+                    state.took = ours;
+                }
+            });
+            if ours { 0 } else { pass(message, wparam, noted) }
         }
+        WM_CHAR if WINDOWS.with_borrow_mut(|all| all.get_mut(&window.addr()).is_some_and(|state| std::mem::take(&mut state.took))) => 0,
         WM_SETFOCUS => {
             if let Some(focused) = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.focused.clone())) {
                 focused();

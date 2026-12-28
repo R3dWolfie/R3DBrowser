@@ -4,8 +4,9 @@ use crate::history::{self, Places};
 use crate::settings::{ACCENTS, Fingerprinting, SEARCH_ENGINES, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
+use crate::passwords::Vault;
 use crate::webkit::{Engine, Ref, View};
-use crate::{address, crash, dialogs, fingerprint, keys, update};
+use crate::{address, crash, dialogs, fingerprint, keys, password_window, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -17,7 +18,7 @@ use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, ReleaseCapture, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, ReleaseCapture, SetFocus, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongPtrW, MSG, SetWindowLongPtrW, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CLIPCHILDREN,
 };
@@ -75,6 +76,7 @@ const ACTIONS: &[Action] = &[
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
+    action("passwords", &[], password_window::open),
     action("check-for-updates", &[], |b| b.check_for_updates(true)),
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
@@ -135,7 +137,8 @@ pub struct Browser {
     engine: OnceCell<Engine>,
     /// Starts with WebKit. Absent with a WebKit that cannot block, as its own build for Windows.
     blocker: OnceCell<Rc<Blocker>>,
-    settings: RefCell<Settings>,
+    pub settings: RefCell<Settings>,
+    vault: OnceCell<Vault>,
     css: gtk::CssProvider,
     logo: gdk::Texture,
     data: PathBuf,
@@ -259,6 +262,7 @@ impl Browser {
             engine: OnceCell::new(),
             blocker: OnceCell::new(),
             settings: RefCell::new(settings),
+            vault: OnceCell::new(),
             css,
             logo,
             data: data.into(),
@@ -614,7 +618,7 @@ impl Browser {
         self.all.borrow().iter().find(|tab| tab.page() == page).cloned()
     }
 
-    fn current(&self) -> Option<Rc<Tab>> {
+    pub fn current(&self) -> Option<Rc<Tab>> {
         self.tabs.selected_page().and_then(|page| self.tab_of(&page))
     }
 
@@ -682,6 +686,9 @@ impl Browser {
             self.end_full_screen(); // The page that filled the screen is closed or behind another.
         }
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
+        for other in self.all.borrow().iter() {
+            other.forms.in_front(Rc::ptr_eq(other, &tab));
+        }
         tab.wake();
         self.find.set_search_mode(false);
         self.bar.reset(); // What was typed belonged to the tab that was in front.
@@ -759,9 +766,13 @@ impl Browser {
         }
     }
 
-    /// Esc was pressed in the page in front. Returns whether that was to end full screen.
-    pub fn escape(self: &Rc<Self>) -> bool {
-        let full = self.full_screen.borrow().is_some();
+    /// A key was pressed in the page in front that may be for the browser: for the list under a
+    /// login field, or Esc to end full screen. Returns whether it was.
+    pub fn page_key(self: &Rc<Self>, key: u16) -> bool {
+        if self.current().is_some_and(|tab| self.list_key(&tab, key)) {
+            return true;
+        }
+        let full = key == VK_ESCAPE && self.full_screen.borrow().is_some();
         if full {
             let this = self.clone();
             glib::idle_add_local_once(move || this.end_full_screen());
@@ -879,7 +890,7 @@ impl Browser {
         }
     }
 
-    fn focus_page(&self) {
+    pub fn focus_page(&self) {
         if let Some(tab) = self.current().filter(|tab| !tab.failed())
             && let Some(view) = tab.view()
         {
@@ -1159,7 +1170,19 @@ impl Browser {
         }
     }
 
-    fn save_settings(&self) {
+    /// The saved logins. The file is opened, and made, when they are first asked for.
+    pub fn vault(&self) -> anyhow::Result<&Vault> {
+        if self.vault.get().is_none() {
+            let _ = self.vault.set(Vault::open(&self.data.join("passwords.db"))?);
+        }
+        Ok(self.vault.get().expect("set just now"))
+    }
+
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
+    pub fn save_settings(&self) {
         if let Err(why) = self.settings.borrow().save(&self.data.join("settings.json")) {
             eprintln!("could not save the settings: {why}");
         }
@@ -1261,6 +1284,7 @@ fn main_menu() -> gio::Menu {
     settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
     settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
     settings.append_submenu(Some("Theme"), &choices("scheme", ["Dark", "Light", "System"].map(|s| (s, s.to_string())).to_vec()));
+    menu.append_section(None, &section(&[("Passwords…", "passwords")]));
     menu.append_section(None, &settings);
     menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
@@ -2182,6 +2206,194 @@ mod tests {
             }
         });
         (format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"))
+    }
+
+    /// A site to sign in to. The title says what its fields hold, and what the page can see of ours.
+    fn serve_logins() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let field = |id: &str, top: u32, more: &str| format!("<input id={id} name={id} {more} style='position:absolute;left:0;top:{top}px;width:500px;height:100px'>");
+        // Without a button, Enter does not send a form that has two fields.
+        let say = "<button form='f' style='position:absolute;left:0;top:450px'>Go</button><script>setInterval(() => document.title = `Login ${u.value}/${p.value} ${window.webkit?.messageHandlers?.r3dbrowser}/${window.r3dforms} ${location.search}`, 50)</script>";
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let path = String::from_utf8_lossy(&request[..length]).split([' ', '?']).nth(1).unwrap_or_default().to_string();
+                let body = match path.as_str() {
+                    "/login" => format!("<title>Loading</title><form id='f' action='/done'>{}{}</form>{say}", field("u", 0, "autocomplete=username"), field("p", 150, "type=password")),
+                    "/new" => format!(
+                        "<title>Loading</title><form id='f' action='/done'>{}{}{}</form>{say}",
+                        field("u", 0, "autocomplete=username"),
+                        field("p", 150, "type=password autocomplete=new-password"),
+                        field("again", 300, "type=password autocomplete=new-password")
+                    ),
+                    _ => "<title>Done</title>".into(),
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all((head + &body).as_bytes());
+            }
+        });
+        site
+    }
+
+    /// Signs in as a person does, keeps the login, has it filled in again, and picks one of two
+    /// from the list. Needs our own build of WebKit; opens a window for some seconds.
+    /// usage: cargo test -- --ignored logins_are_saved_and_filled
+    #[test]
+    #[ignore]
+    fn logins_are_saved_and_filled() {
+        use crate::passwords::{Entry, Login};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN};
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR;
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve_logins();
+        let entry = |name: &str| Entry { origin: site.clone(), username: name.into() };
+        glib::MainContext::default().block_on(async {
+            let pause = |ms: u64| glib::timeout_future(Duration::from_millis(ms));
+            let visits = Cell::new(0);
+            let go = async |path: &str| {
+                // Each visit has a number, which the page says: the one before it looks the same.
+                visits.set(visits.get() + 1);
+                let visit = format!("?{}", visits.get());
+                browser.bar.entry.set_text(&format!("{site}{path}{visit}"));
+                browser.bar.entry.emit_activate();
+                until(&format!("{path} loads"), || title(&browser).starts_with("Login ") && title(&browser).ends_with(&format!(" {visit}"))).await;
+            };
+            let page = || browser.current().unwrap().view().unwrap().window();
+            let click_at = async |top: i32| {
+                for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+                    unsafe { PostMessageW(page(), message, buttons, (top << 16 | 100) as LParam) };
+                }
+                pause(300).await;
+            };
+            let type_in = async |text: &str| {
+                for letter in text.encode_utf16() {
+                    unsafe { PostMessageW(page(), WM_CHAR, letter.into(), 1) };
+                }
+                pause(300).await;
+            };
+            let press = async |key: u16| {
+                // Without the two highest bits Windows takes letting go for pressing it once more.
+                const LET_GO: LParam = 0xc000_0001;
+                unsafe { PostMessageW(page(), WM_KEYDOWN, key.into(), 1) };
+                unsafe { PostMessageW(page(), WM_KEYUP, key.into(), LET_GO) };
+                pause(200).await;
+            };
+            let sign_in = async |name: &str, secret: &str| {
+                go("/login").await;
+                click_at(50).await;
+                type_in(name).await;
+                click_at(200).await;
+                type_in(secret).await;
+                assert!(title(&browser).starts_with(&format!("Login {name}/{secret} ")), "{}", title(&browser));
+                press(VK_RETURN).await;
+                until("signed in", || title(&browser) == "Done").await;
+            };
+            let offer = || browser.offered(&browser.current().unwrap());
+            let listed = || browser.listed(&browser.current().unwrap());
+            let secret = |name: &str| browser.vault().unwrap().secret(&entry(name)).unwrap();
+
+            sign_in("me", "one").await;
+            until("saving is offered", || offer().is_some_and(|(heading, _)| heading == "Save Password?")).await;
+            assert_eq!(secret("me"), None, "nothing is kept before the answer");
+            offer().unwrap().1[0].emit_clicked();
+            until("the offer goes", || offer().is_none()).await;
+            assert_eq!(secret("me").as_deref(), Some("one"));
+
+            go("/login").await;
+            until("the only login is filled in", || title(&browser).starts_with("Login me/one ")).await;
+            assert!(title(&browser).contains(" undefined/undefined "), "the page sees nothing of ours: {}", title(&browser));
+
+            // With two, the user picks.
+            browser.vault().unwrap().save(&Login { origin: site.clone(), username: "other".into(), password: "two".into() }).unwrap();
+            go("/login").await;
+            pause(1500).await;
+            assert!(title(&browser).starts_with("Login / "), "none of two is filled in unasked: {}", title(&browser));
+            click_at(50).await;
+            until("a click lists both", || listed() == ["me", "other", "Manage Passwords"]).await;
+            pause(600).await; // It takes nothing at once, see `GUARD`.
+            let selected = || browser.selected_login(&browser.current().unwrap());
+            assert_eq!(listed().len(), 3, "the list stays open");
+            press(VK_DOWN).await;
+            assert_eq!(selected(), Some(0), "Down selects the first");
+            press(VK_DOWN).await;
+            assert_eq!(selected(), Some(1), "and then the second");
+            press(VK_RETURN).await;
+            until("the second one is filled in", || title(&browser).starts_with("Login other/two ")).await;
+            pause(1000).await;
+            assert!(title(&browser).starts_with("Login "), "the Enter that picked it did not send the form");
+            assert!(listed().is_empty(), "and the list does not come back");
+            go("/login").await;
+            click_at(50).await;
+            until("they are listed again", || listed().len() == 3).await;
+            type_in("ot").await;
+            until("typing narrows the list", || listed() == ["other", "Manage Passwords"]).await;
+            press(VK_ESCAPE).await;
+            until("Esc closes it", || listed().is_empty()).await;
+
+            sign_in("me", "changed").await;
+            until("a new password is offered as an update", || offer().is_some_and(|(heading, _)| heading == "Update Password?")).await;
+            // It waits, also while another tab is in front.
+            browser.open("", true);
+            until("the offer is not over another tab", || browser.offered(&browser.all.borrow()[0]).is_none()).await;
+            browser.close_page(browser.current().unwrap().page());
+            until("it is back with its tab", || offer().is_some()).await;
+            offer().unwrap().1[0].emit_clicked();
+            until("the offer goes", || offer().is_none()).await;
+            assert_eq!(secret("me").as_deref(), Some("changed"));
+            sign_in("me", "changed").await;
+            pause(1000).await;
+            assert!(offer().is_none(), "what is known is not offered");
+
+            go("/new").await;
+            click_at(200).await;
+            until("a strong password is offered", || listed() == ["Use a Strong Password", "Manage Passwords"]).await;
+            pause(600).await;
+            press(VK_DOWN).await;
+            press(VK_RETURN).await;
+            let made = || title(&browser).split(['/', ' ']).nth(2).unwrap_or_default().to_string();
+            until("it is filled in", || made().chars().count() >= 12).await;
+            click_at(50).await;
+            type_in("fresh").await;
+            click_at(200).await;
+            press(VK_RETURN).await;
+            until("signed up", || title(&browser) == "Done").await;
+            until("saving it is offered", || offer().is_some()).await;
+            offer().unwrap().1[0].emit_clicked();
+            until("it is kept", || secret("fresh").is_some_and(|made| made.chars().count() == 20)).await;
+
+            sign_in("nobody", "x1").await;
+            until("saving is offered again", || offer().is_some()).await;
+            offer().unwrap().1[2].emit_clicked();
+            assert!(browser.settings.borrow().never_save.contains(&site));
+            sign_in("nobody", "x2").await;
+            pause(1000).await;
+            assert!(offer().is_none() && secret("nobody").is_none(), "never here means never");
+
+            // The window with all of them.
+            WidgetExt::activate_action(&browser.window, "win.passwords", None).unwrap();
+            let window = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().as_deref() == Some("Passwords"));
+            until("the window with the passwords opens", || window().is_some_and(|w| w.is_mapped())).await;
+            pause(500).await;
+            window().unwrap().close();
+            until("and closes", || window().is_none()).await;
+        });
+        println!("logins_are_saved_and_filled passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 
     /// What a page reads of this computer is the same each time on one site, something else on

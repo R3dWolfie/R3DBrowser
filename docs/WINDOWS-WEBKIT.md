@@ -801,6 +801,10 @@ import libraries and pkg-config files of GLib and GStreamer, and nothing else of
 `build\media`, which is kept with the tree. When either download changes, WebKit is built again
 against it. The script notices changed options and configures again.
 
+Scripts in a world of their own are `0016`: three functions that take the name of a world, beside
+those that only know the page's. `windows/src/webkit.rs` uses them for `src/page.js` and
+`src/fill.js`, and WebKit without this patch does not start with the browser.
+
 Full screen for pages is `0005`. The C interface has callbacks for it, called "for testing", and
 the Windows port alone ignored them; the patch has it keep them, as the GTK port does, and has them
 called when WebKit ends full screen by itself too. `windows/src/webkit.rs` switches the setting on.
@@ -864,7 +868,8 @@ checked; it decides how strict step 2 can be.
 ## 5. Gaps in the C interface
 
 Checked in `Source/WebKit/UIProcess/API/C` and `Source/WebKit/WebProcess/InjectedBundle/API/c`.
-All four are still missing at this commit. An injected bundle is a DLL of ours that WebKit loads
+All four are missing at this commit; the last one came with our patch `0016` (December 2026), which
+saved passwords needed. An injected bundle is a DLL of ours that WebKit loads
 into each page process; the browser does not have one yet.
 
 | Gap | In the C interface | With an injected bundle | With a patch |

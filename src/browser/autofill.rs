@@ -142,19 +142,6 @@ fn row(item: &Item) -> gtk::ListBoxRow {
     row
 }
 
-/// Whether a login may be filled in here without being asked for: over an encrypted connection,
-/// or on this computer or the local network, where routers and the like have no certificates.
-fn fills_unasked(origin: &str) -> bool {
-    let Ok(uri) = glib::Uri::parse(origin, glib::UriFlags::NONE) else { return false };
-    let host = uri.host().unwrap_or_default().to_lowercase();
-    let local = || match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-        Err(_) => host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local"),
-    };
-    uri.scheme() == "https" || (uri.scheme() == "http" && local())
-}
-
 fn card_title(brand: &str, last4: &str, month: u8, year: u16) -> String {
     format!("{brand} •••• {last4}, {month:02}/{:02}", year % 100)
 }
@@ -356,7 +343,7 @@ impl Browser {
     /// Fills in the site's only login, or the one that the sign-in began with. `form` is what
     /// `page.js` says about the login form it found.
     pub(super) async fn fill_login(self: Rc<Self>, tab: Rc<Tab>, form: Value) {
-        let Some(origin) = tab.fillable_origin().filter(|o| fills_unasked(o)) else { return };
+        let Some(origin) = tab.fillable_origin().filter(|o| passwords::fills_unasked(o)) else { return };
         if !self.app.settings.borrow().fill_logins || tab.autofill.refused.get() {
             return;
         }
@@ -639,16 +626,6 @@ mod tests {
     use super::*;
     use crate::testing::{self, button, js, page, pause, serve, until};
     use std::ffi::{c_int, c_uint, c_ulong, c_void};
-
-    #[test]
-    fn logins_are_filled_unasked_only_where_it_is_safe() {
-        for yes in ["https://a.test", "http://localhost:3000", "http://router.local", "http://192.168.1.1", "http://10.0.0.1", "http://127.0.0.1:81", "http://[::1]:80", "http://[fd00::1]"] {
-            assert!(fills_unasked(yes), "{yes}");
-        }
-        for no in ["http://a.test", "http://8.8.8.8", "http://local", "http://localhost.evil.test", "http://10.0.0.1.evil.test", "file:///etc/passwd", "about:blank", ""] {
-            assert!(!fills_unasked(no), "{no}");
-        }
-    }
 
     #[test]
     fn cards_and_addresses_are_read_from_forms() {

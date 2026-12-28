@@ -4,7 +4,9 @@ pub mod address;
 pub mod crash;
 #[cfg(feature = "filters")]
 pub mod filters;
+pub mod firefox;
 pub mod history;
+pub mod logins;
 pub mod settings;
 pub mod store;
 pub mod update;

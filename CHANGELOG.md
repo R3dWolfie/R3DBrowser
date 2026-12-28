@@ -5,6 +5,15 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: passwords. Signing in somewhere brings an offer to keep the login; the site's only login is
+  filled in as the page opens, and with more than one a list under the field lets you choose. A field
+  for a new password offers a strong one. "Passwords…" in the menu finds, shows, copies, changes and
+  deletes them. Windows locks each to your account on this computer, and no page can reach the code
+  that fills them in.
+- Windows: passwords come over from Firefox with a click, and from Chrome, Edge or a password manager
+  with the file they export: Chrome and Edge let no other program read theirs, and the browser shows
+  how to get the file. Afterwards it offers to delete that file, which holds them all as plain text.
+- Importing passwords from Firefox works with the new way Firefox keeps them, also on Linux.
 - The address bar no longer loses the "/" when you type on after a completed site: "youtube.com/watch"
   became "youtube.comwatch/" and was searched for.
 - Windows: shortcuts work on a page that is busy. Ctrl was looked for only once the page handed the

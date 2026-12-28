@@ -1557,13 +1557,17 @@ name = "r3dbrowser-core"
 version = "0.0.0"
 dependencies = [
  "adblock",
+ "aes-gcm",
  "anyhow",
+ "getrandom",
  "gio",
  "glib",
+ "libloading",
  "minisign-verify",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

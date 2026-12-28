@@ -308,8 +308,8 @@ Still to share, each when a second shell needs it:
 | Module | Portable today | In the way |
 |---|---|---|
 | `update.rs`: versions, signature check | Linux only by design | macOS uses Sparkle |
-| `import.rs` | mostly | profile paths are Linux's; cookie and password decryption differs per system (Keychain on macOS, DPAPI on Windows); uses GLib for D-Bus. Put the keyring lookups behind one small trait and move the rest to `core` |
-| `passwords.rs` | only `origin` | libsecret; macOS needs the Keychain, Windows its Credential Manager or DPAPI |
+| `import.rs` | mostly | profile paths are Linux's; cookie and password decryption differs per system (Keychain on macOS, DPAPI on Windows); uses GLib for D-Bus. Put the keyring lookups behind one small trait and move the rest to `core`. Firefox's logins are in `core/src/firefox.rs`; Windows reads those of Chromium's relatives itself (`windows/src/import.rs`) |
+| `passwords.rs` | shared: `core/src/logins.rs` | where they are kept: libsecret on Linux, a file locked with DPAPI on Windows (`windows/src/passwords.rs`); macOS needs the Keychain |
 | `actions.rs` | the table's shape | each entry calls the GTK `Browser`. Split into names, labels and default keys (shared) and the functions they run (per shell); Windows has a short table of its own until then |
 | `history_view.rs`, `newtab.rs`, `favicons.rs` | the widgets | they take the Linux `Browser` and WebKit's icon database; give them a `Host` as the address bar has |
 | `browser.rs`, `dialogs.rs`, `app.rs` | no | GTK and WebKitGTK throughout |

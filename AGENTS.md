@@ -91,6 +91,8 @@ each version hands its data directory in. Code that only one version can use sta
 | `core/src/address.rs` | What typed text stands for, and safe names for downloads |
 | `core/src/settings.rs` | `Settings` (settings.json) and the theme palette. On Linux, change only through `App::change` |
 | `core/src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
+| `core/src/logins.rs` | Which site a login belongs to, making and judging passwords, the files other programs export them to |
+| `core/src/firefox.rs` | Logins from a Firefox profile, unlocked with Mozilla's own library |
 | `core/src/history.rs` | Searching and ranking history, past searches, most used sites. `Places` reads off the main thread |
 | `core/src/filters.rs` | Which filter lists there are, how they are turned into WebKit's content blockers, and what a shell keeps on disk about the compiled ones. Behind the feature `filters`, as it brings in the adblock crate |
 | `core/src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
@@ -111,6 +113,10 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
 | `windows/src/backdrop.rs` | The colour a page's window has while there is nothing of the page to show, where WebKit paints transparent pixels |
+| `windows/src/passwords.rs` | Logins on Windows: a file in the profile, each password locked by Windows (DPAPI) together with the site and name it belongs to |
+| `windows/src/autofill.rs` | Filling in logins, the list under a field, the offer to keep one. Uses `src/page.js` and `src/fill.js` |
+| `windows/src/password_window.rs` | The Passwords window, importing and exporting |
+| `windows/src/import.rs` | Logins from other browsers on Windows. What Chrome locks for itself alone is left alone |
 | `windows/src/keys.rs` | Which of Ctrl, Shift and Alt were held with a key a page hands back |
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks, and Esc in full screen |
 | `windows/src/youtube.js` | Hides the blurred picture behind YouTube's player, which was drawn again with every frame |

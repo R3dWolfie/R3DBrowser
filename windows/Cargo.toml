@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 anyhow = "1.0.105"
 futures-channel = "0.3"
 gdk4-win32 = "0.11"
@@ -33,10 +34,12 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_EventLog",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",

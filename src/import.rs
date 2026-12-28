@@ -5,16 +5,15 @@ use crate::store::{Bookmark, Visit};
 use crate::wallet::{Address, Card};
 use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use gtk::gio::prelude::*;
 use gtk::{gio, glib};
+use r3dbrowser_core::firefox;
 use rusqlite::Connection;
 use serde_json::Value;
 use sha2::Digest;
 use std::collections::HashMap;
-use std::ffi::{CString, c_char, c_int, c_uint, c_void};
 use std::path::{Path, PathBuf};
-use std::ptr::null_mut;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -555,35 +554,14 @@ fn firefox_cookies(profile: &Path) -> Result<Vec<Cookie>> {
     )
 }
 
-#[repr(C)]
-struct SecItem {
-    kind: c_uint,
-    data: *mut u8,
-    len: c_uint,
-}
-
 fn firefox_logins(profile: &Path, primary_password: &str, out: &mut Vec<Login>) -> Result<()> {
-    let path = profile.join("logins.json");
-    if !path.exists() {
-        return Ok(());
-    }
-    let json: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let dir = private_tempdir()?;
-    for file in ["key4.db", "cert9.db"] {
-        if profile.join(file).exists() {
-            std::fs::copy(profile.join(file), dir.path().join(file))?;
-        }
-    }
-    let nss = Nss::open(dir.path(), primary_password)?;
-    let mut locked = 0;
-    for login in json["logins"].as_array().into_iter().flatten() {
-        let Some(origin) = login["hostname"].as_str().and_then(origin) else { continue };
-        let field = |name: &str| login[name].as_str().and_then(|v| nss.decrypt(v));
-        match (field("encryptedUsername"), field("encryptedPassword")) {
-            (Some(username), Some(password)) => out.push(Login { origin, username, password }),
-            _ => locked += 1,
-        }
-    }
+    let nss = || {
+        // SAFETY: the system's own library, whose loading does nothing but set itself up.
+        unsafe { libloading::Library::new("libnss3.so") }.context("the NSS library is not installed")
+    };
+    let (logins, locked) = firefox::logins(profile, dir.path(), primary_password, nss)?;
+    out.extend(logins);
     ensure!(locked == 0, "{locked} could not be decrypted");
     Ok(())
 }
@@ -658,71 +636,6 @@ fn firefox_card_number(key: &str, number: &str) -> Option<String> {
     let sealed = glib::base64_decode(number);
     let (nonce, sealed) = sealed.split_at_checked(12)?;
     String::from_utf8(cipher.decrypt(nonce.try_into().ok()?, sealed).ok()?).ok()
-}
-
-/// Mozilla's own crypto library, loaded only while importing.
-struct Nss(libloading::Library);
-
-impl Nss {
-    fn open(dir: &Path, primary_password: &str) -> Result<Self> {
-        // SAFETY: signatures below match NSS's public headers (nss.h, pk11pub.h, pk11sdr.h).
-        unsafe {
-            let lib = libloading::Library::new("libnss3.so").context("the NSS library is not installed")?;
-            let config = CString::new(format!("sql:{}", dir.display()))?;
-            let init: libloading::Symbol<unsafe extern "C" fn(*const c_char) -> c_int> = lib.get(b"NSS_Init")?;
-            ensure!(init(config.as_ptr()) == 0, "cannot open Firefox's key database");
-            let nss = Self(lib); // Shuts NSS down on drop from here on.
-
-            let slot_fn: libloading::Symbol<unsafe extern "C" fn() -> *mut c_void> =
-                nss.0.get(b"PK11_GetInternalKeySlot")?;
-            let check: libloading::Symbol<unsafe extern "C" fn(*mut c_void, *const c_char) -> c_int> =
-                nss.0.get(b"PK11_CheckUserPassword")?;
-            let free: libloading::Symbol<unsafe extern "C" fn(*mut c_void)> = nss.0.get(b"PK11_FreeSlot")?;
-            let slot = slot_fn();
-            ensure!(!slot.is_null(), "Firefox's key database has no keys");
-            let password = CString::new(primary_password)?;
-            let accepted = check(slot, password.as_ptr()) == 0;
-            free(slot);
-            if !accepted {
-                bail!("Firefox's primary password is missing or wrong");
-            }
-            Ok(nss)
-        }
-    }
-
-    fn decrypt(&self, base64: &str) -> Option<String> {
-        let mut bytes = glib::base64_decode(base64);
-        let mut input = SecItem { kind: 0, data: bytes.as_mut_ptr(), len: bytes.len() as c_uint };
-        let mut output = SecItem { kind: 0, data: null_mut(), len: 0 };
-        // SAFETY: `input` outlives the call; NSS allocates `output`, which is copied, then freed.
-        unsafe {
-            let decrypt: libloading::Symbol<unsafe extern "C" fn(*mut SecItem, *mut SecItem, *mut c_void) -> c_int> =
-                self.0.get(b"PK11SDR_Decrypt").ok()?;
-            let free: libloading::Symbol<unsafe extern "C" fn(*mut SecItem, c_int)> =
-                self.0.get(b"SECITEM_ZfreeItem").ok()?;
-            if decrypt(&mut input, &mut output, null_mut()) != 0 {
-                return None;
-            }
-            let plain = if output.data.is_null() {
-                vec![]
-            } else {
-                std::slice::from_raw_parts(output.data, output.len as usize).to_vec()
-            };
-            free(&mut output, 0);
-            String::from_utf8(plain).ok()
-        }
-    }
-}
-
-impl Drop for Nss {
-    fn drop(&mut self) {
-        // SAFETY: NSS_Init succeeded, and no NSS object outlives this value.
-        unsafe {
-            if let Ok(shutdown) = self.0.get::<unsafe extern "C" fn() -> c_int>(b"NSS_Shutdown") {
-                shutdown();
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -966,33 +879,12 @@ mod tests {
 
     /// Builds a key database with NSS itself, so the encrypted values are what Firefox would write.
     fn firefox_profile(primary_password: &str) -> tempfile::TempDir {
-        type Fn0 = unsafe extern "C" fn() -> *mut c_void;
-        type Init = unsafe extern "C" fn(*const c_char) -> c_int;
-        type InitPin = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
-        type Encrypt = unsafe extern "C" fn(*mut SecItem, *mut SecItem, *mut SecItem, *mut c_void) -> c_int;
         let dir = tempfile::tempdir().unwrap();
-        let encrypted: Vec<String> = unsafe {
-            let nss = Nss(libloading::Library::new("libnss3.so").unwrap());
-            let config = CString::new(format!("sql:{}", dir.path().display())).unwrap();
-            assert_eq!(nss.0.get::<Init>(b"NSS_InitReadWrite").unwrap()(config.as_ptr()), 0);
-            let slot = nss.0.get::<Fn0>(b"PK11_GetInternalKeySlot").unwrap()();
-            let pin = CString::new(primary_password).unwrap();
-            assert_eq!(nss.0.get::<InitPin>(b"PK11_InitPin").unwrap()(slot, null_mut(), pin.as_ptr()), 0);
-            let encrypt = nss.0.get::<Encrypt>(b"PK11SDR_Encrypt").unwrap();
-            let out = ["me", "hünter2"]
-                .iter()
-                .map(|text| {
-                    let mut bytes = text.as_bytes().to_vec();
-                    let mut id = SecItem { kind: 0, data: null_mut(), len: 0 };
-                    let mut input = SecItem { kind: 0, data: bytes.as_mut_ptr(), len: bytes.len() as c_uint };
-                    let mut output = SecItem { kind: 0, data: null_mut(), len: 0 };
-                    assert_eq!(encrypt(&mut id, &mut input, &mut output, null_mut()), 0);
-                    glib::base64_encode(std::slice::from_raw_parts(output.data, output.len as usize)).into()
-                })
-                .collect();
-            nss.0.get::<unsafe extern "C" fn(*mut c_void)>(b"PK11_FreeSlot").unwrap()(slot);
-            out
-        };
+        // SAFETY: as in `firefox_logins`.
+        let library = unsafe { libloading::Library::new("libnss3.so") }.unwrap();
+        let nss = firefox::Nss::create(library, dir.path(), primary_password).unwrap();
+        let encrypted = ["me", "hünter2"].map(|text| nss.encrypt(text).unwrap());
+        drop(nss);
         let logins = serde_json::json!({"logins": [{
             "hostname": "https://a.test",
             "encryptedUsername": encrypted[0],
@@ -1022,6 +914,15 @@ mod tests {
     /// One test, because NSS is global to the process.
     #[test]
     fn reads_a_firefox_profile() {
+        // As Firefox 162 keeps them.
+        let dir = tempfile::tempdir().unwrap();
+        firefox::sample_profile(dir.path()).unwrap();
+        let mut found = Vec::new();
+        firefox_logins(dir.path(), "", &mut found).unwrap();
+        let mut found: Vec<_> = found.iter().map(|l| (l.origin.as_str(), l.username.as_str(), l.password.as_str())).collect();
+        found.sort();
+        assert_eq!(found, [("http://one.test:18080", "from-firefox", "Füchse&2026"), ("https://forum.example", "red@example.com", "a,b\"c d")]);
+
         let profile = |dir: &tempfile::TempDir| Profile {
             browser: "Firefox",
             name: String::new(),

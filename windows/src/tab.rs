@@ -1,7 +1,7 @@
 //! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
 use crate::browser::Browser;
 use crate::webkit::{Answer, Events, Question, Ref, View};
-use crate::{address, backdrop, dialogs};
+use crate::{address, autofill, backdrop, dialogs};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
@@ -12,6 +12,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
 pub struct Tab {
     browser: Weak<Browser>,
+    /// What it remembers for filling in logins. Before `stack`, which its lists hang on.
+    pub forms: autofill::State,
     page: OnceCell<adw::TabPage>,
     pub stack: gtk::Stack,
     /// Empty; marks where in the window WebKit's own window belongs.
@@ -38,6 +40,7 @@ impl Tab {
         stack.set_visible_child_name(if uri.is_empty() { "blank" } else { "web" });
         let tab = Rc::new(Self {
             browser: Rc::downgrade(browser),
+            forms: autofill::State::default(),
             page: OnceCell::new(),
             stack,
             area,
@@ -144,10 +147,10 @@ impl Tab {
                 page.redraw();
             }
         });
-        let (escape, focused) = (self.browser.clone(), self.browser.clone());
+        let (keys, focused) = (self.browser.clone(), self.browser.clone());
         crate::wheel::hook(
             view.window(),
-            Rc::new(move || escape.upgrade().is_some_and(|browser| browser.escape())),
+            Rc::new(move |key| keys.upgrade().is_some_and(|browser| browser.page_key(key))),
             Rc::new(move || {
                 if let Some(browser) = focused.upgrade() {
                     browser.page_has_keyboard();
@@ -269,6 +272,15 @@ impl Events for Link {
             if let Some(view) = tab.view() {
                 backdrop::arrived(view.window());
             }
+            tab.close_list(); // It was for a field of the page before.
+        });
+    }
+
+    fn message(&self, origin: &str, text: &str) {
+        // Later, as for a dialog: this opens windows while WebKit is still calling.
+        self.with(|tab, browser| {
+            let (origin, text) = (origin.to_string(), text.to_string());
+            glib::idle_add_local_once(move || browser.form_message(&tab, &origin, &text));
         });
     }
 

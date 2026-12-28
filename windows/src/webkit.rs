@@ -76,6 +76,17 @@ api! {
     WKUserContentExtensionStoreCompile(Ref, Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
     WKUserContentExtensionStoreLookup(Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
     WKUserScriptCreateWithSource(Ref, c_int, bool) -> Ref;
+    WKUserScriptCreateWithSourceInWorld(Ref, c_int, bool, Ref) -> Ref;
+    WKUserContentControllerAddScriptMessageHandlerInWorld(Ref, Ref, Ref, extern "C" fn(Ref, Ref, Info), Info);
+    WKPageCallAsyncJavaScriptInWorld(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
+    WKScriptMessageGetBody(Ref) -> Ref;
+    WKScriptMessageGetFrameInfo(Ref) -> Ref;
+    WKFrameInfoGetPage(Ref) -> Ref;
+    WKFrameInfoCopySecurityOrigin(Ref) -> Ref;
+    WKGetTypeID(Ref) -> u32;
+    WKStringGetTypeID() -> u32;
+    WKMutableDictionaryCreate() -> Ref;
+    WKDictionarySetItem(Ref, Ref, Ref) -> bool;
     WKViewCreate(RECT, Ref, HWND) -> Ref;
     WKViewGetWindow(Ref) -> HWND;
     WKViewGetPage(Ref) -> Ref;
@@ -302,6 +313,8 @@ pub trait Events {
     /// The page wants a window of its own: build it with `View::for_page`.
     fn new_page(&self, configuration: Ref) -> Option<Rc<View>>;
     fn close(&self);
+    /// Our own script says something, in a page of `origin`. No script of the page can.
+    fn message(&self, _origin: &str, _text: &str) {}
     /// A key press neither the page nor WebKit used.
     fn key(&self, message: &MSG);
     /// `answer` has to be called in the end; `None` stands for Cancel.
@@ -322,6 +335,8 @@ thread_local! {
     // WebKit can call back after a tab is gone. It is given a number and not a pointer, so that
     // a late call finds nothing instead of freed memory.
     static TABS: RefCell<HashMap<usize, Rc<dyn Events>>> = RefCell::default();
+    /// Which of them a page of WebKit's belongs to.
+    static PAGES: RefCell<HashMap<Ref, usize>> = RefCell::default();
     static NEXT: Cell<usize> = const { Cell::new(1) };
     static DOWNLOADS: RefCell<HashMap<Ref, PathBuf>> = RefCell::default();
 }
@@ -503,8 +518,36 @@ extern "C" fn left_full_screen(_: Ref, info: Info) {
     }
 }
 
-/// When a script of ours runs: before anything of the page does.
+/// When a script of ours runs: before anything of the page does, or once all of it is there.
 const AT_DOCUMENT_START: c_int = 0; // kWKInjectAtDocumentStart
+const AT_DOCUMENT_END: c_int = 1;
+
+/// The world our scripts for forms run in, and the name they reach the browser by there. A page
+/// can neither see nor call what is in it. (0016-scripts-in-a-world-of-their-own.patch)
+const WORLD: &str = "r3dbrowser";
+
+extern "C" fn posted(message: Ref, reply: Ref, _: Info) {
+    let (body, frame) = (wk!(WKScriptMessageGetBody(message)), wk!(WKScriptMessageGetFrameInfo(message)));
+    if !body.is_null() && wk!(WKGetTypeID(body)) == wk!(WKStringGetTypeID()) && wk!(WKFrameInfoGetIsMainFrame(frame)) {
+        let page = wk!(WKFrameInfoGetPage(frame));
+        let id = PAGES.with_borrow(|pages| pages.get(&page).copied());
+        let origin = Owned(wk!(WKFrameInfoCopySecurityOrigin(frame)));
+        let origin = text_of(Owned(wk!(WKSecurityOriginCopyToString(origin.0))).0);
+        if let Some(tab) = id.and_then(|id| TABS.with_borrow(|tabs| tabs.get(&id).cloned())) {
+            tab.message(&origin, &text_of(body));
+        }
+    }
+    wk!(WKCompletionListenerComplete(reply, null()));
+}
+
+type Called = Box<dyn FnOnce(Option<String>)>;
+
+extern "C" fn called(result: Ref, _: Ref, done: *mut c_void) {
+    // SAFETY: the pointer `View::call` made, which WebKit hands back exactly once.
+    let done = unsafe { Box::from_raw(done.cast::<Called>()) };
+    let text = !result.is_null() && wk!(WKGetTypeID(result)) == wk!(WKStringGetTypeID());
+    done(text.then(|| text_of(result)));
+}
 
 /// What all pages share: cookies, caches and the pool of page processes.
 pub struct Engine {
@@ -543,6 +586,7 @@ impl Engine {
         wk!(WKPageConfigurationSetPreferences(configuration.0, preferences.0));
         let content = Owned(wk!(WKUserContentControllerCreate()));
         wk!(WKPageConfigurationSetUserContentController(configuration.0, content.0));
+        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, string(WORLD).0, string(WORLD).0, posted, null()));
         Self { configuration, content }
     }
 
@@ -556,6 +600,10 @@ impl Engine {
         };
         // A script added this way runs on every site, so it looks itself where it is.
         add(include_str!("youtube.js"), true);
+        // Finds login forms, in the page itself and not in what it embeds.
+        let forms = string(include_str!("../../src/page.js"));
+        let forms = Owned(wk!(WKUserScriptCreateWithSourceInWorld(forms.0, AT_DOCUMENT_END, true, string(WORLD).0)));
+        wk!(WKUserContentControllerAddUserScript(self.content.0, forms.0));
         if let Some(protection) = protection {
             add(protection, false);
         }
@@ -633,6 +681,7 @@ impl View {
         let info: Info = std::ptr::without_provenance(id);
         let view = Owned(wk!(WKViewCreate(RECT::default(), configuration, parent)));
         let page = wk!(WKViewGetPage(view.0));
+        PAGES.with_borrow_mut(|pages| pages.insert(page, id));
         let navigation = NavigationClient {
             version: 3,
             info,
@@ -728,6 +777,17 @@ impl View {
         wk!(WKPageForceRepaint(self.page, null(), done));
     }
 
+    /// Runs the body of a function in the page, in the world of our own scripts, with these texts as
+    /// its arguments. `done` gets the text it returns, or `None` if it failed or returned something else.
+    pub fn call(&self, body: &str, arguments: &[(&str, &str)], done: impl FnOnce(Option<String>) + 'static) {
+        let named = Owned(wk!(WKMutableDictionaryCreate()));
+        for (name, value) in arguments {
+            wk!(WKDictionarySetItem(named.0, string(name).0, string(value).0));
+        }
+        let done = Box::into_raw(Box::new(Box::new(done) as Called)).cast();
+        wk!(WKPageCallAsyncJavaScriptInWorld(self.page, string(body).0, named.0, string(WORLD).0, done, called));
+    }
+
     /// Tells the page that it no longer fills the screen.
     pub fn leave_full_screen(&self) {
         wk!(WKPageRequestExitFullScreen(self.page));
@@ -816,6 +876,7 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
+        PAGES.with_borrow_mut(|pages| pages.remove(&self.page));
         let events = TABS.with_borrow_mut(|tabs| tabs.remove(&self.id));
         // WebKit leaves its window behind, and the next message to that one would crash. Destroying
         // it also closes the page. SAFETY: the window is gone or still belongs to this view.
