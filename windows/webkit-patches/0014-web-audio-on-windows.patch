@@ -86,7 +86,7 @@ index 0000000..fbf9e07
 +    if (path.isNull())
 +        return nullptr;
 +
-+    auto data = FileSystem::readEntireFile(path);
++    auto data = FileSystem::readEntireFile(path.impl());
 +    if (!data)
 +        return nullptr;
 +
