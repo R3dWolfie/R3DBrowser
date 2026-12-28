@@ -1,0 +1,122 @@
+Scripts of the browser in a world of their own, through the C interface, as WebKitGTK and Safari have
+them: a page can neither see nor call them, nor post messages in their name. Filling in passwords
+needs that. The C interface knew only the page's own world.
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index 5b44e7b..99f0b3e 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -2831,7 +2831,7 @@ void WKPageEvaluateJavaScriptInFrame(WKPageRef pageRef, WKFrameInfoRef frame, WK
+     });
+ }
+ 
+-static void callAsyncJavaScript(bool withUserGesture, WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKFrameInfoRef frame, void* context, WKPageEvaluateJavaScriptFunction callback)
++static void callAsyncJavaScript(bool withUserGesture, WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKFrameInfoRef frame, API::ContentWorld& world, void* context, WKPageEvaluateJavaScriptFunction callback)
+ {
+     auto extractArguments = [] (API::Dictionary* dictionary) -> std::optional<Vector<std::pair<String, JavaScriptEvaluationResult>>> {
+         if (!dictionary)
+@@ -2860,7 +2860,7 @@ static void callAsyncJavaScript(bool withUserGesture, WKPageRef page, WKStringRe
+         extractArguments(protect(toImpl(arguments)).get()),
+         withUserGesture ? WebCore::ForceUserGesture::Yes : WebCore::ForceUserGesture::No,
+         RemoveTransientActivation::Yes
+-    }, frameID, API::ContentWorld::pageContentWorldSingleton(), !!callback, [context, callback] (auto&& result) {
++    }, frameID, world, !!callback, [context, callback] (auto&& result) {
+         if (!callback)
+             return;
+         if (result)
+@@ -2872,12 +2872,18 @@ static void callAsyncJavaScript(bool withUserGesture, WKPageRef page, WKStringRe
+ 
+ void WKPageCallAsyncJavaScript(WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKFrameInfoRef frame, void* context, WKPageEvaluateJavaScriptFunction callback)
+ {
+-    callAsyncJavaScript(true, page, script, arguments, frame, context, callback);
++    callAsyncJavaScript(true, page, script, arguments, frame, API::ContentWorld::pageContentWorldSingleton(), context, callback);
+ }
+ 
+ void WKPageCallAsyncJavaScriptWithoutUserGesture(WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKFrameInfoRef frame, void* context, WKPageEvaluateJavaScriptFunction callback)
+ {
+-    callAsyncJavaScript(false, page, script, arguments, frame, context, callback);
++    callAsyncJavaScript(false, page, script, arguments, frame, API::ContentWorld::pageContentWorldSingleton(), context, callback);
++}
++
++void WKPageCallAsyncJavaScriptInWorld(WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKStringRef worldName, void* context, WKPageEvaluateJavaScriptFunction callback)
++{
++    Ref world = API::ContentWorld::sharedWorldWithName(toWTFString(worldName));
++    callAsyncJavaScript(false, page, script, arguments, nullptr, world.get(), context, callback);
+ }
+ 
+ static CompletionHandler<void(const String&)> toStringCallback(void* context, void(*callback)(WKStringRef, WKErrorRef, void*))
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.h b/Source/WebKit/UIProcess/API/C/WKPage.h
+index c597be9..13faacd 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.h
++++ b/Source/WebKit/UIProcess/API/C/WKPage.h
+@@ -244,6 +244,8 @@ typedef void (*WKPageEvaluateJavaScriptFunction)(WKTypeRef, WKErrorRef, void*);
+ WK_EXPORT void WKPageEvaluateJavaScriptInMainFrame(WKPageRef page, WKStringRef script, void* context, WKPageEvaluateJavaScriptFunction function);
+ WK_EXPORT void WKPageEvaluateJavaScriptInFrame(WKPageRef page, WKFrameInfoRef frame, WKStringRef script, void* context, WKPageEvaluateJavaScriptFunction function);
+ WK_EXPORT void WKPageCallAsyncJavaScript(WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKFrameInfoRef frame, void* context, WKPageEvaluateJavaScriptFunction callback);
++/* In the main frame, in a world of that name, and never taken for something the user did. */
++WK_EXPORT void WKPageCallAsyncJavaScriptInWorld(WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKStringRef world, void* context, WKPageEvaluateJavaScriptFunction callback);
+ WK_EXPORT void WKPageCallAsyncJavaScriptWithoutUserGesture(WKPageRef page, WKStringRef script, WKDictionaryRef arguments, WKFrameInfoRef frame, void* context, WKPageEvaluateJavaScriptFunction callback);
+ 
+ typedef void (*WKPageGetSourceForFrameFunction)(WKStringRef, WKErrorRef, void*);
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp
+index 12f0126..6b352d6 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.cpp
+@@ -115,6 +115,14 @@ void WKUserContentControllerAddScriptMessageHandler(WKUserContentControllerRef u
+     protect(toImpl(userContentController))->addUserScriptMessageHandler(handler);
+ }
+ 
++void WKUserContentControllerAddScriptMessageHandlerInWorld(WKUserContentControllerRef userContentController, WKStringRef wkName, WKStringRef worldName, WKScriptMessageHandlerCallback callback, const void* context)
++{
++    String name = toWTFString(wkName);
++
++    auto handler = WebKit::WebScriptMessageHandler::create(makeUnique<WebScriptMessageClient>(name, callback, context), name, API::ContentWorld::sharedWorldWithName(toWTFString(worldName)).get());
++    protect(toImpl(userContentController))->addUserScriptMessageHandler(handler);
++}
++
+ void WKUserContentControllerRemoveAllUserMessageHandlers(WKUserContentControllerRef userContentController)
+ {
+     protect(toImpl(userContentController))->removeAllUserMessageHandlers();
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h
+index fbd55b9..f9f7c2e 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h
++++ b/Source/WebKit/UIProcess/API/C/WKUserContentControllerRef.h
+@@ -45,6 +45,8 @@ WK_EXPORT void WKUserContentControllerRemoveAllUserContentFilters(WKUserContentC
+ 
+ typedef void (*WKScriptMessageHandlerCallback)(WKScriptMessageRef message, WKCompletionListenerRef reply, const void *context);
+ WK_EXPORT void WKUserContentControllerAddScriptMessageHandler(WKUserContentControllerRef userContentController, WKStringRef name, WKScriptMessageHandlerCallback callback, const void* context);
++/* Only scripts in the world of that name can post to it. */
++WK_EXPORT void WKUserContentControllerAddScriptMessageHandlerInWorld(WKUserContentControllerRef userContentController, WKStringRef name, WKStringRef world, WKScriptMessageHandlerCallback callback, const void* context);
+ WK_EXPORT void WKUserContentControllerRemoveAllUserMessageHandlers(WKUserContentControllerRef userContentController);
+ 
+ #ifdef __cplusplus
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserScriptRef.cpp b/Source/WebKit/UIProcess/API/C/WKUserScriptRef.cpp
+index 04ffeda..e6d76fc 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserScriptRef.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKUserScriptRef.cpp
+@@ -42,6 +42,11 @@ WKUserScriptRef WKUserScriptCreateWithSource(WKStringRef sourceRef, _WKUserScrip
+     return toAPILeakingRef(API::UserScript::create(WebCore::UserScript { toWTFString(sourceRef), { }, { }, { }, toUserScriptInjectionTime(injectionTime), forMainFrameOnly ? WebCore::UserContentInjectedFrames::InjectInTopFrameOnly : WebCore::UserContentInjectedFrames::InjectInAllFrames }, API::ContentWorld::pageContentWorldSingleton()));
+ }
+ 
++WKUserScriptRef WKUserScriptCreateWithSourceInWorld(WKStringRef sourceRef, _WKUserScriptInjectionTime injectionTime, bool forMainFrameOnly, WKStringRef worldName)
++{
++    return toAPILeakingRef(API::UserScript::create(WebCore::UserScript { toWTFString(sourceRef), { }, { }, { }, toUserScriptInjectionTime(injectionTime), forMainFrameOnly ? WebCore::UserContentInjectedFrames::InjectInTopFrameOnly : WebCore::UserContentInjectedFrames::InjectInAllFrames }, API::ContentWorld::sharedWorldWithName(toWTFString(worldName)).get()));
++}
++
+ WKStringRef WKUserScriptCopySource(WKUserScriptRef userScriptRef)
+ {
+     return toCopiedAPI(toImpl(userScriptRef)->userScript().source());
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserScriptRef.h b/Source/WebKit/UIProcess/API/C/WKUserScriptRef.h
+index de8b6a3..dbd2826 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserScriptRef.h
++++ b/Source/WebKit/UIProcess/API/C/WKUserScriptRef.h
+@@ -37,6 +37,9 @@ WK_EXPORT WKTypeID WKUserScriptGetTypeID(void);
+ 
+ WK_EXPORT WKUserScriptRef WKUserScriptCreateWithSource(WKStringRef source, _WKUserScriptInjectionTime injectionTime, bool forMainFrameOnly);
+ 
++/* The script runs in a world of that name, which the page's own scripts can neither see nor call. */
++WK_EXPORT WKUserScriptRef WKUserScriptCreateWithSourceInWorld(WKStringRef source, _WKUserScriptInjectionTime injectionTime, bool forMainFrameOnly, WKStringRef world);
++
+ WK_EXPORT WKStringRef WKUserScriptCopySource(WKUserScriptRef userScript);
+ WK_EXPORT _WKUserScriptInjectionTime WKUserScriptGetInjectionTime(WKUserScriptRef userScript);
+ WK_EXPORT bool WKUserScriptGetMainFrameOnly(WKUserScriptRef userScript);
