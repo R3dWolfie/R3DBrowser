@@ -2,13 +2,13 @@
 use crate::blocker::Blocker;
 use crate::history::{self, Places};
 use crate::shared::{Kept, KeptWindow, Shared};
-use crate::settings::{ACCENTS, Autoplay, Fingerprinting, SEARCH_ENGINES, Scheme, Settings};
+use crate::settings::{ACCENTS, Autoplay, Fingerprinting, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::passwords::Vault;
 use crate::tabs::TabMenu;
 use crate::webkit::{Engine, Ref, Scripts, View};
-use crate::{address, crash, default_browser, dialogs, fingerprint, keys, password_window, update};
+use crate::{address, crash, default_browser, dialogs, fingerprint, keys, password_window, settings_window, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -98,7 +98,7 @@ const ACTIONS: &[Action] = &[
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
     action("passwords", &[], password_window::open),
-    action("default-browser", &[], |b| b.make_default()),
+    action("settings", &["<Ctrl>comma"], settings_window::open),
     action("check-for-updates", &[], |b| b.check_for_updates(true)),
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
@@ -1144,16 +1144,6 @@ impl Browser {
         );
     }
 
-    fn make_default(self: &Rc<Self>) {
-        if !default_browser::can_be() {
-            self.notify("This copy of R3DBrowser was not installed by its installer, so Windows does not know it.", None);
-        } else if default_browser::is() {
-            self.notify("R3DBrowser is your default browser.", None);
-        } else {
-            default_browser::choose();
-        }
-    }
-
     /// Asks once, a while after the first start, whether links should open here.
     pub fn offer_to_be_default(self: &Rc<Self>) {
         if self.settings.borrow().welcomed || !default_browser::can_be() || default_browser::is() {
@@ -1454,7 +1444,7 @@ impl Host for Browser {
         let host = address::host(uri);
         if !host.is_empty() {
             let everywhere = self.settings.borrow().block_ads;
-            let text = if everywhere { "Block ads on this site" } else { "Ad blocking is off in the menu" };
+            let text = if everywhere { "Block ads on this site" } else { "Ad blocking is off in settings" };
             content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             let blocks = self.site_switch(content, popover, text, everywhere && !self.ads_allowed(&host), |this, _| this.toggle_blocking());
             blocks.set_sensitive(everywhere);
@@ -1488,29 +1478,8 @@ fn main_menu() -> gio::Menu {
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
-    let choices = |name: &str, items: Vec<(&str, String)>| {
-        let choices = gio::Menu::new();
-        for (label, value) in items {
-            let item = gio::MenuItem::new(Some(label), None);
-            item.set_action_and_target_value(Some(&format!("win.{name}")), Some(&value.to_variant()));
-            choices.append_item(&item);
-        }
-        choices
-    };
-    let settings = gio::Menu::new();
-    settings.append(Some("Block Ads and Trackers"), Some("win.block-ads"));
-    settings.append(Some("HTTPS Only"), Some("win.https-only"));
-    settings.append(Some("Reject Cookie Pop-Ups"), Some("win.reject-cookies"));
-    settings.append(Some("Fingerprinting Protection"), Some("win.fingerprinting"));
-    settings.append(Some("Update Automatically"), Some("win.auto-update"));
-    let autoplay = [("Allow All", "Allow"), ("Block Audio", "BlockAudio"), ("Block All", "BlockAll")];
-    settings.append_submenu(Some("Autoplay"), &choices("autoplay", autoplay.map(|(n, value)| (n, value.to_string())).to_vec()));
-    settings.append_submenu(Some("Search Engine"), &choices("search", SEARCH_ENGINES.iter().map(|(n, s)| (*n, s.to_string())).collect()));
-    settings.append_submenu(Some("Accent Colour"), &choices("accent", ACCENTS.iter().map(|(n, hue)| (*n, hue.to_string())).collect()));
-    settings.append_submenu(Some("Theme"), &choices("scheme", ["Dark", "Light", "System"].map(|s| (s, s.to_string())).to_vec()));
-    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords…", "passwords")]));
-    menu.append_section(None, &settings);
-    menu.append_section(None, &section(&[("Developer Tools", "inspect"), ("Make Default Browser", "default-browser"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords")]));
+    menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
 }
 
@@ -2989,6 +2958,7 @@ mod tests {
         app.register(gio::Cancellable::NONE).unwrap();
         let browser = Browser::new(&app, data.path());
         browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.settings.borrow_mut().autoplay = Autoplay::Allow; // Nobody clicks on this page.
         // The noise that protection puts into sounds is tested elsewhere.
         browser.settings.borrow_mut().fingerprinting = Fingerprinting::Off;
         browser.present();

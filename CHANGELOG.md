@@ -10,6 +10,7 @@ release whose number is higher than its own.
 - Windows: more than one window (Ctrl+N). A tab can be dragged out into a window of its own or into
   another one, and all windows come back at the next start.
 - Windows: tabs, history and the address bar show the icons of sites, and tabs can be pinned.
+- Windows: a page for the settings (Ctrl+,), which were a long menu.
 - Windows: a page for history (Ctrl+H), by day and with search, and Clear Recent History
   (Ctrl+Shift+Delete), as on Linux.
 - Windows: a list of downloads behind a button of the toolbar (Ctrl+J), which can also cancel one. What
@@ -21,9 +22,9 @@ release whose number is higher than its own.
 - Windows: a right click on a tab has a menu: copy it, mute it, put it to sleep, close the others or
   those to the right. A tab that makes sound shows an icon, and a click on that mutes it (Ctrl+M).
 - Windows: YouTube's ads are gone, cookie pop-ups are rejected, and sound waits for a click, as on
-  Linux. The menu has a switch for each.
-- Windows: R3DBrowser can be the default browser. It asks once, and "Make Default Browser" in the menu
-  opens the page of Windows' settings for it.
+  Linux. The settings have a switch for each.
+- Windows: R3DBrowser can be the default browser. It asks once, and its settings open the page
+  of Windows' settings for it.
 - Windows: printing (Ctrl+P), also when a page asks for it.
 - Windows: PDFs open in the browser and are no longer downloaded.
 - Windows: what a page sends as plain bytes is no longer labelled as a form.

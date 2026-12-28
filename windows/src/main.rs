@@ -17,6 +17,7 @@ mod net;
 mod password_window;
 mod passwords;
 mod print;
+mod settings_window;
 mod shared;
 mod single;
 mod tab;
