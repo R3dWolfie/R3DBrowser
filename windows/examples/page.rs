@@ -38,7 +38,7 @@ impl Events for Log {
         ready()
     }
     fn left_full_screen(&self) {}
-    fn download(&self, _: &str, _: &str, _: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
+    fn download(&self, _: &str, _: &str, _: i64, _: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
         None
     }
 }

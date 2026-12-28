@@ -140,6 +140,7 @@ api! {
     WKWebsitePoliciesSetContentBlockersEnabled(Ref, bool);
     WKNavigationResponseCopyResponse(Ref) -> Ref;
     WKURLResponseIsAttachment(Ref) -> bool;
+    WKURLResponseGetExpectedContentLength(Ref) -> c_longlong;
     WKNavigationResponseCopyFrameInfo(Ref) -> Ref;
     WKFrameInfoGetIsMainFrame(Ref) -> bool;
     WKFramePolicyListenerUse(Ref);
@@ -378,8 +379,9 @@ pub trait Events {
     fn enter_full_screen(&self, ready: Box<dyn FnOnce()>);
     /// It no longer does. This can come more than once, and for a page that never did.
     fn left_full_screen(&self);
-    /// A download starts: where its file goes, and who hears of it from then on.
-    fn download(&self, from: &str, suggested: &str, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)>;
+    /// A download starts, of `size` bytes or, if that is not above 0, of nobody knows how many: where
+    /// its file goes, and who hears of it from then on.
+    fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)>;
 }
 
 pub struct SiteRules {
@@ -390,8 +392,8 @@ pub struct SiteRules {
 
 /// What a download tells, also after its tab is closed.
 pub trait Progress {
-    /// So many bytes, of so many; none or fewer if the server does not say.
-    fn received(&self, received: i64, total: i64);
+    /// So many bytes more.
+    fn received(&self, more: i64);
     /// `why` it failed, if it did.
     fn ended(&self, why: Option<&str>);
 }
@@ -542,19 +544,21 @@ fn start_download(download: Ref, info: Info) {
     wk!(WKDownloadSetClient(download, &client));
 }
 
-extern "C" fn decide_destination(download: Ref, _: Ref, suggested: Ref, info: Info) -> Ref {
+extern "C" fn decide_destination(download: Ref, response: Ref, suggested: Ref, info: Info) -> Ref {
     let request = Owned(wk!(WKDownloadCopyRequest(download)));
     let from = if request.0.is_null() { String::new() } else { url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0) };
-    let started = tab(info).and_then(|tab| tab.download(&from, &text_of(suggested), Cancel(Owned(wk!(WKRetain(download))))));
+    let size = if response.is_null() { 0 } else { wk!(WKURLResponseGetExpectedContentLength(response)) };
+    let started = tab(info).and_then(|tab| tab.download(&from, &text_of(suggested), size, Cancel(Owned(wk!(WKRetain(download))))));
     let Some((path, progress)) = started else { return null() };
     let name = string(&path.to_string_lossy());
     DOWNLOADS.with_borrow_mut(|all| all.insert(download, progress));
     wk!(WKRetain(name.0)) // WebKit takes over this reference.
 }
 
-extern "C" fn did_write(download: Ref, _: c_longlong, received: c_longlong, total: c_longlong, _: Info) {
+/// The sums that come after `more` are always 0 on Windows.
+extern "C" fn did_write(download: Ref, more: c_longlong, _: c_longlong, _: c_longlong, _: Info) {
     if let Some(progress) = DOWNLOADS.with_borrow(|all| all.get(&download).cloned()) {
-        progress.received(received, total);
+        progress.received(more);
     }
 }
 

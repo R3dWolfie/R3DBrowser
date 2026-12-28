@@ -1913,6 +1913,11 @@ mod tests {
             browser.bar.entry.emit_activate();
             until("the download is announced", || browser.note.is_revealed()).await;
             assert_eq!(browser.note.title(), "Downloaded report.txt");
+            let listed: Vec<_> = browser.downloads.borrow().iter().map(|item| item.says()).collect();
+            assert_eq!(listed, ["10 bytes"]);
+            let tabs = browser.tabs.n_pages();
+            browser.open(&format!("{site}/file"), true);
+            until("a tab opened for a download goes again", || browser.downloads.borrow().len() == 2 && browser.tabs.n_pages() == tabs).await;
             assert_eq!(std::fs::read_to_string(data.path().join("got/report.txt")).unwrap(), "the report");
             browser.note.set_revealed(false);
             go("/save", "Save").await;

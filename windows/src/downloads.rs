@@ -23,7 +23,7 @@ pub struct Item {
     from: String,
     received: Cell<i64>,
     /// As the server says; 0 or less if it does not.
-    total: Cell<i64>,
+    total: i64,
     pub state: RefCell<State>,
     cancel: Cancel,
     browser: Weak<Browser>,
@@ -34,8 +34,8 @@ impl Item {
         self.path.file_name().unwrap_or_default().to_string_lossy().into()
     }
 
-    fn says(&self) -> String {
-        let (received, total) = (self.received.get().max(0) as u64, self.total.get());
+    pub fn says(&self) -> String {
+        let (received, total) = (self.received.get().max(0) as u64, self.total);
         match &*self.state.borrow() {
             State::Loading if total > 0 => format!("{} of {}", glib::format_size(received), glib::format_size(total as u64)),
             State::Loading => glib::format_size(received).into(),
@@ -47,9 +47,8 @@ impl Item {
 }
 
 impl Progress for Item {
-    fn received(&self, received: i64, total: i64) {
-        self.received.set(received);
-        self.total.set(total);
+    fn received(&self, more: i64) {
+        self.received.set(self.received.get() + more);
     }
 
     fn ended(&self, why: Option<&str>) {
@@ -82,13 +81,13 @@ fn from_the_internet(path: &Path, from: &str) {
 
 impl Browser {
     /// Notes a download that starts, and shows the button for the list.
-    pub fn download(self: &Rc<Self>, path: PathBuf, from: String, cancel: Cancel) -> Rc<Item> {
+    pub fn download(self: &Rc<Self>, path: PathBuf, from: String, total: i64, cancel: Cancel) -> Rc<Item> {
         let from = if self.private { String::new() } else { from };
         let item = Rc::new(Item {
             path,
             from,
             received: Cell::default(),
-            total: Cell::default(),
+            total,
             state: RefCell::new(State::Loading),
             cancel,
             browser: Rc::downgrade(self),
@@ -223,8 +222,8 @@ impl Browser {
 }
 
 fn advance(bar: &gtk::ProgressBar, item: &Item) {
-    if item.total.get() > 0 {
-        bar.set_fraction((item.received.get() as f64 / item.total.get() as f64).clamp(0.0, 1.0));
+    if item.total > 0 {
+        bar.set_fraction((item.received.get() as f64 / item.total as f64).clamp(0.0, 1.0));
     } else {
         bar.pulse();
     }

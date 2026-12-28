@@ -6,8 +6,11 @@ use gtk::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib};
 use std::cell::RefCell;
+use std::ptr::null_mut;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::POINT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos};
 
 /// How often the browser looks for tabs that may sleep.
 const LOOK: u32 = 15;
@@ -45,6 +48,7 @@ impl Browser {
             move |_| {
                 let window = this.empty_window(this.private);
                 window.present();
+                window.move_to_pointer();
                 Some(window.tabs.clone())
             }
         ));
@@ -83,6 +87,19 @@ impl Browser {
                 glib::ControlFlow::Continue
             }
         ));
+    }
+
+    /// Puts the window where the mouse is, with its tab under it.
+    fn move_to_pointer(&self) {
+        const INTO: i32 = 120;
+        const ABOVE: i32 = 80;
+        let mut at = POINT { x: 0, y: 0 };
+        // SAFETY: plain Win32 calls, on a window that is shown.
+        unsafe {
+            if GetCursorPos(&mut at) != 0 {
+                SetWindowPos(self.hwnd(), null_mut(), at.x - INTO, (at.y - ABOVE).max(0), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
     }
 
     /// The tab a command is for: the one whose menu is open, or the one in front.
@@ -165,6 +182,14 @@ impl Browser {
     pub fn toggle_mute(&self) {
         if let Some(tab) = self.target() {
             tab.set_muted(!tab.is_muted());
+        }
+    }
+
+    /// What was to be loaded in a tab turned out to be a download, and nothing else ever came there.
+    pub fn download_only(&self, tab: &Rc<Tab>) {
+        tab.make_blank(); // So that it is not one to reopen either.
+        if self.tabs.n_pages() > 1 {
+            self.close_page(tab.page());
         }
     }
 

@@ -9,7 +9,7 @@ use r3dbrowser_core::settings::Autoplay;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
 pub struct Tab {
@@ -117,6 +117,17 @@ impl Tab {
             self.session.take();
         } else if let Some(view) = self.view() {
             view.move_to(browser.hwnd());
+            // WebKit goes on drawing for the size the page had in the window before, until that
+            // changes once more in the new one.
+            let nudge = |shorter: i32, after: u64| {
+                glib::timeout_add_local_once(Duration::from_millis(after), clone!(
+                    #[weak(rename_to = tab)]
+                    self,
+                    move || tab.place_shorter(shorter)
+                ));
+            };
+            nudge(1, 100);
+            nudge(0, 200);
         }
         self.changed();
     }
@@ -225,6 +236,16 @@ impl Tab {
         self.changed();
     }
 
+    /// Back to a blank tab.
+    pub fn make_blank(&self) {
+        drop(self.view.take());
+        self.uri.take();
+        self.session.take();
+        self.failed.set(false);
+        self.stack.set_visible_child_name("blank");
+        self.changed();
+    }
+
     /// Whether nothing is lost if this tab sleeps. The one in front is not asked.
     pub fn may_sleep(&self) -> bool {
         self.view().is_some_and(|view| view.progress() >= 1.0 && !view.plays_sound() && !view.captures()) && !self.edited.get() && !self.page().is_pinned()
@@ -250,6 +271,11 @@ impl Tab {
 
     /// Puts WebKit's window over the empty area, in real pixels.
     pub fn place(&self) {
+        self.place_shorter(0);
+    }
+
+    /// The same, but for so many pixels at the bottom.
+    fn place_shorter(&self, by: i32) {
         let (Some(view), Some(native)) = (self.view(), self.area.native()) else { return };
         let (Some(bounds), Some(surface)) = (self.area.compute_bounds(&native), native.surface()) else { return };
         let (left, top) = native.surface_transform(); // The shadow around a window belongs to it.
@@ -260,7 +286,7 @@ impl Tab {
         let bottom = pixels(bounds.y() as f64 + top + bounds.height() as f64);
         backdrop::tint(view.window(), self.area.color());
         view.set_scale(scale);
-        view.place(x, y, right - x, bottom - y);
+        view.place(x, y, right - x, (bottom - y - by).max(0));
     }
 
     fn show_error(&self, title: &str, why: &str) {
@@ -398,7 +424,17 @@ impl Events for Link {
         // A page that became a download, was stopped, or gave way to another one has not failed.
         const CANCELLED: i32 = -999;
         const BECAME_DOWNLOAD: i32 = 102;
-        if matches!(code, CANCELLED | BECAME_DOWNLOAD) {
+        if code == BECAME_DOWNLOAD {
+            // A tab that was opened for it and shows nothing else has served its purpose.
+            return self.with(|tab, browser| {
+                if tab.view().is_some_and(|view| view.shown().is_empty()) {
+                    glib::idle_add_local_once(move || browser.download_only(&tab));
+                } else {
+                    tab.changed();
+                }
+            });
+        }
+        if code == CANCELLED {
             return self.changed();
         }
         self.with(|tab, _| {
@@ -482,12 +518,12 @@ impl Events for Link {
         });
     }
 
-    fn download(&self, from: &str, suggested: &str, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
+    fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
         let browser = self.0.upgrade()?.browser()?;
         let folder = browser.download_dir();
         std::fs::create_dir_all(&folder).ok()?;
         let path = address::free_path(&folder, &windows_name(suggested));
-        Some((path.clone(), browser.download(path, from.into(), cancel)))
+        Some((path.clone(), browser.download(path, from.into(), size, cancel)))
     }
 }
 
