@@ -967,8 +967,10 @@ impl Browser {
     /// Moves the keyboard from WebKit's window to this one, where the bars are needed again.
     fn take_keyboard(&self) {
         self.end_full_screen();
-        // SAFETY: the window exists.
-        unsafe { SetFocus(self.hwnd()) };
+        if self.window.is_realized() {
+            // SAFETY: the window exists.
+            unsafe { SetFocus(self.hwnd()) };
+        }
     }
 
     /// Gives the keyboard to the page, unless something here needs it: a field that is typed in, an
@@ -977,6 +979,9 @@ impl Browser {
         let this = self.clone();
         // Once what is going on has come to its end: a menu may lead to a new tab, a click to a field.
         glib::idle_add_local_once(move || {
+            if !this.window.is_realized() {
+                return; // It has closed meanwhile.
+            }
             let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
             let open = this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
             // SAFETY: plain Win32 calls.
@@ -2722,6 +2727,8 @@ mod tests {
             assert_eq!(browser.saved_tabs().len(), 2, "both windows come back");
             other.window.close();
             until("it closes alone", || browser.windows.borrow().len() == 1).await;
+            drop((other, moved));
+            glib::timeout_future(Duration::from_millis(500)).await; // For what a closed window may have left to do.
             assert!(browser.window.is_visible());
         });
         println!("private_windows_forget passed");

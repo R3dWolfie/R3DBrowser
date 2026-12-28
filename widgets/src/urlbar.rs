@@ -163,6 +163,11 @@ impl<H: Host> UrlBar<H> {
             .css_classes(["suggestions"])
             .build();
         window.set_parent(&self.entry);
+        self.entry.connect_destroy(clone!(
+            #[weak]
+            window,
+            move |_| window.unparent()
+        ));
         self.panel.connect_visible_notify(clone!(
             #[weak(rename_to = entry)]
             self.entry,
