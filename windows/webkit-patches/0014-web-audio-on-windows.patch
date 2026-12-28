@@ -7,6 +7,9 @@ in the queue of its bus. On Windows no message gets there, so the page would hav
 webkitGstSetElementStateSynchronously() asks for the state instead, for five seconds at most.
 Asking which sound devices there are, for the number of channels, waits for two at most.
 
+The latency is set to 70 ms, about what it is on Linux. Left to itself it is 40 ms here, too little for
+Windows' timers, and one piece in a few came too late to be played.
+
 AudioBusWin.cpp: a sound that is placed in space (PannerNode, "HRTF") needs a recording, which
 other ports have in their library. Here it is a file beside the other resources.
 
@@ -33,7 +36,7 @@ index 63eeb24..b58483a 100644
  endif ()
  
 diff --git a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
-index bc6ab80..9016c3f 100644
+index bc6ab80..19fdcd4 100644
 --- a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
 +++ b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
 @@ -81,7 +81,13 @@ static unsigned long maximumNumberOfOutputChannels()
@@ -51,6 +54,19 @@ index bc6ab80..9016c3f 100644
              GST_DEBUG_OBJECT(monitor.get(), "Device monitor startup completed");
          }
  #endif
+@@ -157,6 +163,12 @@ void AudioDestinationGStreamer::initializePipeline()
+ 
+     static Atomic<uint32_t> pipelineId;
+     m_pipeline = gst_pipeline_new(makeUTF8CString(makeString("audio-destination-"_s, pipelineId.exchangeAdd(1))).legacyCStringPointer());
++#if OS(WINDOWS)
++    // GStreamer's sink for Windows ignores the buffer time below and keeps 20ms, most of which Windows
++    // has taken already. clocksync lets a buffer go up to 16ms late, as Windows' timers tick no finer,
++    // and the sink then drops it: that is heard as crackling. This is the latency there is on Linux.
++    gst_pipeline_set_latency(GST_PIPELINE_CAST(m_pipeline.get()), 70 * GST_MSECOND);
++#endif
+     registerActivePipeline(m_pipeline);
+     connectSimpleBusMessageCallback(m_pipeline.get(), [weakThis = ThreadSafeWeakPtr { *this }](GstMessage* message) {
+         RefPtr destination = weakThis.get();
 diff --git a/Source/WebCore/platform/audio/win/AudioBusWin.cpp b/Source/WebCore/platform/audio/win/AudioBusWin.cpp
 new file mode 100644
 index 0000000..cd20db7

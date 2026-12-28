@@ -477,6 +477,11 @@ what Windows needed:
   Windows it asks for the pipeline's state instead, for five seconds at most.
 - **The number of channels** comes from GStreamer's list of sound devices, which is waited for on
   the page's main thread: two seconds at most here.
+- **Time to spare.** GStreamer's `wasapi2sink` keeps 20 ms of sound whatever buffer time it is given,
+  and has handed most of them to Windows already. WebKit hands it 12 ms at a time, by a clock whose
+  waits end up to 16 ms late, as Windows' timers tick every 15.6 ms. In a Windows 11 machine 3 to 5 %
+  of a tone was missing, heard as crackling. With the latency there is on Linux, 70 ms, nothing is.
+  GitHub's machines have no sound device and cannot notice: listen on a real one.
 - **The sound of a room** (`Composite.wav`), with which a `PannerNode` places a sound in space, is a
   file in `WebKit.resources\audio`. Other ports have it in their library.
 - **Five more plugins**: `gio` (a sound file is read from memory), `interleave` (its channels are
