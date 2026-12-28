@@ -1,0 +1,52 @@
+<!doctype html><title>Loading</title>
+<!-- What games and chat sites do with sound, for the test web_audio_plays. The title says how far it is. -->
+<script>
+const wait = (ms) => new Promise((done) => setTimeout(done, ms)), out = {};
+let step = "nothing";
+const now = (what) => document.title = `doing ${step = what}`;
+const pitch = (samples, rate) => { let rises = 0; for (let i = 1; i < samples.length; i++) if (samples[i - 1] < 0 && samples[i] >= 0) rises++; return Math.round(rises * rate / samples.length) };
+const loudest = (samples) => +samples.reduce((most, v) => Math.max(most, Math.abs(v)), 0).toFixed(2);
+const known = (sound) => [sound.numberOfChannels, sound.length, pitch(sound.getChannelData(0), sound.sampleRate), pitch(sound.getChannelData(1), sound.sampleRate)];
+// Half a second of WAV with 440 Hz on the left and 880 Hz on the right.
+const wav = (rate = 44100, frames = rate / 2) => {
+  const v = new DataView(new ArrayBuffer(44 + frames * 4)), text = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+  text(0, "RIFF"); v.setUint32(4, 36 + frames * 4, true); text(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 4, true); v.setUint16(32, 4, true); v.setUint16(34, 16, true); text(36, "data"); v.setUint32(40, frames * 4, true);
+  for (let i = 0; i < frames; i++) [440, 880].forEach((hz, side) => v.setInt16(44 + i * 4 + side * 2, 16000 * Math.sin(2 * Math.PI * hz * i / rate), true));
+  return v.buffer;
+};
+const run = async () => {
+  const quiet = new OfflineAudioContext(2, 44100, 44100);
+  now("decoding WAV");
+  const tone = await quiet.decodeAudioData(wav());
+  out.wav = known(tone);
+  now("decoding Vorbis");
+  out.vorbis = known(await quiet.decodeAudioData(await (await fetch("/tone.ogg")).arrayBuffer()));
+  now("placing a sound on the right");
+  const voice = quiet.createOscillator(), place = new PannerNode(quiet, { panningModel: "HRTF", positionX: 3, positionY: 0, positionZ: 0 });
+  voice.frequency.value = 440; voice.connect(place).connect(quiet.destination); voice.start();
+  const room = await quiet.startRendering();
+  // The first moments are silent, until the recording of a room that places the sound is there.
+  out.room = [pitch(room.getChannelData(0).slice(22050), 44100), loudest(room.getChannelData(0).slice(22050)), loudest(room.getChannelData(1).slice(22050))];
+  now("starting to play");
+  const live = new AudioContext(), before = live.state;
+  await Promise.race([live.resume(), wait(4000)]);
+  out.state = [before, live.state, live.destination.maxChannelCount];
+  const source = live.createBufferSource(), look = live.createAnalyser(), ended = new Promise((done) => source.onended = () => done("yes"));
+  source.buffer = tone; source.connect(look).connect(live.destination);
+  now("playing"); source.start(); await wait(250);
+  const heard = new Float32Array(look.frequencyBinCount); look.getFloatFrequencyData(heard);
+  out.heard = Math.round(heard.indexOf(Math.max(...heard)) * live.sampleRate / look.fftSize);
+  out.ended = await Promise.race([ended, wait(4000).then(() => "no")]);
+  now("watching its clock");
+  const [from, start] = [live.currentTime, performance.now()]; await wait(1500);
+  out.clock = +((live.currentTime - from) / ((performance.now() - start) / 1000)).toFixed(2);
+  now("stopping");
+  out.closed = await Promise.race([live.close().then(() => live.state), wait(8000).then(() => "stuck")]);
+  now("playing once more");
+  const second = new AudioContext(); await Promise.race([second.resume(), wait(4000)]); await wait(500);
+  out.second = [second.state, second.currentTime > 0.2]; second.close();
+  document.title = `done ${JSON.stringify(out)}`;
+};
+run().catch((why) => document.title = `failed at ${step}: ${why} ${JSON.stringify(out)}`);
+</script>

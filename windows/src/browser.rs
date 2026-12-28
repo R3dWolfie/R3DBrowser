@@ -2251,6 +2251,78 @@ mod tests {
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 
+    /// A page decodes sound files, places a sound in a room, plays one and stops, as games and chat
+    /// sites do (audio-test.html). Needs our own build of WebKit with Web Audio, and its GStreamer.
+    /// usage: cargo test -- --ignored web_audio_plays
+    /// The sound: ffmpeg -f lavfi -i sine=frequency=440:sample_rate=44100:duration=0.5
+    /// -f lavfi -i sine=frequency=880:sample_rate=44100:duration=0.5
+    /// -filter_complex "[0][1]join=inputs=2:channel_layout=stereo" -c:a libvorbis -q:a 2 audio-test-vorbis.ogg
+    #[test]
+    #[ignore]
+    fn web_audio_plays() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        let data = tempfile::tempdir().unwrap();
+        crate::find_gstreamer(data.path());
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        // The noise that protection puts into sounds is tested elsewhere.
+        browser.settings.borrow_mut().fingerprinting = Fingerprinting::Off;
+        browser.present();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).unwrap_or(0);
+                let sound = String::from_utf8_lossy(&request[..length]).contains("/tone.ogg ");
+                let (kind, body): (&str, &[u8]) =
+                    if sound { ("audio/ogg", include_bytes!("../audio-test-vorbis.ogg")) } else { ("text/html", include_bytes!("../audio-test.html")) };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body));
+            }
+        });
+        glib::MainContext::default().block_on(async {
+            browser.open(&site, true);
+            let (start, mut said) = (Instant::now(), String::new());
+            while !said.starts_with("done ") {
+                assert!(!browser.current().unwrap().failed(), "the page stopped working at: {said}");
+                assert!(!said.starts_with("failed") && start.elapsed() < Duration::from_secs(90), "after {:?}: {said}", start.elapsed());
+                glib::timeout_future(Duration::from_millis(50)).await;
+                let now = title(&browser);
+                if now != said {
+                    println!("{:5.1} s: {now}", start.elapsed().as_secs_f32());
+                    said = now;
+                }
+            }
+            let out: serde_json::Value = serde_json::from_str(said.strip_prefix("done ").unwrap()).unwrap();
+            let number = |what: &str, at: usize| out[what][at].as_f64().unwrap();
+            for (what, off) in [("wav", 0.0), ("vorbis", 2000.0)] {
+                assert_eq!(out[what][0], 2, "{what} has two channels");
+                assert!((number(what, 1) - 22050.0).abs() <= off, "{what} is whole");
+                assert!((number(what, 2) - 440.0).abs() < 12.0 && (number(what, 3) - 880.0).abs() < 12.0, "{what}: left and right are the right ones");
+            }
+            assert!((number("room", 0) - 440.0).abs() < 5.0 && number("room", 2) > number("room", 1) * 1.3, "a sound on the right is louder there");
+            assert_eq!(out["state"][1], "running");
+            let heard = out["heard"].as_f64().unwrap();
+            assert!((heard - 440.0).abs() < 30.0 || (heard - 880.0).abs() < 30.0, "what plays is the tone: {heard} Hz");
+            assert_eq!((&out["ended"], &out["closed"]), (&"yes".into(), &"closed".into()));
+            let clock = out["clock"].as_f64().unwrap();
+            assert!((0.9..1.1).contains(&clock), "its clock goes at the right speed: {clock}");
+            assert_eq!(out["second"], serde_json::json!(["running", true]), "a page can start again after it stopped");
+        });
+        println!("web_audio_plays passed");
+        std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
+    }
+
     /// Crashes the page processes this test started, and no others. Returns how many.
     fn crash_page_processes() -> usize {
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};

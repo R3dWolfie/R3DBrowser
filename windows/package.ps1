@@ -61,11 +61,12 @@ Copy-Item -Recurse "$webkit\WebKit.resources" "$stage\webkit"
 # opened by name while running, as is the program that lists them, so no file names them as
 # needed. Only these are shipped, of the ones gstreamer-windows.yml builds: what a page process
 # loads to play a video (see video_plays and media_source_plays), and what other sites need of
-# the same kind: MP4, AV1, VP8, AAC through Windows, H.264 through the graphics card. Not the
+# the same kind: MP4, AV1, VP8, AAC through Windows, H.264 through the graphics card; and what Web
+# Audio takes sounds apart with (gio, interleave) and finds them in (WAV, Ogg, Vorbis). Not the
 # two that only make test pictures and test sound.
-$wanted = 'app', 'audioconvert', 'audiofx', 'audioparsers', 'audioresample', 'autodetect', 'coreelements', 'd3d11', 'dav1d', 'isomp4',
-    'matroska', 'mediafoundation', 'opus', 'opusparse', 'pbtypes', 'playback', 'typefindfunctions', 'videoconvertscale', 'videoparsersbad',
-    'volume', 'vpx', 'wasapi2'
+$wanted = 'app', 'audioconvert', 'audiofx', 'audioparsers', 'audioresample', 'autodetect', 'coreelements', 'd3d11', 'dav1d', 'gio',
+    'interleave', 'isomp4', 'matroska', 'mediafoundation', 'ogg', 'opus', 'opusparse', 'pbtypes', 'playback', 'typefindfunctions',
+    'videoconvertscale', 'videoparsersbad', 'volume', 'vorbis', 'vpx', 'wasapi2', 'wavparse'
 $media = & $dumpbin /nologo /dependents "$webkit\WebKit2.dll" | Where-Object { $_ -match '^\s+(gst\S+\.dll)\s*$' } | ForEach-Object { $_.Trim() }
 Copy-WithLibraries $media "$gtk\bin" $stage
 $plugins = 'lib\gstreamer-1.0'
@@ -86,7 +87,7 @@ if ($media) {
     $elements = 'playbin3', 'decodebin3', 'uridecodebin3', 'parsebin', 'appsrc', 'appsink', 'queue', 'queue2', 'multiqueue', 'identity',
         'capsfilter', 'typefind', 'fakesink', 'concat', 'clocksync', 'audioconvert', 'audioresample', 'volume', 'scaletempo', 'autoaudiosink',
         'wasapi2sink', 'videoconvert', 'videoscale', 'matroskademux', 'qtdemux', 'vp9parse', 'av1parse', 'h264parse', 'opusparse', 'aacparse',
-        'vp8dec', 'vp9dec', 'dav1ddec', 'opusdec'
+        'vp8dec', 'vp9dec', 'dav1ddec', 'opusdec', 'giostreamsrc', 'deinterleave', 'wavparse', 'oggdemux', 'vorbisdec'
     Copy-Item "$gtk\bin\gst-inspect-1.0.exe" $stage
     $kept = $env:PATH, $env:GST_PLUGIN_SYSTEM_PATH_1_0, $env:GST_REGISTRY_1_0, $env:GST_PLUGIN_PATH_1_0, $env:GST_PLUGIN_PATH
     try {

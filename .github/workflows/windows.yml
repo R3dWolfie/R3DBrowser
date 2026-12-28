@@ -171,6 +171,18 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture media_source_plays
+      - name: Test Web Audio
+        # Decodes sound files, plays one and stops, as games and chat sites do. This machine has no
+        # sound device, so it plays to nowhere, in time.
+        working-directory: windows
+        timeout-minutes: 5
+        env:
+          GST_DEBUG: "2,webkit*:4"
+          GST_DEBUG_NO_COLOR: "1"
+          GST_DEBUG_FILE: ${{ runner.temp }}\gstreamer-audio-%p.log
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture web_audio_plays
       - name: Show what GStreamer said
         # The only clue when the video did not play.
         if: ${{ !cancelled() }}
