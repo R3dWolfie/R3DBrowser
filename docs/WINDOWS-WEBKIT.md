@@ -805,6 +805,10 @@ Scripts in a world of their own are `0016`: three functions that take the name o
 those that only know the page's. `windows/src/webkit.rs` uses them for `src/page.js` and
 `src/fill.js`, and WebKit without this patch does not start with the browser.
 
+To try YouTube in a virtual machine, set its clock to the time zone its internet address is in. With
+another, YouTube's check for robots fails and videos end after about 45 seconds with "Something went wrong";
+the Linux version does the same when started with `TZ=UTC`.
+
 Certificates are `0017`. curl gives LibreSSL the roots that are in Windows' store, and a new Windows
 has some two dozen; the rest of those it trusts come from Microsoft when Windows itself checks a chain.
 What LibreSSL refuses for want of a root is therefore shown to Windows (`CertificateTrustWin.cpp`). No

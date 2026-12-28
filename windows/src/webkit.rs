@@ -97,6 +97,7 @@ api! {
     WKPageSetFullScreenClientForTesting(Ref, *const FullScreenClient);
     WKCompletionListenerComplete(Ref, Ref);
     WKPageRequestExitFullScreen(Ref);
+    WKPageSetCustomUserAgent(Ref, Ref);
     WKPageSetCustomBackingScaleFactor(Ref, f64);
     WKPageForceRepaint(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKPageLoadURL(Ref, Ref);
@@ -663,6 +664,11 @@ impl Rules {
     }
 }
 
+/// What sites are told the browser is: the same as on Linux but for the system. WebKit's own words for
+/// Windows name no browser, and Windows 8, which it takes any for whose program does not say that it
+/// knows newer ones.
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15";
+
 /// One page, drawn in a child window of `parent`.
 pub struct View {
     view: Owned,
@@ -682,6 +688,7 @@ impl View {
         let view = Owned(wk!(WKViewCreate(RECT::default(), configuration, parent)));
         let page = wk!(WKViewGetPage(view.0));
         PAGES.with_borrow_mut(|pages| pages.insert(page, id));
+        wk!(WKPageSetCustomUserAgent(page, string(USER_AGENT).0));
         let navigation = NavigationClient {
             version: 3,
             info,

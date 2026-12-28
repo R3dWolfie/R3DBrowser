@@ -5,6 +5,8 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: sites are told which browser and which Windows this is, in the same words as on Linux. They
+  were told of Windows 8 and of no browser by name.
 - Windows: a link clicked in another program brings the browser to the front. It opened in a tab, but
   a browser that was running already stayed behind that program.
 - Windows: sites no longer fail to load with a certificate that Windows trusts. A new Windows has only

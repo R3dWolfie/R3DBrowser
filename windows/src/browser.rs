@@ -2194,6 +2194,7 @@ mod tests {
                 let length = stream.read(&mut request).unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 let other = if request.contains("Host: localhost") { "127.0.0.1" } else { "localhost" };
+                let agent = request.lines().find_map(|line| line.strip_prefix("User-Agent: ")).unwrap_or_default();
                 let (kind, body) = match request.split(' ').nth(1).unwrap_or_default() {
                     "/probe.js" => ("text/javascript", include_str!("../../src/fingerprint-probe.js").to_string()),
                     "/inner" => ("text/html", "<!doctype html><body><script src=/probe.js></script>".into()),
@@ -2202,7 +2203,7 @@ mod tests {
                         format!("<!doctype html><title>reading</title><body><script src=/probe.js></script><iframe src=http://{other}:{port}/inner></iframe>\
                             <script>const show = async () => {{ try {{ const out = await read(); while (!window.framed) await new Promise(r => setTimeout(r, 50)); \
                             const missing = ['AudioContext', 'webkitAudioContext', 'OfflineAudioContext', 'AudioBuffer', 'AudioWorkletNode', 'MediaRecorder', 'RTCPeerConnection', 'MediaSource', 'Notification', 'Worker', 'SharedWorker', 'WebAssembly', 'WebSocket', 'IntersectionObserver', 'OffscreenCanvas', 'WebGL2RenderingContext', 'IDBFactory', 'Gamepad', 'PictureInPictureWindow', 'PaymentRequest', 'SpeechSynthesis', 'VideoDecoder', 'ReadableStream', 'WebTransport', 'BroadcastChannel', 'CookieStore', 'Navigation', 'PublicKeyCredential', 'TrustedTypePolicyFactory'].filter(name => !(name in self)); console.log(missing); \
-                            document.title = 'read ' + JSON.stringify({{...out, shapes: hash(out.shapes), inside: [innerWidth, innerHeight], framed, missing}}) }} catch (why) {{ document.title = 'failed ' + why }} }}; show()</script>"),
+                            document.title = 'read ' + JSON.stringify({{...out, shapes: hash(out.shapes), inside: [innerWidth, innerHeight], agents: ['{agent}', navigator.userAgent], framed, missing}}) }} catch (why) {{ document.title = 'failed ' + why }} }}; show()</script>"),
                     ),
                 };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len());
@@ -2457,6 +2458,7 @@ mod tests {
                 assert_eq!((&seen["small"], &seen["flat"]), (&true.into(), &true.into()), "flat colour stays exact");
                 assert_eq!(seen["card"], "Apple Inc.,Apple GPU");
                 assert_eq!(seen["cores"], 8);
+                assert_eq!(seen["agents"], serde_json::json!([crate::webkit::USER_AGENT, crate::webkit::USER_AGENT]), "in the request and in the page");
                 assert_eq!(seen["shapes"], real["shapes"], "the functions look like the engine's");
                 assert_eq!(seen["frame"], seen["canvas"], "a frame made on the spot");
                 assert_eq!(seen["framed"], seen["canvas"], "a frame of another site reads what the site around it reads");
