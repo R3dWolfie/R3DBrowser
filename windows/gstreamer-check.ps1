@@ -46,7 +46,8 @@ $required = 'appsrc', 'appsink', 'queue', 'queue2', 'multiqueue', 'identity', 'c
     'parsebin', 'uridecodebin', 'audioconvert', 'audioresample', 'volume', 'scaletempo',
     'autoaudiosink', 'wasapi2sink', 'videoconvert', 'videoscale', 'matroskademux', 'qtdemux',
     'vp9parse', 'av1parse', 'h264parse', 'opusparse', 'aacparse', 'vp8dec', 'vp9dec', 'dav1ddec',
-    'opusdec', 'videotestsrc', 'audiotestsrc', 'vp9enc', 'opusenc', 'webmmux'
+    'opusdec', 'giostreamsrc', 'interleave', 'deinterleave', 'wavparse', 'oggdemux', 'vorbisdec', 'mpegaudioparse',
+    'videotestsrc', 'audiotestsrc', 'vp9enc', 'opusenc', 'webmmux'
 $missing = @($required | Where-Object { -not (Has $_) })
 if ($missing) { Fail "elements missing: $($missing -join ', ')" } else { Say "Required elements: all $($required.Count) found" }
 foreach ($plugin in 'gstd3d11.dll', 'gstmediafoundation.dll', 'gstwasapi2.dll', 'gstdav1d.dll') {
@@ -89,7 +90,20 @@ $pictures = (Size 'av1.yuv') / $picture
 if ($run.Ok -and $pictures -eq 25) { Say 'AV1 in MP4 (gstreamer-test-av1.mp4): decoded 25 of 25 pictures' }
 else { Fail "AV1: $pictures of 25 pictures: $(LastLines $run.Text)" }
 
-# 5. What depends on the PC. Reported, never an error.
+# 5. The sounds of games, as Web Audio decodes them: Vorbis in Ogg and plain WAV, made here where
+# the encoder is there, and taken apart into their two channels.
+foreach ($sound in @(@('Vorbis in Ogg', 'vorbisenc', 'vorbisenc ! oggmux', 'tone.ogg'), @('WAV', 'wavenc', 'wavenc', 'tone.wav'))) {
+    $name, $encoder, $make, $file = $sound
+    if (-not (Has $encoder)) { Say "${name}: not tried, there is no $encoder to make a file with"; continue }
+    $made = Launch "audiotestsrc num-buffers=50 samplesperbuffer=882 ! audio/x-raw,rate=44100,channels=2 ! audioconvert ! $make ! filesink location=$w/$file"
+    if (-not $made.Ok) { Fail "could not make $name`: $(LastLines $made.Text)"; continue }
+    $run = Launch "filesrc location=$w/$file ! decodebin ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,layout=interleaved,rate=44100 ! deinterleave name=d d.src_0 ! queue ! filesink location=$w/left.pcm d.src_1 ! queue ! filesink location=$w/right.pcm"
+    # One second of 44100 samples of 4 bytes, a little more or less where the format cuts it.
+    if ($run.Ok -and (Size 'left.pcm') -ge 170000 -and (Size 'left.pcm') -eq (Size 'right.pcm')) { Say "${name}: decoded into two channels of $(Size 'left.pcm') bytes" }
+    else { Fail "${name}: $(Size 'left.pcm') and $(Size 'right.pcm') bytes: $(LastLines $run.Text)" }
+}
+
+# 6. What depends on the PC. Reported, never an error.
 $there = foreach ($element in 'd3d11h264dec', 'd3d11vp9dec', 'd3d11av1dec', 'd3d11videosink', 'mfaacdec', 'mfmp3dec', 'mfh264enc', 'mfaacenc') {
     "$element $(if (Has $element) { 'yes' } else { 'no' })"
 }

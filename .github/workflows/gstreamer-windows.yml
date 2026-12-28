@@ -1,8 +1,9 @@
 name: GStreamer for Windows
 # Builds GStreamer for the Windows version as windows/gstreamer-build.txt names it: gvsbuild's
-# recipes, against the GLib of the GTK bundle we ship, with only the plugins video on the web
-# needs and nothing GPL. Tries the result on that machine. Run by hand on master, it keeps the
-# zip as a pre-release named gstreamer-<version>, the way webkit-build-windows.yml keeps WebKit builds.
+# recipes, against the GLib of the GTK bundle we ship, with only the plugins video and sound on
+# the web need and nothing GPL. Tries the result on that machine. Run by hand on master, it keeps
+# the zip as a pre-release named gstreamer-<version>-<build>, the way webkit-build-windows.yml
+# keeps WebKit builds.
 on:
   workflow_dispatch:
   # The branch this workflow is worked on. Builds and tries; publishes nothing.
@@ -47,6 +48,7 @@ jobs:
           $sums = @($gtk | ForEach-Object { if ($_ -match '^sha256\s+([0-9a-f]{64})') { $Matches[1] } })
           @(
               "GST_VERSION=$(Line $ours '^version\s+(\S+)')"
+              "GST_BUILD=$(Line $ours '^build\s+(\d+)')"
               "GVSBUILD_COMMIT=$(Line $ours '^gvsbuild\s+\S+\s+\(([0-9a-f]{40})\)')"
               "RS_ADDRESS=$(Line $ours '^plugins-rs\s+(https://\S+)')"
               "RS_SUM=$(Line $ours '^sha256\s+([0-9a-f]{64})')"
@@ -107,10 +109,13 @@ jobs:
         run: |
           $only = '-Dauto_features=disabled'
           $options = @(
+              # Its last release is older than what today's CMake still accepts without this.
+              "libvorbis:-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
               "gstreamer:$only;-Dtools=enabled"
-              # -Dc_link_args= takes back the ogg.lib the recipe links everything with: no Ogg here.
-              "gst-plugins-base:$only;-Dc_link_args=;-Dtools=enabled;-Dorc=enabled;-Dapp=enabled;-Daudioconvert=enabled;-Daudioresample=enabled;-Dplayback=enabled;-Dtypefind=enabled;-Dvideoconvertscale=enabled;-Dvolume=enabled;-Dpbtypes=enabled;-Dopus=enabled;-Daudiotestsrc=enabled;-Dvideotestsrc=enabled"
-              "gst-plugins-good:$only;-Dorc=enabled;-Daudiofx=enabled;-Daudioparsers=enabled;-Dautodetect=enabled;-Disomp4=enabled;-Dmatroska=enabled;-Dvpx=enabled"
+              # gio and the good set's interleave are for Web Audio, which reads a sound from memory
+              # and takes its channels apart. Ogg, Vorbis and WAV are what games keep their sounds in.
+              "gst-plugins-base:$only;-Dgio=enabled;-Dogg=enabled;-Dvorbis=enabled;-Dtools=enabled;-Dorc=enabled;-Dapp=enabled;-Daudioconvert=enabled;-Daudioresample=enabled;-Dplayback=enabled;-Dtypefind=enabled;-Dvideoconvertscale=enabled;-Dvolume=enabled;-Dpbtypes=enabled;-Dopus=enabled;-Daudiotestsrc=enabled;-Dvideotestsrc=enabled"
+              "gst-plugins-good:$only;-Dorc=enabled;-Daudiofx=enabled;-Daudioparsers=enabled;-Dautodetect=enabled;-Dinterleave=enabled;-Disomp4=enabled;-Dmatroska=enabled;-Dvpx=enabled;-Dwavparse=enabled"
               "gst-plugins-bad:$only;-Dgpl=disabled;-Dorc=enabled;-Dvideoparsers=enabled;-Dopus=enabled;-Dd3d11=enabled;-Dd3d11-math=enabled;-Dd3d-hlsl-precompile=enabled;-Dd3d11-hlsl-precompile=enabled;-Dmediafoundation=enabled;-Dwasapi2=enabled"
           )
           $extra = $options | ForEach-Object { '--extra-opts'; $_ }
@@ -119,7 +124,7 @@ jobs:
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch '\\Git\\(usr|mingw64)\\bin' }) -join ';'
           $env:PYTHONPATH = "$env:RUNNER_TEMP\gvsbuild"
           & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -c 'from gvsbuild.main import run; run()' build `
-              meson ninja nasm perl msys2 orc opus dav1d libvpx gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad `
+              cmake meson ninja nasm perl msys2 orc opus ogg libvorbis dav1d libvpx gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad `
               --no-deps --configuration release --vs-ver vs2022 @extra
           if ($LASTEXITCODE) { throw 'gvsbuild failed' }
 
@@ -174,7 +179,7 @@ jobs:
           Write-Host "$($new.Count) new files, $($libraries.Count) of them libraries:"
           $libraries | ForEach-Object { '{0,10}  {1}' -f (Get-Item (Join-Path $env:GTK $_)).Length, $_ }
           New-Item -ItemType Directory dist | Out-Null
-          $zip = "$PWD\dist\gstreamer-win-x86_64-$env:GST_VERSION.zip"
+          $zip = "$PWD\dist\gstreamer-win-x86_64-$env:GST_VERSION-$env:GST_BUILD.zip"
           $new | Set-Content "$env:RUNNER_TEMP\new.txt"
           tar.exe -a -cf $zip -C $env:GTK -T "$env:RUNNER_TEMP\new.txt"
           if ($LASTEXITCODE) { throw 'could not make the zip' }
@@ -230,8 +235,8 @@ jobs:
           path: dist
       - name: Keep it as a pre-release
         # A pre-release is never GitHub's "latest", which installed copies update from. Made with
-        # its file in one step: this repository's releases cannot be changed once published. So a
-        # second build of the same version is refused; it would have another checksum.
+        # its file in one step: this repository's releases cannot be changed once published. So
+        # another build of the same version needs a higher "build" in gstreamer-build.txt.
         run: |
           zip=$(ls dist/gstreamer-win-x86_64-*.zip)
           version=${zip#dist/gstreamer-win-x86_64-}
@@ -243,5 +248,5 @@ jobs:
           fi
           gh release create "gstreamer-$version" "$zip" --prerelease --target "$GITHUB_SHA" \
             --title "GStreamer $version for Windows" \
-            --notes "GStreamer $version built for the Windows version of R3DBrowser with gvsbuild's recipes, from the official sources that windows/gstreamer-build.txt lists, at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/windows/gstreamer-build.txt. Only the plugins video on the web needs; nothing GPL. Libraries, plugins, headers, import libraries and pkg-config files, to unpack over gvsbuild's GTK bundle. GStreamer is LGPL-2.1-or-later; libvpx, dav1d, Opus and ORC are BSD. Not a release of R3DBrowser."
+            --notes "GStreamer $version built for the Windows version of R3DBrowser with gvsbuild's recipes, from the official sources that windows/gstreamer-build.txt lists, at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/windows/gstreamer-build.txt. Only the plugins video and sound on the web need; nothing GPL. Libraries, plugins, headers, import libraries and pkg-config files, to unpack over gvsbuild's GTK bundle. GStreamer is LGPL-2.1-or-later; libvpx, dav1d, Opus, Ogg, Vorbis and ORC are BSD. Not a release of R3DBrowser."
           echo "Now put the address and the checksum above into windows/gstreamer-build.txt." >> "$GITHUB_STEP_SUMMARY"
