@@ -480,8 +480,13 @@ what Windows needed:
 - **Time to spare.** GStreamer's `wasapi2sink` keeps 20 ms of sound whatever buffer time it is given,
   and has handed most of them to Windows already. WebKit hands it 12 ms at a time, by a clock whose
   waits end up to 16 ms late, as Windows' timers tick every 15.6 ms. In a Windows 11 machine 3 to 5 %
-  of a tone was missing, heard as crackling. With the latency there is on Linux, 70 ms, nothing is.
-  GitHub's machines have no sound device and cannot notice: listen on a real one.
+  of a tone was missing, heard as crackling. So the latency is 70 ms, about what it is on Linux.
+- **Two clocks.** The pipeline goes by the system's clock, the sound card by its own, and WebKit tells
+  the sink not to correct the difference (`slave-method` `none`). The card got ahead by 40 ms at once,
+  two seconds after it started, and from then on every piece came too late: the page went silent and
+  stayed so. The sink corrects itself here (`skew`), from 10 ms on.
+
+  GitHub's machines have no sound device and notice neither: listen on a real one.
 - **The sound of a room** (`Composite.wav`), with which a `PannerNode` places a sound in space, is a
   file in `WebKit.resources\audio`. Other ports have it in their library.
 - **Five more plugins**: `gio` (a sound file is read from memory), `interleave` (its channels are

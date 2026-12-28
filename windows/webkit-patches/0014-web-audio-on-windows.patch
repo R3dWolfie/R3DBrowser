@@ -8,7 +8,9 @@ webkitGstSetElementStateSynchronously() asks for the state instead, for five sec
 Asking which sound devices there are, for the number of channels, waits for two at most.
 
 The latency is set to 70 ms, about what it is on Linux. Left to itself it is 40 ms here, too little for
-Windows' timers, and one piece in a few came too late to be played.
+Windows' timers, and one piece in a few came too late to be played. And the sink corrects itself when
+the sound card runs ahead of the clock, which WebKit forbids it: after one hiccup of 40 ms every piece
+came too late, and the page stayed silent.
 
 AudioBusWin.cpp: a sound that is placed in space (PannerNode, "HRTF") needs a recording, which
 other ports have in their library. Here it is a file beside the other resources.
@@ -36,10 +38,31 @@ index 63eeb24..b58483a 100644
  endif ()
  
 diff --git a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
-index bc6ab80..19fdcd4 100644
+index bc6ab80..6151f8c 100644
 --- a/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
 +++ b/Source/WebCore/platform/audio/gstreamer/AudioDestinationGStreamer.cpp
-@@ -81,7 +81,13 @@ static unsigned long maximumNumberOfOutputChannels()
+@@ -45,6 +45,20 @@ namespace WebCore {
+ // good tradeoff between latency and avoiding underruns.
+ static constexpr gint64 audioSinkBufferTime = 50000;
+ 
++static void configureAudioSink(gpointer sink)
++{
++#if OS(WINDOWS)
++    // The pipeline goes by the system's clock here, and the sound card by its own. The card runs ahead,
++    // slowly, or by 40ms at once when Windows has a hiccup, and every buffer after that would come too
++    // late for good. So the sink corrects it, from 10ms on. Left to itself it puts up with 40ms.
++    g_object_set(sink, "buffer-time", audioSinkBufferTime, "slave-method", GST_AUDIO_BASE_SINK_SLAVE_SKEW,
++        "drift-tolerance", static_cast<gint64>(20000), "alignment-threshold", static_cast<guint64>(5 * GST_MSECOND),
++        "discont-wait", static_cast<guint64>(0), nullptr);
++#else
++    g_object_set(sink, "buffer-time", audioSinkBufferTime, "slave-method", GST_AUDIO_BASE_SINK_SLAVE_NONE, nullptr);
++#endif
++}
++
+ GST_DEBUG_CATEGORY(webkit_audio_destination_debug);
+ #define GST_CAT_DEFAULT webkit_audio_destination_debug
+ 
+@@ -81,7 +95,13 @@ static unsigned long maximumNumberOfOutputChannels()
  #if GST_CHECK_VERSION(1, 28, 0)
          if (started) {
              GRefPtr bus = adoptGRef(gst_device_monitor_get_bus(monitor.get()));
@@ -54,7 +77,7 @@ index bc6ab80..19fdcd4 100644
              GST_DEBUG_OBJECT(monitor.get(), "Device monitor startup completed");
          }
  #endif
-@@ -157,6 +163,12 @@ void AudioDestinationGStreamer::initializePipeline()
+@@ -157,6 +177,12 @@ void AudioDestinationGStreamer::initializePipeline()
  
      static Atomic<uint32_t> pipelineId;
      m_pipeline = gst_pipeline_new(makeUTF8CString(makeString("audio-destination-"_s, pipelineId.exchangeAdd(1))).legacyCStringPointer());
@@ -67,6 +90,23 @@ index bc6ab80..19fdcd4 100644
      registerActivePipeline(m_pipeline);
      connectSimpleBusMessageCallback(m_pipeline.get(), [weakThis = ThreadSafeWeakPtr { *this }](GstMessage* message) {
          RefPtr destination = weakThis.get();
+@@ -206,14 +232,14 @@ void AudioDestinationGStreamer::initializePipeline()
+     }
+ 
+     if (GST_IS_AUDIO_BASE_SINK(m_audioSink.get()))
+-        g_object_set(m_audioSink.get(), "buffer-time", audioSinkBufferTime, "slave-method", GST_AUDIO_BASE_SINK_SLAVE_NONE, nullptr);
++        configureAudioSink(m_audioSink.get());
+     else {
+         // Probe platform early on for a working audio output device in autoaudiosink.
+         auto nameView = StringView::fromLatin1(GST_OBJECT_NAME(m_audioSink.get()));
+         if (nameView.startsWith("autoaudiosink"_s)) {
+             g_signal_connect(m_audioSink.get(), "child-added", G_CALLBACK(+[](GstChildProxy*, GObject* object, gchar*, gpointer) {
+                 if (GST_IS_AUDIO_BASE_SINK(object))
+-                    g_object_set(object, "buffer-time", audioSinkBufferTime, "slave-method", GST_AUDIO_BASE_SINK_SLAVE_NONE, nullptr);
++                    configureAudioSink(object);
+             }), nullptr);
+ 
+             // Autoaudiosink does the real sink detection in the GST_STATE_NULL->READY transition
 diff --git a/Source/WebCore/platform/audio/win/AudioBusWin.cpp b/Source/WebCore/platform/audio/win/AudioBusWin.cpp
 new file mode 100644
 index 0000000..cd20db7
