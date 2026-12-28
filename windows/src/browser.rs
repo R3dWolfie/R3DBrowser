@@ -491,14 +491,17 @@ impl Browser {
                 let gone = this.tab_of(page);
                 this.all.borrow_mut().retain(|tab| tab.page() != page);
                 if tabs.is_transferring_page() {
-                    this.moving.borrow_mut().extend(gone); // Another window is about to get it.
-                } else {
-                    drop(gone); // After the borrow, as this closes the web page.
+                    // Another window is about to get it, or this one again. Until then no page is in
+                    // the way: one would take the tab for something dropped on it.
+                    this.pages_reachable(false);
+                    gone.iter().for_each(|tab| tab.leave());
+                    this.moving.borrow_mut().extend(gone);
+                    return; // A window it leaves empty closes once it has arrived.
                 }
+                drop(gone); // After the borrow, as this closes the web page.
                 this.save_soon();
                 if tabs.n_pages() == 0 {
-                    // Later: a tab that moves has to arrive first.
-                    glib::idle_add_local_once(move || this.window.close());
+                    this.window.close();
                 }
             }
         ));
@@ -2652,6 +2655,8 @@ mod tests {
     #[test]
     #[ignore]
     fn private_windows_forget() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetParent, IsWindowVisible};
         // Ending while WebKit runs hangs, so a failure stops the process where it stands.
         std::panic::set_hook(Box::new(|why| {
             eprintln!("{why}");
@@ -2708,6 +2713,9 @@ mod tests {
             let other = browser.windows.borrow().iter().find(|window| !Rc::ptr_eq(window, &browser)).cloned().unwrap();
             until("and is in front there", || other.current().is_some_and(|tab| Rc::ptr_eq(&tab, &moved))).await;
             assert_eq!(moved.view().unwrap().window(), page, "the page went along and was not loaded again");
+            // SAFETY: plain Win32 calls.
+            until("it is shown there", || unsafe { GetParent(page) == other.hwnd() && IsWindowVisible(page) != 0 }).await;
+            assert!(browser.current().unwrap().view().is_none_or(|view| unsafe { IsWindowEnabled(view.window()) != 0 }));
             assert!(!browser.all.borrow().iter().any(|tab| Rc::ptr_eq(tab, &moved)));
             browser.save_tabs();
             assert_eq!(browser.saved_tabs().len(), 2, "both windows come back");

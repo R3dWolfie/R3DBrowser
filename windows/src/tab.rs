@@ -32,6 +32,8 @@ pub struct Tab {
     /// Holds something the user typed, which sleep would lose.
     pub edited: Cell<bool>,
     muted: Cell<bool>,
+    /// On its way into another window, and in none until `move_to`.
+    moving: Cell<bool>,
     failed: Cell<bool>,
     queued: Cell<bool>,
     /// The address last counted in history, so that a page is one visit however often it changes.
@@ -61,6 +63,7 @@ impl Tab {
             last_used: Cell::new(Instant::now()),
             edited: Cell::default(),
             muted: Cell::default(),
+            moving: Cell::default(),
             failed: Cell::default(),
             queued: Cell::default(),
             recorded: RefCell::default(),
@@ -78,6 +81,10 @@ impl Tab {
             #[weak]
             tab,
             move |_| {
+                // Until it has moved, its page is still in the window it came from.
+                if tab.moving.get() {
+                    return;
+                }
                 tab.place();
                 if let Some(view) = tab.view() {
                     view.set_visible(true);
@@ -108,26 +115,32 @@ impl Tab {
         self.window.borrow().upgrade()
     }
 
+    /// It leaves its window, for `move_to` to put it into another one, or back.
+    pub fn leave(&self) {
+        self.moving.set(true);
+        if let Some(view) = self.view() {
+            view.set_visible(false);
+        }
+    }
+
     /// It was dragged or sent into another window. A private one shares no page with the others:
     /// there it is loaded anew, as someone who was never there.
     pub fn move_to(self: &Rc<Self>, browser: &Rc<Browser>) {
-        let private = self.window.replace(Rc::downgrade(browser)).upgrade().is_some_and(|before| before.private);
-        if private != browser.private {
+        self.moving.set(false);
+        let before = self.window.replace(Rc::downgrade(browser)).upgrade();
+        if before.as_ref().is_some_and(|before| before.private) != browser.private {
             self.sleep();
             self.session.take();
         } else if let Some(view) = self.view() {
             view.move_to(browser.hwnd());
-            // WebKit goes on drawing for the size the page had in the window before, until that
-            // changes once more in the new one.
-            let nudge = |shorter: i32, after: u64| {
-                glib::timeout_add_local_once(Duration::from_millis(after), clone!(
-                    #[weak(rename_to = tab)]
-                    self,
-                    move || tab.place_shorter(shorter)
-                ));
-            };
-            nudge(1, 100);
-            nudge(0, 200);
+            self.place();
+            view.set_visible(self.area.is_mapped());
+            // WebKit goes on drawing into the window the page was in, and for the size it had there,
+            // until that changes once more. Then what it drew over the page that is there now has to go.
+            self.nudge(100);
+            if let Some(left) = before.and_then(|before| before.current()) {
+                left.nudge(350);
+            }
         }
         self.changed();
     }
@@ -274,9 +287,23 @@ impl Tab {
         self.place_shorter(0);
     }
 
-    /// The same, but for so many pixels at the bottom.
+    /// Has the page drawn from nothing, after so many milliseconds, by changing its size for a moment.
+    fn nudge(self: &Rc<Self>, after: u64) {
+        for (shorter, after) in [(1, after), (0, after + 100)] {
+            glib::timeout_add_local_once(Duration::from_millis(after), clone!(
+                #[weak(rename_to = tab)]
+                self,
+                move || tab.place_shorter(shorter)
+            ));
+        }
+    }
+
+    /// `place`, but with so many pixels left out at the bottom.
     fn place_shorter(&self, by: i32) {
         let (Some(view), Some(native)) = (self.view(), self.area.native()) else { return };
+        if self.moving.get() {
+            return;
+        }
         let (Some(bounds), Some(surface)) = (self.area.compute_bounds(&native), native.surface()) else { return };
         let (left, top) = native.surface_transform(); // The shadow around a window belongs to it.
         let scale = surface.scale();

@@ -61,6 +61,14 @@ impl Browser {
                     let tab = this.moving.borrow_mut().remove(at);
                     this.all.borrow_mut().push(tab.clone());
                     tab.move_to(&this);
+                    this.pages_reachable(true);
+                    this.settle_keyboard();
+                    this.save_soon();
+                    let shared = Rc::clone(&this);
+                    glib::idle_add_local_once(move || {
+                        let empty: Vec<_> = shared.windows.borrow().iter().filter(|window| window.tabs.n_pages() == 0).cloned().collect();
+                        empty.iter().for_each(|window| window.window().close());
+                    });
                 }
             }
         ));
@@ -87,6 +95,13 @@ impl Browser {
                 glib::ControlFlow::Continue
             }
         ));
+    }
+
+    /// Whether the mouse reaches the pages, in all windows.
+    pub fn pages_reachable(&self, reachable: bool) {
+        for window in self.windows.borrow().iter() {
+            window.all.borrow().iter().filter_map(|tab| tab.view()).for_each(|view| view.set_reachable(reachable));
+        }
     }
 
     /// Puts the window where the mouse is, with its tab under it.

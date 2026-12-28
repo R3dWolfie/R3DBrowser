@@ -14,6 +14,7 @@ use r3dbrowser_core::consent;
 use r3dbrowser_core::settings::Autoplay;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, MSG, MoveWindow, SW_HIDE, SW_SHOWNA, ShowWindow};
 
 /// Any WebKit object. They are all reference counted; "Create" and "Copy" hand over a reference.
@@ -985,6 +986,12 @@ impl View {
         if visible {
             self.redraw(); // Or a page that was hidden stays black.
         }
+    }
+
+    /// Whether the mouse reaches the page, also with something that is dragged.
+    pub fn set_reachable(&self, reachable: bool) {
+        // SAFETY: as in `place`.
+        unsafe { EnableWindow(self.window(), i32::from(reachable)) };
     }
 
     pub fn redraw(&self) {
