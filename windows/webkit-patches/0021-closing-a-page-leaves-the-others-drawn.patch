@@ -1,0 +1,38 @@
+Closing a tab could stop the drawing of the page that came to the front: it stood still or stayed black,
+while its video went on with sound, until another page was drawn.
+
+The compositor draws all pages on one thread, each in a GL context of its own, and notes which one is
+current there. A context that is destroyed made none current, also when another page's was, and that one's
+note stayed: it was not made current again, and everything drawn in it went nowhere. A page that closes
+usually gets its own context current first. Not if its window is gone already, as it is here.
+
+Now a context only takes itself away, and one that could not be made current leaves no note behind.
+
+To try it: play a video, and open and close other tabs. It took one to three.
+
+diff --git a/Source/WebCore/platform/graphics/egl/GLContext.cpp b/Source/WebCore/platform/graphics/egl/GLContext.cpp
+index e55ca0d..333a07b 100644
+--- a/Source/WebCore/platform/graphics/egl/GLContext.cpp
++++ b/Source/WebCore/platform/graphics/egl/GLContext.cpp
+@@ -455,7 +455,11 @@ GLContext::~GLContext()
+         // Thread-local contexts are destroyed when their thread exits, which can happen _while_ the main thread terminates the display.
+         display->runIfNotTerminated([&](EGLDisplay eglDisplay) {
+             if (m_context) {
+-                eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++                // Another one can be current on this thread, and would not hear that it no longer is.
++                if (isCurrent()) {
++                    eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++                    didUnmakeContextCurrent();
++                }
+                 eglDestroyContext(eglDisplay, m_context);
+             }
+ 
+@@ -544,6 +548,8 @@ bool GLContext::makeContextCurrent()
+     // If we failed to make the native context current, restore the previous ANGLE one.
+     if (isSwitchingFromANGLE)
+         context->makeCurrentImpl();
++    else
++        didUnmakeContextCurrent(); // Whichever was current may not be any more. The next one makes sure.
+ 
+     return false;
+ }

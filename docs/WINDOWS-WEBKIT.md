@@ -809,6 +809,10 @@ To try YouTube in a virtual machine, set its clock to the time zone its internet
 another, YouTube's check for robots fails and videos end after about 45 seconds with "Something went wrong";
 the Linux version does the same when started with `TZ=UTC`.
 
+A page that closes no longer stops the drawing of the others with `0021`. No test on GitHub sees that, as
+pictures taken there do not show the page: play a video, open and close another tab some thirty times, and
+look whether the picture still moves. Without the patch it stood still after one to three.
+
 PDFs are `0018`. WebKit brings PDF.js and shows a PDF with it on Linux; the option `ENABLE_PDFJS` builds
 that for Windows too, and the patch finds its files, which `build-webkit.py` puts into
 `WebKit.resources/pdfjs`. Printing is `0019`: WebKit lays a page out for paper everywhere, but for Windows it

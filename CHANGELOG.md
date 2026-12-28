@@ -5,6 +5,8 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: closing a tab, or one going to sleep, no longer stops the drawing of the page in front.
+  A video then stood still or stayed black while its sound went on, until another page was opened.
 - Windows: private windows (Ctrl+Shift+P). They start without cookies, keep nothing, and forget what
   they knew once the last one closes.
 - Windows: more than one window (Ctrl+N). A tab can be dragged out into a window of its own or into
