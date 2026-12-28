@@ -10,7 +10,8 @@ Asking which sound devices there are, for the number of channels, waits for two 
 AudioBusWin.cpp: a sound that is placed in space (PannerNode, "HRTF") needs a recording, which
 other ports have in their library. Here it is a file beside the other resources.
 
-GStreamer's library for the Fourier transform is loaded late like the others.
+GStreamer's library for the Fourier transform is loaded late like the others, and one more of its
+types is asked for with a function (0004 says why).
 
 The graphics process has a part for sound that only does something on Apple's systems. It is built
 because the rest refers to it; the sound is made in the page's own process, as with GTK.
@@ -99,6 +100,18 @@ index 0000000..cd20db7
 +} // namespace WebCore
 +
 +#endif // ENABLE(WEB_AUDIO) && USE(GSTREAMER)
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
+index 7a55555..e3454e1 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
+@@ -36,6 +36,7 @@
+ #define _gst_structure_type (gst_structure_get_type())
+ #define _gst_tag_list_type (gst_tag_list_get_type())
+ #define _gst_fraction_type (gst_fraction_get_type())
++#define _gst_bitmask_type (gst_bitmask_get_type())
+ #define _gst_value_list_type (gst_value_list_get_type())
+ #define _gst_value_array_type (gst_value_array_get_type())
+ // What GStreamer puts into it.
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
 index a4ac15e..eabe064 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
