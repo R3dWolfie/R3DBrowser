@@ -2762,6 +2762,43 @@ mod tests {
         std::process::exit(0); // As the program ends: WebKit's own threads are still there.
     }
 
+    /// Whoever takes over the process of a page can do nothing with it outside of the page. Needs our
+    /// own build of WebKit; opens a window for some seconds.
+    /// usage: cargo test -- --ignored pages_run_in_a_sandbox
+    #[test]
+    #[ignore]
+    fn pages_run_in_a_sandbox() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let secret = data.path().join("secret.txt");
+        std::fs::write(&secret, "mine").unwrap();
+        let site = serve_pages();
+        glib::MainContext::default().block_on(async {
+            // One of a site, and one of another that has another process.
+            for site in [site.clone(), site.replace("127.0.0.1", "localhost")] {
+                browser.open(&format!("{site}/framed"), true);
+                let there = || browser.current().and_then(|tab| tab.view()).is_some_and(|view| view.title() == "framed" && !view.is_loading());
+                until("the page", there).await;
+                let (worked, left_out) = browser.current().unwrap().view().unwrap().trespass(&secret);
+                assert!(worked.is_empty() && left_out == 0, "a page is able {worked:?}, and {left_out} had no sandbox");
+            }
+            app.quit();
+        });
+        println!("pages_run_in_a_sandbox passed");
+        std::process::exit(0); // As the program ends: WebKit's own threads are still there.
+    }
+
     /// Pages are told of a dark browser, in every process, and light ones are darkened, as the theme,
     /// the setting and the site's switch say, without being loaded again. Needs our own build of
     /// WebKit; opens a window for some seconds.

@@ -64,6 +64,9 @@ api! {
     WKHTTPCookieStoreGetCookies(Ref, Ref, *mut c_void, extern "C" fn(*const extension::RawCookie, usize, *mut c_void));
     WKHTTPCookieStoreSetCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
     WKHTTPCookieStoreDeleteCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
+    WKPageSandboxSetAppContainer(Ref) -> bool;
+    WKPageSandboxCountLeftOut() -> u32;
+    WKPageGetProcessIdentifier(Ref) -> u32;
     WKContextConfigurationCreate() -> Ref;
     WKContextCreateWithConfiguration(Ref) -> Ref;
     WKContextRegisterURLSchemeAsSecure(Ref, Ref);
@@ -228,7 +231,12 @@ pub fn load(folder: &Path) -> Result<(), String> {
     // SAFETY: the signatures in `api!` are those of this build's headers.
     let api = unsafe { Api::find(&library) }?;
     std::mem::forget(library); // WebKit's threads cannot be stopped, so it is never unloaded.
-    API.set(api).map_err(|_| "WebKit is already loaded".into())
+    API.set(api).map_err(|_| String::from("WebKit is already loaded"))?;
+    // Without it pages are shown all the same, as they were before there was one.
+    if let Err(why) = shut_in(folder) {
+        eprintln!("Pages run without a sandbox. {why}");
+    }
+    Ok(())
 }
 
 fn api() -> &'static Api {
@@ -246,6 +254,21 @@ macro_rules! wk {
 // The path is for the example, which takes this file from here.
 #[path = "webkit/extension.rs"]
 pub mod extension;
+#[path = "webkit/sandbox.rs"]
+mod sandbox;
+
+/// Has pages run in a container. What they load is WebKit, and GStreamer with its plugins.
+fn shut_in(folder: &Path) -> Result<(), String> {
+    let plugins = std::env::var_os("GST_PLUGIN_SYSTEM_PATH_1_0").map(PathBuf::from);
+    let around = plugins.as_deref().and_then(|plugins| plugins.ancestors().nth(2));
+    let container = sandbox::prepare(&around.into_iter().chain([folder]).collect::<Vec<_>>())?;
+    if !wk!(WKPageSandboxSetAppContainer(string(&container.id).0)) {
+        return Err(format!("WebKit does not know {}", container.id));
+    }
+    // SAFETY: Windows keeps the environment behind a lock of its own.
+    unsafe { std::env::set_var("GST_REGISTRY_1_0", container.folder.join("gstreamer-plugins.bin")) };
+    Ok(())
+}
 
 /// A reference this program has to give back.
 struct Owned(Ref);
@@ -1399,6 +1422,12 @@ impl View {
     /// Loads the page of a session, with what came before and after it.
     pub fn restore(&self, session: &Session) {
         wk!(WKPageRestoreFromSessionState(self.page, session.0.0));
+    }
+
+    /// What somebody could do from the page's process, and how many pages had no sandbox so far.
+    #[cfg(test)]
+    pub fn trespass(&self, file: &Path) -> (Vec<&'static str>, u32) {
+        (sandbox::trespass(wk!(WKPageGetProcessIdentifier(self.page)), file), wk!(WKPageSandboxCountLeftOut()))
     }
 
     pub fn main_frame(&self) -> Frame {

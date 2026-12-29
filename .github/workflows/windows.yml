@@ -172,6 +172,14 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture timers_go_off_when_they_are_due
+      - name: Test that pages run in a sandbox
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture the_container_reads_what_it_is_given
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -- --ignored --nocapture pages_run_in_a_sandbox
       - name: Test that pages are printed and PDFs shown
         working-directory: windows
         timeout-minutes: 5

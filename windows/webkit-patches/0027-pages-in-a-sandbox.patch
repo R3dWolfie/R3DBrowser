@@ -1,0 +1,529 @@
+A page's process runs in an AppContainer, which the browser makes and names: it may read what Windows and the
+browser consist of, and nothing of the user's, has no network and starts no programs. What it needs from outside
+it asks the browser's, the network's and the graphics process for. The Mac, GTK and WPE versions have a sandbox
+for these processes; on Windows they had all rights of the user.
+
+In a container a pipe's name has to begin with LOCAL. That a pipe was not made at all went unnoticed: it is
+INVALID_HANDLE_VALUE then, not zero.
+
+When a file that the user gave a page was last changed the process cannot see any more, and asks the network's,
+which reads the file for it.
+
+If Windows does not start a process in the container it starts without one, and is counted.
+
+diff --git a/Source/WebCore/fileapi/File.cpp b/Source/WebCore/fileapi/File.cpp
+index d2cbec3..bd697d7 100644
+--- a/Source/WebCore/fileapi/File.cpp
++++ b/Source/WebCore/fileapi/File.cpp
+@@ -162,6 +162,11 @@ int64_t File::lastModified() const
+     // The i/o should be performed on a background thread,
+     // and the result should be cached along with an asynchronous monitor for changes to the file.
+     auto modificationTime = FileSystem::fileModificationTime(m_path.impl());
++#if OS(WINDOWS)
++    // A page's process may be one that sees no files.
++    if (!modificationTime)
++        modificationTime = ThreadableBlobRegistry::blobModificationTime(url());
++#endif
+     if (modificationTime)
+         result = modificationTime->secondsSinceEpoch().millisecondsAs<int64_t>();
+     else
+diff --git a/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp b/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp
+index 5e349a0..8e9434e 100644
+--- a/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp
++++ b/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp
+@@ -199,6 +199,18 @@ unsigned long long ThreadableBlobRegistry::blobSize(const URL& url)
+     return resultSize;
+ }
+ 
++std::optional<WallTime> ThreadableBlobRegistry::blobModificationTime(const URL& url)
++{
++    if (isMainThread())
++        return blobRegistry()->blobModificationTime(url);
++
++    std::optional<WallTime> modificationTime;
++    callOnMainThreadAndWait([url, &modificationTime] {
++        modificationTime = blobRegistry()->blobModificationTime(url);
++    });
++    return modificationTime;
++}
++
+ void ThreadableBlobRegistry::unregisterBlobURL(const URL& url, const std::optional<SecurityOriginData>& topOrigin)
+ {
+     ensureOnMainThread([url, topOrigin] {
+diff --git a/Source/WebCore/fileapi/ThreadableBlobRegistry.h b/Source/WebCore/fileapi/ThreadableBlobRegistry.h
+index 5f80e80..f1f5e29 100644
+--- a/Source/WebCore/fileapi/ThreadableBlobRegistry.h
++++ b/Source/WebCore/fileapi/ThreadableBlobRegistry.h
+@@ -59,6 +59,7 @@ public:
+ 
+     WEBCORE_EXPORT static String blobType(const URL&);
+     WEBCORE_EXPORT static unsigned long long blobSize(const URL&);
++    static std::optional<WallTime> blobModificationTime(const URL&);
+ 
+     // Returns the origin for the given blob URL. This is because we are not able to embed the unique security origin or the origin of file URL
+     // in the blob URL.
+diff --git a/Source/WebCore/platform/network/BlobRegistry.h b/Source/WebCore/platform/network/BlobRegistry.h
+index eb9b8ae..7c1608c 100644
+--- a/Source/WebCore/platform/network/BlobRegistry.h
++++ b/Source/WebCore/platform/network/BlobRegistry.h
+@@ -34,6 +34,7 @@
+ #include <optional>
+ #include <wtf/CheckedRef.h>
+ #include <wtf/Forward.h>
++#include <wtf/WallTime.h>
+ 
+ namespace WebCore {
+ 
+@@ -77,6 +78,9 @@ public:
+ 
+     virtual unsigned long long blobSize(const URL&) = 0;
+ 
++    // Of a blob that is one file: when that was last changed.
++    virtual std::optional<WallTime> blobModificationTime(const URL&) { return std::nullopt; }
++
+     virtual void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&&) = 0;
+ 
+     virtual BlobRegistryImpl* blobRegistryImpl() { return nullptr; }
+diff --git a/Source/WebCore/platform/network/BlobRegistryImpl.cpp b/Source/WebCore/platform/network/BlobRegistryImpl.cpp
+index f0f3d5e..022cd99 100644
+--- a/Source/WebCore/platform/network/BlobRegistryImpl.cpp
++++ b/Source/WebCore/platform/network/BlobRegistryImpl.cpp
+@@ -337,6 +337,21 @@ unsigned long long BlobRegistryImpl::blobSize(const URL& url)
+     return result;
+ }
+ 
++std::optional<WallTime> BlobRegistryImpl::blobModificationTime(const URL& url)
++{
++    RELEASE_ASSERT(isMainThread());
++    RefPtr data = blobDataFromURL(url);
++    if (!data || data->items().size() != 1)
++        return std::nullopt;
++    return data->items().first().switchOn(
++        [](DataSegment&) -> std::optional<WallTime> {
++            return std::nullopt;
++        },
++        [](BlobDataFileReference& file) -> std::optional<WallTime> {
++            return file.expectedModificationTime();
++        });
++}
++
+ static WorkQueue& blobUtilityQueueSingleton()
+ {
+     static NeverDestroyed<Ref<WorkQueue>> queue(WorkQueue::create("org.webkit.BlobUtility"_s, WorkQueue::QOS::Utility));
+diff --git a/Source/WebCore/platform/network/BlobRegistryImpl.h b/Source/WebCore/platform/network/BlobRegistryImpl.h
+index 5f5db72..51cdfa0 100644
+--- a/Source/WebCore/platform/network/BlobRegistryImpl.h
++++ b/Source/WebCore/platform/network/BlobRegistryImpl.h
+@@ -73,6 +73,7 @@ public:
+ 
+     String blobType(const URL&);
+     unsigned long long blobSize(const URL&);
++    std::optional<WallTime> blobModificationTime(const URL&);
+ 
+     void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&&);
+ 
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+index e1ae9c1..ea73eca 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+@@ -1771,6 +1771,12 @@ void NetworkConnectionToWebProcess::blobSize(const URL& url, CompletionHandler<v
+     completionHandler(session ? session->blobRegistry().blobSize(url) : 0);
+ }
+ 
++void NetworkConnectionToWebProcess::blobModificationTime(const URL& url, CompletionHandler<void(std::optional<WallTime>)>&& completionHandler)
++{
++    CheckedPtr session = networkSession();
++    completionHandler(session ? session->blobRegistry().blobModificationTime(url) : std::nullopt);
++}
++
+ void NetworkConnectionToWebProcess::writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&&)>&& completionHandler)
+ {
+     CheckedPtr session = networkSession();
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h
+index 33a8bf3..22d602a 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h
+@@ -414,6 +414,7 @@ private:
+     void registerInternalBlobURLForSlice(const URL&, const URL& srcURL, int64_t start, int64_t end, const String& contentType);
+     void blobType(const URL&, CompletionHandler<void(String&&)>&&);
+     void blobSize(const URL&, CompletionHandler<void(uint64_t)>&&);
++    void blobModificationTime(const URL&, CompletionHandler<void(std::optional<WallTime>)>&&);
+     void unregisterBlobURL(const URL&, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& topOrigin);
+     void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&&)>&&);
+     void registerBlobPathForTesting(const String& path, CompletionHandler<void()>&&);
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in
+index 964eadd..7283a6c 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in
+@@ -82,6 +82,7 @@ messages -> NetworkConnectionToWebProcess WantsDispatchMessage {
+     UnregisterBlobURL(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin)
+     BlobType(URL url) -> (String result) Synchronous
+     BlobSize(URL url) -> (uint64_t resultSize) Synchronous
++    BlobModificationTime(URL url) -> (std::optional<WallTime> modificationTime) Synchronous
+     WriteBlobsToTemporaryFilesForIndexedDB(Vector<String> blobURLs) -> (Vector<String> fileNames)
+     RegisterBlobURLHandle(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin);
+     UnregisterBlobURLHandle(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin);
+diff --git a/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp b/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp
+index eaff5ca..3ff730d 100644
+--- a/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp
++++ b/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp
+@@ -39,24 +39,40 @@ namespace IPC {
+ // FIXME: Rename this or use a different constant on windows.
+ static const size_t inlineMessageMaxSize = 4096;
+ 
++// There a process may only have pipes of its container.
++static bool isInAppContainer()
++{
++    static bool isInAppContainer = [] {
++        HANDLE token;
++        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
++            return false;
++        DWORD answer = 0;
++        DWORD length = 0;
++        bool isInAppContainer = ::GetTokenInformation(token, TokenIsAppContainer, &answer, sizeof(answer), &length) && answer;
++        ::CloseHandle(token);
++        return isInAppContainer;
++    }();
++    return isInAppContainer;
++}
++
+ bool createServerAndClientIdentifiers(HANDLE& serverIdentifier, HANDLE& clientIdentifier)
+ {
+     String pipeName;
+ 
+     do {
+-        pipeName = makeString("\\\\.\\pipe\\com.apple.WebKit."_s, hex(cryptographicallyRandomNumber<unsigned>()));
++        pipeName = makeString("\\\\.\\pipe\\"_s, isInAppContainer() ? "LOCAL\\"_s : ""_s, "com.apple.WebKit."_s, hex(cryptographicallyRandomNumber<unsigned>()));
+ 
+         serverIdentifier = ::CreateNamedPipe(pipeName.wideCharacters().span().data(),
+             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, inlineMessageMaxSize, inlineMessageMaxSize,
+             0, 0);
+-    } while (!serverIdentifier && ::GetLastError() == ERROR_PIPE_BUSY);
++    } while (serverIdentifier == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_PIPE_BUSY);
+ 
+-    if (!serverIdentifier)
++    if (serverIdentifier == INVALID_HANDLE_VALUE)
+         return false;
+ 
+     clientIdentifier = ::CreateFileW(pipeName.wideCharacters().span().data(), GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
+-    if (!clientIdentifier) {
++    if (clientIdentifier == INVALID_HANDLE_VALUE) {
+         ::CloseHandle(serverIdentifier);
+         return false;
+     }
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index ace4fbf..1c24bd2 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -51,6 +51,7 @@ list(APPEND WebKit_SOURCES
+     UIProcess/Inspector/win/InspectorResourceURLSchemeHandler.cpp
+     UIProcess/Inspector/win/WebInspectorUIProxyWin.cpp
+ 
++    UIProcess/Launcher/win/PageSandbox.cpp
+     UIProcess/Launcher/win/ProcessLauncherWin.cpp
+ 
+     UIProcess/WebsiteData/win/WebsiteDataStoreWin.cpp
+@@ -118,6 +119,7 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
+     Shared/API/c/win/WKBaseWin.h
+ 
+     UIProcess/API/C/win/WKExtensionSupport.h
++    UIProcess/API/C/win/WKPageSandbox.h
+     UIProcess/API/C/win/WKView.h
+ )
+ 
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKPageSandbox.h b/Source/WebKit/UIProcess/API/C/win/WKPageSandbox.h
+new file mode 100644
+index 0000000..6df8d2a
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/C/win/WKPageSandbox.h
+@@ -0,0 +1,44 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <WebKit/WKBase.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// From now on the processes of pages run in the AppContainer with this security identifier, as text.
++// It has to exist, and to be allowed to read the folders the processes load from. Returns whether the
++// text is an identifier. Call it before the first page is made.
++WK_EXPORT bool WKPageSandboxSetAppContainer(WKStringRef securityIdentifier);
++
++// How many processes of pages were started without it, because Windows would not start them in it.
++WK_EXPORT unsigned WKPageSandboxCountLeftOut(void);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/Source/WebKit/UIProcess/Launcher/win/PageSandbox.cpp b/Source/WebKit/UIProcess/Launcher/win/PageSandbox.cpp
+new file mode 100644
+index 0000000..9ef205d
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Launcher/win/PageSandbox.cpp
+@@ -0,0 +1,134 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "PageSandbox.h"
++
++#include "WKPageSandbox.h"
++#include "WKSharedAPICast.h"
++#include <atomic>
++#include <sddl.h>
++#include <wtf/Assertions.h>
++#include <wtf/Vector.h>
++#include <wtf/text/WTFString.h>
++#include <wtf/win/Win32Handle.h>
++
++namespace WebKit {
++
++static PSID appContainer { nullptr };
++static std::atomic<unsigned> leftOut { 0 };
++
++bool PageSandbox::setAppContainer(const String& securityIdentifier)
++{
++    PSID identifier = nullptr;
++    if (!::ConvertStringSidToSidW(securityIdentifier.wideCharacters().span().data(), &identifier))
++        return false;
++    // The one before may be in use, and there is never more than a few.
++    appContainer = identifier;
++    return true;
++}
++
++bool PageSandbox::isSet()
++{
++    return appContainer;
++}
++
++unsigned PageSandbox::countLeftOut()
++{
++    return leftOut;
++}
++
++// Limits that hold for as long as the process is there, even though nobody keeps the job.
++static Win32Handle createJob()
++{
++    HANDLE handle = ::CreateJobObjectW(nullptr, nullptr);
++    if (!handle)
++        return { };
++    auto job = Win32Handle::adopt(handle);
++
++    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits { };
++    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
++    limits.BasicLimitInformation.ActiveProcessLimit = 1;
++    JOBOBJECT_BASIC_UI_RESTRICTIONS restrictions { };
++    restrictions.UIRestrictionsClass = JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_EXITWINDOWS
++        | JOB_OBJECT_UILIMIT_GLOBALATOMS | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
++    if (!::SetInformationJobObject(handle, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
++        || !::SetInformationJobObject(handle, JobObjectBasicUIRestrictions, &restrictions, sizeof(restrictions)))
++        return { };
++    return job;
++}
++
++bool PageSandbox::createProcess(std::span<wchar_t> commandLine, HANDLE inherited, PROCESS_INFORMATION& information)
++{
++    auto fail = [](const char* step) {
++        WTFLogAlways("A page's process is not in its sandbox: %s, error %lu", step, ::GetLastError());
++        ++leftOut;
++        return false;
++    };
++
++    SECURITY_CAPABILITIES capabilities { };
++    capabilities.AppContainerSid = appContainer;
++    auto job = createJob();
++    if (!job)
++        return fail("no job");
++    HANDLE jobHandle = job.get();
++    // No programs that put themselves into all others, and no libraries that a page's process wrote.
++    DWORD64 mitigations = PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON | PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
++
++    constexpr DWORD attributeCount = 4;
++    SIZE_T size = 0;
++    ::InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &size);
++    Vector<uint8_t> storage(size);
++    auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.mutableSpan().data());
++    if (!::InitializeProcThreadAttributeList(attributes, attributeCount, 0, &size))
++        return fail("no list of attributes");
++
++    STARTUPINFOEXW startupInformation { };
++    startupInformation.StartupInfo.cb = sizeof(startupInformation);
++    startupInformation.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
++    startupInformation.StartupInfo.wShowWindow = SW_HIDE;
++    startupInformation.lpAttributeList = attributes;
++    bool isCreated = ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities, sizeof(capabilities), nullptr, nullptr)
++        && ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited, sizeof(inherited), nullptr, nullptr)
++        && ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobHandle, sizeof(jobHandle), nullptr, nullptr)
++        && ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof(mitigations), nullptr, nullptr)
++        && ::CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &startupInformation.StartupInfo, &information);
++    auto error = ::GetLastError();
++    ::DeleteProcThreadAttributeList(attributes);
++    ::SetLastError(error);
++    return isCreated || fail("it was not started");
++}
++
++} // namespace WebKit
++
++bool WKPageSandboxSetAppContainer(WKStringRef securityIdentifier)
++{
++    return WebKit::PageSandbox::setAppContainer(WebKit::toWTFString(securityIdentifier));
++}
++
++unsigned WKPageSandboxCountLeftOut()
++{
++    return WebKit::PageSandbox::countLeftOut();
++}
+diff --git a/Source/WebKit/UIProcess/Launcher/win/PageSandbox.h b/Source/WebKit/UIProcess/Launcher/win/PageSandbox.h
+new file mode 100644
+index 0000000..7f3a293
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Launcher/win/PageSandbox.h
+@@ -0,0 +1,45 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <windows.h>
++#include <wtf/Forward.h>
++
++namespace WebKit {
++
++// What a page's process may do: read what Windows and the browser consist of, and calculate. It has
++// no files, no network, no clipboard and no other programs. All of that it asks other processes for.
++class PageSandbox {
++public:
++    static bool setAppContainer(const String& securityIdentifier);
++    static bool isSet();
++    static unsigned countLeftOut();
++
++    // As CreateProcess, with this one handle for the new process and no other.
++    static bool createProcess(std::span<wchar_t> commandLine, HANDLE inherited, PROCESS_INFORMATION&);
++};
++
++} // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/Launcher/win/ProcessLauncherWin.cpp b/Source/WebKit/UIProcess/Launcher/win/ProcessLauncherWin.cpp
+index 3bd5a20..7dc3e34 100644
+--- a/Source/WebKit/UIProcess/Launcher/win/ProcessLauncherWin.cpp
++++ b/Source/WebKit/UIProcess/Launcher/win/ProcessLauncherWin.cpp
+@@ -29,6 +29,7 @@
+ 
+ #include "Connection.h"
+ #include "IPCUtilities.h"
++#include "PageSandbox.h"
+ #include <shlwapi.h>
+ #include <wtf/RunLoop.h>
+ #include <wtf/text/StringBuilder.h>
+@@ -100,7 +101,10 @@ void ProcessLauncher::launchProcess()
+     startupInfo.dwFlags = STARTF_USESHOWWINDOW;
+     startupInfo.wShowWindow = SW_HIDE;
+     PROCESS_INFORMATION processInformation { };
+-    BOOL result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, 0, 0, 0, &startupInfo, &processInformation);
++    BOOL result = m_launchOptions.processType == ProcessType::Web && PageSandbox::isSet()
++        && PageSandbox::createProcess(commandLine.mutableSpan(), clientIdentifier, processInformation);
++    if (!result)
++        result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, 0, 0, 0, &startupInfo, &processInformation);
+ 
+     // We can now close the client identifier handle.
+     ::CloseHandle(clientIdentifier);
+diff --git a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp
+index 30028ad..ae858f8 100644
+--- a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp
++++ b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp
+@@ -105,6 +105,13 @@ unsigned long long BlobRegistryProxy::blobSize(const URL& url)
+     return resultSize;
+ }
+ 
++std::optional<WallTime> BlobRegistryProxy::blobModificationTime(const URL& url)
++{
++    auto sendResult = protect(WebProcess::singleton().ensureNetworkProcessConnection().connection())->sendSync(Messages::NetworkConnectionToWebProcess::BlobModificationTime(url), 0);
++    auto [modificationTime] = sendResult.takeReplyOr(std::nullopt);
++    return modificationTime;
++}
++
+ void BlobRegistryProxy::writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&& completionHandler)
+ {
+     protect(WebProcess::singleton().ensureNetworkProcessConnection())->writeBlobsToTemporaryFilesForIndexedDB(blobURLs, WTF::move(completionHandler));
+diff --git a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h
+index f07f154..ded3861 100644
+--- a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h
++++ b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h
+@@ -41,6 +41,7 @@ public:
+     void registerInternalBlobURLForSlice(const URL&, const URL& srcURL, long long start, long long end, const String& contentType) final;
+     String blobType(const URL&) final;
+     unsigned long long blobSize(const URL&) final;
++    std::optional<WallTime> blobModificationTime(const URL&) final;
+     void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&&) final;
+     void registerBlobURLHandle(const URL&, const std::optional<WebCore::SecurityOriginData>& topOrigin) final;
+     void unregisterBlobURLHandle(const URL&, const std::optional<WebCore::SecurityOriginData>& topOrigin) final;
