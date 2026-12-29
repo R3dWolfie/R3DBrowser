@@ -144,6 +144,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture shapes_drawn_with_the_right_button_run_commands
+      - name: Test the command palette
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture the_palette_runs_commands_and_finds_tabs
       - name: Test that a crash is reported
         working-directory: windows
         timeout-minutes: 5

@@ -21,6 +21,7 @@ mod keys;
 mod net;
 mod password_window;
 mod page_settings;
+mod palette;
 #[cfg(test)]
 mod page_tests;
 mod passwords;

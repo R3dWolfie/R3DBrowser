@@ -103,6 +103,7 @@ const ACTIONS: &[Action] = &[
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
+    action("command-palette", &["<Ctrl>k"], crate::palette::open),
     action("passwords", &[], password_window::open),
     action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
     action("extensions", &[], |b| settings_window::open(b, "extensions")),
@@ -200,7 +201,6 @@ fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
 }
 
 /// The names of all commands this version has.
-#[cfg(test)]
 pub fn commands() -> impl Iterator<Item = &'static str> {
     ACTIONS.iter().map(|action| action.name)
 }
@@ -1089,7 +1089,7 @@ impl Browser {
     }
 
     /// Moves the keyboard from WebKit's window to this one, where the bars are needed again.
-    fn take_keyboard(&self) {
+    pub fn take_keyboard(&self) {
         self.end_full_screen();
         if self.window.is_realized() {
             // SAFETY: the window exists.
@@ -1107,7 +1107,7 @@ impl Browser {
                 return; // It has closed meanwhile.
             }
             let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
-            let open = this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || open_popover(this.extension_bar.upcast_ref()).is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
+            let open = r3dbrowser_widgets::palette::current().is_some() || this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || open_popover(this.extension_bar.upcast_ref()).is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
             // SAFETY: plain Win32 calls.
             unsafe {
                 if open {
@@ -1130,6 +1130,7 @@ impl Browser {
             if this.current().and_then(|tab| tab.front_view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
                 this.downloads_button.popdown();
+                r3dbrowser_widgets::palette::close(0);
                 for menu in this.open_tab_menu().into_iter().chain(open_popover(this.extension_bar.upcast_ref())) {
                     menu.popdown();
                 }
@@ -1705,7 +1706,7 @@ fn main_menu() -> gio::Menu {
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
-    menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
 }
 

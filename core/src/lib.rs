@@ -3,6 +3,7 @@
 pub mod address;
 pub mod autoplay;
 pub mod calls;
+pub mod commands;
 pub mod consent;
 pub mod crash;
 pub mod dark;

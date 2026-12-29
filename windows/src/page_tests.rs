@@ -508,3 +508,50 @@ mod gestures {
         passed("shapes_drawn_with_the_right_button_run_commands");
     }
 }
+
+mod palette {
+    use super::*;
+    use r3dbrowser_widgets::palette::current;
+
+    /// The palette opens in a window of its own, finds commands and tabs, and runs what is chosen.
+    #[test]
+    #[ignore]
+    fn the_palette_runs_commands_and_finds_tabs() {
+        let (_data, app, browser) = start();
+        let site = serve(|path| html(&format!("<!doctype html><title>Page {}</title>", &path[1..])));
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/apple"), "Page apple").await;
+            let apple = browser.current().unwrap();
+            browser.open(&format!("{site}/pear"), true);
+            until("a second tab", || title(&browser) == "Page pear").await;
+            let ask_for = async |text: &str| {
+                gtk::prelude::WidgetExt::activate_action(browser.window(), "win.command-palette", None).unwrap();
+                let palette = current().expect("Command Palette opens it");
+                until("the palette is on screen", || palette.popover.is_mapped()).await;
+                palette.entry.set_text(text);
+                palette
+            };
+            // Nothing typed: every command that has words, none of them the palette itself.
+            let open = ask_for("").await;
+            assert!(open.items.iter().any(|item| item.title == "Reader View") && !open.items.iter().any(|item| item.title == "Command Palette"));
+            assert!(open.items.iter().any(|item| item.title == "New Tab" && item.hint == "Ctrl+T"), "commands show their keys");
+            // The command closes it again.
+            gtk::prelude::WidgetExt::activate_action(browser.window(), "win.command-palette", None).unwrap();
+            until("the palette closes", || current().is_none()).await;
+
+            let open = ask_for("apple").await;
+            assert_eq!((open.titles(), open.hints()), (vec!["Page apple".to_string()], vec!["Tab".to_string()]));
+            open.run();
+            until("the tab that was found is in front", || browser.current().is_some_and(|front| Rc::ptr_eq(&front, &apple))).await;
+            until("the palette has gone", || current().is_none()).await;
+
+            let before = browser.tabs.n_pages();
+            let open = ask_for("new tab").await;
+            assert_eq!(open.titles()[0], "New Tab");
+            open.run();
+            until("the command ran", || browser.tabs.n_pages() == before + 1).await;
+            app.quit();
+        });
+        passed("the_palette_runs_commands_and_finds_tabs");
+    }
+}

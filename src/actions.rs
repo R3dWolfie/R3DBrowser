@@ -167,4 +167,12 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn commands_are_called_what_both_versions_call_them() {
+        for action in ACTIONS {
+            assert_eq!(r3dbrowser_core::commands::label(action.name), action.label, "{}", action.name);
+        }
+        assert_eq!(r3dbrowser_core::commands::LABELS.len(), ACTIONS.len());
+    }
 }
