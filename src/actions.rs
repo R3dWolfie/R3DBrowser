@@ -92,7 +92,7 @@ pub const ACTIONS: &[Action] = &[
     action("install-app", |b| b.install_app()),
     action("bookmark", |b| b.toggle_bookmark()),
     action("agent-control", crate::browser::agent::preferences),
-    action("bookmarks", dialogs::bookmarks),
+    action("bookmarks", r3dbrowser_widgets::bookmarks::show),
     action("history", history_view::show),
     action("clear-history", |b| history_view::clear(b, || {})),
     action("downloads", |b| b.show_downloads()),

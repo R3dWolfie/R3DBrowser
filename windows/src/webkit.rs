@@ -933,7 +933,7 @@ fn value_of(object: Ref) -> Value {
 /// What our scripts are to do in every page.
 pub struct Scripts<'a> {
     /// The script of fingerprint.rs, if sites are to be kept from recognising this computer.
-    pub protection: Option<&'a str>,
+    pub protection: Option<std::borrow::Cow<'a, str>>,
     /// Take YouTube's ads out of what its player is given: they come from where its videos do.
     pub block_ads: bool,
     pub reject_cookies: bool,
@@ -1175,7 +1175,7 @@ impl Engine {
             ours.push(Piece::script(&source, AT_DOCUMENT_START, false, Some(consent::WORLD)));
         }
         if let Some(protection) = scripts.protection {
-            ours.push(Piece::script(protection, AT_DOCUMENT_START, false, None));
+            ours.push(Piece::script(&protection, AT_DOCUMENT_START, false, None));
         }
         if let Some(dark) = scripts.dark {
             // Every frame, and before the page's first script: it is looked at before it is drawn.

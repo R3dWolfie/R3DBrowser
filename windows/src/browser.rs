@@ -84,6 +84,7 @@ const ACTIONS: &[Action] = &[
     action("home", &["<Alt>Home"], |b| b.go_home()),
     action("address", &["<Ctrl>l", "F6"], |b| b.focus_address()),
     action("bookmark", &["<Ctrl>d"], |b| b.toggle_bookmark()),
+    action("bookmarks", &["<Ctrl><Shift>o"], r3dbrowser_widgets::bookmarks::show),
     action("back", &["<Alt>Left"], |b| b.with_view(|v| v.back())),
     action("forward", &["<Alt>Right"], |b| b.with_view(|v| v.forward())),
     action("reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
@@ -272,6 +273,7 @@ impl Browser {
                 if button.menu_model().is_none() {
                     let marks = gio::Menu::new();
                     marks.append(Some("Bookmark This Page"), Some("win.bookmark"));
+                    marks.append(Some("Show All Bookmarks"), Some("win.bookmarks"));
                     marks.append_section(None, &bookmarks);
                     let model = main_menu();
                     model.insert_submenu(1, Some("Bookmarks"), &marks);
@@ -798,8 +800,14 @@ impl Browser {
     }
 
     /// The script that does it, if they are. Made once, so that a site reads the same all session.
-    fn protection(&self) -> Option<&str> {
-        self.protects().then(|| self.protection.get_or_init(fingerprint::script).as_str())
+    fn protection(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if !self.protects() {
+            return None;
+        }
+        let script = self.protection.get_or_init(fingerprint::script);
+        // But for the sites the user took out, under the lock in the address bar.
+        let exempt = fingerprint::exempt(&self.settings.borrow());
+        Some(if exempt.is_empty() { script.as_str().into() } else { fingerprint::except(script, &exempt).into() })
     }
 
     fn scripts(&self) -> Scripts<'_> {
@@ -1636,6 +1644,14 @@ impl Host for Browser {
                 this.save_settings();
                 this.with_view(|view| view.reload(false));
             });
+            if self.protects() {
+                let (site, protected) = (uri.clone(), !fingerprint::exempt(&self.settings.borrow()).contains(&r3dbrowser_core::logins::origin(&uri).unwrap_or_default()));
+                self.site_switch(content, popover, "Fingerprinting protection on this site", protected, move |this, on| {
+                    fingerprint::set_site(&mut this.settings.borrow_mut(), &site, !on);
+                    this.save_settings();
+                    this.renew_scripts(); // A page keeps what it was given when it loaded.
+                });
+            }
             self.site_switch(content, popover, "Dark pages on this site", dark, move |this, on| {
                 r3dbrowser_core::dark::set_site(&mut this.settings.borrow_mut(), &uri, on, dark_theme);
                 this.save_settings();
@@ -3356,6 +3372,12 @@ mod tests {
                 assert_eq!(Some([screen[0], screen[1]]), common, "the smallest common screen the window fits on");
                 assert_eq!((screen[..2].to_vec(), [screen[4], screen[5]]), (screen[2..4].to_vec(), [0, 0]));
             }
+            // A site the user took out reads what is real, and the other one still does not.
+            fingerprint::set_site(&mut browser.settings.borrow_mut(), &first, true);
+            browser.renew_scripts();
+            let (exempt, kept) = (read(&first).await, read(&second).await);
+            assert_eq!(exempt["webgl"], real["webgl"], "a site that goes without protection");
+            assert_eq!(kept["webgl"], two["webgl"], "the other site is protected as before");
         });
         println!("sites_cannot_recognise_the_computer passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.

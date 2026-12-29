@@ -2,70 +2,13 @@
 use crate::browser::{Browser, fill};
 use crate::import::{self, Cookie, Data, Kind, Wanted};
 use crate::passwords::{self, Login};
-use crate::store::{Bookmark, Store};
+use crate::store::Store;
 use crate::wallet;
 use adw::prelude::*;
 use gtk::glib::clone;
-use gtk::{gio, glib, pango};
+use gtk::{gio, glib};
 use std::rc::Rc;
 use webkit6::WebView;
-
-/// A two-line row for a link. Its widget name carries the address.
-pub fn link_row(item: &Bookmark) -> gtk::ListBoxRow {
-    let line = |text: &str, class: &str| {
-        gtk::Label::builder()
-            .label(text)
-            .xalign(0.0)
-            .ellipsize(pango::EllipsizeMode::End)
-            .css_classes([class])
-            .build()
-    };
-    let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    lines.append(&line(if item.title.is_empty() { &item.url } else { &item.title }, "body"));
-    lines.append(&line(&item.url, "dim-label"));
-    gtk::ListBoxRow::builder().child(&lines).name(&item.url).build()
-}
-
-pub fn bookmarks(browser: &Rc<Browser>) {
-    let search = gtk::SearchEntry::builder().placeholder_text("Search bookmarks").build();
-    let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-    list.set_placeholder(Some(&gtk::Label::new(Some("No bookmarks"))));
-    let scroll = gtk::ScrolledWindow::builder().child(&list).vexpand(true).build();
-    let toolbar = adw::ToolbarView::builder().content(&scroll).build();
-    toolbar.add_top_bar(&adw::HeaderBar::builder().title_widget(&search).build());
-    let dialog = adw::Dialog::builder()
-        .title("Bookmarks")
-        .content_width(560)
-        .content_height(600)
-        .child(&toolbar)
-        .build();
-
-    let fill_list = clone!(
-        #[weak]
-        browser,
-        #[weak]
-        list,
-        move |text: &str| {
-            list.remove_all();
-            for item in browser.app.store.bookmarks(text).unwrap_or_default() {
-                list.append(&link_row(&item));
-            }
-        }
-    );
-    fill_list("");
-    search.connect_search_changed(move |s| fill_list(&s.text()));
-    list.connect_row_activated(clone!(
-        #[weak]
-        browser,
-        #[weak]
-        dialog,
-        move |_, row| {
-            browser.open(&row.widget_name(), true);
-            dialog.close();
-        }
-    ));
-    dialog.present(Some(&browser.window));
-}
 
 pub fn choose_login(button: &gtk::Button, view: WebView, logins: Vec<Login>) {
     let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
