@@ -71,15 +71,30 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
     if (!running) later();
   };
 
+  // A light frame in a light page of the same site is turned around with that page. Any other is
+  // turned back by the page around it, and a light one then turns itself: that is right too, but
+  // two pictures as large as the frame are made and turned for each one that is shown.
+  const WITH_PAGE = "r3d-with-page";
+  const holder = () => (frameElement?.localName === "iframe" ? frameElement : null);
+
   const set = (dark) => {
-    const root = document.documentElement;
-    if (!dark) return root.removeAttribute(ATTRIBUTE);
-    pictures();
-    picturesSoon();
-    // White behind a page that names no colour, to be turned dark with the rest. A frame stays
-    // see-through.
-    const how = self === top && behind(root) === null ? "bare" : "";
-    if (root.getAttribute(ATTRIBUTE) !== how) root.setAttribute(ATTRIBUTE, how);
+    const root = document.documentElement, frame = holder(), was = root.getAttribute(ATTRIBUTE);
+    const together = dark && !!frame?.ownerDocument.documentElement.hasAttribute(ATTRIBUTE) && !frame.closest(`[${PICTURE}]`);
+    frame?.toggleAttribute(WITH_PAGE, together);
+    if (dark) {
+      pictures();
+      picturesSoon();
+      // White behind a page that names no colour, to be turned dark with the rest. A frame stays
+      // see-through.
+      const how = together ? "inside" : self === top && behind(root) === null ? "bare" : "";
+      if (was !== how) root.setAttribute(ATTRIBUTE, how);
+    } else {
+      root.removeAttribute(ATTRIBUTE);
+    }
+    // What holds for the frames in here hangs on this. Those of other sites are not to be reached.
+    if (dark !== (was !== null) && !stopped) {
+      for (const inner of document.querySelectorAll("iframe")) inner.contentDocument && inner.contentWindow.r3dDark?.look();
+    }
   };
 
   const look = (sure) => {
@@ -105,6 +120,9 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
     for (let i = 0; i < frames.length; i++) frames[i].postMessage(message, "*");
   };
   globalThis.r3dDark = {
+    look() {
+      look(document.readyState === "complete");
+    },
     // The setting or the site's switch went off: the page as it was, here and in its frames.
     stop() {
       stopped = true;
@@ -126,6 +144,9 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
   for (const event of ["scroll", "click", "keydown", "load", "visibilitychange"]) {
     document.addEventListener(event, () => document.documentElement?.hasAttribute(ATTRIBUTE) && picturesSoon(), { capture: true, passive: true });
   }
+
+  // The next page in this frame says for itself what it is.
+  addEventListener("pagehide", () => holder()?.removeAttribute(WITH_PAGE));
 
   watched(document.documentElement);
   if (document.readyState === "complete") {

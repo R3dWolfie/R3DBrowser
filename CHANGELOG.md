@@ -13,7 +13,8 @@ release whose number is higher than its own.
 - Windows: a page is painted in fewer pieces, which makes scrolling and every change cheaper.
 - Windows: the ad blocker does not go through its rules again for a picture the page has had before.
 - The ad blocker looks at what to hide once for each page, not again at every picture on it.
-- Dark pages cost less: they no longer look into every style that a page's script sets.
+- Dark pages cost less: they no longer look into every style that a page's script sets, and a frame of the
+  same site is turned dark with its page, once, where it was turned three times.
 - Windows: the browser asks once, at its first start, whether it may send crash reports by itself. When its
   window freezes, it notes where it was stuck, and offers to send that like a crash.
 - Windows: a crash report says which of WebKit's own checks failed, not only that one did.

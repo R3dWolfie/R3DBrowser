@@ -184,13 +184,29 @@ mod tests {
             js(&view, "more.style.background = ''; document.body.click()").await;
             pause(1300).await;
             assert_eq!(js(&view, "getComputedStyle(more).filter").await, "none", "one that is gone");
-            // Page and frame are turned while the picture is put together, not while it is painted,
-            // which took a page with frames far more memory and time.
-            let composed = "[document, frames[0].document].map(d => getComputedStyle(d.documentElement).willChange) + ',' + getComputedStyle(document.querySelector('iframe')).willChange";
-            assert_eq!(js(&view, composed).await, "filter,filter,filter");
+            // The page is turned while the picture is put together, not while it is painted, which took
+            // far more memory and time. Its frame is turned with it, and not back and around again.
+            let composed = "[document, frames[0].document].map(d => getComputedStyle(d.documentElement).willChange) + ',' + getComputedStyle(inner).willChange";
+            assert_eq!(js(&view, composed).await, "filter,auto,auto");
             pause(500).await;
             assert!(drawn(&view).await < 0.2, "the page is still drawn light");
             testing::shot("dark-pages-page").await;
+
+            // A frame that is dark by itself is turned back, and a light one after it is not.
+            let frame = "getComputedStyle(inner).filter + ' ' + getComputedStyle(inner).willChange";
+            js(&view, "inner.src = '/dark'").await;
+            is(&view, "true,false").await;
+            assert_eq!(js(&view, frame).await, "invert(1) hue-rotate(180deg) filter");
+            js(&view, "inner.src = '/frame'").await;
+            is(&view, "true,true").await;
+            assert_eq!(js(&view, frame).await, "none auto");
+            // The page turns dark by itself: its light frame is on its own then, and turns itself.
+            js(&view, "document.body.style.background = '#111'").await;
+            is(&view, "false,true").await;
+            assert_eq!(js(&view, composed).await, "auto,filter,auto");
+            js(&view, "document.body.style.background = '#fff'").await;
+            is(&view, "true,true").await;
+            assert_eq!(js(&view, composed).await, "filter,auto,auto");
 
             // So is one that names no colour at all: white was behind it.
             load(&browser, format!("{base}/bare"), "bare").await;
