@@ -879,7 +879,9 @@ mod tests {
             assert!(browser.saved_tabs().iter().all(|window| window.tabs.iter().all(|tab| !tab.uri.ends_with("/start"))), "an app's page is kept as a tab of the browser");
 
             // The settings list it.
-            crate::settings_window::open(&browser, "general");
+            crate::settings_window::open(&browser, "apps");
+            let rows: Vec<String> = window_called("Settings").map(|settings| all_under(settings.upcast_ref()).iter().filter_map(|widget| Some(widget.downcast_ref::<adw::PreferencesRow>()?.title().to_string())).collect()).unwrap_or_default();
+            println!("the settings have the rows {rows:?}");
             until("the settings list the app", || window_called("Settings").is_some_and(|settings| all_under(settings.upcast_ref()).iter().any(|widget| widget.downcast_ref::<adw::ActionRow>().is_some_and(|row| row.title() == "Wolf Shop")))).await;
             window_called("Settings").unwrap().close();
 

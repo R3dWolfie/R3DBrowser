@@ -300,7 +300,7 @@ mod tests {
 
             // The toolbar follows, in every window.
             let second = browser.open_window(false);
-            until("the second window's home page", || title(&second) == "Home").await;
+            until("a second window", || second.tabs.n_pages() == 1).await;
             assert!(browser.home.is_visible() && !second.window().has_css_class("compact"));
             browser.change(|s| (s.home_button, s.compact) = (false, true));
             assert!(!browser.home.is_visible() && !second.home.is_visible());

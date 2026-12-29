@@ -189,7 +189,8 @@ impl Browser {
         };
         let Some(view) = tab.view().filter(|_| !tab.failed() && tab.extension().is_none()) else { return none(self) };
         let (this, tab, asked) = (self.clone(), tab.clone(), view.clone());
-        let script = format!("return {}(wanted)", include_str!("../../src/pip.js"));
+        // In brackets: the file begins with a comment, and a line that ends after `return` returns nothing.
+        let script = format!("return ({}\n)(wanted)", include_str!("../../src/pip.js"));
         view.call(&script, &[("wanted", media.as_deref().unwrap_or_default())], move |found| {
             let Some(video) = found.and_then(|found| serde_json::from_str::<Video>(&found).ok()) else { return none(&this) };
             // Later: this is called from inside WebKit, and a window is about to be made.

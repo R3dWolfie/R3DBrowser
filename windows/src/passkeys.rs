@@ -464,7 +464,7 @@ const signIn = () => told(navigator.credentials.get({ publicKey: { challenge: te
             };
             let json = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_else(|_| panic!("the page got {text}"));
 
-            let there = run(&tab, "return [typeof PublicKeyCredential, typeof navigator.credentials?.create, typeof r3dPasskeys, typeof r3dforms, typeof webkit?.messageHandlers?.r3dbrowser].join()");
+            let there = run(&tab, "return [typeof PublicKeyCredential, typeof navigator.credentials?.create, typeof r3dPasskeys, typeof r3dforms, typeof window.webkit?.messageHandlers?.r3dbrowser].join()");
             until("the page says what it has", || there.borrow().is_some()).await;
             assert_eq!(there.borrow().as_deref(), Some("function,function,undefined,undefined,undefined"), "a page has passkeys, and nothing of the way to the browser");
 

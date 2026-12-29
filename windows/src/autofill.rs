@@ -703,6 +703,7 @@ mod tests {
             assert!(title(&browser).contains(" undefined "), "the page sees nothing of ours: {}", title(&browser));
 
             go(&browser, &format!("{site}/ship?2")).await;
+            pause(1000).await;
             click_at(&browser, 50).await;
             until("a click on the name lists the address", || listed() == ["R3d Wolfie", "Manage Addresses"]).await;
             pause(600).await;

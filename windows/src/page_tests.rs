@@ -77,7 +77,7 @@ pub fn title(browser: &Browser) -> String {
 
 /// Loads an address in the tab in front and waits for the page with this title.
 pub async fn go(browser: &Rc<Browser>, uri: &str, titled: &str) {
-    browser.open_or_fill(uri);
+    browser.current().expect("a tab is in front").load(uri);
     let there = || title(browser) == titled && browser.current().and_then(|tab| tab.view()).is_some_and(|view| !view.is_loading());
     until(&format!("the page \"{titled}\" has loaded"), there).await;
 }
@@ -149,7 +149,7 @@ mod pip {
     /// and comes back. One that plays with sound goes by itself when its tab is left.
     #[test]
     #[ignore]
-    fn a_video_plays_on_in_a_window_of_its_own() {
+    fn a_film_goes_on_in_a_window_of_its_own() {
         let (_data, app, browser) = start();
         let site = serve(|path| match path {
             "/film.webm" => Some(("video/webm", include_bytes!("../video-test-vp9-opus.webm").to_vec())),
@@ -213,7 +213,7 @@ mod pip {
             until("the next page is back in the tab", || !tab.in_pip() && title(&browser) == "plain").await;
             app.quit();
         });
-        passed("a_video_plays_on_in_a_window_of_its_own");
+        passed("a_film_goes_on_in_a_window_of_its_own");
     }
 }
 
@@ -431,8 +431,9 @@ mod gestures {
     use super::*;
     use crate::gestures::following;
     use r3dbrowser_core::gestures::Direction;
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EndMenu, KillTimer, PostMessageW, SetTimer, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EndMenu, KillTimer, PostMessageW, SetCursorPos, SetTimer, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP};
 
     const RIGHT_HELD: usize = 2; // MK_RBUTTON
 
@@ -440,8 +441,20 @@ mod gestures {
         (y << 16 | x) as LPARAM
     }
 
+    /// The pointer itself goes there, as Windows says now and then where it is.
+    fn point(window: HWND, x: i32, y: i32) {
+        let mut place = POINT { x, y };
+        // SAFETY: plain calls.
+        unsafe {
+            ClientToScreen(window, &mut place);
+            SetCursorPos(place.x, place.y);
+        }
+    }
+
     /// The right button goes down at 600, 300 and the pointer goes this far, in steps.
     async fn draw(window: HWND, legs: &[(i32, i32)]) {
+        point(window, 600, 300);
+        pause(100).await;
         unsafe { PostMessageW(window, WM_RBUTTONDOWN, RIGHT_HELD, at(600, 300)) };
         // Only once the page has left the click to the browser is what follows a gesture.
         until("the page leaves the right click to the browser", || following().is_some()).await;
@@ -449,6 +462,7 @@ mod gestures {
         for (dx, dy) in legs {
             for _ in 0..10 {
                 (x, y) = (x + dx / 10, y + dy / 10);
+                point(window, x, y);
                 unsafe { PostMessageW(window, WM_MOUSEMOVE, RIGHT_HELD, at(x, y)) };
                 pause(10).await;
             }

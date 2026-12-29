@@ -117,7 +117,7 @@ jobs:
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
-          cargo test --locked -- --ignored --nocapture a_video_plays_on_in_a_window_of_its_own
+          cargo test --locked -- --ignored --nocapture a_film_goes_on_in_a_window_of_its_own
       - name: Test reader view
         working-directory: windows
         timeout-minutes: 5

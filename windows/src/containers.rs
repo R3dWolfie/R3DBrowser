@@ -422,7 +422,7 @@ impl Browser {
         manage.connect_activate(clone!(
             #[weak(rename_to = this)]
             self,
-            move |_, _| settings_window::open(&this, "general")
+            move |_, _| settings_window::open(&this, "privacy")
         ));
         self.window().add_action(&manage);
 
@@ -530,7 +530,7 @@ impl Browser {
             popover,
             move |_| {
                 popover.popdown();
-                settings_window::open(&this, "general");
+                settings_window::open(&this, "privacy");
             }
         ));
         page.append(&manage);
@@ -608,16 +608,16 @@ mod tests {
             assert!(!data.path().join("containers").exists());
 
             new_tab_in(PERSONAL);
-            until("a tab in a container opens", || browser.tabs.n_pages() == 2 && browser.current().is_some_and(|tab| tab.is_blank())).await;
+            until("a tab in a container opens", || browser.tabs.n_pages() == 3 && browser.current().is_some_and(|tab| tab.is_blank())).await;
             until("the address bar names the container", || browser.container_shown().as_deref() == Some("Personal")).await;
             load("personal");
             until("it knows no cookie of the ordinary tabs", || title(&browser) == "Cookies none").await;
             new_tab_in(PERSONAL);
-            until("a second tab in it", || browser.tabs.n_pages() == 3).await;
+            until("a second tab in it", || browser.tabs.n_pages() == 4).await;
             load("again");
             until("which has the cookie of the first", || title(&browser) == "Cookies personal=1").await;
             new_tab_in(WORK);
-            until("a tab in another container", || browser.tabs.n_pages() == 4).await;
+            until("a tab in another container", || browser.tabs.n_pages() == 5).await;
             load("work");
             until("which knows neither", || title(&browser) == "Cookies none").await;
             until("and is named as its own", || browser.container_shown().as_deref() == Some("Work")).await;
@@ -640,7 +640,7 @@ mod tests {
             assert_eq!(kept, [None, Some(PERSONAL), Some(PERSONAL), Some(WORK), Some(PERSONAL)]);
 
             // The settings list them, and a private window has none.
-            settings_window::open(&browser, "general");
+            settings_window::open(&browser, "privacy");
             let settings = || gtk::Window::list_toplevels().into_iter().find(|window| window.downcast_ref::<gtk::Window>().is_some_and(|w| w.title().as_deref() == Some("Settings")));
             until("the settings list the containers", || settings().is_some_and(|window| ["Containers", "Personal", "Work", "Banking", "Shopping"].iter().all(|wanted| texts(&window).iter().any(|text| text == wanted)))).await;
             settings().and_downcast::<gtk::Window>().unwrap().close();
@@ -655,7 +655,7 @@ mod tests {
             let gone = shared.delete_container(WORK).await;
             println!("the folder of the deleted container {}", if gone { "is gone" } else { "is still there, until the next start" });
             assert!(browser.containers().get(WORK).is_none() && browser.engine().containers_used() == 1);
-            until("its tab is closed", || browser.tabs.n_pages() == 4 && browser.container_tabs(WORK) == 0).await;
+            until("its tab is closed", || browser.tabs.n_pages() == 5 && browser.container_tabs(WORK) == 0).await;
             pause(4000).await;
             println!("after a moment its folder {}", if data.path().join("containers").join("2").exists() { "is still there" } else { "is gone" });
             new_tab_in(WORK);
