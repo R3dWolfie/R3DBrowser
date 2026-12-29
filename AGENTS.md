@@ -42,7 +42,8 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/testing.rs` | Helpers for tests that drive real pages |
 | `src/actions.rs` | `ACTIONS`: every command, once. Menus, shortcuts and their settings come from it |
 | `src/urlbar.rs` | What the address bar (`widgets/src/urlbar.rs`) asks of a window, answered by `Browser`; what the lock offers for a site; the bar's test in a real window |
-| `src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
+| `src/newtab.rs` | The new tab page (`widgets/src/newtab.rs`) as this version has it, and what it offers once at the first start |
+| `src/crash.rs` | Crash reports on Linux: panics noted in the profile, crashes read from the journal, the questions, and sending |
 | `src/history_view.rs` | The history window |
 | `src/favicons.rs` | Site icons for lists, with a letter where WebKit has none |
 | `src/summarize.rs` | The address of Kagi's summary of a page, and which pages Kagi can reach. No GTK widgets here |
@@ -59,7 +60,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/wallet.rs` | Payment cards and addresses, in the keyring like logins. `countries.txt` names the countries |
 | `src/dialogs.rs` | Smaller secondary windows |
 | `src/preferences.rs` | The settings window, its search, and the General, Appearance and About pages |
-| `src/shortcuts.rs` | Reading key presses, shortcut conflicts, and their settings page |
+| `src/shortcuts.rs` | This version's commands for `core/src/shortcuts.rs` and the settings page in `widgets/src/shortcuts.rs` |
 | `src/extensions.rs`, `src/extensions/` | Extensions in WebKitGTK: connecting them to the content manager of each tab, their own pages, popups. `host.rs` is what `core/src/extensions/` asks of this version, `compat.rs` tries real extensions (`scripts/extension-compat.sh`) |
 | `src/privacy.rs` | Site permissions, cookies, clearing data, and the Privacy & Ads page |
 | `src/password_manager.rs` | The Passwords & Autofill page. Holds no passwords; reads one when it is needed |
@@ -85,6 +86,10 @@ each version hands its data directory in. Code that only one version can use sta
 | File | Holds |
 |---|---|
 | `core/src/address.rs` | What typed text stands for, and safe names for downloads |
+| `core/src/commands.rs` | Every command's name, label and default shortcuts, once for all versions. A version's own table says what each one runs |
+| `core/src/shortcuts.rs` | Reading key presses, and which command a shortcut belongs to |
+| `core/src/permissions.rs` | What a site was allowed or refused for good, as the settings list it |
+| `core/src/crash.rs` | Crash reports: what one holds, noting a panic, and reading the system's record of a crash (Windows' log, systemd's journal). `docs/CRASHES.md` |
 | `core/src/settings.rs` | `Settings` (settings.json) and the theme palette. On Linux, change only through `App::change` |
 | `core/src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
 | `core/src/logins.rs` | Which site a login belongs to, making and judging passwords, the files other programs export them to |
@@ -110,6 +115,10 @@ each version hands its data directory in. Code that only one version can use sta
 | `widgets/src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star. The window around it is its `Host`. Its list lies over the page (`attach`) or is a window of its own (`attach_window`) |
 | `widgets/src/sync/` | The Sync page of the settings, and the account's dialogs |
 | `widgets/src/extensions/` | The Extensions page of the settings, the questions before one is added or may do more, and the buttons in the toolbar |
+| `widgets/src/prefs.rs`, `prefs_groups.rs` | The settings window with its sidebar and search, its rows, and the groups of the General and Appearance pages that all versions have alike. `prefs::Host` is what they ask of a version |
+| `widgets/src/shortcuts.rs` | The Shortcuts page of the settings |
+| `widgets/src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
+| `widgets/src/bookmarks.rs` | The list of all bookmarks |
 | `widgets/src/icons.rs` | The letter that stands in for a site's icon |
 
 The Windows version is a crate of its own in `windows/`, with its own `Cargo.lock`, around WebKit's
@@ -126,6 +135,10 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/fingerprint.rs` | Fingerprinting protection: `src/fingerprint.js` of the Linux version, with a seed that the page works out itself, as all pages share their scripts here |
 | `windows/src/update.rs` | Updates: downloads a release's installer, checks it, and runs it as the browser ends. The installer's side is the code in `windows/installer/r3dbrowser.iss` |
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
+| `windows/src/settings_window.rs`, `settings_pages.rs` | The settings: the window of `widgets/src/prefs.rs`, and this version's pages |
+| `windows/src/apply.rs` | `Shared::change`: a setting changes and everything open follows. The home page, new tabs, zoom by site |
+| `windows/src/shortcuts.rs` | Which commands this version has, their keys as they are now, and putting them to work |
+| `windows/src/privacy.rs` | Clearing history, cookies and cached files |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
 | `windows/src/backdrop.rs` | The colour a page's window has while there is nothing of the page to show, where WebKit paints transparent pixels |
 | `windows/src/passwords.rs` | Logins on Windows: a file in the profile, each password locked by Windows (DPAPI) together with the site and name it belongs to |

@@ -386,6 +386,7 @@ fn about(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         }
     ));
     group.add(&check);
+    groups::crash_reports(app, &page);
     page
 }
 

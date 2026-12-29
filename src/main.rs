@@ -8,6 +8,7 @@ mod blocker;
 mod browser;
 mod consent;
 mod containers;
+mod crash;
 mod dark;
 mod default_browser;
 mod dialogs;
@@ -69,6 +70,7 @@ fn main() -> glib::ExitCode {
         return browser::agent::stdio(std::env::args_os().any(|arg| arg == "--headless"));
     }
     footprint::trim();
+    crash::watch(&data_dir());
     update::remember_exe();
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     if browser::agent::headless() {
@@ -113,10 +115,14 @@ fn main() -> glib::ExitCode {
             let _ = store::private_dir(&cache).map(|_| std::env::set_current_dir(cache));
             // An app that is no longer installed, as from a launcher entry left behind, starts the browser.
             let installed = first_app.filter(|id| apps::valid_id(id)).and_then(|id| apps::find(&glib::user_data_dir(), &id));
-            match installed {
+            let app = match installed {
                 Some(installed) => App::for_app(gtk, &data_dir(), installed),
                 None => App::new(gtk, &data_dir()),
+            };
+            if !browser::agent::headless() {
+                crash::start(&app);
             }
+            app
         })
         .clone()
     };
