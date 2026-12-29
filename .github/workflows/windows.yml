@@ -156,6 +156,18 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab
+      - name: Test that pop-ups are held back aloud
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture windows_nobody_asked_for_are_held_back_and_offered
+      - name: Test the pictures of the tab overview
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_tab_that_is_left_keeps_a_picture_of_its_page
       - name: Test that a crash is reported
         working-directory: windows
         timeout-minutes: 5

@@ -59,6 +59,8 @@ pub struct Tab {
     recorded: RefCell<String>,
     /// Its video is in a small window of its own, and its page with it.
     pub pip: RefCell<Option<crate::pip::Pip>>,
+    /// A small picture of its page as it was when the tab was last left, for the tab overview.
+    pub picture: RefCell<Option<gtk::gdk::Texture>>,
     /// The article of its page, while reader view is open.
     pub reader: RefCell<Option<crate::reader::Reader>>,
     /// Whether its page looks like an article, once that is known.
@@ -67,6 +69,8 @@ pub struct Tab {
     pub refused: RefCell<Option<crate::webkit::Unverified>>,
     /// The address that was made of what the user typed without saying "https://".
     pub guessed: RefCell<String>,
+    /// WebKit was told once more of the certificate accepted for its page, which it had refused.
+    pub told_again: Cell<bool>,
     /// What is shown over a corner of its page, by kind.
     pub panels: RefCell<Vec<(&'static str, gtk::Popover)>>,
     pub translate: crate::translate::State,
@@ -110,10 +114,12 @@ impl Tab {
             queued: Cell::default(),
             recorded: RefCell::default(),
             pip: RefCell::default(),
+            picture: RefCell::default(),
             reader: RefCell::default(),
             readerable: Cell::default(),
             refused: RefCell::default(),
             guessed: RefCell::default(),
+            told_again: Cell::default(),
             panels: RefCell::default(),
             translate: Default::default(),
             offered_elsewhere: Cell::default(),
@@ -546,6 +552,7 @@ impl Events for Link {
                 browser.zoom_for(&view, &before);
             }
             extensions::loaded(&browser, &tab, Load::Committed);
+            tab.told_again.set(false);
             tab.readerable.set(None);
             tab.close_reader();
             browser.translation_arrived(&tab);
@@ -675,12 +682,19 @@ impl Events for Link {
         });
     }
 
-    fn new_page(&self, configuration: Ref) -> Option<Rc<View>> {
+    fn new_page(&self, configuration: Ref, opening: &crate::webkit::Opening) -> Option<Rc<View>> {
         let mut made = None;
         self.with(|tab, browser| {
-            if tab.extension().is_none() {
-                made = Some(browser.adopt_page(configuration, tab.page()));
+            if tab.extension().is_some() {
+                return;
             }
+            // A window the user did not ask for with a click or a key.
+            if !opening.asked && !browser.allows_popups(&tab) {
+                let uri = Some(opening.uri.to_string()).filter(|uri| uri.starts_with("http"));
+                // Later: this opens a window of its own while WebKit is still calling.
+                return drop(glib::idle_add_local_once(move || browser.popup_blocked(&tab, uri)));
+            }
+            made = Some(browser.adopt_page(configuration, tab.page()));
         });
         made
     }

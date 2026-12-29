@@ -816,6 +816,7 @@ impl Browser {
             let engine = Engine::new(&self.data.join("webkit"));
             extensions::attach(self, &engine);
             engine.set_scripts(self.scripts());
+            self.restore_certificates(&engine);
             let settings = self.settings.borrow();
             engine.check_spelling(settings.spell_check.then(spelling::languages).as_deref());
             engine.set_font_sizes(settings.font_size, settings.min_font_size);
@@ -1043,6 +1044,9 @@ impl Browser {
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
         let another = !self.front.borrow().ptr_eq(&Rc::downgrade(&tab));
         let left = self.front.borrow().upgrade();
+        if let Some(left) = &left {
+            left.take_picture(|| {});
+        }
         self.tab_left(left, &tab);
         self.note_front(&tab);
         for other in self.all.borrow().iter() {
@@ -1086,10 +1090,12 @@ impl Browser {
             self.reload.set_tooltip_text(Some(tip));
         }
         self.bar.entry.set_progress_fraction(if loading { progress } else { 0.0 });
-        // Untrusted certificates are never accepted, so a page that did load over HTTPS was verified.
+        // A page that did load over HTTPS was verified, or is of a site the user continued to
+        // although nobody vouches for its certificate: that one has a warning in place of the lock.
         let security = match uri.split(':').next() {
             _ if uri.is_empty() => Security::Blank,
             Some("https") if loading || tab.failed() || tab.view().is_none() => Security::Unknown,
+            Some("https") if self.trusts_by_exception(&address::host(&uri)) => Security::Untrusted,
             Some("https") => Security::Secure,
             Some("http") => Security::Insecure,
             _ => Security::Local,
@@ -1714,7 +1720,7 @@ impl Host for Browser {
         Browser::toggle_bookmark(self);
     }
 
-    fn identity_rows(self: &Rc<Self>, uri: &str, _: Security, content: &gtk::Box, popover: &gtk::Popover) {
+    fn identity_rows(self: &Rc<Self>, uri: &str, security: Security, content: &gtk::Box, popover: &gtk::Popover) {
         let host = address::host(uri);
         if !host.is_empty() {
             let everywhere = self.settings.borrow().block_ads;
@@ -1747,6 +1753,22 @@ impl Host for Browser {
                 this.save_settings();
                 this.apply_dark_pages();
             });
+        }
+        if security == Security::Untrusted && !self.private {
+            let forget = gtk::Button::builder().label("Stop Trusting This Certificate").build();
+            let site = host.clone();
+            forget.connect_clicked(clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[weak]
+                popover,
+                move |_| {
+                    this.distrust_certificate(&site);
+                    popover.popdown();
+                    this.reload(false);
+                }
+            ));
+            content.append(&forget);
         }
         self.about_site.set(Some(popover));
         popover.connect_closed(clone!(

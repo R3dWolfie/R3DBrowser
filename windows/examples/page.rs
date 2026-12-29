@@ -25,7 +25,7 @@ impl Events for Log {
     fn crashed(&self) {
         println!("the page process crashed");
     }
-    fn new_page(&self, _: Ref) -> Option<Rc<View>> {
+    fn new_page(&self, _: Ref, _: &webkit::Opening) -> Option<Rc<View>> {
         None
     }
     fn close(&self) {}

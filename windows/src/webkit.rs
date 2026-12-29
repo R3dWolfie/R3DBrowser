@@ -124,6 +124,7 @@ api! {
     WKPageCallAsyncJavaScript(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKOpenPanelResultListenerChooseFiles(Ref, Ref, Ref);
     WKPageTakeSnapshot(Ref, *mut c_void, extern "C" fn(*const u8, u32, u32, u32, *mut c_void));
+    WKPageGetContentsAsMHTMLData(Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKScriptMessageGetBody(Ref) -> Ref;
     WKScriptMessageGetFrameInfo(Ref) -> Ref;
     WKFrameInfoGetPage(Ref) -> Ref;
@@ -243,6 +244,18 @@ api! {
 
 static API: OnceLock<Api> = OnceLock::new();
 
+/// What only a newer build of WebKit has. The browser starts without any of it.
+struct Newer {
+    /// `WKWebsiteDataStoreAcceptCertificateForHost`, of our patch `0045`.
+    accept_certificate: Option<unsafe extern "C" fn(Ref, Ref, *const u8, usize)>,
+}
+
+static NEWER: OnceLock<Newer> = OnceLock::new();
+
+fn newer() -> &'static Newer {
+    NEWER.get().expect("WebKit is loaded first")
+}
+
 /// Loads WebKit from its own folder, where its other libraries and page processes are too.
 pub fn load(folder: &Path) -> Result<(), String> {
     let dll = folder.join("WebKit2.dll");
@@ -251,6 +264,9 @@ pub fn load(folder: &Path) -> Result<(), String> {
         .map_err(|why| format!("{} could not be loaded: {why}", dll.display()))?;
     // SAFETY: the signatures in `api!` are those of this build's headers.
     let api = unsafe { Api::find(&library) }?;
+    // SAFETY: the signature is that of `WKExtensionSupport.h`, where the function is there at all.
+    let accept_certificate = unsafe { library.get(b"WKWebsiteDataStoreAcceptCertificateForHost\0") }.ok().map(|found| *found);
+    let _ = NEWER.set(Newer { accept_certificate });
     std::mem::forget(library); // WebKit's threads cannot be stopped, so it is never unloaded.
     API.set(api).map_err(|_| String::from("WebKit is already loaded"))?;
     // Without it pages are shown all the same, as they were before there was one.
@@ -279,6 +295,8 @@ pub mod extension;
 pub mod plain;
 #[path = "webkit/sandbox.rs"]
 mod sandbox;
+#[path = "webkit/certificates.rs"]
+mod certificates;
 #[path = "webkit/containers.rs"]
 mod containers;
 
@@ -495,7 +513,7 @@ pub trait Events {
     }
     fn crashed(&self);
     /// The page wants a window of its own: build it with `View::for_page`.
-    fn new_page(&self, configuration: Ref) -> Option<Rc<View>>;
+    fn new_page(&self, configuration: Ref, opening: &Opening) -> Option<Rc<View>>;
     fn close(&self);
     /// Our own script says something, in a page of `origin`. No script of the page can.
     fn message(&self, _origin: &str, _text: &str) {}
@@ -815,8 +833,19 @@ extern "C" fn did_not_handle_key(_: Ref, message: *const MSG, info: Info) {
     }
 }
 
-extern "C" fn create_new_page(_: Ref, configuration: Ref, _: Ref, _: Ref, info: Info) -> Ref {
-    match tab(info).and_then(|tab| tab.new_page(configuration)) {
+/// A window that a page wants opened.
+pub struct Opening<'a> {
+    /// What it is to show, as far as that is known.
+    pub uri: &'a str,
+    /// The user asked for it, with a click or a key. Without that the page opens it by itself.
+    pub asked: bool,
+}
+
+extern "C" fn create_new_page(_: Ref, configuration: Ref, action: Ref, _: Ref, info: Info) -> Ref {
+    let request = Owned(wk!(WKNavigationActionCopyRequest(action)));
+    let uri = if request.0.is_null() { String::new() } else { url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0) };
+    let opening = Opening { uri: &uri, asked: wk!(WKNavigationActionHasUnconsumedUserGesture(action)) };
+    match tab(info).and_then(|tab| tab.new_page(configuration, &opening)) {
         Some(view) => wk!(WKRetain(view.page)),
         None => null(),
     }
@@ -952,6 +981,15 @@ extern "C" fn taken(pixels: *const u8, width: u32, height: u32, row: u32, done: 
     done(pixels.map(|pixels| Picture { pixels, width, height, row: row as usize }));
 }
 
+type Archived = Box<dyn FnOnce(Vec<u8>)>;
+
+extern "C" fn archived(data: Ref, _: Ref, done: *mut c_void) {
+    let (bytes, size) = if data.is_null() { (null(), 0) } else { (wk!(WKDataGetBytes(data)), wk!(WKDataGetSize(data))) };
+    // SAFETY: the pointer `View::archive` made, handed back once, and as many bytes as WebKit says.
+    let (done, bytes) = unsafe { (Box::from_raw(done.cast::<Archived>()), if bytes.is_null() { vec![] } else { std::slice::from_raw_parts(bytes, size).to_vec() }) };
+    done(bytes);
+}
+
 /// What a script returned. WebKit leaves out what is null or undefined in a list or an object.
 fn value_of(object: Ref) -> Value {
     let kind = wk!(WKGetTypeID(object));
@@ -1063,6 +1101,8 @@ pub struct Engine {
     private: RefCell<Option<Owned>>,
     /// The same with cookies and site data of their own, for the tabs of containers.
     containers: containers::Stores,
+    /// The certificates taken for those of hosts in ordinary tabs and containers, in DER.
+    accepted: RefCell<HashMap<String, Vec<u8>>>,
     /// A page that another one opens gets the same as that one.
     contents: Rc<Contents>,
     /// Cookies of other sites than the one a page is of are refused.
@@ -1096,7 +1136,9 @@ impl Engine {
         let preferences = Owned(wk!(WKPreferencesCreate()));
         wk!(WKPreferencesSetMediaCapabilitiesEnabled(preferences.0, false)); // As WebKit's own sample does.
         wk!(WKPreferencesSetDeveloperExtrasEnabled(preferences.0, true));
-        wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, false)); // No pop-ups without a click.
+        // Every window a page wants comes to `Events::new_page`, which holds back those nobody asked
+        // for and says so. Off, WebKit would drop them without a word.
+        wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, true));
         wk!(WKPreferencesSetFullScreenEnabled(preferences.0, true));
         wk!(WKPreferencesSetAsynchronousSpellCheckingEnabled(preferences.0, true)); // Typing does not wait for it.
 
@@ -1112,7 +1154,7 @@ impl Engine {
             lists: RefCell::default(),
             extensions: RefCell::default(),
         };
-        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
+        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), accepted: RefCell::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
     }
 
     fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: Ref) -> Owned {
@@ -1514,6 +1556,12 @@ impl View {
     pub fn picture(&self, done: impl FnOnce(Option<Picture>) + 'static) {
         let done = Box::into_raw(Box::new(Box::new(done) as Taken)).cast();
         wk!(WKPageTakeSnapshot(self.page, done, taken));
+    }
+
+    /// The page with all it shows, as one MHTML file. A WebKit built without that never answers.
+    pub fn archive(&self, done: impl FnOnce(Vec<u8>) + 'static) {
+        let done = Box::into_raw(Box::new(Box::new(done) as Archived)).cast();
+        wk!(WKPageGetContentsAsMHTMLData(self.page, done, archived));
     }
 
     /// Tells the page that it no longer fills the screen.
