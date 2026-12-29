@@ -1,0 +1,47 @@
+What sites have kept can be removed for the last hour or day.
+
+The C interface removed all of it or nothing. WebKit itself knows when each piece was changed last.
+
+To try it: a site that keeps something in localStorage, visited a while ago, and another one visited now. Clear the
+last hour: only what the second one kept is gone.
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.cpp b/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.cpp
+index f02eed3..7370279 100644
+--- a/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.cpp
+@@ -618,6 +618,20 @@ void WKWebsiteDataStoreRemoveMemoryCaches(WKWebsiteDataStoreRef dataStoreRef, vo
+     });
+ }
+ 
++void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRef, bool siteData, bool caches, double seconds, void* context, WKWebsiteDataStoreRemoveDataModifiedSinceCallback callback)
++{
++    OptionSet<WebKit::WebsiteDataType> dataTypes;
++    if (siteData) {
++        dataTypes.add({ WebKit::WebsiteDataType::LocalStorage, WebKit::WebsiteDataType::SessionStorage, WebKit::WebsiteDataType::IndexedDBDatabases,
++            WebKit::WebsiteDataType::ServiceWorkerRegistrations, WebKit::WebsiteDataType::DOMCache, WebKit::WebsiteDataType::FileSystem });
++    }
++    if (caches)
++        dataTypes.add({ WebKit::WebsiteDataType::DiskCache, WebKit::WebsiteDataType::MemoryCache });
++    protect(WebKit::toImpl(dataStoreRef))->removeData(dataTypes, WallTime::fromRawSeconds(seconds), [context, callback] {
++        callback(context);
++    });
++}
++
+ void WKWebsiteDataStoreRemoveFetchCacheForOrigin(WKWebsiteDataStoreRef dataStoreRef, WKSecurityOriginRef origin, void* context, WKWebsiteDataStoreRemoveFetchCacheRemovalFunction callback)
+ {
+     WebKit::WebsiteDataRecord dataRecord;
+diff --git a/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.h b/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.h
+index 97014a3..165b34c 100644
+--- a/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.h
++++ b/Source/WebKit/UIProcess/API/C/WKWebsiteDataStoreRef.h
+@@ -242,6 +242,10 @@ WK_EXPORT void WKWebsiteDataStoreClearLocalNetworkAccessPermissionsForTesting(WK
+ typedef void (*WKWebsiteDataStoreFlushNetworkProcessIPCCallback)(void* context);
+ WK_EXPORT void WKWebsiteDataStoreFlushNetworkProcessIPC(WKWebsiteDataStoreRef dataStore, void* context, WKWebsiteDataStoreFlushNetworkProcessIPCCallback callback);
+ 
++// What sites have kept since a time, in seconds since 1970, or their files that were kept to load faster. Cookies stay.
++typedef void (*WKWebsiteDataStoreRemoveDataModifiedSinceCallback)(void* functionContext);
++WK_EXPORT void WKWebsiteDataStoreRemoveDataModifiedSince(WKWebsiteDataStoreRef dataStoreRef, bool siteData, bool caches, double seconds, void* context, WKWebsiteDataStoreRemoveDataModifiedSinceCallback callback);
++
+ #ifdef __cplusplus
+ }
+ #endif

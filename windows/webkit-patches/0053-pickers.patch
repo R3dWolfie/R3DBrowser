@@ -1,0 +1,558 @@
+Fields for dates and colors, and those with suggestions, can be filled in with the mouse.
+
+The Windows port had these fields switched off, as it had nothing to show for them: a field for a date was one for any
+text. The application shows a calendar, colors or a list now (WKViewSetPickerCallback) and gives back what was chosen
+(WKViewAnswerPicker). The fields themselves are switched on by preferences; without a callback nothing is shown, as
+before.
+
+To try it: <input type=date>, datetime-local and color, and an <input list=...> with a <datalist>: with the mouse, the
+arrow keys, Enter and Escape, and by clicking elsewhere.
+
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index f78ba45..124dd52 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -62,6 +62,7 @@ list(APPEND WebKit_SOURCES
+     UIProcess/win/WebContextMenuProxyWin.cpp
+     UIProcess/win/WebPageProxyWin.cpp
+     UIProcess/win/WebPasteboardProxyWin.cpp
++    UIProcess/win/WebPickersWin.cpp
+     UIProcess/win/WebPopupMenuProxyWin.cpp
+     UIProcess/win/WebProcessPoolWin.cpp
+     UIProcess/win/WebView.cpp
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKView.cpp b/Source/WebKit/UIProcess/API/C/win/WKView.cpp
+index 79db1e7..78b9675 100644
+--- a/Source/WebKit/UIProcess/API/C/win/WKView.cpp
++++ b/Source/WebKit/UIProcess/API/C/win/WKView.cpp
+@@ -28,6 +28,7 @@
+ #include "WKView.h"
+ 
+ #include "APIPageConfiguration.h"
++#include "APIString.h"
+ #include "WKAPICast.h"
+ #include "WebView.h"
+ 
+@@ -85,3 +86,20 @@ void WKViewSetDragCallback(WKViewRef viewRef, WKViewDragCallback callback, const
+     });
+ #endif
+ }
++
++void WKViewSetPickerCallback(WKViewRef viewRef, WKViewPickerCallback callback, const void* clientInfo)
++{
++    if (!callback) {
++        toImpl(viewRef)->setPickerCallback({ });
++        return;
++    }
++    toImpl(viewRef)->setPickerCallback([viewRef, callback, clientInfo](const String& request) {
++        Ref string = API::String::create(request);
++        callback(viewRef, toAPI(string.ptr()), clientInfo);
++    });
++}
++
++void WKViewAnswerPicker(WKViewRef viewRef, WKStringRef value)
++{
++    toImpl(viewRef)->answerPicker(value ? toWTFString(value) : String());
++}
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKView.h b/Source/WebKit/UIProcess/API/C/win/WKView.h
+index c387819..c23a4a5 100644
+--- a/Source/WebKit/UIProcess/API/C/win/WKView.h
++++ b/Source/WebKit/UIProcess/API/C/win/WKView.h
+@@ -49,6 +49,14 @@ WK_EXPORT void WKViewSetScrollOffsetOnNextResize(WKViewRef view, WKSize scrollOf
+ typedef void (*WKViewDragCallback)(WKViewRef view, bool isDragging, const void* clientInfo);
+ WK_EXPORT void WKViewSetDragCallback(WKViewRef view, WKViewDragCallback callback, const void* clientInfo);
+ 
++// The application shows what a field for dates, colors or with suggestions is filled in with. The request is JSON: its
++// "kind" is "date", "color" or "list" with where the field is and what it holds, "key" for a key that is meant for the
++// list, or "closed" when there is nothing to show any more. WKViewAnswerPicker gives the page what was chosen: a date as
++// the page writes it, a color as #rrggbb or a value of the list; or NULL when the user closed it.
++typedef void (*WKViewPickerCallback)(WKViewRef view, WKStringRef request, const void* clientInfo);
++WK_EXPORT void WKViewSetPickerCallback(WKViewRef view, WKViewPickerCallback callback, const void* clientInfo);
++WK_EXPORT void WKViewAnswerPicker(WKViewRef view, WKStringRef value);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.cpp b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+index eeb9fad..ed0c04f 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.cpp
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+@@ -32,6 +32,7 @@
+ #include "WebContextMenuProxyWin.h"
+ #include "WebOpenPanelResultListenerProxy.h"
+ #include "WebPageProxy.h"
++#include "WebPickersWin.h"
+ #include "WebPopupMenuProxyWin.h"
+ #include "WebPreferences.h"
+ #include "WebView.h"
+@@ -191,6 +192,27 @@ void PageClientImpl::doneWithKeyEvent(const NativeWebKeyboardEvent& event, bool
+     notImplemented();
+ }
+ 
++RefPtr<WebColorPicker> PageClientImpl::createColorPicker(WebPageProxy& page, const WebCore::Color&, ColorControlSupportsAlpha, Vector<WebCore::Color>&&, std::optional<WebCore::FrameIdentifier> frameID)
++{
++    if (!m_view.hasPickers())
++        return nullptr;
++    return WebColorPickerWin::create(page, frameID);
++}
++
++RefPtr<WebDataListSuggestionsDropdown> PageClientImpl::createDataListSuggestionsDropdown(WebPageProxy& page)
++{
++    if (!m_view.hasPickers())
++        return nullptr;
++    return WebDataListSuggestionsDropdownWin::create(page);
++}
++
++RefPtr<WebDateTimePicker> PageClientImpl::createDateTimePicker(WebPageProxy& page)
++{
++    if (!m_view.hasPickers())
++        return nullptr;
++    return WebDateTimePickerWin::create(page);
++}
++
+ RefPtr<WebPopupMenuProxy> PageClientImpl::createPopupMenuProxy(WebPageProxy& page)
+ {
+     return WebPopupMenuProxyWin::create(&m_view, page.popupMenuClient());
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.h b/Source/WebKit/UIProcess/win/PageClientImpl.h
+index dd6e484..3cddb94 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.h
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.h
+@@ -102,9 +102,9 @@ private:
+     Ref<WebContextMenuProxy> createContextMenuProxy(WebPageProxy&, FrameInfoData&&, ContextMenuContextData&&, const UserData&) override;
+ #endif
+ 
+-    RefPtr<WebColorPicker> createColorPicker(WebPageProxy&, const WebCore::Color& intialColor, ColorControlSupportsAlpha, Vector<WebCore::Color>&&, std::optional<WebCore::FrameIdentifier>) override { return nullptr; }
+-    RefPtr<WebDataListSuggestionsDropdown> createDataListSuggestionsDropdown(WebPageProxy&) override { return nullptr; }
+-    RefPtr<WebDateTimePicker> createDateTimePicker(WebPageProxy&) override { return nullptr; }
++    RefPtr<WebColorPicker> createColorPicker(WebPageProxy&, const WebCore::Color& intialColor, ColorControlSupportsAlpha, Vector<WebCore::Color>&&, std::optional<WebCore::FrameIdentifier>) override;
++    RefPtr<WebDataListSuggestionsDropdown> createDataListSuggestionsDropdown(WebPageProxy&) override;
++    RefPtr<WebDateTimePicker> createDateTimePicker(WebPageProxy&) override;
+ 
+     void enterAcceleratedCompositingMode(const LayerTreeContext&) override;
+     void exitAcceleratedCompositingMode() override;
+diff --git a/Source/WebKit/UIProcess/win/WebPickersWin.cpp b/Source/WebKit/UIProcess/win/WebPickersWin.cpp
+new file mode 100644
+index 0000000..43b2c93
+--- /dev/null
++++ b/Source/WebKit/UIProcess/win/WebPickersWin.cpp
+@@ -0,0 +1,240 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "WebPickersWin.h"
++
++#include "WebPageProxy.h"
++#include "WebView.h"
++#include <WebCore/Color.h>
++#include <WebCore/DataListSuggestionInformation.h>
++#include <WebCore/DateTimeChooserParameters.h>
++#include <WebCore/IntRect.h>
++#include <array>
++#include <wtf/ASCIICType.h>
++#include <wtf/JSONValues.h>
++
++namespace WebKit {
++
++static WebView* viewOf(WebPageProxy* page)
++{
++    return page ? WebView::fromWindow(reinterpret_cast<HWND>(page->viewWidget())) : nullptr;
++}
++
++static Ref<JSON::Object> request(ASCIILiteral kind, const WebCore::IntRect& rect)
++{
++    Ref object = JSON::Object::create();
++    object->setString("kind"_s, kind);
++    object->setInteger("x"_s, rect.x());
++    object->setInteger("y"_s, rect.y());
++    object->setInteger("width"_s, rect.width());
++    object->setInteger("height"_s, rect.height());
++    return object;
++}
++
++// ---- Dates ----
++
++Ref<WebDateTimePickerWin> WebDateTimePickerWin::create(WebPageProxy& page)
++{
++    return adoptRef(*new WebDateTimePickerWin(page));
++}
++
++WebDateTimePickerWin::WebDateTimePickerWin(WebPageProxy& page)
++    : WebDateTimePicker(page)
++{
++}
++
++WebDateTimePickerWin::~WebDateTimePickerWin()
++{
++    if (auto* view = viewOf(m_page.get()))
++        view->closePicker();
++}
++
++void WebDateTimePickerWin::endPicker()
++{
++    if (auto* view = viewOf(m_page.get()))
++        view->closePicker();
++    WebDateTimePicker::endPicker();
++}
++
++void WebDateTimePickerWin::platformShowDateTimePicker(WebCore::DateTimeChooserParameters&& parameters)
++{
++    auto* view = viewOf(m_page.get());
++    if (!view)
++        return;
++
++    Ref object = request("date"_s, parameters.anchorRectInMainFrameView);
++    object->setString("type"_s, parameters.type);
++    object->setString("value"_s, parameters.currentValue);
++    object->setDouble("minimum"_s, parameters.minimum);
++    object->setDouble("maximum"_s, parameters.maximum);
++    object->setBoolean("seconds"_s, parameters.hasSecondField);
++    object->setBoolean("milliseconds"_s, parameters.hasMillisecondField);
++    view->showPicker(object->toJSONString(), [weakThis = WeakPtr { *this }](const String& value) {
++        RefPtr protectedThis = weakThis.get();
++        if (!protectedThis)
++            return;
++        if (value.isNull()) {
++            protectedThis->endPicker();
++            return;
++        }
++        if (RefPtr page = protectedThis->m_page.get())
++            page->didChooseDate(value);
++    });
++}
++
++// ---- Colors ----
++
++Ref<WebColorPickerWin> WebColorPickerWin::create(WebPageProxy& page, std::optional<WebCore::FrameIdentifier> frameID)
++{
++    return adoptRef(*new WebColorPickerWin(page, frameID));
++}
++
++WebColorPickerWin::WebColorPickerWin(WebPageProxy& page, std::optional<WebCore::FrameIdentifier> frameID)
++    : WebColorPicker(&page.colorPickerClient(), frameID)
++    , m_page(page)
++{
++}
++
++WebColorPickerWin::~WebColorPickerWin()
++{
++    if (auto* view = viewOf(m_page.get()))
++        view->closePicker();
++}
++
++void WebColorPickerWin::endPicker()
++{
++    if (auto* view = viewOf(m_page.get()))
++        view->closePicker();
++    m_page = nullptr;
++    WebColorPicker::endPicker();
++}
++
++// "#rrggbb"
++static std::optional<WebCore::Color> parseColor(const String& text)
++{
++    if (text.length() != 7 || text[0] != '#')
++        return std::nullopt;
++    std::array<uint8_t, 3> parts;
++    for (unsigned i = 0; i < 3; ++i) {
++        auto high = text[1 + 2 * i];
++        auto low = text[2 + 2 * i];
++        if (!isASCIIHexDigit(high) || !isASCIIHexDigit(low))
++            return std::nullopt;
++        parts[i] = toASCIIHexValue(high, low);
++    }
++    return WebCore::Color { WebCore::SRGBA<uint8_t> { parts[0], parts[1], parts[2] } };
++}
++
++void WebColorPickerWin::showColorPicker(const WebCore::Color& color, const WebCore::IntRect& rect)
++{
++    auto* view = viewOf(m_page.get());
++    if (!view)
++        return;
++
++    auto [red, green, blue, alpha] = color.toColorTypeLossy<WebCore::SRGBA<uint8_t>>().resolved();
++    Ref object = request("color"_s, rect);
++    object->setInteger("red"_s, red);
++    object->setInteger("green"_s, green);
++    object->setInteger("blue"_s, blue);
++    view->showPicker(object->toJSONString(), [weakThis = WeakPtr { *this }](const String& value) {
++        RefPtr protectedThis = weakThis.get();
++        if (!protectedThis)
++            return;
++        if (value.isNull()) {
++            protectedThis->endPicker();
++            return;
++        }
++        auto color = parseColor(value);
++        if (CheckedPtr client = protectedThis->client(); client && color)
++            client->didChooseColor(*color);
++    });
++}
++
++// ---- Suggestions ----
++
++Ref<WebDataListSuggestionsDropdownWin> WebDataListSuggestionsDropdownWin::create(WebPageProxy& page)
++{
++    return adoptRef(*new WebDataListSuggestionsDropdownWin(page));
++}
++
++WebDataListSuggestionsDropdownWin::WebDataListSuggestionsDropdownWin(WebPageProxy& page)
++    : WebDataListSuggestionsDropdown(page)
++{
++}
++
++WebDataListSuggestionsDropdownWin::~WebDataListSuggestionsDropdownWin()
++{
++    if (auto* view = viewOf(m_page.get()))
++        view->closePicker();
++}
++
++void WebDataListSuggestionsDropdownWin::platformShow(WebCore::DataListSuggestionInformation&& information)
++{
++    auto* view = viewOf(m_page.get());
++    if (!view)
++        return;
++    if (information.suggestions.isEmpty()) {
++        close();
++        return;
++    }
++
++    Ref suggestions = JSON::Array::create();
++    for (auto& suggestion : information.suggestions) {
++        Ref entry = JSON::Object::create();
++        entry->setString("value"_s, suggestion.value);
++        entry->setString("label"_s, suggestion.label);
++        suggestions->pushObject(WTF::move(entry));
++    }
++    Ref object = request("list"_s, information.elementRect);
++    object->setArray("suggestions"_s, WTF::move(suggestions));
++    view->showPicker(object->toJSONString(), [weakThis = WeakPtr { *this }](const String& value) {
++        RefPtr protectedThis = weakThis.get();
++        if (!protectedThis)
++            return;
++        if (RefPtr page = protectedThis->m_page.get(); page && !value.isNull())
++            page->didSelectOption(value, protectedThis->m_targetFrameID);
++        protectedThis->close();
++    });
++}
++
++void WebDataListSuggestionsDropdownWin::handleKeydownWithIdentifier(const String& key)
++{
++    auto* view = viewOf(m_page.get());
++    if (!view)
++        return;
++    Ref object = JSON::Object::create();
++    object->setString("kind"_s, "key"_s);
++    object->setString("key"_s, key);
++    view->tellPicker(object->toJSONString());
++}
++
++void WebDataListSuggestionsDropdownWin::close()
++{
++    if (auto* view = viewOf(m_page.get()))
++        view->closePicker();
++    WebDataListSuggestionsDropdown::close();
++}
++
++} // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/win/WebPickersWin.h b/Source/WebKit/UIProcess/win/WebPickersWin.h
+new file mode 100644
+index 0000000..cbb400d
+--- /dev/null
++++ b/Source/WebKit/UIProcess/win/WebPickersWin.h
+@@ -0,0 +1,75 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "WebColorPicker.h"
++#include "WebDataListSuggestionsDropdown.h"
++#include "WebDateTimePicker.h"
++
++namespace WebKit {
++
++// The application shows what a field of a page is filled in with: a calendar, colors or a list of suggestions. It
++// gets what there is to show as JSON (WKViewSetPickerCallback) and gives back what was chosen (WKViewAnswerPicker).
++
++class WebDateTimePickerWin final : public WebDateTimePicker {
++public:
++    static Ref<WebDateTimePickerWin> create(WebPageProxy&);
++    ~WebDateTimePickerWin();
++
++private:
++    explicit WebDateTimePickerWin(WebPageProxy&);
++
++    void endPicker() final;
++    void platformShowDateTimePicker(WebCore::DateTimeChooserParameters&&) final;
++};
++
++class WebColorPickerWin final : public WebColorPicker {
++public:
++    static Ref<WebColorPickerWin> create(WebPageProxy&, std::optional<WebCore::FrameIdentifier>);
++    ~WebColorPickerWin();
++
++private:
++    WebColorPickerWin(WebPageProxy&, std::optional<WebCore::FrameIdentifier>);
++
++    void endPicker() final;
++    void showColorPicker(const WebCore::Color&, const WebCore::IntRect&) final;
++
++    WeakPtr<WebPageProxy> m_page;
++};
++
++class WebDataListSuggestionsDropdownWin final : public WebDataListSuggestionsDropdown {
++public:
++    static Ref<WebDataListSuggestionsDropdownWin> create(WebPageProxy&);
++    ~WebDataListSuggestionsDropdownWin();
++
++private:
++    explicit WebDataListSuggestionsDropdownWin(WebPageProxy&);
++
++    void platformShow(WebCore::DataListSuggestionInformation&&) final;
++    void handleKeydownWithIdentifier(const String&) final;
++    void close() final;
++};
++
++} // namespace WebKit
+diff --git a/Source/WebKit/UIProcess/win/WebView.cpp b/Source/WebKit/UIProcess/win/WebView.cpp
+index 14ad09f..178f65e 100644
+--- a/Source/WebKit/UIProcess/win/WebView.cpp
++++ b/Source/WebKit/UIProcess/win/WebView.cpp
+@@ -55,6 +55,7 @@
+ #include <array>
+ #include <commctrl.h>
+ #include <wtf/FileSystem.h>
++#include <wtf/SetForScope.h>
+ #include <wtf/SoftLinking.h>
+ #include <wtf/text/StringBuffer.h>
+ #include <wtf/text/StringBuilder.h>
+@@ -108,6 +109,52 @@ LRESULT CALLBACK WebView::WebViewWndProc(HWND hWnd, UINT message, WPARAM wParam,
+     return ::DefWindowProc(hWnd, message, wParam, lParam);
+ }
+ 
++WebView* WebView::fromWindow(HWND window)
++{
++    return window ? reinterpret_cast<WebView*>(::GetWindowLongPtr(window, 0)) : nullptr;
++}
++
++void WebView::showPicker(const String& request, PickerAnswer&& answer)
++{
++    m_pickerAnswer = WTF::move(answer);
++    tellPicker(request);
++}
++
++void WebView::tellPicker(const String& request)
++{
++    if (m_pickerCallback)
++        m_pickerCallback(request);
++}
++
++void WebView::closePicker()
++{
++    if (m_isAnsweringPicker) {
++        m_closesPickerAfterAnswer = true;
++        return;
++    }
++    if (std::exchange(m_pickerAnswer, { }))
++        tellPicker("{\"kind\":\"closed\"}"_s);
++}
++
++void WebView::answerPicker(const String& value)
++{
++    if (!value.isNull()) {
++        if (!m_pickerAnswer)
++            return;
++        {
++            // What was chosen may be all that the picker is for. It is not to go while it hears of it.
++            SetForScope isAnswering(m_isAnsweringPicker, true);
++            m_pickerAnswer(value);
++        }
++        if (std::exchange(m_closesPickerAfterAnswer, false))
++            closePicker();
++        return;
++    }
++    // The application has closed it by itself, and need not be told to.
++    if (auto answer = std::exchange(m_pickerAnswer, { }))
++        answer({ });
++}
++
+ LRESULT WebView::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+ {
+     LRESULT lResult = 0;
+diff --git a/Source/WebKit/UIProcess/win/WebView.h b/Source/WebKit/UIProcess/win/WebView.h
+index fe07561..13d2d26 100644
+--- a/Source/WebKit/UIProcess/win/WebView.h
++++ b/Source/WebKit/UIProcess/win/WebView.h
+@@ -88,6 +88,18 @@ public:
+ 
+     void close();
+ 
++    static WebView* fromWindow(HWND);
++
++    // What the application shows for a field of the page (WebPickersWin.h). The answer gets what was chosen, or a null
++    // string when the application closed it.
++    using PickerAnswer = Function<void(const String& value)>;
++    void setPickerCallback(Function<void(const String&)>&& callback) { m_pickerCallback = WTF::move(callback); }
++    bool hasPickers() const { return !!m_pickerCallback; }
++    void showPicker(const String& request, PickerAnswer&&);
++    void tellPicker(const String& request);
++    void closePicker();
++    void answerPicker(const String&);
++
+ #if ENABLE(DRAG_SUPPORT)
+     // Something of the page is dragged. The mouse belongs to Windows until it is dropped, and the callback hears of
+     // the start and the end: the calls in between come from within Windows's loop, not the application's.
+@@ -158,6 +170,11 @@ private:
+     Function<void(bool)> m_dragCallback;
+ #endif
+ 
++    Function<void(const String&)> m_pickerCallback;
++    PickerAnswer m_pickerAnswer;
++    bool m_isAnsweringPicker { false };
++    bool m_closesPickerAfterAnswer { false };
++
+     // WebCore::WindowMessageListener
+     virtual void windowReceivedMessage(HWND, UINT message, WPARAM, LPARAM);
+ 

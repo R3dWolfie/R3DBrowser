@@ -1,0 +1,48 @@
+An application can ask what a link was clicked with.
+
+The C interface told that a link was clicked, and not with which button or which keys were held. So a middle click, or
+one with Ctrl, could not open a tab as it does in every browser.
+
+To try it: a link with the middle button, with Ctrl, with Shift, and with Ctrl and Shift.
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.cpp b/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.cpp
+index 927cf53..e3f76d7 100644
+--- a/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.cpp
+@@ -65,3 +65,13 @@ WK_EXPORT bool WKNavigationActionHasUnconsumedUserGesture(WKNavigationActionRef
+ {
+     return WebKit::toImpl(action)->isProcessingUnconsumedUserGesture();
+ }
++
++WKEventMouseButton WKNavigationActionGetMouseButton(WKNavigationActionRef action)
++{
++    return WebKit::toAPI(WebKit::toImpl(action)->mouseButton());
++}
++
++WKEventModifiers WKNavigationActionGetModifiers(WKNavigationActionRef action)
++{
++    return WebKit::toAPI(WebKit::toImpl(action)->modifiers());
++}
+diff --git a/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.h b/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.h
+index 9c175e7..82997ed 100644
+--- a/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.h
++++ b/Source/WebKit/UIProcess/API/C/WKNavigationActionRef.h
+@@ -27,6 +27,7 @@
+ #define WKNavigationActionRef_h
+ 
+ #include <WebKit/WKBase.h>
++#include <WebKit/WKEvent.h>
+ #include <WebKit/WKPageLoadTypes.h>
+ 
+ #ifdef __cplusplus
+@@ -42,6 +43,10 @@ WK_EXPORT WKFrameInfoRef WKNavigationActionCopyTargetFrameInfo(WKNavigationActio
+ WK_EXPORT WKFrameNavigationType WKNavigationActionGetNavigationType(WKNavigationActionRef action);
+ WK_EXPORT bool WKNavigationActionHasUnconsumedUserGesture(WKNavigationActionRef action);
+ 
++// The button of the mouse a link was clicked with, and the keys that were held.
++WK_EXPORT WKEventMouseButton WKNavigationActionGetMouseButton(WKNavigationActionRef action);
++WK_EXPORT WKEventModifiers WKNavigationActionGetModifiers(WKNavigationActionRef action);
++
+ #ifdef __cplusplus
+ }
+ #endif

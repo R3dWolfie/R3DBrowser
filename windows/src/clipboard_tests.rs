@@ -222,6 +222,14 @@ async fn drop_at(browser: &Browser, x: i32, y: i32) -> u32 {
     drop_on(window(browser), x, y).await
 }
 
+/// Does something from GLib's loop and not from within the test. GTK's answer to a drop runs that loop
+/// until the drop is done, and glib does not let a future be polled from within another one.
+async fn outside<T: 'static>(act: impl FnOnce() -> T + 'static) -> T {
+    let (said, heard) = futures_channel::oneshot::channel();
+    glib::idle_add_local_once(move || drop(said.send(act())));
+    heard.await.unwrap()
+}
+
 /// The same with any window, such as the browser's own.
 async fn drop_on(window: HWND, x: i32, y: i32) -> u32 {
     let mut at = POINT { x, y };
@@ -231,19 +239,20 @@ async fn drop_on(window: HWND, x: i32, y: i32) -> u32 {
         ClientToScreen(window, &mut at);
         let target = GetPropW(window, wide("OleDropTargetInterface").as_ptr());
         assert!(!target.is_null(), "nothing can be dropped on the page");
-        let does = &**target.cast::<*const DropTarget>();
+        let does: &'static DropTarget = &**target.cast::<*const DropTarget>();
         let mut held = null_mut();
         assert_eq!(OleGetClipboard(&mut held), 0);
-        let mut effect = COPY_MOVE_LINK;
-        (does.enter)(target, held, LEFT_BUTTON, at, &mut effect);
+        outside(move || (does.enter)(target, held, LEFT_BUTTON, at, &mut COPY_MOVE_LINK.clone())).await;
         for _ in 0..20 {
             pause(50).await;
-            effect = COPY_MOVE_LINK;
-            (does.over)(target, LEFT_BUTTON, at, &mut effect);
+            outside(move || (does.over)(target, LEFT_BUTTON, at, &mut COPY_MOVE_LINK.clone())).await;
         }
-        effect = COPY_MOVE_LINK;
-        (does.drop)(target, held, 0, at, &mut effect);
-        effect
+        outside(move || {
+            let mut effect = COPY_MOVE_LINK;
+            (does.drop)(target, held, 0, at, &mut effect);
+            effect
+        })
+        .await
     }
 }
 

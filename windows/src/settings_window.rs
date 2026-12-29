@@ -7,7 +7,6 @@ use crate::settings_pages;
 use crate::shared::Shared;
 use adw::prelude::*;
 use gtk::glib;
-use gtk::glib::clone;
 use r3dbrowser_widgets::prefs::Frame;
 use std::cell::RefCell;
 use std::rc::Rc;

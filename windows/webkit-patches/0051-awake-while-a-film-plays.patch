@@ -1,0 +1,79 @@
+The screen stays on while a film plays.
+
+A film asks for it on every system, and the Windows port had nothing behind that: the screen went dark in the middle.
+
+To try it: a film of some length, with Windows set to switch off the screen after a minute. After its end, and with
+the film on hold, the screen goes dark as ever.
+
+diff --git a/Source/WebCore/PAL/pal/system/SleepDisabler.cpp b/Source/WebCore/PAL/pal/system/SleepDisabler.cpp
+index 84b3888..bf2ac02 100644
+--- a/Source/WebCore/PAL/pal/system/SleepDisabler.cpp
++++ b/Source/WebCore/PAL/pal/system/SleepDisabler.cpp
+@@ -28,8 +28,33 @@
+ 
+ #include <wtf/text/WTFString.h>
+ 
++#if PLATFORM(WIN)
++#include <windows.h>
++#endif
++
+ namespace PAL {
+ 
++#if PLATFORM(WIN)
++// Windows keeps one state for a thread, whoever asked for what. These live on the main thread of the UI process.
++static unsigned systemSleepDisablers;
++static unsigned displaySleepDisablers;
++
++static void updateExecutionState()
++{
++    EXECUTION_STATE state = ES_CONTINUOUS;
++    if (systemSleepDisablers || displaySleepDisablers)
++        state |= ES_SYSTEM_REQUIRED;
++    if (displaySleepDisablers)
++        state |= ES_DISPLAY_REQUIRED;
++    ::SetThreadExecutionState(state);
++}
++
++static unsigned& sleepDisablers(SleepDisabler::Type type)
++{
++    return type == SleepDisabler::Type::Display ? displaySleepDisablers : systemSleepDisablers;
++}
++#endif
++
+ #if !PLATFORM(COCOA) && !USE(GLIB)
+ std::unique_ptr<SleepDisabler> SleepDisabler::create(const String& reason, Type type)
+ {
+@@ -40,8 +65,20 @@ std::unique_ptr<SleepDisabler> SleepDisabler::create(const String& reason, Type
+ SleepDisabler::SleepDisabler(const String&, Type type)
+     : m_type(type)
+ {
++#if PLATFORM(WIN)
++    ++sleepDisablers(type);
++    updateExecutionState();
++#endif
+ }
+ 
++#if PLATFORM(WIN)
++SleepDisabler::~SleepDisabler()
++{
++    --sleepDisablers(m_type);
++    updateExecutionState();
++}
++#else
+ SleepDisabler::~SleepDisabler() = default;
++#endif
+ 
+ } // namespace PAL
+diff --git a/Source/WebCore/PAL/pal/system/SleepDisabler.h b/Source/WebCore/PAL/pal/system/SleepDisabler.h
+index e3fd260..deeb662 100644
+--- a/Source/WebCore/PAL/pal/system/SleepDisabler.h
++++ b/Source/WebCore/PAL/pal/system/SleepDisabler.h
+@@ -42,7 +42,7 @@ public:
+     Type type() const { return m_type; }
+ 
+ protected:
+-    NODELETE PAL_EXPORT SleepDisabler(const String&, Type);
++    PAL_EXPORT SleepDisabler(const String&, Type);
+     Type m_type;
+ };
+ 
