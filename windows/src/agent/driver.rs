@@ -209,7 +209,7 @@ impl Events for Watch {
     }
 
     /// No window that a controlled page opens: it would be a tab that nobody shared.
-    fn new_page(&self, _: Ref) -> Option<Rc<View>> {
+    fn new_page(&self, _: Ref, _: &crate::webkit::Opening) -> Option<Rc<View>> {
         None
     }
 

@@ -137,6 +137,34 @@ pub async fn whole_page(view: &View) -> Result<glib::Bytes, String> {
     packed.await.map_err(|_| "it could not be packed".to_string())
 }
 
+/// How long WebKit is given to pack a page into one file. One built without that never answers.
+const PACKED_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The page with all it shows, as one MHTML file, if this build of WebKit makes such files.
+pub async fn archive(view: &View) -> Option<Vec<u8>> {
+    // Not asked again once it gave no answer: every save would wait for nothing.
+    thread_local!(static SILENT: Cell<bool> = const { Cell::new(false) });
+    if SILENT.get() {
+        return None;
+    }
+    let (said, heard) = futures_channel::oneshot::channel();
+    let said = Rc::new(Cell::new(Some(said)));
+    let late = said.clone();
+    view.archive(move |bytes| {
+        if let Some(said) = said.take() {
+            let _ = said.send(Some(bytes));
+        }
+    });
+    glib::timeout_add_local_once(PACKED_WITHIN, move || {
+        if let Some(said) = late.take() {
+            let _ = said.send(None);
+        }
+    });
+    let answer = heard.await.ok().flatten();
+    SILENT.set(answer.is_none());
+    answer.filter(|bytes| !bytes.is_empty())
+}
+
 impl Browser {
     /// Takes a picture of the page in front and says where it went.
     pub fn screenshot(self: &Rc<Self>) {
@@ -171,17 +199,25 @@ impl Browser {
         Ok(Shot { path, cut })
     }
 
-    /// Saves the page in front as a file, after asking where.
+    /// Saves the page in front as a file, after asking where: whole, as on Linux, where WebKit can
+    /// do that, and as its markup alone where it cannot.
     pub fn save_page(self: &Rc<Self>) {
         let Some(tab) = self.current() else { return };
         let Some(view) = tab.view().filter(|_| !tab.failed()) else { return };
-        let name = windows_name(&format!("{}.html", tab.page().title().replace(['/', '\\'], "-")));
-        let dialog = gtk::FileDialog::builder().title("Save Page").initial_name(name).build();
+        let title = tab.page().title().replace(['/', '\\'], "-");
         let this = self.clone();
         glib::spawn_future_local(async move {
+            // Before asking: what the file is called depends on what there is to put into it.
+            let whole = archive(&view).await;
+            let kind = if whole.is_some() { "mhtml" } else { "html" };
+            let dialog = gtk::FileDialog::builder().title("Save Page").initial_name(windows_name(&format!("{title}.{kind}"))).build();
             let Ok(file) = dialog.save_future(Some(this.window())).await else { return };
             let Some(path) = file.path() else { return };
-            match this.write_page(&view, &path).await {
+            let saved = match whole {
+                Some(whole) => std::fs::write(&path, whole).map_err(|why| why.to_string()),
+                None => this.write_page(&view, &path).await,
+            };
+            match saved {
                 Ok(()) => this.notify("Page saved", None),
                 Err(why) => this.notify(&format!("Could not save the page: {why}"), None),
             }

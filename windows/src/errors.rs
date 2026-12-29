@@ -2,14 +2,17 @@
 //! version. These are widgets of the browser, not pages: nothing a site sends can draw one, press
 //! its buttons or change its words.
 //!
-//! A site whose certificate nobody vouches for is explained here, but there is no way past it.
-//! WebKit's Windows port would take "continue" to mean: ask again and do not look at the
-//! certificate. Whoever answers that second time would be believed, so an exception could not be
-//! kept to the one certificate the user has seen.
+//! A site whose certificate nobody vouches for is explained here, and the user can continue to it,
+//! as on Linux: WebKit is told that one certificate for that one site (`webkit/certificates.rs`),
+//! and checks every other one the site shows as ever. It is remembered, and the address bar has a
+//! warning in place of the lock from then on. A private window keeps it to itself and for as long
+//! as there are private windows. With a build of WebKit that cannot be told, there is no way past.
 use crate::address;
 use crate::browser::Browser;
 use crate::tab::Tab;
-use crate::webkit::Unverified;
+use crate::webkit::{Engine, Unverified};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib};
@@ -68,12 +71,107 @@ fn back_button(browser: &Rc<Browser>, tab: &Rc<Tab>, suggested: bool) -> gtk::Bu
     button
 }
 
+/// The certificates the user took for those of sites, by host and in DER: those that are kept,
+/// and those of the private windows, which go when the last of them has closed.
+#[derive(Default)]
+pub struct Accepted {
+    kept: RefCell<HashMap<String, Vec<u8>>>,
+    private: RefCell<HashMap<String, Vec<u8>>>,
+}
+
+impl Accepted {
+    pub fn forget_private(&self) {
+        self.private.take();
+    }
+}
+
+impl Browser {
+    /// The certificate this window takes for a host's, if the user said so.
+    fn accepted_certificate(&self, host: &str) -> Option<Vec<u8>> {
+        let private = self.certificates.private.borrow().get(host).cloned().filter(|_| self.private);
+        private.or_else(|| self.certificates.kept.borrow().get(host).cloned())
+    }
+
+    /// Whether the user continued to this site although nobody vouches for its certificate.
+    pub fn trusts_by_exception(&self, host: &str) -> bool {
+        !host.is_empty() && self.accepted_certificate(host).is_some()
+    }
+
+    /// Tells a WebKit that has just started what was accepted in earlier runs.
+    pub fn restore_certificates(&self, engine: &Engine) {
+        for (host, pem) in self.store.certificates().unwrap_or_default() {
+            if let Some(der) = failures::der_of_pem(&pem) {
+                engine.accept_certificate(false, &host, Some(&der));
+                self.certificates.kept.borrow_mut().insert(host, der);
+            }
+        }
+    }
+
+    /// Accepts a certificate that could not be verified, for this host only. A private window
+    /// forgets it when the last of them closes; otherwise it holds until the user takes it back.
+    fn trust_certificate(self: &Rc<Self>, host: &str, pem: &str) {
+        let Some(der) = failures::der_of_pem(pem) else { return };
+        self.engine().accept_certificate(self.private, host, Some(&der));
+        if self.private {
+            self.certificates.private.borrow_mut().insert(host.into(), der);
+            return;
+        }
+        self.certificates.kept.borrow_mut().insert(host.into(), der);
+        if let Err(why) = self.store.set_certificate(host, Some(pem)) {
+            self.notify(&format!("Could not remember the certificate: {why:#}"), None);
+        }
+    }
+
+    /// The site shows another certificate than the one that was accepted for it, which is worth
+    /// nothing any more: the new one is looked at like that of any site.
+    fn forget_outdated(self: &Rc<Self>, host: &str) {
+        if self.certificates.private.borrow_mut().remove(host).is_some() {
+            self.engine().accept_certificate(true, host, None);
+        }
+        if self.certificates.kept.borrow_mut().remove(host).is_some() {
+            self.engine().accept_certificate(false, host, None);
+            if let Err(why) = self.store.set_certificate(host, None) {
+                eprintln!("could not forget the certificate of {host}: {why:#}");
+            }
+        }
+    }
+
+    /// Takes back what `trust_certificate` did for a site, at once: its certificate is questioned
+    /// again, here and in the other windows.
+    pub fn distrust_certificate(self: &Rc<Self>, host: &str) {
+        self.engine().accept_certificate(false, host, None);
+        self.certificates.kept.borrow_mut().remove(host);
+        match self.store.set_certificate(host, None) {
+            Ok(()) => self.notify("The certificate will be questioned again", None),
+            Err(why) => self.notify(&format!("Could not forget the certificate: {why:#}"), None),
+        }
+    }
+}
+
+/// What curl says when a site has another key than the accepted certificate: CURLE_SSL_PINNEDPUBKEYNOTMATCH.
+const OTHER_KEY: i32 = 90;
+
 /// The page at `uri` failed to load: says why in its tab, and offers what may help.
 pub fn show(browser: &Rc<Browser>, tab: &Rc<Tab>, uri: &str, code: i32, why: &str) {
     let host = address::host(uri);
     let site = Some(host.clone()).filter(|host| !host.is_empty()).unwrap_or_else(|| uri.into());
     if let Some(found) = tab.refused.take().filter(|found| found.host.eq_ignore_ascii_case(&host)) {
-        return certificate(browser, tab, &site, &found);
+        // The very certificate the user accepted, refused all the same: WebKit's process for the
+        // network has begun anew and knows nothing of it. It is told again, once.
+        let shown = found.chain.first().and_then(|pem| failures::der_of_pem(pem));
+        if shown.is_some() && shown == browser.accepted_certificate(&host) && !tab.told_again.replace(true) {
+            let engine = browser.engine();
+            engine.accept_certificates_again();
+            if browser.private {
+                engine.accept_certificate(true, &host, shown.as_deref());
+            }
+            return tab.load(uri);
+        }
+        return certificate(browser, tab, &site, &host, &found);
+    }
+    if code == OTHER_KEY && browser.trusts_by_exception(&host) {
+        browser.forget_outdated(&host);
+        return tab.load(uri);
     }
     let problem = Problem::of_curl(code, why, gio::NetworkMonitor::default().is_network_available());
     let (icon, title, body) = problem.words(&site);
@@ -126,12 +224,32 @@ fn details(der: &[u8]) -> Option<(String, String, String)> {
 }
 
 /// The site's certificate was not accepted.
-fn certificate(browser: &Rc<Browser>, tab: &Rc<Tab>, site: &str, found: &Unverified) {
-    let body = failures::certificate_warning(site, &[failures::openssl_fault(found.fault)], false);
+fn certificate(browser: &Rc<Browser>, tab: &Rc<Tab>, site: &str, host: &str, found: &Unverified) {
+    // Only what can be shown and compared can be accepted, and only by a WebKit that keeps to it.
+    let shown = found.chain.first().filter(|pem| failures::der_of_pem(pem).is_some() && !host.is_empty());
+    let may_continue = Engine::accepts_certificates() && shown.is_some();
+    let body = failures::certificate_warning(site, &[failures::openssl_fault(found.fault)], may_continue);
     let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).build();
     let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
     buttons.append(&back_button(browser, tab, true));
-    buttons.append(&retry(tab));
+    if let Some(pem) = shown.filter(|_| may_continue) {
+        let proceed = pill(&format!("Continue to {site}"), false);
+        let (host, pem) = (host.to_string(), pem.clone());
+        proceed.connect_clicked(clone!(
+            #[weak]
+            browser,
+            #[weak]
+            tab,
+            move |_| {
+                browser.trust_certificate(&host, &pem);
+                let uri = tab.uri();
+                tab.load(&uri);
+            }
+        ));
+        buttons.append(&proceed);
+    } else {
+        buttons.append(&retry(tab));
+    }
     content.append(&buttons);
     if let Some(der) = found.chain.first().and_then(|pem| failures::der_of_pem(pem)) {
         let group = adw::PreferencesGroup::new();

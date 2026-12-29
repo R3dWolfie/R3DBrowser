@@ -400,7 +400,7 @@ impl Events for Alone {
         to.whole_page && Own::allows(&self.id, to.uri)
     }
 
-    fn new_page(&self, _: Ref) -> Option<Rc<View>> {
+    fn new_page(&self, _: Ref, _: &crate::webkit::Opening) -> Option<Rc<View>> {
         None
     }
 

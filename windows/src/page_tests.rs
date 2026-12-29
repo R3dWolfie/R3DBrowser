@@ -410,6 +410,15 @@ mod saving {
             // Saved as a file, it names where its pictures are.
             let file = data.path().join("saved.html");
             browser.write_page(&tab.view().unwrap(), &file).await.expect("the page is written");
+            // Whole, in one file, where this build of WebKit packs pages; it says which it is.
+            match crate::saving::archive(&tab.view().unwrap()).await {
+                Some(whole) => {
+                    let text = String::from_utf8_lossy(&whole).into_owned();
+                    println!("WebKit packs pages: {} bytes", whole.len());
+                    assert!(text.contains("multipart/related") && text.contains("Tall: a/page?"), "{}", &text[..text.len().min(600)]);
+                }
+                None => println!("WebKit does not pack pages: Save Page As writes the markup alone"),
+            }
             let saved = std::fs::read_to_string(&file).unwrap();
             assert!(saved.starts_with("\u{feff}<!DOCTYPE html>") && saved.contains(&format!("<base href=\"{site}/\">")) && saved.contains("<title>Tall: a/page?</title>"), "{saved}");
             app.quit();
@@ -630,5 +639,99 @@ mod kagi {
             app.quit();
         });
         passed("a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab");
+    }
+}
+
+mod popups {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+
+    /// A window a page opens by itself is held back and offered; one the user clicked for opens.
+    /// If the last part fails, WebKit does not take a click that runs `window.open` for the user's
+    /// asking (`WKNavigationActionHasUnconsumedUserGesture` in `create_new_page` of webkit.rs).
+    #[test]
+    #[ignore]
+    fn windows_nobody_asked_for_are_held_back_and_offered() {
+        let (_data, app, browser) = start();
+        let site = serve(|path| match path {
+            "/opens" => html("<!doctype html><title>Opens</title><script>open('/wanted')</script>"),
+            "/wanted" => html("<!doctype html><title>Wanted</title>"),
+            _ => html("<!doctype html><title>Button</title><button style='position:fixed;inset:0;width:100%;height:100%' onclick=\"if (!this.name) { this.name = 1; open('/wanted') }\">open</button>"),
+        });
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/opens"), "Opens").await;
+            let tab = browser.current().unwrap();
+            until("the page is told off aloud", || tab.panel("popup").is_some()).await;
+            assert_eq!(browser.tabs.n_pages(), 1, "a page opens no windows by itself");
+            let panel = tab.panel("popup").unwrap();
+            assert!(button(&panel, "Always Allow Here").is_some());
+            button(&panel, "Open It").expect("the window is offered").emit_clicked();
+            until("the user opens it after all", || browser.tabs.n_pages() == 2 && title(&browser) == "Wanted").await;
+            browser.close_page(browser.current().unwrap().page());
+            until("back at the page", || browser.tabs.n_pages() == 1).await;
+
+            // Allowed for the site, its windows open as they are asked for.
+            let origin = site.clone();
+            browser.settings.borrow_mut().permissions.entry(origin).or_default().insert("popups".into(), true);
+            assert!(browser.allows_popups(&tab));
+            tab.load(&format!("{site}/opens"));
+            until("an allowed site opens its window", || browser.tabs.n_pages() == 2).await;
+            browser.close_page(browser.current().unwrap().page());
+            until("back at the page once more", || browser.tabs.n_pages() == 1).await;
+            browser.settings.borrow_mut().permissions.clear();
+
+            // A click of the user's that leads to a window is the user asking for it.
+            go(&browser, &format!("{site}/button"), "Button").await;
+            let window = tab.view().unwrap().window();
+            let at = (200 << 16 | 200) as windows_sys::Win32::Foundation::LPARAM;
+            let start = Instant::now();
+            while browser.tabs.n_pages() == 1 && tab.panel("popup").is_none() {
+                assert!(start.elapsed() < Duration::from_secs(20), "timed out: the click opens a window or is held back");
+                for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+                    unsafe { PostMessageW(window, message, buttons, at) };
+                }
+                pause(300).await;
+            }
+            assert!(tab.panel("popup").is_none() && browser.tabs.n_pages() == 2, "a window the user clicked for was held back");
+            app.quit();
+        });
+        passed("windows_nobody_asked_for_are_held_back_and_offered");
+    }
+}
+
+mod overview {
+    use super::*;
+
+    /// A tab that is left keeps a small picture of its page, which its card in the overview shows.
+    /// If the second part fails, WebKit draws no picture of a page whose window is hidden: then the
+    /// picture has to be taken before the tab is left.
+    #[test]
+    #[ignore]
+    fn a_tab_that_is_left_keeps_a_picture_of_its_page() {
+        let (_data, app, browser) = start();
+        let site = serve(|path| html(&format!("<!doctype html><title>{path}</title><body style='margin:0;background:rgb(0,160,0)'>")));
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/green"), "/green").await;
+            let tab = browser.current().unwrap();
+            assert!(tab.picture.borrow().is_none());
+            // Asked for while the page is in front.
+            let done = Rc::new(std::cell::Cell::new(false));
+            let said = done.clone();
+            tab.take_picture(move || said.set(true));
+            until("WebKit draws the page small", || done.get()).await;
+            let picture = tab.picture.take().expect("there is a picture of the page in front");
+            println!("the picture is {} by {}", picture.width(), picture.height());
+            assert!(picture.width() <= 480 && picture.width() >= 200 && picture.height() > 50);
+            let mut pixels = vec![0u8; (picture.width() * picture.height() * 4) as usize];
+            picture.download(&mut pixels, picture.width() as usize * 4);
+            let middle = ((picture.height() / 2 * picture.width() + picture.width() / 2) * 4) as usize;
+            assert_eq!(&pixels[middle..middle + 3], &[0, 160, 0], "blue, green, red of a green page");
+
+            // And by itself, when another tab comes to the front.
+            browser.open(&format!("{site}/other"), true);
+            until("the tab that was left has its picture", || tab.picture.borrow().is_some()).await;
+            app.quit();
+        });
+        passed("a_tab_that_is_left_keeps_a_picture_of_its_page");
     }
 }

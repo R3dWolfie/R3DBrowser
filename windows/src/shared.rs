@@ -52,6 +52,8 @@ pub struct Shared {
     pub downloads: RefCell<Vec<Rc<Item>>>,
     /// Tabs on their way from one window to another.
     pub moving: RefCell<Vec<Rc<Tab>>>,
+    /// The certificates the user took for those of sites although nobody vouches for them.
+    pub certificates: crate::errors::Accepted,
     /// The workspaces there are, in the same file as on Linux.
     pub workspaces: Workspaces,
     /// The time that tabs age by, for the archive.
@@ -124,6 +126,7 @@ impl Shared {
             icons: Rc::new(Icons::new(data.join("icons"))),
             downloads: RefCell::default(),
             moving: RefCell::default(),
+            certificates: Default::default(),
             workspaces: Workspaces::load(data),
             clock: Cell::default(),
             awake_since: Cell::new(std::time::Instant::now()),
@@ -171,6 +174,7 @@ impl Shared {
             && let Some(engine) = self.engine.get()
         {
             engine.forget_private();
+            self.certificates.forget_private();
         }
     }
 

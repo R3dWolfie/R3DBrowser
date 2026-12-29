@@ -203,3 +203,56 @@ impl Tab {
         }
     }
 }
+
+impl Browser {
+    /// The site a tab's page is of, as permissions are kept for it.
+    fn origin_of(tab: &Tab) -> String {
+        let shown = tab.view().map(|view| view.shown()).unwrap_or_default();
+        r3dbrowser_core::logins::origin(&shown).unwrap_or(shown)
+    }
+
+    /// Whether the page of a tab may open windows by itself: where the user said so.
+    pub fn allows_popups(&self, tab: &Tab) -> bool {
+        let settings = self.settings.borrow();
+        !self.private && settings.permissions.get(&Self::origin_of(tab)).and_then(|site| site.get("popups")) == Some(&true)
+    }
+
+    /// Says that a page wanted to open a window by itself, and lets the user open it after all.
+    pub fn popup_blocked(self: &Rc<Self>, tab: &Rc<Tab>, uri: Option<String>) {
+        let origin = Self::origin_of(tab);
+        let site = r3dbrowser_core::logins::site(&origin);
+        let text = match &uri {
+            Some(uri) => format!("{site} wanted to open {}", r3dbrowser_core::history::shown(uri).0),
+            None => format!("{site} wanted to open a window"),
+        };
+        let open = clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[weak]
+            tab,
+            #[strong]
+            uri,
+            move || {
+                if let Some(uri) = &uri {
+                    let new = this.add_tab(uri, Some(tab.page()));
+                    this.tabs.set_selected_page(new.page());
+                }
+            }
+        );
+        let mut buttons: Vec<(&str, Box<dyn Fn()>)> = Vec::new();
+        if uri.is_some() {
+            buttons.push(("Open It", Box::new(open.clone())));
+        }
+        if !self.private && origin.starts_with("http") {
+            let this = Rc::downgrade(self);
+            buttons.push(("Always Allow Here", Box::new(move || {
+                if let Some(this) = this.upgrade() {
+                    this.settings.borrow_mut().permissions.entry(origin.clone()).or_default().insert("popups".into(), true);
+                    this.save_settings();
+                }
+                open();
+            })));
+        }
+        tab.show_panel("popup", "Pop-up Blocked", &text, buttons);
+    }
+}
