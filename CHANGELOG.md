@@ -5,6 +5,43 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+Windows and Linux match with this version. What the Linux version had and the Windows version did not:
+
+- Windows: tabs down the side, tab groups, workspaces, split view, several tabs selected at once, an overview of
+  all tabs with pictures, tabs put away when they were not used for long, and a hint at tabs that are open twice.
+- Windows: picture-in-picture. A video goes on in a small window above all others, by itself when you leave its tab.
+- Windows: reader view, translation of pages in another language, and summaries, both with Kagi.
+- Windows: a command palette (Ctrl+K), mouse gestures, shortcuts of your own and a list of all of them.
+- Windows: containers, sites as apps with a window of their own, and a task manager.
+- Windows: saved cards and addresses, and passkeys. All three sync, and you can sign in to your account with a
+  passkey.
+- Windows: import from Firefox takes cookies and cards along, too, and more browsers are found.
+- Windows: a screenshot of the whole page, Save Page As with everything in one file, and a QR code for a page.
+- Windows: the new tab page, the settings with their search, zoom and fingerprinting protection for one site, the
+  list of all bookmarks.
+- Windows: a page that does not load says why. Past a certificate that nobody vouches for you can go on, for that
+  one certificate and no other.
+- Windows: pop-ups that nobody asked for are held back, and the browser says so.
+- Windows: AI agents can drive tabs you give them, if you allow it. See docs/AGENTS-MCP.md.
+- Windows: private windows look different to sites from your other windows, and clearing data clears the containers.
+- Windows: things can be dragged into pages, out of them and about in them. Drop files on a page to send them.
+- Windows: pictures and files can be pasted into pages, and formatted text keeps its looks.
+- Linux: crash reports, as on Windows. The browser asks before it sends one.
+
+And in both versions, or in the one that is named:
+
+- Linux: short films go round again, as the moving pictures of most sites do. WebKitGTK 2.54 went back to their
+  start more than a hundred times a second, and asked the site for them each time.
+- Windows: WebM films that are to be repeated no longer stand still at their end.
+- Picture-in-picture: a film keeps its colours when its page was made dark, and the small window stays when a
+  page makes its film anew, as YouTube's may.
+- Windows: WebKit is built by a record of what it does most, which makes pages with much script about a fifth faster
+  again. Together with what follows, Speedometer 3.1 gives twice as much as for 0.3.0.
+- Windows: a page is not laid out before its size is known, and a new window does not flicker for it.
+- Windows: the browser no longer crashes some time after a window with a text field was closed.
+- Windows: docked developer tools keep to their page and tab.
+- Windows: the list under the address bar stays as wide as the bar.
+- Ctrl+J shows the downloads, beside Ctrl+Shift+Y.
 - Windows: pages run in a sandbox. Should a site break out of its page through a mistake in WebKit, it still
   cannot reach your files, the network or the browser itself.
 - Windows: sites are told whether the browser is dark, so those with a dark look of their own use it.
@@ -52,8 +89,6 @@ release whose number is higher than its own.
 - Windows: extensions have no part in private windows, but for headers they add to requests, if you allow it.
 - Windows: an extension cannot take a picture of a page yet, and what it wants to tell you is shown in the
   browser's own line under the tabs.
-- Windows has no payment cards, addresses and passkeys yet. Those you have on other computers stay as they
-  are, and signing in to the account with a passkey works on Linux only.
 
 ## 0.3.0 (29 December 2026)
 
