@@ -23,6 +23,8 @@ release whose number is higher than its own.
   Meet, too. The settings can make that automatic.
 - Windows: the tabs of the last ordinary window come back too if a private one was closed after it.
 - Windows: a download from a link that opens a new tab is no longer lost now and then.
+- Windows: a site can read a file you give it every time. With a photo from a camera or a file from an
+  archive it failed every other time, so there was no preview, or the upload stopped.
 - Sync: if the file or keyring with the saved logins is lost, they come back from the server. They
   were taken for deleted, and deleted on the other devices.
 - Windows: sync, as on Linux and with the same account. In Settings > Sync you make an account or sign in,

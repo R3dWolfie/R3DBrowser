@@ -2636,6 +2636,57 @@ mod tests {
         site
     }
 
+    /// A page can read a file the user gave it, every time, also one whose time is a full second, as
+    /// those of a camera or from an archive are. Needs our own build of WebKit; opens a window for
+    /// some seconds.
+    /// usage: cargo test -- --ignored a_chosen_file_is_read
+    #[test]
+    #[ignore]
+    fn a_chosen_file_is_read() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let photo = data.path().join("holiday.jpg");
+        std::fs::write(&photo, "a photo").unwrap();
+        std::fs::File::options().write(true).open(&photo).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
+        let site = serve_pages();
+        const READ: &str = "const file = document.querySelector('#chosen')?.files[0];
+            if (!file) return 'none yet';
+            let failed = 0;
+            for (let i = 0; i < 60; i++) await file.arrayBuffer().catch(() => failed++);
+            return [file.name, file.size, file.lastModified, failed].join()";
+        glib::MainContext::default().block_on(async {
+            browser.open(&format!("{site}/framed"), true);
+            let there = || browser.current().and_then(|tab| tab.view()).is_some_and(|view| view.title() == "framed" && !view.is_loading());
+            until("the page", there).await;
+            browser.with_view(|view| view.choose(&gio::File::for_path(&photo).uri()));
+            let said = Rc::new(RefCell::new(String::from("none yet")));
+            until("it has the file", || {
+                let (heard, asked) = (said.clone(), said.borrow().clone());
+                if asked == "none yet" {
+                    *said.borrow_mut() = "asked".into();
+                    browser.with_view(|view| view.call_in(None, READ, &[], move |now| *heard.borrow_mut() = now.unwrap_or("no answer".into())));
+                }
+                said.borrow().contains(',')
+            })
+            .await;
+            assert_eq!(*said.borrow(), "holiday.jpg,7,1600000000000,0");
+            app.quit();
+        });
+        println!("a_chosen_file_is_read passed");
+        std::process::exit(0); // As the program ends: WebKit's own threads are still there.
+    }
+
     /// What a page wants done at once is done at once. Needs our own build of WebKit; opens a window
     /// for some seconds.
     /// usage: cargo test -- --ignored timers_go_off_when_they_are_due

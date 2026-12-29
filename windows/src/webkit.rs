@@ -24,7 +24,7 @@ type Info = *const c_void;
 
 macro_rules! api {
     (struct $api:ident; $($name:ident($($arg:ty),*) $(-> $result:ty)?;)*) => {
-        #[allow(non_snake_case)]
+        #[allow(non_snake_case, dead_code)] // Some are for tests only.
         pub struct $api { $($name: unsafe extern "C" fn($($arg),*) $(-> $result)?,)* }
         impl $api {
             /// Fails with the name of the first function this build of WebKit does not have.
@@ -106,6 +106,8 @@ api! {
     WKPageCallAsyncJavaScriptInWorld(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKPageCallAsyncJavaScriptWithoutUserGesture(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKPageEvaluateJavaScriptInWorld(Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
+    WKPageCallAsyncJavaScript(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
+    WKOpenPanelResultListenerChooseFiles(Ref, Ref, Ref);
     WKPageTakeSnapshot(Ref, *mut c_void, extern "C" fn(*const u8, u32, u32, u32, *mut c_void));
     WKScriptMessageGetBody(Ref) -> Ref;
     WKScriptMessageGetFrameInfo(Ref) -> Ref;
@@ -334,7 +336,10 @@ struct UiClient {
     did_not_handle_key: extern "C" fn(Ref, *const MSG, Info),
     v0_after_key: [Unused; 9],
     window_frame: extern "C" fn(Ref, Info) -> Rect,
-    v0_after_frame: [Unused; 11],
+    v0_after_frame: [Unused; 5],
+    /// Without one WebKit asks the user itself.
+    choose_files: Option<extern "C" fn(Ref, Ref, Ref, Ref, Info)>,
+    v0_after_files: [Unused; 5],
     print_frame: extern "C" fn(Ref, Ref, Info),
     v0_after_print: [Unused; 3],
     v1_to_v5: [Unused; 12],
@@ -1226,7 +1231,12 @@ impl View {
             did_not_handle_key,
             v0_after_key: [null(); 9],
             window_frame,
-            v0_after_frame: [null(); 11],
+            v0_after_frame: [null(); 5],
+            #[cfg(not(test))]
+            choose_files: None,
+            #[cfg(test)]
+            choose_files: Some(chosen::choose),
+            v0_after_files: [null(); 5],
             print_frame,
             v0_after_print: [null(); 3],
             v1_to_v5: [null(); 12],
@@ -1515,6 +1525,34 @@ impl Drop for View {
     }
 }
 
+/// In a test the user chooses this file, whatever the page asks for.
+#[cfg(test)]
+pub mod chosen {
+    use super::*;
+
+    thread_local! {
+        static FILE: RefCell<String> = RefCell::default();
+    }
+
+    pub extern "C" fn choose(_: Ref, _: Ref, _: Ref, listener: Ref, _: Info) {
+        let file = Owned(wk!(WKURLCreateWithUTF8CString(c_text(&FILE.with_borrow(String::clone)).as_ptr())));
+        let (files, types) = (Owned(wk!(WKMutableArrayCreate())), Owned(wk!(WKMutableArrayCreate())));
+        wk!(WKArrayAppendItem(files.0, file.0));
+        wk!(WKOpenPanelResultListenerChooseFiles(listener, files.0, types.0));
+    }
+
+    impl View {
+        /// Has the page ask for a file, as if the user had clicked on its field, and gives it one.
+        pub fn choose(&self, file: &str) {
+            FILE.set(file.into());
+            let ask = "const field = document.createElement('input'); field.type = 'file'; field.id = 'chosen'; document.body.append(field); field.click();";
+            let done = Box::into_raw(Box::new(Box::new(|_| {}) as Called)).cast();
+            let named = Owned(wk!(WKMutableDictionaryCreate()));
+            wk!(WKPageCallAsyncJavaScript(self.page, string(ask).0, named.0, null(), done, called));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1537,6 +1575,7 @@ mod tests {
         assert_eq!(offset_of!(UiClient, close), (1 + 3) * word);
         assert_eq!(offset_of!(UiClient, did_not_handle_key), (1 + 13) * word);
         assert_eq!(offset_of!(UiClient, window_frame), (1 + 23) * word);
+        assert_eq!(offset_of!(UiClient, choose_files), (1 + 29) * word);
         assert_eq!(offset_of!(UiClient, print_frame), (1 + 35) * word);
         assert_eq!(offset_of!(UiClient, playing_audio_changed), (1 + 51) * word);
         assert_eq!(offset_of!(UiClient, create_new_page), (1 + 58) * word);

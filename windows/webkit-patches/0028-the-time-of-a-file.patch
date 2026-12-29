@@ -1,0 +1,28 @@
+On Windows a page can read every file the user gives it.
+
+WebKit notes when a file was last changed, and reads it only if that is still so. To turn the time into its own,
+it read two clocks one after the other and took the difference. For a file whose time is a full second the answer
+was that second or the one before, by chance, and every other time WebKit found the file changed: NotFoundError
+for 140 to 161 of 200 reads. Such are the times of files from cameras (FAT counts in steps of two seconds), from
+archives and of many downloads. A file that a page sends off without reading it was not affected.
+
+diff --git a/Source/WTF/wtf/FileSystem.cpp b/Source/WTF/wtf/FileSystem.cpp
+index 913ceb5..7c62b85 100644
+--- a/Source/WTF/wtf/FileSystem.cpp
++++ b/Source/WTF/wtf/FileSystem.cpp
+@@ -153,8 +153,15 @@ typename std::time_t toTimeT(FileTimeType fileTime)
+ 
+ static WallTime toWallTime(std::filesystem::file_time_type fileTime)
+ {
++#if OS(WINDOWS)
++    // Microsoft's library counts from 1601, as Windows does. The way below reads two clocks one after the
++    // other: for a file whose time is a full second it was that one or the second before, by chance.
++    constexpr int64_t secondsFrom1601To1970 = 11644473600;
++    return WallTime::fromRawSeconds(std::chrono::floor<std::chrono::seconds>(fileTime.time_since_epoch()).count() - secondsFrom1601To1970);
++#else
+     // FIXME: Use std::chrono::file_clock::to_sys() once we can use C++20.
+     return WallTime::fromRawSeconds(toTimeT(fileTime));
++#endif
+ }
+ 
+ #endif // HAVE(STD_FILESYSTEM) || HAVE(STD_EXPERIMENTAL_FILESYSTEM)
