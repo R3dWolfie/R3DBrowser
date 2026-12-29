@@ -356,7 +356,9 @@ impl Browser {
     /// With no page, every side is back.
     pub fn split_full_screen(&self, page: Option<&Rc<Tab>>) {
         let filled = page.and_then(|tab| Some((self.pair_of(tab)?, tab)));
-        for pair in self.layout.split.pairs.borrow().iter() {
+        // Not while the list is held: hiding a side takes its page off the screen, which runs code of its own.
+        let pairs = self.layout.split.pairs.borrow().clone();
+        for pair in &pairs {
             let Some(panes) = pair.panes.borrow().clone() else { continue };
             let alone = filled.as_ref().filter(|(full, _)| Rc::ptr_eq(full, pair)).and_then(|(_, tab)| pair.side(tab));
             for (at, side) in panes.sides.iter().enumerate() {

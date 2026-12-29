@@ -198,7 +198,7 @@ impl Browser {
                 // twice; a tab that was left may be back in front.
                 let here = tab.browser().is_some_and(|browser| Rc::ptr_eq(&browser, &this));
                 let gone = tab.view().as_ref() != Some(&asked) || tab.in_pip() || !here;
-                let front = this.current().is_some_and(|front| Rc::ptr_eq(&front, &tab));
+                let front = this.on_screen(&tab); // Or beside the tab in front, in a split view.
                 if gone || (auto && (video.state != "playing" || front)) {
                     return unmark(&asked);
                 }

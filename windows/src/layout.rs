@@ -358,19 +358,34 @@ impl Browser {
         self.apply_tab_layout();
     }
 
-    /// Puts the pages on screen where their places are now, once the layout is done. A place
-    /// that moved without changing its size tells nobody.
+    /// Puts the pages on screen where their places are now. A place that moved without changing
+    /// its size tells nobody, so this is asked for whenever something beside the pages changes.
+    /// The places are only right once the window is laid out again, which is in its next frame.
     pub fn place_pages(self: &Rc<Self>) {
-        let this = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
-            let Some(this) = this.upgrade() else { return };
-            let front = this.current();
-            let beside = front.as_ref().and_then(|tab| this.split_partner(tab));
-            for tab in front.iter().chain(beside.iter()) {
-                tab.place();
-                tab.place_reader();
+        let place = |this: &Rc<Self>| {
+            let this = Rc::downgrade(this);
+            glib::idle_add_local_once(move || {
+                let Some(this) = this.upgrade() else { return };
+                let front = this.current();
+                let beside = front.as_ref().and_then(|tab| this.split_partner(tab));
+                for tab in front.iter().chain(beside.iter()) {
+                    tab.place();
+                    tab.place_reader();
+                }
+            });
+        };
+        place(self);
+        let Some(parts) = self.layout.parts.get() else { return };
+        parts.shown.add_tick_callback(clone!(
+            #[weak(rename_to = this)]
+            self,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |_, _| {
+                place(&this); // After the frame that begins here.
+                glib::ControlFlow::Break
             }
-        });
+        ));
     }
 
     /// Whether a menu of a tab is open: the strip's, or the sidebar's.
