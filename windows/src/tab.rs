@@ -31,7 +31,11 @@ pub struct Tab {
     /// What it remembers for filling in logins. Before `stack`, which its lists hang on.
     pub forms: autofill::State,
     page: OnceCell<adw::TabPage>,
+    /// What the tab view shows for it: its `stack`, but for a split view, which takes that out.
+    pub slot: adw::Bin,
     pub stack: gtk::Stack,
+    /// Its group, its workspace and the like.
+    pub more: crate::layout::More,
     /// Empty; marks where in the window WebKit's own window belongs.
     area: gtk::DrawingArea,
     error: adw::StatusPage,
@@ -72,7 +76,9 @@ impl Tab {
             window: RefCell::new(Rc::downgrade(browser)),
             forms: autofill::State::default(),
             page: OnceCell::new(),
+            slot: adw::Bin::builder().child(&stack).build(),
             stack,
+            more: Default::default(),
             area,
             error,
             view: RefCell::default(),
@@ -398,7 +404,7 @@ impl Tab {
 
     /// Many of these arrive at once while a page loads, some in the middle of a call to WebKit.
     /// They are gathered and dealt with when the main loop is next idle.
-    fn changed(&self) {
+    pub fn changed(&self) {
         let (Some(browser), Some(page)) = (self.browser(), self.page.get()) else { return };
         if !self.queued.replace(true) {
             let page = page.clone();
@@ -440,14 +446,7 @@ impl Tab {
         let title = title.or_else(|| (view.is_none() && !self.is_blank()).then(|| self.page().title().into()));
         let title = title.unwrap_or_else(|| if self.is_blank() { "New Tab".into() } else { self.uri() });
         self.page().set_title(&title);
-        let sound = match view.as_ref().is_some_and(|view| view.plays_sound()) {
-            _ if self.muted.get() => Some("audio-volume-muted-symbolic"),
-            true => Some("audio-volume-high-symbolic"),
-            false => None,
-        };
-        self.page().set_indicator_icon(sound.map(gtk::gio::ThemedIcon::new).as_ref());
-        self.page().set_indicator_activatable(sound.is_some());
-        self.page().set_indicator_tooltip(if self.muted.get() { "Unmute Tab" } else { "Mute Tab" });
+        browser.mark_tab(self);
         self.page().set_loading(view.is_some_and(|v| v.progress() < 1.0) && !self.failed.get());
         browser.tab_changed(self);
     }

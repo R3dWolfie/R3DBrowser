@@ -1,6 +1,7 @@
 //! What can be done to tabs: the menu of a tab, sleep, muting, copies, and closing many at once.
+//! And what is kept between starts of a tab's group, workspace and split view.
 use crate::browser::Browser;
-use crate::shared::Shared;
+use crate::shared::{Kept, KeptWindow, Shared};
 use crate::tab::Tab;
 use crate::address;
 use gtk::prelude::*;
@@ -27,6 +28,36 @@ pub struct TabMenu {
     tab: RefCell<Weak<Tab>>,
 }
 
+impl TabMenu {
+    pub fn model(&self) -> &gio::Menu {
+        &self.model
+    }
+
+    /// Notes which tab the menu is open on, or that it is on none.
+    pub fn set_tab(&self, tab: Option<&Rc<Tab>>) {
+        self.tab.replace(tab.map_or(Weak::new(), Rc::downgrade));
+    }
+}
+
+/// The entries of the main menu that are about tabs.
+pub fn menu() -> gio::Menu {
+    let tabs = gio::Menu::new();
+    for (label, action) in [
+        ("Add This Tab to New Group", "new-group"),
+        ("Tab Overview", "tab-overview"),
+        ("Close Duplicate Tabs", "close-duplicate-tabs"),
+        ("Archived Tabs", "archived-tabs"),
+        ("New Workspace", "new-workspace"),
+        ("Split View", "split-view"),
+        ("Vertical Tabs", "vertical-tabs"),
+    ] {
+        tabs.append(Some(label), Some(&format!("win.{action}")));
+    }
+    let section = gio::Menu::new();
+    section.append_submenu(Some("Tabs"), &tabs);
+    section
+}
+
 /// The menu that is open under one of these widgets.
 pub fn open_popover(widget: &gtk::Widget) -> Option<gtk::Popover> {
     if let Some(popover) = widget.downcast_ref::<gtk::Popover>().filter(|popover| popover.is_mapped()) {
@@ -43,8 +74,11 @@ impl Browser {
             self,
             move |_, page| {
                 let tab = page.and_then(|page| this.tab_of(page));
-                this.tab_menu.tab.replace(tab.as_ref().map_or(Weak::new(), Rc::downgrade));
+                this.tab_menu.set_tab(tab.as_ref());
                 if let Some(tab) = tab {
+                    if !this.in_selection(&tab) {
+                        this.clear_selection();
+                    }
                     this.fill_tab_menu(&tab);
                 }
                 this.settle_keyboard(); // It is about to open, or closed.
@@ -67,18 +101,27 @@ impl Browser {
             #[weak(rename_to = this)]
             self,
             move |_, page, _| {
+                if this.layout.spaces.switching() {
+                    return; // It was in this window all along, in another workspace.
+                }
                 let arrived = this.moving.borrow().iter().position(|tab| tab.page() == page);
                 if let Some(at) = arrived {
                     let tab = this.moving.borrow_mut().remove(at);
                     this.all.borrow_mut().push(tab.clone());
+                    // Groups are of the window it left, and it is in the workspace shown here.
+                    tab.more.group.set(None);
+                    tab.more.picked.set(false);
+                    tab.more.workspace.set(this.workspace());
                     tab.move_to(&this);
+                    this.mark_tab(&tab);
                     this.pages_reachable(true);
                     this.settle_keyboard();
                     this.save_soon();
                     let shared = Rc::clone(&this);
                     glib::idle_add_local_once(move || {
-                        let empty: Vec<_> = shared.windows.borrow().iter().filter(|window| window.tabs.n_pages() == 0).cloned().collect();
-                        empty.iter().for_each(|window| window.window().close());
+                        // A window it left empty closes, and a workspace it left empty gets a new tab.
+                        let windows = shared.windows.borrow().clone();
+                        windows.iter().for_each(|window| window.emptied());
                     });
                 }
             }
@@ -145,13 +188,113 @@ impl Browser {
         clicked.or_else(|| self.current())
     }
 
-    /// The menu of a tab, while it is open. libadwaita makes it, and gives no other way to it.
+    /// The menu of a tab, while it is open, or the list of workspaces. libadwaita makes the
+    /// one of the strip on top, and gives no other way to it.
     pub fn open_tab_menu(&self) -> Option<gtk::Popover> {
-        self.tab_menu.tab.borrow().upgrade()?;
-        open_popover(self.tab_bar())
+        let of_tab = self.tab_menu.tab.borrow().upgrade().and_then(|_| open_popover(self.tab_bar()).or_else(|| self.sidebar_menu()));
+        of_tab.or_else(|| self.open_workspace_menu())
     }
 
-    fn fill_tab_menu(&self, tab: &Rc<Tab>) {
+    /// This window, for what has to outlive the call it is made in.
+    pub fn rc(&self) -> Option<Rc<Browser>> {
+        self.windows.borrow().iter().find(|window| std::ptr::eq(&***window, self)).cloned()
+    }
+
+    /// A tab was added to this window: it is in the workspace on screen, and in the group of the
+    /// tab it was opened from.
+    pub fn born(&self, tab: &Rc<Tab>, parent: Option<&adw::TabPage>) {
+        tab.more.workspace.set(self.workspace());
+        tab.more.used.set(self.now());
+        let group = parent.and_then(|parent| self.tab_of(parent)).filter(|parent| self.in_view(parent)).and_then(|parent| parent.more.group.get());
+        tab.more.group.set(group);
+        if group.is_some() {
+            self.mark_tab(tab);
+        }
+        self.overview_follows(true);
+    }
+
+    /// A tab is about to close: its address is one to reopen, and its split view ends.
+    pub fn note_closed(&self, page: &adw::TabPage) {
+        let Some(tab) = self.tab_of(page) else { return };
+        self.split_closing(&tab);
+        if !tab.is_blank() && tab.extension().is_none() {
+            self.closed.borrow_mut().push(tab.uri());
+        }
+    }
+
+    /// What is kept of a tab besides its address, title and pin.
+    pub fn kept_more(&self, tab: &Rc<Tab>) -> Kept {
+        Kept {
+            group: tab.more.group.get(),
+            workspace: tab.more.workspace.get(),
+            used: Some(tab.more.used.get()),
+            front: self.is_front_elsewhere(tab),
+            split: self.split_kept(tab),
+            ..Kept::default()
+        }
+    }
+
+    /// The groups that these tabs are in.
+    pub fn kept_groups(&self, tabs: &[Rc<Tab>]) -> Vec<r3dbrowser_core::groups::Group> {
+        let used = |group: &&r3dbrowser_core::groups::Group| tabs.iter().any(|tab| tab.more.group.get() == Some(group.id));
+        self.layout.groups.borrow().iter().filter(used).cloned().collect()
+    }
+
+    /// Gives the tabs just restored, which are those of `window` in its order, their groups,
+    /// workspaces and split views back, and brings the tab that was in front there again.
+    pub fn restore_more(self: &Rc<Self>, window: &KeptWindow, tabs: &[Rc<Tab>]) {
+        let now = self.now();
+        // Files from before groups existed have none, and nothing here depends on them.
+        let taken = self.layout.groups.borrow().iter().map(|group| group.id).max().unwrap_or(0);
+        let mut groups = window.groups.clone();
+        let mut seen = std::collections::HashSet::new();
+        groups.retain(|group| seen.insert(group.id));
+        for (tab, kept) in tabs.iter().zip(&window.tabs) {
+            tab.more.workspace.set(self.workspace_for(kept.workspace));
+            // A time that lies ahead is of another clock; such a tab was used now.
+            tab.more.used.set(kept.used.filter(|used| *used <= now).unwrap_or(now));
+            let group = kept.group.filter(|id| !kept.pinned && seen.contains(id));
+            tab.more.group.set(group.map(|id| id + taken));
+        }
+        groups.iter_mut().for_each(|group| group.id += taken);
+        self.layout.groups.borrow_mut().extend(groups);
+        // A window that had a tab already keeps that one in front.
+        let alone = self.all.borrow().len() == tabs.len();
+        let front = usize::try_from(window.front).ok().and_then(|at| tabs.get(at)).filter(|tab| self.in_view(tab));
+        if let Some(front) = front.or_else(|| tabs.iter().find(|tab| self.in_view(tab))).filter(|_| alone) {
+            self.select(front);
+        }
+        // The tab in front of each workspace that is not on screen.
+        let fronts: Vec<_> = tabs.iter().zip(&window.tabs).filter(|(_, kept)| kept.front).map(|(tab, _)| tab.clone()).collect();
+        self.sort_into_workspaces(&fronts);
+        if self.tabs.n_pages() == 0 {
+            self.open("", true);
+        }
+        self.restore_splits(&window.tabs.iter().map(|kept| kept.split).collect::<Vec<_>>(), tabs);
+        tabs.iter().for_each(|tab| self.mark_tab(tab));
+        self.tidy_groups();
+    }
+
+    /// What the menu offers to send: a section that is empty without another device to send
+    /// to, and in a private window.
+    fn send_menu(&self, tab: &Tab) -> gio::Menu {
+        let sending = gio::Menu::new();
+        let devices = if self.private || !devices::sendable(&tab.uri()) { vec![] } else { devices::others::<Shared>(self) };
+        if devices.is_empty() {
+            return sending;
+        }
+        let to = gio::Menu::new();
+        for device in devices {
+            // An underscore would underline the letter after it.
+            let item = gio::MenuItem::new(Some(&device.label().replace('_', "__")), None);
+            item.set_action_and_target_value(Some("win.send-tab"), Some(&device.id.to_variant()));
+            to.append_item(&item);
+        }
+        sending.append_submenu(Some("Send Tab to Device"), &to);
+        sending
+    }
+
+    pub fn fill_tab_menu(&self, tab: &Rc<Tab>) {
         let menu = &self.tab_menu.model;
         menu.remove_all();
         let section = |items: &[(&str, &str)]| {
@@ -159,37 +302,103 @@ impl Browser {
             for (label, action) in items {
                 section.append(Some(label), Some(&format!("win.{action}")));
             }
-            menu.append_section(None, &section);
+            section
         };
-        section(&[
+        let selection = self.selection();
+        if selection.iter().any(|other| Rc::ptr_eq(other, tab)) {
+            return self.fill_selection_menu(tab, &selection);
+        }
+        menu.append_section(None, &section(&[
             ("New Tab to the Right", "new-tab-right"),
             ("Reload", "tab-reload"),
             ("Duplicate", "duplicate-tab"),
             (if tab.page().is_pinned() { "Unpin" } else { "Pin" }, "pin-tab"),
             (if tab.is_muted() { "Unmute" } else { "Mute" }, "mute-tab"),
             ("Put to Sleep", "sleep-tab"),
-            ("Move to New Window", "move-tab-to-window"),
-        ]);
-        // Only with another device to send to, and never from a private window.
-        let devices = if self.private || !devices::sendable(&tab.uri()) { vec![] } else { devices::others::<Shared>(self) };
-        if !devices.is_empty() {
-            let to = gio::Menu::new();
-            for device in devices {
-                // An underscore would underline the letter after it.
-                let item = gio::MenuItem::new(Some(&device.label().replace('_', "__")), None);
-                item.set_action_and_target_value(Some("win.send-tab"), Some(&device.id.to_variant()));
-                to.append_item(&item);
-            }
-            let sending = gio::Menu::new();
-            sending.append_submenu(Some("Send Tab to Device"), &to);
-            menu.append_section(None, &sending);
+        ]));
+        let grouping = section(&[("Add to New Group", "new-group")]);
+        let others = gio::Menu::new();
+        for group in self.groups().iter().filter(|group| Some(group.id) != tab.more.group.get()) {
+            let item = gio::MenuItem::new(Some(&group.label().replace('_', "__")), None);
+            item.set_action_and_target_value(Some("win.move-to-group"), Some(&group.id.to_variant()));
+            others.append_item(&item);
         }
-        section(&[
+        if others.n_items() > 0 {
+            grouping.append_submenu(Some("Move to Group"), &others);
+        }
+        if tab.more.group.get().is_some() {
+            grouping.append(Some("Remove from Group"), Some("win.ungroup-tab"));
+            grouping.append(Some("Edit Group…"), Some("win.edit-group"));
+        }
+        if self.all.borrow().len() > 1 {
+            grouping.append(Some("Move to New Window"), Some("win.move-tab-to-window"));
+        }
+        self.add_workspace_menu(&grouping, "Move to Workspace");
+        menu.append_section(None, &grouping);
+        menu.append_section(None, &self.split_menu(tab));
+        menu.append_section(None, &self.send_menu(tab));
+        menu.append_section(None, &section(&[
             ("Close", "close-tab"),
             ("Close Other Tabs", "close-other-tabs"),
             ("Close Tabs to the Right", "close-tabs-right"),
+            ("Close Duplicate Tabs", "close-duplicate-tabs"),
             ("Reopen Closed Tab", "reopen-tab"),
-        ]);
+        ]));
+    }
+
+    /// The same for several selected tabs, one of which was clicked.
+    fn fill_selection_menu(&self, clicked: &Rc<Tab>, tabs: &[Rc<Tab>]) {
+        let menu = &self.tab_menu.model;
+        let count = tabs.len();
+        let section = |items: &[(String, &str)]| {
+            let section = gio::Menu::new();
+            for (label, action) in items {
+                section.append(Some(label), Some(&format!("win.{action}")));
+            }
+            section
+        };
+        let mut items = vec![
+            (format!("Reload {count} Tabs"), "tab-reload"),
+            (format!("Duplicate {count} Tabs"), "duplicate-tab"),
+            (format!("{} {count} Tabs", if clicked.page().is_pinned() { "Unpin" } else { "Pin" }), "pin-tab"),
+            (format!("{} {count} Tabs", if clicked.is_muted() { "Unmute" } else { "Mute" }), "mute-tab"),
+        ];
+        // The tab in front stays awake.
+        let sleepers = count - 1;
+        items.push((format!("Put {sleepers} {} to Sleep", if sleepers == 1 { "Tab" } else { "Tabs" }), "sleep-tab"));
+        menu.append_section(None, &section(&items));
+
+        let grouping = section(&[(format!("Add {count} Tabs to New Group"), "new-group")]);
+        let others = gio::Menu::new();
+        for group in self.groups().iter().filter(|group| !tabs.iter().all(|tab| tab.more.group.get() == Some(group.id))) {
+            let item = gio::MenuItem::new(Some(&group.label().replace('_', "__")), None);
+            item.set_action_and_target_value(Some("win.move-to-group"), Some(&group.id.to_variant()));
+            others.append_item(&item);
+        }
+        if others.n_items() > 0 {
+            grouping.append_submenu(Some(&format!("Move {count} Tabs to Group")), &others);
+        }
+        match tabs.iter().filter(|tab| tab.more.group.get().is_some()).count() {
+            0 => {}
+            1 => grouping.append(Some("Remove 1 Tab from Group"), Some("win.ungroup-tab")),
+            grouped => grouping.append(Some(&format!("Remove {grouped} Tabs from Group")), Some("win.ungroup-tab")),
+        }
+        if self.all.borrow().len() > count {
+            grouping.append(Some(&format!("Move {count} Tabs to New Window")), Some("win.move-tab-to-window"));
+        }
+        self.add_workspace_menu(&grouping, &format!("Move {count} Tabs to Workspace"));
+        menu.append_section(None, &grouping);
+        if let [first, second] = tabs {
+            let together = self.split_partner(first).is_some_and(|partner| Rc::ptr_eq(&partner, second));
+            let label = if together { "Close Split View" } else { "Open in Split View" };
+            menu.append_section(None, &section(&[(label.into(), "split-view")]));
+        }
+        menu.append_section(None, &section(&[
+            (format!("Close {count} Tabs"), "close-tab"),
+            ("Close Other Tabs".into(), "close-other-tabs"),
+            ("Close Duplicate Tabs".into(), "close-duplicate-tabs"),
+            ("Reopen Closed Tab".into(), "reopen-tab"),
+        ]));
     }
 
     /// Sends the tab a command is for to another device of the account, and says how it went.
@@ -205,13 +414,17 @@ impl Browser {
         });
     }
 
-    /// All tabs, from left to right.
+    /// The tabs of the workspace on screen, from left to right.
     pub fn in_order(&self) -> Vec<Rc<Tab>> {
         (0..self.tabs.n_pages()).filter_map(|at| self.tab_of(&self.tabs.nth_page(at))).collect()
     }
 
+    pub fn close_tab(&self) {
+        self.close_together(self.targets());
+    }
+
     pub fn new_tab_to_the_right(self: &Rc<Self>) {
-        let Some(tab) = self.target() else { return };
+        let Some(tab) = self.target().filter(|tab| self.in_view(tab)) else { return };
         let new = self.add_tab("", Some(tab.page()));
         // Directly next to it, not after the tabs it opened earlier.
         let position = self.tabs.page_position(tab.page()) + 1;
@@ -220,29 +433,36 @@ impl Browser {
     }
 
     pub fn duplicate_tab(self: &Rc<Self>) {
-        let Some(tab) = self.target() else { return };
+        let copies: Vec<_> = self.targets().iter().filter(|tab| self.in_view(tab)).map(|tab| self.copy_of(tab)).collect();
+        if let [copy] = &copies[..] {
+            self.tabs.set_selected_page(copy.page());
+        }
+    }
+
+    /// A copy of a tab, next to it, that shows the same once it is looked at.
+    fn copy_of(self: &Rc<Self>, tab: &Rc<Tab>) -> Rc<Tab> {
         let copy = self.add_tab(&tab.uri(), Some(tab.page()));
         match tab.extension() {
             Some(owner) => copy.replace(&tab.uri(), Some(owner)),
-            None => copy.copy_from(&tab),
+            None => copy.copy_from(tab),
         }
-        self.tabs.set_selected_page(copy.page());
+        copy.page().set_icon(tab.page().icon().as_ref());
+        copy
     }
 
     pub fn reload_tab(&self) {
-        match self.target() {
-            Some(tab) if tab.is_blank() => {}
-            Some(tab) => match tab.view() {
+        for tab in self.targets().iter().filter(|tab| !tab.is_blank()) {
+            match tab.view() {
                 Some(view) if !tab.failed() => view.reload(false),
                 _ => tab.load(&tab.uri()),
-            },
-            None => {}
+            }
         }
     }
 
     pub fn toggle_mute(&self) {
-        if let Some(tab) = self.target() {
-            tab.set_muted(!tab.is_muted());
+        let Some(mute) = self.target().map(|tab| !tab.is_muted()) else { return };
+        for tab in self.targets().iter().filter(|tab| tab.is_muted() != mute) {
+            tab.set_muted(mute);
         }
     }
 
@@ -255,17 +475,39 @@ impl Browser {
     }
 
     pub fn toggle_pin(self: &Rc<Self>) {
+        let Some(pin) = self.target().map(|tab| !tab.page().is_pinned()) else { return };
+        for tab in self.targets() {
+            if pin {
+                tab.more.group.set(None);
+            }
+            self.view_of(&tab).set_page_pinned(tab.page(), pin);
+            self.mark_tab(&tab);
+        }
+        self.tidy_groups();
+        self.save_soon();
+    }
+
+    pub fn move_tab_to_new_window(self: &Rc<Self>) {
         if let Some(tab) = self.target() {
-            self.tabs.set_page_pinned(tab.page(), !tab.page().is_pinned());
-            self.save_soon();
+            self.move_page_to_new_window(tab.page());
         }
     }
 
-    pub fn move_tab_to_new_window(&self) {
-        let Some(tab) = self.target().filter(|_| self.tabs.n_pages() > 1) else { return };
+    /// Gives a tab a window of its own, and with it the others if it is one of several selected.
+    pub fn move_page_to_new_window(self: &Rc<Self>, page: &adw::TabPage) {
+        let Some(tab) = self.tab_of(page).filter(|tab| self.in_view(tab)) else { return };
+        let tabs = self.with_selection(tab);
+        if self.all.borrow().len() == tabs.len() {
+            return; // They have their own window already.
+        }
+        let front = tabs.iter().find(|tab| tab.page().is_selected()).unwrap_or(&tabs[0]).clone();
+        self.clear_selection();
+        self.step_aside(&tabs);
         let window = self.empty_window(self.private);
-        self.tabs.set_page_pinned(tab.page(), false);
-        self.tabs.transfer_page(tab.page(), &window.tabs, 0);
+        for (position, tab) in tabs.iter().enumerate() {
+            self.tabs.transfer_page(tab.page(), &window.tabs, position as i32);
+        }
+        window.tabs.set_selected_page(front.page());
         window.present();
     }
 
@@ -288,16 +530,16 @@ impl Browser {
     }
 
     pub fn sleep_tab(self: &Rc<Self>) {
-        let Some(tab) = self.target() else { return };
-        if self.current().is_some_and(|front| Rc::ptr_eq(&front, &tab)) {
-            return self.notify("The tab in front cannot sleep", None);
+        let (front, behind): (Vec<_>, Vec<_>) = self.targets().into_iter().partition(|tab| self.on_screen(tab));
+        if behind.is_empty() && !front.is_empty() {
+            self.notify(if self.in_front(&front[0]) { "The tab in front cannot sleep" } else { "A tab on screen cannot sleep" }, None);
         }
-        tab.sleep();
+        behind.iter().for_each(|tab| tab.sleep());
     }
 
     pub fn close_other_tabs(&self) {
-        let Some(keep) = self.target() else { return };
-        for tab in self.in_order().iter().filter(|tab| !Rc::ptr_eq(tab, &keep) && !tab.page().is_pinned()) {
+        let keep = self.targets();
+        for tab in self.in_order().iter().filter(|tab| !keep.iter().any(|kept| Rc::ptr_eq(tab, kept)) && !tab.page().is_pinned()) {
             self.close_page(tab.page());
         }
     }
@@ -316,18 +558,23 @@ impl Browser {
     }
 
     /// Notes when the tab that was in front stopped being that, and which one is now.
-    pub fn note_front(&self, tab: &Rc<Tab>) {
+    pub fn note_front(self: &Rc<Self>, tab: &Rc<Tab>) {
+        // While the tab that was in front is still known as that.
+        self.split_selected(tab);
+        let now = self.now();
         if let Some(before) = self.front.replace(Rc::downgrade(tab)).upgrade() {
             before.last_used.set(Instant::now());
+            before.more.used.set(now);
         }
+        tab.more.used.set(now);
     }
 
     /// The background tabs that lose nothing by sleeping, the one used last first.
     pub fn sleepy_tabs(&self) -> Vec<Rc<Tab>> {
-        let front = self.current();
         let settings = self.settings.borrow();
         let mut tabs = self.all.borrow().clone();
-        tabs.retain(|tab| !front.as_ref().is_some_and(|front| Rc::ptr_eq(front, tab)) && tab.may_sleep() && !settings.never_sleeps(&address::host(&tab.uri())));
+        // Not the one in front, nor the one beside it in a split view.
+        tabs.retain(|tab| !self.on_screen(tab) && tab.may_sleep() && !settings.never_sleeps(&address::host(&tab.uri())));
         tabs.sort_by_key(|tab| std::cmp::Reverse(tab.last_used.get()));
         tabs
     }

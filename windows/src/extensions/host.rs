@@ -94,11 +94,11 @@ impl shared::Window<Shared> for Browser {
     }
 
     fn listed(&self) -> Vec<Rc<Tab>> {
-        self.in_order()
+        self.all_pages()
     }
 
     fn position(&self, tab: &Tab) -> i32 {
-        self.tabs.page_position(tab.page())
+        self.view_of(tab).page_position(tab.page())
     }
 
     fn current(&self) -> Option<Rc<Tab>> {
@@ -122,7 +122,7 @@ impl shared::Window<Shared> for Browser {
     }
 
     fn show_tab(self: &Rc<Self>, tab: &Rc<Tab>) {
-        self.tabs.set_selected_page(tab.page());
+        Browser::show_tab(self, tab);
     }
 
     fn close_tab(self: &Rc<Self>, tab: &Rc<Tab>) {
@@ -130,7 +130,7 @@ impl shared::Window<Shared> for Browser {
     }
 
     fn pin_tab(self: &Rc<Self>, tab: &Rc<Tab>, pinned: bool) {
-        self.tabs.set_page_pinned(tab.page(), pinned);
+        self.view_of(tab).set_page_pinned(tab.page(), pinned);
     }
 
     fn open(self: &Rc<Self>, uri: &str) {
@@ -289,7 +289,7 @@ impl Host for Shared {
         let window = Shared::front(self).context("There is no window")?;
         let shown = window.all.borrow().iter().find(|tab| tab.extension().as_ref() == Some(&rt.id) && !tab.is_blank() && Tab::uri(tab).contains(path.trim_start_matches(['.', '/']))).cloned();
         match shown {
-            Some(tab) => window.tabs.set_selected_page(tab.page()),
+            Some(tab) => window.show_tab(&tab),
             None => drop(rt.open_tab(&window, path, true)),
         }
         Browser::present(&window);

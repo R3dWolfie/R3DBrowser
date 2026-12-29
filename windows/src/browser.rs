@@ -41,11 +41,7 @@ const fn action(name: &'static str, keys: &'static [&'static str], run: fn(&Rc<B
 /// The commands of the Linux version that work here, with its names and shortcuts.
 const ACTIONS: &[Action] = &[
     action("new-tab", &["<Ctrl>t"], |b| b.open("", true)),
-    action("close-tab", &["<Ctrl>w"], |b| {
-        if let Some(tab) = b.target() {
-            b.close_page(tab.page());
-        }
-    }),
+    action("close-tab", &["<Ctrl>w"], |b| b.close_tab()),
     action("close-other-tabs", &[], |b| b.close_other_tabs()),
     action("close-tabs-right", &[], |b| b.close_tabs_to_the_right()),
     action("new-tab-right", &[], |b| b.new_tab_to_the_right()),
@@ -62,12 +58,18 @@ const ACTIONS: &[Action] = &[
     action("new-private-window", &["<Ctrl><Shift>p"], |b| drop(b.open_window(true))),
     action("close-window", &["<Ctrl><Shift>w"], |b| b.window.close()),
     action("quit", &["<Ctrl>q"], |b| b.quit()),
-    action("reopen-tab", &["<Ctrl><Shift>t"], |b| {
-        let last = b.closed.borrow_mut().pop();
-        if let Some(uri) = last {
-            b.open(&uri, true);
-        }
-    }),
+    action("reopen-tab", &["<Ctrl><Shift>t"], |b| b.reopen_closed()),
+    action("new-group", &[], |b| b.new_group()),
+    action("ungroup-tab", &[], |b| b.ungroup_tab()),
+    action("close-duplicate-tabs", &[], |b| b.close_duplicate_tabs()),
+    action("archived-tabs", &[], crate::archive::archived_tabs),
+    action("tab-overview", &["<Ctrl><Shift>a"], |b| b.toggle_overview()),
+    action("next-workspace", &["<Ctrl><Alt>Page_Down"], |b| b.cycle_workspace(true)),
+    action("previous-workspace", &["<Ctrl><Alt>Page_Up"], |b| b.cycle_workspace(false)),
+    action("new-workspace", &[], |b| b.new_workspace()),
+    action("edit-workspace", &[], |b| b.edit_workspace(b.workspace())),
+    action("split-view", &["<Ctrl><Alt>s"], |b| b.toggle_split()),
+    action("toggle-sidebar", &["<Ctrl><Alt>z"], |b| b.toggle_sidebar()),
     action("next-tab", &["<Ctrl>Tab", "<Ctrl>Page_Down"], |b| b.cycle_tab(1)),
     action("previous-tab", &["<Ctrl><Shift>Tab", "<Ctrl>Page_Up"], |b| b.cycle_tab(-1)),
     action("move-tab-right", &["<Ctrl><Shift>Page_Down"], |b| b.move_tab(true)),
@@ -128,6 +130,8 @@ enum Noted {
     Crashes(crash::Found),
     /// Windows is to open links with this browser.
     Default,
+    /// Tabs were closed together: the button brings them back.
+    Undo,
     /// A crash report was sent without asking: the button stops that.
     Sent,
     /// An extension has something to say, by the key it is known by. It hears of a click by the token.
@@ -145,6 +149,8 @@ pub struct Browser {
     /// The tab in front, as of when `selected` last ran.
     pub front: RefCell<Weak<Tab>>,
     pub tab_menu: TabMenu,
+    /// The sidebar, groups, workspaces and split views.
+    pub layout: crate::layout::Layout,
     /// Nothing done in this window is remembered.
     pub private: bool,
     shared: Rc<Shared>,
@@ -172,7 +178,7 @@ pub struct Browser {
     /// Counts the notes, so that each is only hidden by its own timer.
     notes: Cell<u32>,
     /// Addresses of closed tabs, the last one at the end.
-    closed: RefCell<Vec<String>>,
+    pub closed: RefCell<Vec<String>>,
     /// There is a print dialog, or something is being printed.
     pub printing: Cell<bool>,
     /// Whether the page in front is still loading.
@@ -205,12 +211,12 @@ impl Browser {
         let mut saved = shared.saved_tabs();
         // The first start, or one after a start with nothing open.
         if saved.is_empty() {
-            saved.push((Vec::new(), 0));
+            saved.push(KeptWindow::default());
         }
         let mut last = None;
-        for (tabs, front) in &saved {
+        for kept in &saved {
             let window = Self::build(app, shared.clone(), false);
-            window.restore(tabs, *front);
+            window.restore(kept);
             if let Some(before) = last.replace(window) {
                 Self::present(&before);
             }
@@ -326,6 +332,7 @@ impl Browser {
             all: RefCell::default(),
             front: RefCell::default(),
             tab_menu: TabMenu::default(),
+            layout: Default::default(),
             private,
             shared,
             bar,
@@ -353,6 +360,7 @@ impl Browser {
         browser.apply_theme();
         browser.connect(app);
         browser.connect_tabs();
+        browser.connect_layout();
         browser.connect_downloads();
         extensions::show_buttons(&browser);
         extensions::window_event(&browser, "windows.onCreated");
@@ -455,6 +463,10 @@ impl Browser {
                 settings.dark_pages = choice.1;
             }
         });
+        self.add_switch("vertical-tabs", self.settings.borrow().vertical_tabs, |this, on| {
+            this.settings.borrow_mut().vertical_tabs = on;
+            this.tab_layout_changed();
+        });
         self.add_switch("auto-update", self.settings.borrow().auto_update, |this, on| this.settings.borrow_mut().auto_update = on);
         adw::StyleManager::default().connect_dark_notify(clone!(
             #[weak(rename_to = this)]
@@ -512,12 +524,7 @@ impl Browser {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |tabs, page| {
-                if let Some(tab) = this.tab_of(page)
-                    && !tab.is_blank()
-                    && tab.extension().is_none()
-                {
-                    this.closed.borrow_mut().push(tab.uri());
-                }
+                this.note_closed(page);
                 tabs.close_page_finish(page, true);
                 glib::Propagation::Stop
             }
@@ -526,7 +533,11 @@ impl Browser {
             #[weak(rename_to = this)]
             self,
             move |tabs, page, _| {
+                if this.layout.spaces.switching() {
+                    return; // It stays in this window, in another workspace.
+                }
                 let gone = this.tab_of(page);
+                gone.iter().for_each(|tab| this.split_left(tab));
                 if let Some(tab) = gone.as_ref().filter(|_| !tabs.is_transferring_page()) {
                     extensions::closed(&this, tab);
                 }
@@ -541,9 +552,7 @@ impl Browser {
                 }
                 drop(gone); // After the borrow, as this closes the web page.
                 this.save_soon();
-                if tabs.n_pages() == 0 {
-                    this.window.close();
-                }
+                this.emptied();
             }
         ));
 
@@ -595,6 +604,7 @@ impl Browser {
                     Some(Noted::Crashes(found)) => this.ask_about_crashes(found),
                     Some(Noted::Extension { token, .. }) => r3dbrowser_core::extensions::api::notice_clicked::<Shared>(&this, &token),
                     Some(Noted::Default) => default_browser::choose(),
+                    Some(Noted::Undo) => this.reopen_closed(),
                     Some(Noted::Update) => {
                         RESTART.set(true);
                         this.quit();
@@ -705,7 +715,7 @@ impl Browser {
         const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
             .page-area { color: var(--window-bg-color); }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
-        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
+        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::layout::css()));
         self.apply_dark_pages();
     }
 
@@ -882,11 +892,12 @@ impl Browser {
 
     pub fn add_tab(self: &Rc<Self>, uri: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let tab = Tab::new(self, uri);
-        let page = self.tabs.add_page(&tab.stack, parent);
+        let page = self.tabs.add_page(&tab.slot, parent);
         page.set_title(if uri.is_empty() { "New Tab" } else { uri });
         page.set_icon(self.icons.of(uri).as_ref());
         tab.set_page(page);
         self.all.borrow_mut().push(tab.clone());
+        self.born(&tab, parent);
         self.save_soon();
         extensions::created(self, &tab);
         tab
@@ -922,7 +933,9 @@ impl Browser {
     }
 
     pub fn close_page(&self, page: &adw::TabPage) {
-        self.tabs.close_page(page);
+        // Where it is: the tabs of a workspace that is not on screen wait in a tab view of their own.
+        let view = self.tab_of(page).map_or_else(|| self.tabs.clone(), |tab| self.view_of(&tab));
+        view.close_page(page);
     }
 
     fn select_tab(&self, index: i32) {
@@ -1008,7 +1021,7 @@ impl Browser {
 
     /// Gives a page the whole screen, if it is the one in front. Without the bars' animation,
     /// each step of which would have the page laid out anew.
-    pub fn enter_full_screen(&self, tab: &Rc<Tab>) -> bool {
+    pub fn enter_full_screen(self: &Rc<Self>, tab: &Rc<Tab>) -> bool {
         if !self.current().is_some_and(|front| Rc::ptr_eq(&front, tab)) {
             return false;
         }
@@ -1016,6 +1029,7 @@ impl Browser {
         if self.full_screen.borrow().is_none() {
             self.full_screen.replace(Some(FullScreen { tab: Rc::downgrade(tab), window_did: self.window.is_fullscreen() }));
             self.bars.iter().for_each(|bar| bar.set_visible(false));
+            self.sides_for_full_screen(Some(tab));
             self.window.fullscreen();
         }
         self.focus_page();
@@ -1054,6 +1068,9 @@ impl Browser {
     fn restore_bars(&self) -> Option<Rc<Tab>> {
         let full = self.full_screen.take()?;
         self.bars.iter().for_each(|bar| bar.set_visible(true));
+        if let Some(this) = self.rc() {
+            this.sides_for_full_screen(None);
+        }
         if !full.window_did {
             self.window.unfullscreen();
         }
@@ -1061,7 +1078,7 @@ impl Browser {
     }
 
     /// Moves the keyboard from WebKit's window to this one, where the bars are needed again.
-    fn take_keyboard(&self) {
+    pub fn take_keyboard(&self) {
         self.end_full_screen();
         if self.window.is_realized() {
             // SAFETY: the window exists.
@@ -1098,6 +1115,7 @@ impl Browser {
     pub fn page_has_keyboard(self: &Rc<Self>) {
         let this = self.clone();
         glib::idle_add_local_once(move || {
+            this.follow_keyboard();
             // SAFETY: plain Win32 call.
             if this.current().and_then(|tab| tab.view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
@@ -1251,6 +1269,11 @@ impl Browser {
             self.noted.take();
             self.note.set_revealed(false);
         }
+    }
+
+    /// Says that tabs were closed, with a button that brings them back.
+    pub fn notify_closed(self: &Rc<Self>, text: &str) {
+        self.note_with(text, "Undo", Some(Noted::Undo));
     }
 
     pub fn notify(self: &Rc<Self>, text: &str, file: Option<&Path>) {
@@ -1506,26 +1529,28 @@ impl Browser {
         gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).css_classes(["new-tab"]).build().upcast()
     }
 
-    fn restore(self: &Rc<Self>, tabs: &[Kept], front: i32) {
-        for kept in tabs {
+    fn restore(self: &Rc<Self>, window: &KeptWindow) {
+        self.restore_workspace(window.workspace);
+        let mut tabs = vec![];
+        for kept in &window.tabs {
             // It loads once it is looked at; until then the title is all there is to show.
             let tab = self.add_tab(&kept.uri, None);
             tab.page().set_title(&kept.title);
             self.tabs.set_page_pinned(tab.page(), kept.pinned);
+            tabs.push(tab);
         }
         if tabs.is_empty() {
             self.open("", true);
         }
-        self.select_tab(front);
+        self.restore_more(window, &tabs);
     }
 
-    /// The tabs of this window, for the next start.
+    /// The tabs of this window, for the next start: those of every workspace.
     pub fn to_keep(&self) -> KeptWindow {
-        let pages = (0..self.tabs.n_pages()).map(|at| self.tabs.nth_page(at));
-        let tabs: Vec<_> = pages.filter_map(|page| self.tab_of(&page)).filter(|tab| !tab.is_blank() && tab.extension().is_none()).collect();
+        let tabs: Vec<_> = self.all_pages().into_iter().filter(|tab| !tab.is_blank() && tab.extension().is_none()).collect();
         let front = self.current().and_then(|now| tabs.iter().position(|tab| Rc::ptr_eq(tab, &now))).unwrap_or(0);
-        let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned() };
-        (tabs.iter().map(keep).collect(), front as i32)
+        let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned(), ..self.kept_more(tab) };
+        KeptWindow { tabs: tabs.iter().map(keep).collect(), front: front as i32, groups: self.kept_groups(&tabs), workspace: self.workspace() }
     }
 
     /// The saved logins. The file is opened, and made, when they are first asked for.
@@ -1599,7 +1624,7 @@ impl Host for Browser {
         self.bar.reset();
         // The blank tab the user typed in has served its purpose.
         let blank = self.current().filter(|tab| tab.is_blank() && self.tabs.n_pages() > 1);
-        self.tabs.set_selected_page(found.page());
+        self.show_tab(&found);
         if let Some(blank) = blank {
             self.close_page(blank.page());
         }
@@ -1669,6 +1694,7 @@ fn main_menu() -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
+    menu.append_section(None, &crate::tabs::menu());
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
@@ -2116,8 +2142,8 @@ mod tests {
 
             browser.save_tabs();
             let saved = browser.saved_tabs();
-            assert_eq!(saved.iter().map(|(tabs, front)| (tabs.len(), tabs[0].uri.clone(), tabs[0].title.as_str(), *front)).collect::<Vec<_>>(), [(1, format!("{site}/"), "Shop", 0)]);
-            browser.restore(&saved[0].0, 0);
+            assert_eq!(saved.iter().map(|window| (window.tabs.len(), window.tabs[0].uri.clone(), window.tabs[0].title.as_str(), window.front)).collect::<Vec<_>>(), [(1, format!("{site}/"), "Shop", 0)]);
+            browser.restore(&saved[0]);
             let restored = browser.all.borrow().last().unwrap().clone();
             assert_eq!(restored.page().title(), "Shop");
             assert!(restored.view().is_none(), "a restored tab waits until it is looked at");
@@ -3120,7 +3146,7 @@ mod tests {
             private.save_tabs();
             private.window.close();
             until("and then none", || private.windows.borrow().is_empty()).await;
-            assert!(private.saved_tabs().iter().any(|(tabs, _)| tabs.iter().any(|tab| tab.uri.ends_with("/again"))));
+            assert!(private.saved_tabs().iter().any(|window| window.tabs.iter().any(|tab| tab.uri.ends_with("/again"))));
         });
         println!("private_windows_forget passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.

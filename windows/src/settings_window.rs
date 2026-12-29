@@ -109,12 +109,14 @@ pub fn open(browser: &Rc<Browser>, page_name: &str) {
         }
     ));
     switch(&general, "Check spelling", "Of what you type, in the languages Windows is set to", "spell-check");
+    crate::archive::setting(browser, &general);
     page.add(&general);
 
     let looks = group("Appearance");
     let schemes = ["Dark", "Light", "System"];
     let now = schemes.iter().position(|scheme| *scheme == format!("{:?}", settings.scheme)).unwrap_or(0);
     choice(&looks, "Theme", "", &schemes, now, choose("scheme", schemes.map(String::from).to_vec()));
+    switch(&looks, "Vertical tabs", "Tabs in a list at the side instead of a strip on top", "vertical-tabs");
     let accents: Vec<&str> = ACCENTS.iter().map(|accent| accent.0).collect();
     let now = ACCENTS.iter().position(|accent| accent.1 == settings.accent_hue).unwrap_or(0);
     choice(&looks, "Accent colour", "", &accents, now, choose("accent", ACCENTS.iter().map(|accent| accent.1.to_string()).collect()));
