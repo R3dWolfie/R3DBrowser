@@ -49,9 +49,33 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
     return found > 0.5;
   };
 
+  // A picture that an element's own style puts behind it is not to be turned around. They are
+  // looked for a few times after something may have come: a rule of dark.css that looks into
+  // styles would slow every script down that sets one.
+  const PICTURE = "r3d-picture", SOON = 500, LAST = 4000;
+  let pause = 0;
+  const pictures = () => {
+    for (const element of document.querySelectorAll(`[style*="url("], [${PICTURE}]`)) {
+      element.toggleAttribute(PICTURE, element.style.backgroundImage.includes("url("));
+    }
+  };
+  const later = () => setTimeout(() => {
+    pause = pause < LAST ? pause * 2 : 0;
+    if (!document.documentElement?.hasAttribute(ATTRIBUTE)) pause = 0;
+    else pictures();
+    if (pause) later();
+  }, pause);
+  const picturesSoon = () => {
+    const running = pause > 0;
+    pause = SOON;
+    if (!running) later();
+  };
+
   const set = (dark) => {
     const root = document.documentElement;
     if (!dark) return root.removeAttribute(ATTRIBUTE);
+    pictures();
+    picturesSoon();
     // White behind a page that names no colour, to be turned dark with the rest. A frame stays
     // see-through.
     const how = self === top && behind(root) === null ? "bare" : "";
@@ -61,17 +85,20 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
   const look = (sure) => {
     if (!stopped && document.documentElement && (sure || styled())) set(light());
   };
-
-  // A page can change its colours later, as with a dark switch of its own. Those are kept on
-  // these two.
-  const watch = new MutationObserver(() => {
+  // Only when the page is about to be drawn, and its styles and layout are worked out anyway:
+  // asked for in between, they are worked out once more for each time.
+  const lookSoon = () => {
     if (waiting) return;
     waiting = true;
     requestAnimationFrame(() => {
       waiting = false;
       look(document.readyState === "complete");
     });
-  });
+  };
+
+  // A page can change its colours later, as with a dark switch of its own. Those are kept on
+  // these two.
+  const watch = new MutationObserver(lookSoon);
   const watched = (element) => element && watch.observe(element, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-color-mode", "data-bs-theme"] });
 
   const tell = (message) => {
@@ -96,21 +123,25 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
     if (event.data === "r3d-dark-start") r3dDark.start();
   });
 
+  for (const event of ["scroll", "click", "keydown", "load", "visibilitychange"]) {
+    document.addEventListener(event, () => document.documentElement?.hasAttribute(ATTRIBUTE) && picturesSoon(), { capture: true, passive: true });
+  }
+
   watched(document.documentElement);
   if (document.readyState === "complete") {
     watched(document.body);
     look(true);
   } else {
     // Before the page is first drawn, so that a light page does not flash white.
-    requestAnimationFrame(() => look(false));
+    lookSoon();
     document.addEventListener("DOMContentLoaded", () => {
       watched(document.body);
-      look(false);
+      lookSoon();
     });
     addEventListener("load", () => {
-      look(true);
+      lookSoon();
       // Pages that choose their colours with a script are done a little later.
-      setTimeout(() => look(true), 1500);
+      setTimeout(lookSoon, 1500);
     });
   }
 }

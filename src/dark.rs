@@ -107,7 +107,8 @@ mod tests {
     use crate::testing::{self, js, page, pause, serve, until};
 
     const LIGHT: &str = "<!doctype html><title>light</title><body style='margin:0;background:#fff;color:#111'><p>Text</p>
-        <img id=picture src=/picture.png width=40 height=40><iframe id=inner src=/frame></iframe>";
+        <img id=picture src=/picture.png width=40 height=40><iframe id=inner src=/frame></iframe>
+        <div id=behind style='width:20px;height:20px;background:url(/picture.png)'><img id=within src=/picture.png width=9 height=9></div>";
     const FRAME: &str = "<!doctype html><title>frame</title><body style='background:#fafafa'>In a frame";
     const DARK: &str = "<!doctype html><title>dark</title><style>body { background: #151515; color: #eee }</style>Dark by itself";
     /// Dark by what it declares: WebKit draws it dark for a dark browser.
@@ -169,6 +170,20 @@ mod tests {
             is(&view, "true,true").await;
             assert!(js(&view, "getComputedStyle(document.documentElement).filter").await.contains("invert"));
             assert!(js(&view, "getComputedStyle(picture).filter").await.contains("invert"), "pictures are turned back");
+            assert!(js(&view, "getComputedStyle(behind).filter").await.contains("invert"), "one behind an element too");
+            assert_eq!(js(&view, "getComputedStyle(within).filter").await, "none", "once is enough");
+            // One that a script adds, soon after: a click, or a scroll, is a hint that something came.
+            js(&view, "const more = behind.cloneNode(); more.id = 'more'; more.removeAttribute('r3d-picture'); document.body.append(more); document.body.click()").await;
+            for _ in 0..40 {
+                if js(&view, "getComputedStyle(more).filter").await.contains("invert") {
+                    break;
+                }
+                pause(100).await;
+            }
+            assert!(js(&view, "getComputedStyle(more).filter").await.contains("invert"), "one that came later");
+            js(&view, "more.style.background = ''; document.body.click()").await;
+            pause(1300).await;
+            assert_eq!(js(&view, "getComputedStyle(more).filter").await, "none", "one that is gone");
             // Page and frame are turned while the picture is put together, not while it is painted,
             // which took a page with frames far more memory and time.
             let composed = "[document, frames[0].document].map(d => getComputedStyle(d.documentElement).willChange) + ',' + getComputedStyle(document.querySelector('iframe')).willChange";
