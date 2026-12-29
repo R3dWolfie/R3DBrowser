@@ -410,6 +410,15 @@ mod saving {
             // Saved as a file, it names where its pictures are.
             let file = data.path().join("saved.html");
             browser.write_page(&tab.view().unwrap(), &file).await.expect("the page is written");
+            // Whole, in one file, where this build of WebKit packs pages; it says which it is.
+            match crate::saving::archive(&tab.view().unwrap()).await {
+                Some(whole) => {
+                    let text = String::from_utf8_lossy(&whole).into_owned();
+                    println!("WebKit packs pages: {} bytes", whole.len());
+                    assert!(text.contains("multipart/related") && text.contains("Tall: a/page?"), "{}", &text[..text.len().min(600)]);
+                }
+                None => println!("WebKit does not pack pages: Save Page As writes the markup alone"),
+            }
             let saved = std::fs::read_to_string(&file).unwrap();
             assert!(saved.starts_with("\u{feff}<!DOCTYPE html>") && saved.contains(&format!("<base href=\"{site}/\">")) && saved.contains("<title>Tall: a/page?</title>"), "{saved}");
             app.quit();

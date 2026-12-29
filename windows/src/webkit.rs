@@ -124,6 +124,7 @@ api! {
     WKPageCallAsyncJavaScript(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKOpenPanelResultListenerChooseFiles(Ref, Ref, Ref);
     WKPageTakeSnapshot(Ref, *mut c_void, extern "C" fn(*const u8, u32, u32, u32, *mut c_void));
+    WKPageGetContentsAsMHTMLData(Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKScriptMessageGetBody(Ref) -> Ref;
     WKScriptMessageGetFrameInfo(Ref) -> Ref;
     WKFrameInfoGetPage(Ref) -> Ref;
@@ -969,6 +970,15 @@ extern "C" fn taken(pixels: *const u8, width: u32, height: u32, row: u32, done: 
     done(pixels.map(|pixels| Picture { pixels, width, height, row: row as usize }));
 }
 
+type Archived = Box<dyn FnOnce(Vec<u8>)>;
+
+extern "C" fn archived(data: Ref, _: Ref, done: *mut c_void) {
+    let (bytes, size) = if data.is_null() { (null(), 0) } else { (wk!(WKDataGetBytes(data)), wk!(WKDataGetSize(data))) };
+    // SAFETY: the pointer `View::archive` made, handed back once, and as many bytes as WebKit says.
+    let (done, bytes) = unsafe { (Box::from_raw(done.cast::<Archived>()), if bytes.is_null() { vec![] } else { std::slice::from_raw_parts(bytes, size).to_vec() }) };
+    done(bytes);
+}
+
 /// What a script returned. WebKit leaves out what is null or undefined in a list or an object.
 fn value_of(object: Ref) -> Value {
     let kind = wk!(WKGetTypeID(object));
@@ -1533,6 +1543,12 @@ impl View {
     pub fn picture(&self, done: impl FnOnce(Option<Picture>) + 'static) {
         let done = Box::into_raw(Box::new(Box::new(done) as Taken)).cast();
         wk!(WKPageTakeSnapshot(self.page, done, taken));
+    }
+
+    /// The page with all it shows, as one MHTML file. A WebKit built without that never answers.
+    pub fn archive(&self, done: impl FnOnce(Vec<u8>) + 'static) {
+        let done = Box::into_raw(Box::new(Box::new(done) as Archived)).cast();
+        wk!(WKPageGetContentsAsMHTMLData(self.page, done, archived));
     }
 
     /// Tells the page that it no longer fills the screen.

@@ -51,6 +51,9 @@ OPTIONS = [
     "-DENABLE_WEB_AUDIO=ON",
     # The viewer for PDFs, which 0018-pdf-viewer-on-windows.patch lets find its files.
     "-DENABLE_PDFJS=ON",
+    # A page saved whole, with its pictures and style sheets, in one .mhtml file, and such files shown.
+    # The code is WebKit's own for every system, which only WebKitGTK and WPE switch on.
+    "-DENABLE_MHTML=ON",
 ]
 # The linker, alone, is of a newer LLVM than the compiler. GLib and GStreamer are loaded late
 # (0004), and the code lld-link puts before a function loaded late lost floating point arguments
