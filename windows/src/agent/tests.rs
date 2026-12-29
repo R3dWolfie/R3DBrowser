@@ -95,12 +95,13 @@ fn an_agent_drives_a_tab_through_the_pipe() {
         println!("ok: agent {agent} has no tab, and no way to one that is not its own");
 
         let opened = call(&client, "open_tab", json!({"url":format!("{site}/?agent")})).await;
-        assert_eq!((opened["url"].as_str(), opened["title"].as_str(), opened["dialog"].as_bool()), (Some(format!("{site}/?agent").as_str()), Some("Directory ?agent"), Some(false)), "{opened}");
+        assert_eq!((opened["url"].as_str(), opened["dialog"].as_bool()), (Some(format!("{site}/?agent").as_str()), Some(false)), "{opened}");
         let id = opened["tab"].as_u64().unwrap();
         let tab = browser.current().unwrap();
         assert!(!Rc::ptr_eq(&tab, &own) && tab.accounts.agent.controlled() && !own.accounts.agent.controlled());
         println!("ok: the agent opened tab {id} and loaded a page in it");
         until("the bar says that the tab is controlled", || browser.accounts.agent.bar.is_revealed() && browser.accounts.agent.bar.is_mapped()).await;
+        until("the page's title is known", || browser.current().unwrap().view().is_some_and(|view| view.title() == "Directory ?agent")).await;
         until("the tab is marked", || tab.page().indicator_icon().is_some() && tab.page().indicator_tooltip() == "An agent controls this tab").await;
         let (ordinary, driven) = (own.view().unwrap().process(), tab.view().unwrap().process());
         assert!(browser.engine().drives_pages() && ordinary != 0 && driven != 0 && ordinary != driven, "processes {ordinary} and {driven}");

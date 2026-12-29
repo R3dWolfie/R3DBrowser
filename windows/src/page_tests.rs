@@ -43,11 +43,20 @@ pub fn serve(answer: impl Fn(&str) -> Answer + Send + 'static) -> String {
             let length = stream.read(&mut request).unwrap_or(0);
             let request = String::from_utf8_lossy(&request[..length]).into_owned();
             let path = request.split(' ').nth(1).unwrap_or_default().to_string();
-            let (status, kind, body) = match answer(&path) {
-                Some((kind, body)) => ("200 OK", kind, body),
-                None => ("404 Not Found", "text/plain", b"not here".to_vec()),
+            // "Range: bytes=100-" or "bytes=100-199". A film can only be repeated from a server that knows it.
+            let part = request.lines().find_map(|line| line.strip_prefix("Range: bytes=")).and_then(|range| range.trim().split_once('-'));
+            let (status, kind, body, more) = match answer(&path) {
+                Some((kind, body)) => match part {
+                    Some((from, to)) if from.parse::<usize>().is_ok_and(|from| from < body.len()) => {
+                        let (all, from) = (body.len(), from.parse::<usize>().unwrap());
+                        let to = to.parse::<usize>().unwrap_or(all).min(all - 1);
+                        ("206 Partial Content", kind, body[from..=to].to_vec(), format!("Content-Range: bytes {from}-{to}/{all}\r\n"))
+                    }
+                    _ => ("200 OK", kind, body, "Accept-Ranges: bytes\r\n".into()),
+                },
+                None => ("404 Not Found", "text/plain", b"not here".to_vec(), String::new()),
             };
-            let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{more}Connection: close\r\n\r\n", body.len());
             let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
         }
     });
@@ -220,6 +229,9 @@ mod pip {
             until("the page is back in its tab", || !tab.in_pip() && unsafe { GetParent(view.window()) == main && IsWindowVisible(view.window()) != 0 }).await;
             assert_eq!(ask(&browser, "return [getComputedStyle(document.querySelector('h1')).visibility, film.hasAttribute('r3d-pip'), typeof globalThis.r3dPip].join()").await, "visible,false,undefined");
             assert_eq!(tab.stack.visible_child_name().as_deref(), Some("web"));
+
+            // The film is two seconds long: it goes round.
+            until_says(&browser, "film.r3dRounds ??= (film.addEventListener('seeked', () => film.r3dRounds++), 0); return String(film.r3dRounds > 1)", "true").await;
 
             // With sound, it goes by itself when its tab is left, and comes back with it.
             ask(&browser, "film.muted = false; return ''").await;

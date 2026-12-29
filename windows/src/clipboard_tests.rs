@@ -14,7 +14,7 @@ use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, G
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows_sys::Win32::System::Ole::OleGetClipboard;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetKeyboardState, VK_CONTROL};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, PostMessageW, WM_KEYDOWN, WM_KEYUP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
 
 const TEXT: u32 = 13;
 const PICTURE: u32 = 8;
@@ -133,8 +133,10 @@ fn pages_copy_and_paste() {
     let (data, app, browser) = start();
     let site = serve(|_| {
         html(
-            r#"<!doctype html><title>Clip</title><p id=from>One <b>bold</b> word</p><textarea id=to></textarea><div id=rich contenteditable>-</div>
+            r#"<!doctype html><title>Clip</title><button style="position:absolute;left:0;top:0;width:300px;height:100px">Copy</button>
+<div style="margin-top:120px"><p id=from>One <b>bold</b> word</p><textarea id=to></textarea><div id=rich contenteditable>-</div></div>
 <script>
+document.querySelector('button').onclick = () => navigator.clipboard.writeText('by a script').then(() => document.title = 'Written', why => document.title = String(why));
 addEventListener('paste', async event => {
     const data = event.clipboardData, files = [...data.files];
     const found = { types: [...data.types], html: data.getData('text/html'), text: data.getData('text/plain'), files: files.map(file => [file.name, file.type]) };
@@ -150,16 +152,14 @@ addEventListener('paste', async event => {
 
         // Out of the page, for another program and with how it looks.
         put(page, &[(TEXT, bytes("old"))]);
-        ask(&browser, "getSelection().selectAllChildren(document.getElementById('from')); return String(document.execCommand('copy'))").await;
-        until("the text of the page is on the clipboard", || text(page) == "One bold word").await;
+        ask(&browser, "getSelection().selectAllChildren(document.getElementById('from')); return ''").await;
+        control(&browser, b'C').await;
+        until("Ctrl+C puts the text of the page on the clipboard", || text(page) == "One bold word").await;
         let markup = String::from_utf8(take(page, format("HTML Format")).expect("the clipboard has it formatted too")).unwrap();
         assert!(markup.contains("<b") && markup.contains("StartFragment"), "{markup}");
         assert!(!markup.contains("127.0.0.1"), "where it was copied is nobody's business: {markup}");
 
-        // The same by the keys, and back in, with its looks.
-        put(page, &[(TEXT, bytes("old"))]);
-        control(&browser, b'C').await;
-        until("Ctrl+C copies", || text(page) == "One bold word").await;
+        // Back in, with its looks.
         ask(&browser, "document.getElementById('rich').focus(); getSelection().selectAllChildren(document.getElementById('rich')); return ''").await;
         control(&browser, b'V').await;
         until_page_says(&browser, "return document.getElementById('rich').querySelector('b, span[style*=bold]')?.textContent ?? ''", "bold").await;
@@ -189,9 +189,10 @@ addEventListener('paste', async event => {
         until_page_says(&browser, PASTED, r#"[["Files"],"","",[["duck's notes.txt","text/plain"]],"Quack."]"#).await;
         println!("ok: a file is pasted");
 
-        // What a script writes. A page of a tab nobody sees reads nothing.
-        ask(&browser, "document.execCommand('copy'); return ''").await;
-        ask(&browser, "return navigator.clipboard.writeText('by a script').then(() => 'written', why => String(why))").await;
+        // A script writes too, when the user clicks on something.
+        for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            unsafe { PostMessageW(page, message, buttons, 50 << 16 | 100) };
+        }
         until("a script's text is on the clipboard", || text(page) == "by a script").await;
         app.quit();
     });
