@@ -154,8 +154,10 @@ impl<H: Host> UrlBar<H> {
     /// Puts the list in a window of its own under the bar, for where nothing the window draws
     /// can be seen above the page. Typing stays in the bar: the list never takes the keyboard.
     pub fn attach_window(&self) {
+        // A window grows with what is in it, up to the width of the screen for a long address.
+        let holder = adw::Clamp::builder().child(&self.panel).build();
         let window = gtk::Popover::builder()
-            .child(&self.panel)
+            .child(&holder)
             .autohide(false)
             .has_arrow(false)
             .can_focus(false)
@@ -173,11 +175,16 @@ impl<H: Host> UrlBar<H> {
             self.entry,
             #[weak]
             window,
+            #[weak]
+            holder,
             move |panel| {
                 if panel.get_visible() {
                     // As wide as the bar, but a narrow bar is too small to read a list in.
                     let room = entry.root().map_or(MIN_WIDTH, |root| root.width() - 2 * MARGIN);
-                    panel.set_width_request(entry.width().max(MIN_WIDTH.min(room)));
+                    let width = entry.width().max(MIN_WIDTH.min(room));
+                    panel.set_width_request(width);
+                    holder.set_maximum_size(width);
+                    holder.set_tightening_threshold(width);
                     window.popup();
                 } else {
                     window.popdown();
@@ -1072,6 +1079,11 @@ mod tests {
             bar.press(gdk::Key::Return, gdk::ModifierType::empty());
             assert_eq!(*host.went.borrow(), ["https://doc.rust-lang.org/book/"]);
             assert!(!bar.is_open(), "the list closes when a row is chosen");
+            bar.focus();
+            bar.entry.set_text(&"a very long search ".repeat(40));
+            until("the list of a long text", || matches!(bar.items().first(), Some(Item::Search { .. }))).await;
+            glib::timeout_future(std::time::Duration::from_millis(300)).await;
+            assert_eq!(bar.panel.width(), bar.entry.width().max(MIN_WIDTH), "the list is as wide as the bar, whatever is in it");
         });
         drop(host);
         let _ = std::fs::remove_dir_all(&dir);
