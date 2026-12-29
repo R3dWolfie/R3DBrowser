@@ -1,0 +1,564 @@
+A page's process no longer needs any right over the browser's, the first step to one that has none.
+
+Handles in messages were fetched by whoever received them, out of the sender's process: a page's process could
+only be sent something if it was allowed to open the browser's with PROCESS_DUP_HANDLE, and who may do that owns
+it. Now one end of a connection moves the handles in both directions, the browser's, the network's or the
+graphics process. The other end finds them in its own process, or leaves them there to be taken. Which process
+is at the other end says the browser, not the message, and a connection that nobody told moves none.
+
+Handles are attachments of a message now, as on the other systems: the values follow the message, and then their
+number.
+
+diff --git a/Source/WTF/wtf/win/Win32Handle.cpp b/Source/WTF/wtf/win/Win32Handle.cpp
+index 096a117..a203d8d 100644
+--- a/Source/WTF/wtf/win/Win32Handle.cpp
++++ b/Source/WTF/wtf/win/Win32Handle.cpp
+@@ -89,34 +89,4 @@ HANDLE Win32Handle::leak()
+     return std::exchange(m_handle, INVALID_HANDLE_VALUE);
+ }
+ 
+-Win32Handle::IPCData Win32Handle::toIPCData()
+-{
+-    return { reinterpret_cast<uintptr_t>(leak()), GetCurrentProcessId() };
+-}
+-
+-Win32Handle Win32Handle::createFromIPCData(IPCData&& data)
+-{
+-    auto isValidHandle = [] (HANDLE h) {
+-        // Checking for INVALID_HANDLE_VALUE is insufficient because values like -2 also have meaning as a HANDLE.
+-        constexpr int32_t minimumKnownPseudoHandleValue = -12;
+-        int32_t valueAsInt = static_cast<int32_t>(reinterpret_cast<uintptr_t>(h));
+-        return valueAsInt >= 0 || valueAsInt < minimumKnownPseudoHandleValue;
+-    };
+-
+-    auto handle = reinterpret_cast<HANDLE>(data.handle);
+-    if (!isValidHandle(handle))
+-        return { };
+-    auto sourceProcess = Win32Handle::adopt(OpenProcess(PROCESS_DUP_HANDLE, FALSE, data.processID));
+-    if (!sourceProcess)
+-        return { };
+-    HANDLE duplicatedHandle;
+-    // Copy the handle into our process and close the handle that the sending process created for us.
+-    if (!DuplicateHandle(sourceProcess.get(), handle, GetCurrentProcess(), &duplicatedHandle, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+-        // The source process may exit after the above OpenProcess calling.
+-        // DuplicateHandle fails with ERROR_INVALID_HANDLE in such a case.
+-        return { };
+-    }
+-    return Win32Handle::adopt(duplicatedHandle);
+-}
+-
+ } // namespace WTF
+diff --git a/Source/WTF/wtf/win/Win32Handle.h b/Source/WTF/wtf/win/Win32Handle.h
+index 5783b01..2095eda 100644
+--- a/Source/WTF/wtf/win/Win32Handle.h
++++ b/Source/WTF/wtf/win/Win32Handle.h
+@@ -48,14 +48,6 @@ public:
+ 
+     [[nodiscard]] WTF_EXPORT_PRIVATE HANDLE leak();
+ 
+-    struct IPCData {
+-        uintptr_t handle;
+-        DWORD processID;
+-    };
+-
+-    WTF_EXPORT_PRIVATE IPCData toIPCData();
+-    WTF_EXPORT_PRIVATE static Win32Handle createFromIPCData(IPCData&&);
+-
+ private:
+     explicit Win32Handle(HANDLE);
+ 
+diff --git a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
+index a1ff2c2..020489e 100644
+--- a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
++++ b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
+@@ -361,6 +361,9 @@ GPUConnectionToWebProcess::GPUConnectionToWebProcess(GPUProcess& gpuProcess, Web
+     // reply from the GPU process, which would be unsafe.
+     Ref connection = m_connection;
+     connection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
++#if OS(WINDOWS)
++    connection->moveHandlesFromAndTo(parameters.webProcessID);
++#endif
+     connection->open(*this);
+ 
+     auto capabilities = parameters.mediaCodecCapabilities.value_or(GPUProcessMediaCodecCapabilities {
+@@ -709,6 +712,9 @@ RemoteImageDecoderAVFProxy& GPUConnectionToWebProcess::imageDecoderAVFProxy() LI
+ void GPUConnectionToWebProcess::createRenderingBackend(RemoteRenderingBackendIdentifier identifier, IPC::StreamServerConnection::Handle&& connectionHandle)
+ {
+     IPC::StreamServerConnectionParameters params;
++#if OS(WINDOWS)
++    params.client = connection().otherEnd();
++#endif
+ #if ENABLE(IPC_TESTING_API)
+     params.ignoreInvalidMessageForTesting = connection().ignoreInvalidMessageForTesting();
+ #endif
+@@ -744,6 +750,9 @@ void GPUConnectionToWebProcess::createGraphicsContextGL(RemoteGraphicsContextGLI
+         return;
+ 
+     IPC::StreamServerConnectionParameters params;
++#if OS(WINDOWS)
++    params.client = connection().otherEnd();
++#endif
+ #if ENABLE(IPC_TESTING_API)
+     params.ignoreInvalidMessageForTesting = connection().ignoreInvalidMessageForTesting();
+ #endif
+@@ -806,6 +815,9 @@ void GPUConnectionToWebProcess::createGPU(RemoteGPUIdentifier identifier, Remote
+         return;
+ 
+     IPC::StreamServerConnectionParameters params;
++#if OS(WINDOWS)
++    params.client = connection().otherEnd();
++#endif
+ #if ENABLE(IPC_TESTING_API)
+     params.ignoreInvalidMessageForTesting = connection().ignoreInvalidMessageForTesting();
+ #endif
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+index 06d14e0..e1ae9c1 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+@@ -203,6 +203,9 @@ NetworkConnectionToWebProcess::NetworkConnectionToWebProcess(WebCore::ProcessIde
+     // reply from the Network process, which would be unsafe.
+     Ref protectedConnection = m_connection;
+     protectedConnection->setOnlySendMessagesAsDispatchWhenWaitingForSyncReplyWhenProcessingSuchAMessage(true);
++#if OS(WINDOWS)
++    protectedConnection->moveHandlesFromAndTo(parameters.webProcessID);
++#endif
+     protectedConnection->open(*this);
+ #if USE(RUNNINGBOARD)
+     protectedConnection->setOutgoingMessageQueueIsGrowingLargeCallback([weakThis = WeakPtr { *this }] {
+diff --git a/Source/WebKit/Platform/IPC/Attachment.h b/Source/WebKit/Platform/IPC/Attachment.h
+index 606d48b..7e68ab0 100644
+--- a/Source/WebKit/Platform/IPC/Attachment.h
++++ b/Source/WebKit/Platform/IPC/Attachment.h
+@@ -35,6 +35,10 @@
+ #include <wtf/android/RefPtrAndroid.h>
+ #endif
+ 
++#if OS(WINDOWS)
++#include <wtf/win/Win32Handle.h>
++#endif
++
+ #if USE(UNIX_DOMAIN_SOCKETS)
+ #include <wtf/unix/UnixFileDescriptor.h>
+ #endif
+@@ -46,7 +50,7 @@ namespace IPC {
+ #if OS(DARWIN)
+ using Attachment = MachSendRight;
+ #elif OS(WINDOWS)
+-struct Attachment { }; // Windows does not need attachments at the moment.
++using Attachment = Win32Handle;
+ #elif OS(ANDROID)
+ using Attachment = Variant<UnixFileDescriptor, RefPtr<AHardwareBuffer>>;
+ #elif USE(UNIX_DOMAIN_SOCKETS)
+diff --git a/Source/WebKit/Platform/IPC/Connection.h b/Source/WebKit/Platform/IPC/Connection.h
+index 23fd004..f0f49ff 100644
+--- a/Source/WebKit/Platform/IPC/Connection.h
++++ b/Source/WebKit/Platform/IPC/Connection.h
+@@ -62,6 +62,7 @@
+ #include <wtf/Noncopyable.h>
+ #include <wtf/ObjectIdentifier.h>
+ #include <wtf/OptionSet.h>
++#include <wtf/ProcessID.h>
+ #include <wtf/Ref.h>
+ #include <wtf/RefPtr.h>
+ #include <wtf/RunLoop.h>
+@@ -412,6 +413,17 @@ public:
+     pid_t remoteProcessID() const;
+ #endif
+ 
++#if OS(WINDOWS)
++    // A handle is only good in the process it belongs to. One end of a connection moves the handles of
++    // the messages in both directions, by what it may do with the process at the other end: a sandboxed
++    // process may do nothing with others. Called by one end each, before the connection is opened.
++    // Without it, handles do not arrive.
++    void moveHandlesFromAndTo(ProcessID);
++    void letOtherEndMoveHandles();
++    // Zero, unless this is the end that moves handles.
++    ProcessID otherEnd() const { return m_otherEnd; }
++#endif
++
+ #if USE(GLIB)
+     void sendCredentials() const;
+     static pid_t remoteProcessID(GSocket*, GError**);
+@@ -987,6 +999,9 @@ private:
+     void invokeReadEventHandler();
+     void invokeWriteEventHandler();
+     bool sendOutgoingMessage(UniqueRef<Encoder>&&);
++    uint64_t giveHandle(Win32Handle&&);
++    Win32Handle takeHandle(uint64_t);
++    std::optional<Vector<Attachment>> takeAttachments(std::span<const uint8_t>& message);
+ 
+     class EventListener {
+     public:
+@@ -1008,6 +1023,10 @@ private:
+     std::unique_ptr<Encoder> m_pendingWriteEncoder;
+     EventListener m_writeListener;
+     HANDLE m_connectionPipe { INVALID_HANDLE_VALUE };
++    enum class HandlesAreMovedBy : uint8_t { Nobody, ThisEnd, OtherEnd };
++    HandlesAreMovedBy m_handlesAreMovedBy { HandlesAreMovedBy::Nobody };
++    ProcessID m_otherEnd { 0 };
++    Win32Handle m_otherProcess;
+ #endif
+ 
+ #if ENABLE(IPC_TESTING_API)
+diff --git a/Source/WebKit/Platform/IPC/StreamClientConnection.cpp b/Source/WebKit/Platform/IPC/StreamClientConnection.cpp
+index fd6cfc8..634bd96 100644
+--- a/Source/WebKit/Platform/IPC/StreamClientConnection.cpp
++++ b/Source/WebKit/Platform/IPC/StreamClientConnection.cpp
+@@ -87,6 +87,9 @@ std::optional<StreamClientConnection::StreamConnectionPair> StreamClientConnecti
+     // The "Client" in StreamClientConnection means the party that mostly does sending, e.g. untrusted party.
+     // The "Server" in StreamServerConnection means the party that mostly does receiving, e.g. the trusted party which holds the destination object to communicate with.
+     auto dedicatedConnection = Connection::createServerConnection(WTF::move(connectionIdentifiers->server));
++#if OS(WINDOWS)
++    dedicatedConnection->letOtherEndMoveHandles();
++#endif
+     auto clientConnection = adoptRef(*new StreamClientConnection(WTF::move(dedicatedConnection), WTF::move(*buffer), defaultTimeoutDuration));
+     StreamServerConnection::Handle serverHandle {
+         WTF::move(connectionIdentifiers->client),
+diff --git a/Source/WebKit/Platform/IPC/StreamServerConnection.cpp b/Source/WebKit/Platform/IPC/StreamServerConnection.cpp
+index 7919697..3f78f81 100644
+--- a/Source/WebKit/Platform/IPC/StreamServerConnection.cpp
++++ b/Source/WebKit/Platform/IPC/StreamServerConnection.cpp
+@@ -50,6 +50,11 @@ RefPtr<StreamServerConnection> StreamServerConnection::tryCreate(Handle&& handle
+         connection->setIgnoreInvalidMessageForTesting();
+ #endif
+ 
++#if OS(WINDOWS)
++    if (params.client)
++        connection->moveHandlesFromAndTo(params.client);
++#endif
++
+     return adoptRef(*new StreamServerConnection(WTF::move(connection), WTF::move(*buffer), WTF::move(handle.clientWaitSignal)));
+ }
+ 
+diff --git a/Source/WebKit/Platform/IPC/StreamServerConnection.h b/Source/WebKit/Platform/IPC/StreamServerConnection.h
+index 86376ef..faa821c 100644
+--- a/Source/WebKit/Platform/IPC/StreamServerConnection.h
++++ b/Source/WebKit/Platform/IPC/StreamServerConnection.h
+@@ -62,6 +62,10 @@ struct StreamServerConnectionParameters {
+ #if ENABLE(IPC_TESTING_API)
+     bool ignoreInvalidMessageForTesting { false };
+ #endif
++#if OS(WINDOWS)
++    // Whose handles are moved.
++    ProcessID client { 0 };
++#endif
+ };
+ 
+ class StreamServerConnectionClient : public StreamMessageReceiver, public CanMakeThreadSafeCheckedPtr<StreamServerConnectionClient> {
+diff --git a/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp b/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp
+index 2a78c09..eaff5ca 100644
+--- a/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp
++++ b/Source/WebKit/Platform/IPC/win/ConnectionWin.cpp
+@@ -71,6 +71,92 @@ bool createServerAndClientIdentifiers(HANDLE& serverIdentifier, HANDLE& clientId
+     return true;
+ }
+ 
++void Connection::moveHandlesFromAndTo(ProcessID process)
++{
++    ASSERT(!m_isConnected);
++    m_handlesAreMovedBy = HandlesAreMovedBy::ThisEnd;
++    m_otherEnd = process;
++    if (HANDLE handle = ::OpenProcess(PROCESS_DUP_HANDLE, FALSE, process))
++        m_otherProcess = Win32Handle::adopt(handle);
++}
++
++void Connection::letOtherEndMoveHandles()
++{
++    ASSERT(!m_isConnected);
++    m_handlesAreMovedBy = HandlesAreMovedBy::OtherEnd;
++}
++
++// What the message says about a handle: its value in the process that receives it, if this end moves
++// it, or in this process, from where the other end takes it. Zero for none.
++uint64_t Connection::giveHandle(Win32Handle&& handle)
++{
++    if (!handle)
++        return 0;
++    switch (m_handlesAreMovedBy) {
++    case HandlesAreMovedBy::Nobody:
++        break;
++    case HandlesAreMovedBy::ThisEnd: {
++        HANDLE moved = nullptr;
++        if (m_otherProcess && ::DuplicateHandle(::GetCurrentProcess(), handle.get(), m_otherProcess.get(), &moved, 0, FALSE, DUPLICATE_SAME_ACCESS))
++            return reinterpret_cast<uintptr_t>(moved);
++        return 0;
++    }
++    case HandlesAreMovedBy::OtherEnd:
++        return reinterpret_cast<uintptr_t>(handle.leak());
++    }
++    LOG_ERROR("A handle was sent over a connection that moves none");
++    return 0;
++}
++
++Win32Handle Connection::takeHandle(uint64_t value)
++{
++    // Values such as -1 stand for the process or thread itself, and are no handles.
++    constexpr int32_t minimumKnownPseudoHandleValue = -12;
++    auto valueAsInt = static_cast<int32_t>(value);
++    if (!value || (valueAsInt < 0 && valueAsInt >= minimumKnownPseudoHandleValue))
++        return { };
++    auto handle = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(value));
++    switch (m_handlesAreMovedBy) {
++    case HandlesAreMovedBy::Nobody:
++        break;
++    case HandlesAreMovedBy::ThisEnd: {
++        // The process at the other end keeps nothing. It may have ended in the meantime.
++        HANDLE moved = nullptr;
++        if (m_otherProcess && ::DuplicateHandle(m_otherProcess.get(), handle, ::GetCurrentProcess(), &moved, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
++            return Win32Handle::adopt(moved);
++        return { };
++    }
++    case HandlesAreMovedBy::OtherEnd:
++        return Win32Handle::adopt(handle);
++    }
++    LOG_ERROR("A handle came over a connection that moves none");
++    return { };
++}
++
++// The handles follow the message, and then their number.
++std::optional<Vector<Attachment>> Connection::takeAttachments(std::span<const uint8_t>& message)
++{
++    uint64_t count = 0;
++    if (message.size() < sizeof(count))
++        return std::nullopt;
++    memcpySpan(asMutableByteSpan(count), message.last(sizeof(count)));
++    message = message.first(message.size() - sizeof(count));
++    if (count > message.size() / sizeof(uint64_t))
++        return std::nullopt;
++    auto values = message.last(count * sizeof(uint64_t));
++    message = message.first(message.size() - values.size());
++
++    Vector<Attachment> attachments;
++    attachments.reserveInitialCapacity(count);
++    // The decoder takes the last one first.
++    for (size_t i = count; i--;) {
++        uint64_t value = 0;
++        memcpySpan(asMutableByteSpan(value), values.subspan(i * sizeof(value), sizeof(value)));
++        attachments.append(takeHandle(value));
++    }
++    return attachments;
++}
++
+ void Connection::platformInitialize(Identifier&& identifier)
+ {
+     m_connectionPipe = identifier.handle;
+@@ -142,7 +228,13 @@ void Connection::readEventHandler()
+ 
+         if (!m_readBuffer.isEmpty()) {
+             // We have a message, let's dispatch it.
+-            auto decoder = Decoder::create(m_readBuffer.span(), { });
++            auto message = m_readBuffer.span();
++            auto attachments = takeAttachments(message);
++            if (!attachments) {
++                close();
++                return;
++            }
++            auto decoder = Decoder::create(message, WTF::move(*attachments));
+             ASSERT(decoder);
+             if (!decoder)
+                 return;
+@@ -301,8 +393,10 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
+     if (m_connectionPipe == INVALID_HANDLE_VALUE)
+         return false;
+ 
+-    // We put the message ID last.
+-    encoder.get() << 0;
++    auto attachments = encoder->releaseAttachments();
++    for (auto& attachment : attachments)
++        encoder.get() << giveHandle(WTF::move(attachment));
++    encoder.get() << static_cast<uint64_t>(attachments.size());
+ 
+     // Write the outgoing message.
+ 
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 725c2bc..ace4fbf 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -91,10 +91,6 @@ if (ENABLE_WEB_AUDIO)
+     list(APPEND WebKit_SOURCES GPUProcess/media/RemoteAudioDestinationManager.cpp)
+ endif ()
+ 
+-list(APPEND WebKit_SERIALIZATION_IN_FILES
+-    Shared/win/WTFArgumentCodersWin.serialization.in
+-)
+-
+ list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
+     "${WEBKIT_DIR}/Platform/IPC/win"
+     "${WEBKIT_DIR}/Platform/classifier"
+diff --git a/Source/WebKit/Shared/AuxiliaryProcess.cpp b/Source/WebKit/Shared/AuxiliaryProcess.cpp
+index 19c4564..94efcb5 100644
+--- a/Source/WebKit/Shared/AuxiliaryProcess.cpp
++++ b/Source/WebKit/Shared/AuxiliaryProcess.cpp
+@@ -127,6 +127,9 @@ void AuxiliaryProcess::initialize(AuxiliaryProcessInitializationParameters&& par
+     Ref connection = IPC::Connection::createClientConnection(WTF::move(parameters.connectionIdentifier), connectionReceiveQueueQOS());
+     lazyInitialize(m_connection, connection.copyRef());
+     initializeConnection(connection.ptr());
++#if OS(WINDOWS)
++    connection->letOtherEndMoveHandles();
++#endif
+     connection->open(*this);
+ }
+ 
+diff --git a/Source/WebKit/Shared/GPUProcessConnectionParameters.h b/Source/WebKit/Shared/GPUProcessConnectionParameters.h
+index c69153c..ab368d7 100644
+--- a/Source/WebKit/Shared/GPUProcessConnectionParameters.h
++++ b/Source/WebKit/Shared/GPUProcessConnectionParameters.h
+@@ -51,6 +51,9 @@ struct GPUProcessConnectionParameters {
+ #endif
+ #if PLATFORM(COCOA)
+     String applicationBundleIdentifier;
++#endif
++#if OS(WINDOWS)
++    int32_t webProcessID { 0 };
+ #endif
+     std::optional<GPUProcessMediaCodecCapabilities> mediaCodecCapabilities;
+ };
+diff --git a/Source/WebKit/Shared/GPUProcessConnectionParameters.serialization.in b/Source/WebKit/Shared/GPUProcessConnectionParameters.serialization.in
+index df5af75..c5281ee 100644
+--- a/Source/WebKit/Shared/GPUProcessConnectionParameters.serialization.in
++++ b/Source/WebKit/Shared/GPUProcessConnectionParameters.serialization.in
+@@ -34,6 +34,9 @@
+ #endif
+ #if PLATFORM(COCOA)
+     String applicationBundleIdentifier;
++#endif
++#if OS(WINDOWS)
++    int32_t webProcessID;
+ #endif
+     std::optional<WebKit::GPUProcessMediaCodecCapabilities> mediaCodecCapabilities;
+ };
+diff --git a/Source/WebKit/Shared/NetworkProcessConnectionParameters.h b/Source/WebKit/Shared/NetworkProcessConnectionParameters.h
+index 31517a4..58aad66 100644
+--- a/Source/WebKit/Shared/NetworkProcessConnectionParameters.h
++++ b/Source/WebKit/Shared/NetworkProcessConnectionParameters.h
+@@ -54,6 +54,9 @@ struct NetworkProcessConnectionParameters {
+ #if PLATFORM(COCOA)
+     std::optional<CoreIPCAuditToken> webProcessAuditToken;
+ #endif
++#if OS(WINDOWS)
++    int32_t webProcessID { 0 };
++#endif
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/Shared/NetworkProcessConnectionParameters.serialization.in b/Source/WebKit/Shared/NetworkProcessConnectionParameters.serialization.in
+index e3105ac..75a32f5 100644
+--- a/Source/WebKit/Shared/NetworkProcessConnectionParameters.serialization.in
++++ b/Source/WebKit/Shared/NetworkProcessConnectionParameters.serialization.in
+@@ -37,6 +37,9 @@ struct WebKit::NetworkProcessConnectionParameters {
+ #if PLATFORM(COCOA)
+     std::optional<WebKit::CoreIPCAuditToken> webProcessAuditToken;
+ #endif
++#if OS(WINDOWS)
++    int32_t webProcessID;
++#endif
+ };
+ 
+ header: "ProcessCrossOriginIsolation.h"
+diff --git a/Source/WebKit/Shared/win/WTFArgumentCodersWin.serialization.in b/Source/WebKit/Shared/win/WTFArgumentCodersWin.serialization.in
+deleted file mode 100644
+index 9828b65..0000000
+--- a/Source/WebKit/Shared/win/WTFArgumentCodersWin.serialization.in
++++ /dev/null
+@@ -1,31 +0,0 @@
+-# Copyright (C) 2024 Sony Interactive Entertainment Inc.
+-#
+-# Redistribution and use in source and binary forms, with or without
+-# modification, are permitted provided that the following conditions
+-# are met:
+-# 1.  Redistributions of source code must retain the above copyright
+-#     notice, this list of conditions and the following disclaimer.
+-# 2.  Redistributions in binary form must reproduce the above copyright
+-#     notice, this list of conditions and the following disclaimer in the
+-#     documentation and/or other materials provided with the distribution.
+-#
+-# THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND
+-# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+-# WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+-# DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR
+-# ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+-# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+-# SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+-# CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+-# OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+-# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-
+-headers: <wtf/win/Win32Handle.h>
+-[CustomHeader, RValue, CreateUsing=createFromIPCData] class WTF::Win32Handle {
+-    WTF::Win32Handle::IPCData toIPCData()
+-}
+-
+-[RValue, Nested] struct WTF::Win32Handle::IPCData {
+-    uintptr_t handle
+-    DWORD processID
+-}
+diff --git a/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp b/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp
+index 81f2c02..b6bd45a 100644
+--- a/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/AuxiliaryProcessProxy.cpp
+@@ -452,6 +452,9 @@ void AuxiliaryProcessProxy::didFinishLaunching(ProcessLauncher* launcher, IPC::C
+     ASSERT_UNUSED(isNewEntry, isNewEntry);
+ 
+     connectionWillOpen(*connection);
++#if OS(WINDOWS)
++    connection->moveHandlesFromAndTo(processID());
++#endif
+     connection->open(*this);
+     connection->setOutgoingMessageQueueIsGrowingLargeCallback([weakThis = WeakPtr { *this }] {
+         ensureOnMainRunLoop([weakThis] {
+diff --git a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+index 320ee20..b3d322a 100644
+--- a/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/Network/NetworkProcessProxy.cpp
+@@ -393,6 +393,9 @@ void NetworkProcessProxy::getNetworkProcessConnection(WebProcessProxy& webProces
+         .crossOriginIsolation = webProcessProxy.crossOriginIsolation(),
+ #if PLATFORM(COCOA)
+         .webProcessAuditToken = webProcessProxy.auditToken().transform([](audit_token_t token) { return CoreIPCAuditToken { token }; }),
++#endif
++#if OS(WINDOWS)
++        .webProcessID = webProcessProxy.processID(),
+ #endif
+     };
+     sendWithAsyncReply(Messages::NetworkProcess::CreateNetworkConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), parameters }, [weakThis = WeakPtr { *this }, reply = WTF::move(reply)](auto&& identifier, auto cookieAcceptPolicy) mutable {
+diff --git a/Source/WebKit/UIProcess/WebProcessProxy.cpp b/Source/WebKit/UIProcess/WebProcessProxy.cpp
+index 4fa0b7e..e933830 100644
+--- a/Source/WebKit/UIProcess/WebProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/WebProcessProxy.cpp
+@@ -1620,6 +1620,9 @@ void WebProcessProxy::createGPUProcessConnection(GPUProcessConnectionIdentifier
+     parameters.isLockdownModeEnabled = lockdownMode() == WebProcessProxy::LockdownMode::Enabled;
+ #if HAVE(AUDIT_TOKEN)
+     parameters.presentingApplicationAuditTokens = presentingApplicationAuditTokens();
++#endif
++#if OS(WINDOWS)
++    parameters.webProcessID = processID();
+ #endif
+     ASSERT(!m_gpuProcessConnectionIdentifier);
+     m_gpuProcessConnectionIdentifier = identifier;
+diff --git a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp
+index c3fdca5..d1ba907 100644
+--- a/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp
++++ b/Source/WebKit/WebProcess/Network/NetworkProcessConnection.cpp
+@@ -90,6 +90,9 @@ NetworkProcessConnection::NetworkProcessConnection(IPC::Connection::Identifier&&
+     : m_connection(IPC::Connection::createClientConnection(WTF::move(connectionIdentifier)))
+     , m_cookieAcceptPolicy(cookieAcceptPolicy)
+ {
++#if OS(WINDOWS)
++    m_connection->letOtherEndMoveHandles();
++#endif
+     m_connection->open(*this);
+ 
+ #if USE(LIBWEBRTC)
+diff --git a/Source/WebKit/WebProcess/WebProcess.cpp b/Source/WebKit/WebProcess/WebProcess.cpp
+index 22ff595..1bc6521 100644
+--- a/Source/WebKit/WebProcess/WebProcess.cpp
++++ b/Source/WebKit/WebProcess/WebProcess.cpp
+@@ -1662,6 +1662,9 @@ GPUProcessConnection& WebProcess::ensureGPUProcessConnection() LIFETIME_BOUND
+             CRASH();
+ 
+         Ref gpuConnection = IPC::Connection::createServerConnection(WTF::move(connectionIdentifiers->server));
++#if OS(WINDOWS)
++        gpuConnection->letOtherEndMoveHandles();
++#endif
+ #if ENABLE(IPC_TESTING_API)
+         if (gpuConnection->ignoreInvalidMessageForTesting())
+             gpuConnection->setIgnoreInvalidMessageForTesting();
