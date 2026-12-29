@@ -1439,10 +1439,16 @@ impl Browser {
         if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             return;
         }
-        let key = WidgetExt::display(&self.window).translate_key(message.wParam as u32, gdk::ModifierType::empty(), 0);
-        let Some((key, ..)) = key else { return };
+        let display = WidgetExt::display(&self.window);
+        let with = |held| display.translate_key(message.wParam as u32, held, 0).map(|(key, ..)| key);
+        let Some(key) = with(gdk::ModifierType::empty()) else { return };
         let (this, held) = (self.clone(), keys::held(message.lParam));
-        let action = command(&self.settings.borrow(), key, held).filter(|action| self.has_command(action.name));
+        let mut action = command(&self.settings.borrow(), key, held);
+        // Ctrl+? is Ctrl+Shift+/ on most keyboards.
+        if let Some(sign) = with(gdk::ModifierType::SHIFT_MASK).filter(|_| action.is_none() && held.contains(gdk::ModifierType::SHIFT_MASK)) {
+            action = command(&self.settings.borrow(), sign, held - gdk::ModifierType::SHIFT_MASK).filter(|_| sign.to_lower() != key.to_lower());
+        }
+        let action = action.filter(|action| self.has_command(action.name));
         if let Some(action) = action {
             glib::idle_add_local_once(move || (action.run)(&this));
         } else if !held.is_empty() && !self.private && !self.extensions.registry.active.borrow().is_empty() {

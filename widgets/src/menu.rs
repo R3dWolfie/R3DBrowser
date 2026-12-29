@@ -396,24 +396,37 @@ pub fn attach<H: Host>(browser: &Rc<H>, button: &gtk::MenuButton) {
         #[weak]
         browser,
         move |button| {
-            let popover = button.popover().unwrap_or_else(|| {
+            if button.popover().is_none() {
                 let stack = gtk::Stack::builder()
                     .transition_type(gtk::StackTransitionType::SlideLeftRight)
                     .transition_duration(150)
                     .vhomogeneous(false)
                     .interpolate_size(true)
                     .build();
-                let popover = gtk::Popover::builder().child(&stack).css_classes(["main-menu"]).build();
-                button.set_popover(Some(&popover));
-                popover
-            });
-            let stack = popover.child().and_downcast::<gtk::Stack>().expect("the menu is a stack of pages");
+                // As high as its entries, and to be scrolled where the screen is lower than that.
+                let scroll = gtk::ScrolledWindow::builder()
+                    .child(&stack)
+                    .hscrollbar_policy(gtk::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .build();
+                let top = scroll.vadjustment();
+                stack.connect_visible_child_notify(move |_| top.set_value(0.0));
+                button.set_popover(Some(&gtk::Popover::builder().child(&scroll).css_classes(["main-menu"]).build()));
+            }
+            let (Some(popover), Some(stack)) = (button.popover(), pages(button)) else { return };
             while let Some(child) = stack.first_child() {
                 stack.remove(&child);
             }
             Menu { browser, popover, stack }.fill();
         }
     ));
+}
+
+/// The pages of a menu that has been opened.
+pub fn pages(button: &gtk::MenuButton) -> Option<gtk::Stack> {
+    let scroll = button.popover()?.child().and_downcast::<gtk::ScrolledWindow>()?;
+    // GTK puts something between that can be scrolled.
+    scroll.child().and_downcast::<gtk::Viewport>()?.child().and_downcast()
 }
 
 /// The menu's buttons: label and shortcut of each, on every page. An open menu only.

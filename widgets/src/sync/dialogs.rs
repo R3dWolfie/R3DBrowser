@@ -97,7 +97,7 @@ impl Form {
     }
 
     fn present(&self, over: &gtk::Window) {
-        self.dialog.present(Some(over));
+        self.dialog.present(crate::over(over));
     }
 }
 
@@ -233,7 +233,7 @@ pub fn show_recovery<H: Host>(app: &Rc<H>, over: &gtk::Window, recovery: &Recove
             });
         }
     ));
-    dialog.present(Some(over));
+    dialog.present(crate::over(over));
     // Not the key itself, which would show selected from end to end.
     dialog.set_focus(Some(&copy_button));
     dialog

@@ -96,7 +96,7 @@ pub fn ask<F: Future<Output = Report> + 'static>(window: &gtk::Window, sources: 
                 dialog.close();
                 // The window may have been closed while the import went on.
                 if window.is_visible() {
-                    message("Import Finished", &report).choose_future(Some(&window)).await;
+                    message("Import Finished", &report).choose_future(crate::over(&window)).await;
                     if let Some(then) = then {
                         then();
                     }
@@ -104,7 +104,7 @@ pub fn ask<F: Future<Output = Report> + 'static>(window: &gtk::Window, sources: 
             });
         }
     ));
-    dialog.present(Some(window));
+    dialog.present(crate::over(window));
 }
 
 fn message(heading: &str, text: &str) -> adw::AlertDialog {
@@ -114,5 +114,5 @@ fn message(heading: &str, text: &str) -> adw::AlertDialog {
 }
 
 pub fn tell(window: &gtk::Window, heading: &str, text: &str) {
-    message(heading, text).present(Some(window));
+    message(heading, text).present(crate::over(window));
 }

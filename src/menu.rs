@@ -9,7 +9,7 @@ use r3dbrowser_widgets::menu::Host;
 use std::rc::Rc;
 
 #[cfg(test)]
-pub use r3dbrowser_widgets::menu::{click, entries};
+pub use r3dbrowser_widgets::menu::{click, entries, pages};
 pub use r3dbrowser_widgets::menu::attach;
 /// "<Ctrl>t" as people read it: "Ctrl+T".
 pub use r3dbrowser_widgets::palette::shortcut_label;

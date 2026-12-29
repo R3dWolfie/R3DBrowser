@@ -314,7 +314,12 @@ impl Browser {
         button.root.connect_active_notify(clone!(
             #[weak(rename_to = this)]
             self,
-            move |_| this.settle_keyboard()
+            move |button| {
+                if button.is_active() {
+                    this.take_keyboard(); // It may open later than it was asked to.
+                }
+                this.settle_keyboard();
+            }
         ));
         let _ = self.downloads_button.set(button);
     }
@@ -322,7 +327,6 @@ impl Browser {
     /// Opens the list: the Downloads command.
     pub fn show_downloads(&self) {
         if let Some(button) = self.downloads_button.get() {
-            self.take_keyboard();
             button.show();
         }
     }

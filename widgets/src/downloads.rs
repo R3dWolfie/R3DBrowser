@@ -444,9 +444,20 @@ impl<H: Host> Button<H> {
     }
 
     pub fn show(&self) {
-        self.root.set_visible(true);
         self.refresh(true); // Whether a file is still where it was saved may have changed.
-        self.popover.popup();
+        self.root.set_visible(true); // Also with nothing to list.
+        if self.root.width() > 0 {
+            return self.popover.popup();
+        }
+        // The panel goes under the button, which has no place in the toolbar yet.
+        let popover = self.popover.clone();
+        self.root.add_tick_callback(move |root, _| {
+            if root.width() == 0 {
+                return glib::ControlFlow::Continue;
+            }
+            popover.popup();
+            glib::ControlFlow::Break
+        });
     }
 
     /// What the panel lists, as it is shown.
@@ -617,7 +628,7 @@ fn open<H: Host>(browser: &Rc<H>, item: &Rc<Item>, list: Option<gtk::Popover>) {
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
     dialog.connect_response(Some("open"), move |_, _| launch());
-    dialog.present(Some(&browser.window()));
+    dialog.present(crate::over(&browser.window()));
 }
 
 #[cfg(test)]

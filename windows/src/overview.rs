@@ -15,19 +15,27 @@ const PICTURE: (i32, i32) = (240, 150);
 const KEPT_WIDTH: u32 = 480;
 
 /// A picture as WebKit hands it over, made smaller by a whole number: each pixel of the small one
-/// is the middle of those it stands for. Four bytes for each pixel, rows without anything between.
+/// is the average of those it stands for. Four bytes for each pixel, rows without anything between.
 pub fn smaller(pixels: &[u8], width: u32, height: u32, row: usize, at_most: u32) -> (Vec<u8>, u32, u32) {
-    let by = width.div_ceil(at_most.max(1)).max(1);
-    let (wide, high) = (width / by, height / by);
-    let mut small = Vec::with_capacity(wide as usize * high as usize * 4);
+    let by = width.div_ceil(at_most.max(1)).max(1) as usize;
+    let (wide, high) = (width as usize / by, height as usize / by);
+    let mut small = Vec::with_capacity(wide * high * 4);
+    let mut sums = vec![0u32; wide * 4];
     for y in 0..high {
-        let start = (y * by + by / 2).min(height.saturating_sub(1)) as usize * row;
-        for x in 0..wide {
-            let at = start + (x * by + by / 2).min(width.saturating_sub(1)) as usize * 4;
-            small.extend_from_slice(pixels.get(at..at + 4).unwrap_or(&[0; 4]));
+        sums.fill(0);
+        for line in y * by..(y + 1) * by {
+            let line = pixels.get(line * row..).unwrap_or_default();
+            for (sum, group) in sums.chunks_exact_mut(4).zip(line.chunks_exact(by * 4)) {
+                for pixel in group.chunks_exact(4) {
+                    for (sum, part) in sum.iter_mut().zip(pixel) {
+                        *sum += u32::from(*part);
+                    }
+                }
+            }
         }
+        small.extend(sums.iter().map(|sum| (sum / (by * by) as u32) as u8));
     }
-    (small, wide, high)
+    (small, wide as u32, high as u32)
 }
 
 impl Tab {
@@ -319,7 +327,7 @@ mod tests {
         }
         let (small, wide, high) = smaller(&pixels, 6, 4, row, 3);
         assert_eq!((wide, high), (3, 2));
-        assert_eq!(small.chunks(4).map(|pixel| pixel[0]).collect::<Vec<u8>>(), [11, 13, 15, 31, 33, 35]);
+        assert_eq!(small.chunks(4).map(|pixel| pixel[0]).collect::<Vec<u8>>(), [5, 7, 9, 25, 27, 29], "the average of four");
         // One that is small enough stays as it is, and nothing is read past the end of a short one.
         assert_eq!(smaller(&pixels, 6, 4, row, 480).1, 6);
         assert_eq!(smaller(&pixels[..10], 6, 4, row, 3).0.len(), 24);

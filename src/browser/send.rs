@@ -263,7 +263,7 @@ mod tests {
                 app.change(|s| s.scheme = scheme);
                 browser.ui.menu.popup();
                 shot(&format!("send-menu-{look}")).await;
-                let pages = browser.ui.menu.popover().and_then(|p| p.child()).and_downcast::<gtk::Stack>().unwrap();
+                let pages = crate::menu::pages(&browser.ui.menu).unwrap();
                 pages.set_visible_child_name("send");
                 shot(&format!("send-devices-{look}")).await;
                 browser.ui.menu.popdown();

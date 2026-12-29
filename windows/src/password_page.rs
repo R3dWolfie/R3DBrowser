@@ -314,10 +314,14 @@ impl Manager {
             } else {
                 ("Nothing Found", "No saved login has these words.")
             };
-            let empty = adw::StatusPage::builder().icon_name("dialog-password-symbolic").title(title).description(text).css_classes(["compact"]).build();
+            // Not an `adw::StatusPage`: that scrolls by itself, and is squeezed in a page that does too.
+            let empty = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(24).margin_bottom(24).build();
+            empty.append(&gtk::Image::builder().icon_name("dialog-password-symbolic").pixel_size(64).css_classes(["dim-label"]).build());
+            empty.append(&gtk::Label::builder().label(title).css_classes(["title-2"]).build());
+            empty.append(&gtk::Label::builder().label(text).wrap(true).max_width_chars(50).justify(gtk::Justification::Center).build());
             if entries.is_empty() {
-                let bring = gtk::Button::builder().label("Import…").halign(gtk::Align::Center).css_classes(["pill", "suggested-action"]).action_name("logins.import-browser").build();
-                empty.set_child(Some(&bring));
+                let bring = gtk::Button::builder().label("Import…").halign(gtk::Align::Center).margin_top(6).css_classes(["pill", "suggested-action"]).action_name("logins.import-browser").build();
+                empty.append(&bring);
             }
             return self.list.append(&empty);
         }

@@ -150,5 +150,5 @@ fn offer_file(browser: Rc<Browser>, window: gtk::Window, from: &'static str, kep
     dialog.add_response("file", "Choose the File…");
     dialog.set_response_appearance("file", adw::ResponseAppearance::Suggested);
     dialog.connect_response(Some("file"), move |_, _| password_page::import_file(&browser));
-    dialog.present(Some(&window));
+    dialog.present(r3dbrowser_widgets::over(&window));
 }

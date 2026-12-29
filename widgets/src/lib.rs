@@ -21,3 +21,10 @@ pub mod sync;
 pub mod tabbar;
 pub mod urlbar;
 pub mod wallet;
+
+/// What a dialog of libadwaita opens over. It is drawn inside that window, and on Windows a page is
+/// a window of its own that covers it there: over the browser window it has to be one as well.
+pub fn over(window: &gtk::Window) -> Option<&gtk::Window> {
+    use gtk::prelude::*;
+    (!cfg!(windows) || !window.is::<gtk::ApplicationWindow>()).then_some(window)
+}

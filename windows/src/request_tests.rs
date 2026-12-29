@@ -237,6 +237,18 @@ fn downloads_are_kept_and_tried_again() {
         until("they are written down", || std::fs::read_to_string(data.path().join("downloads.json")).is_ok_and(|kept| kept.contains("report.bin") && kept.contains("gone.bin"))).await;
         browser.downloads.clear_finished(&browser);
         assert!(items().is_empty() && data.path().join("got/report.bin").exists(), "off the list, and still there");
+
+        // The list opens also with nothing in it, under a button that is only there for that long.
+        browser.show_downloads();
+        until("the list is open", || browser.downloads_open()).await;
+        browser.close_downloads();
+        until("the list is closed", || !browser.downloads_open()).await;
+        // What asks is a window of its own. The page would cover what is drawn in the browser window.
+        let shown = || gtk::Window::list_toplevels().into_iter().filter(|window| window.is_visible()).count();
+        let before = shown();
+        browser.import();
+        until("the dialog has a window", || shown() > before).await;
+        assert!(browser.window().visible_dialog().is_none());
         app.quit();
     });
     passed("downloads_are_kept_and_tried_again");
