@@ -8,11 +8,10 @@ use crate::tab::Tab;
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
-use r3dbrowser_core::groups::COLORS;
-use r3dbrowser_core::workspaces::{self, NONE, Workspace, neighbour};
-use r3dbrowser_widgets::icons;
+use r3dbrowser_core::workspaces::{NONE, Workspace, neighbour};
+use r3dbrowser_widgets::editors;
 use r3dbrowser_widgets::sidebar::workspace_icon;
-use r3dbrowser_widgets::tabbar::{last_place, move_pages};
+use r3dbrowser_widgets::tabbar::{last_place, move_pages, unseen};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -198,22 +197,11 @@ impl Browser {
     /// views takes them for closed, or for dragged in from another window, and none of them is
     /// drawn only because it passed through the front.
     fn moving_tabs(&self, act: impl FnOnce()) {
-        let strip = self.strip();
-        let with_strip = strip.view().is_some();
-        if with_strip {
-            // Hidden before it lets go of the tabs: hiding ends its animations, which need them.
-            strip.set_visible(false);
-            strip.set_view(None::<&adw::TabView>);
-        }
-        self.tabs.set_visible(false);
-        self.layout.spaces.switching.set(true);
-        act();
-        self.layout.spaces.switching.set(false);
-        self.tabs.set_visible(true);
-        if with_strip {
-            strip.set_view(Some(&self.tabs));
-            strip.set_visible(true);
-        }
+        unseen(&self.tabs, &self.strip(), || {
+            self.layout.spaces.switching.set(true);
+            act();
+            self.layout.spaces.switching.set(false);
+        });
     }
 
     /// Puts another workspace on screen, without loading anything.
@@ -526,102 +514,19 @@ impl Browser {
     pub fn edit_workspace(self: &Rc<Self>, id: u32) {
         let Some(workspace) = self.workspaces.get(id).filter(|_| !self.private) else { return };
         let this = Rc::downgrade(self);
-        let change = Rc::new(move |edit: &dyn Fn(&mut Workspace)| {
+        let change = move |edit: &dyn Fn(&mut Workspace)| {
             let Some(this) = this.upgrade() else { return };
             if let Err(why) = this.workspaces.edit(id, edit) {
                 this.notify(&format!("Could not save the workspaces: {why}"), None);
             }
             this.workspaces_changed();
-        });
+        };
 
-        let name = adw::EntryRow::builder().title("Name").text(&workspace.name).max_length(24).build();
-        let emoji = adw::EntryRow::builder().title("Or an emoji as its picture").max_length(8).build();
-        if workspace.shape().is_none() {
-            emoji.set_text(&workspace.icon);
-        }
-        let fields = adw::PreferencesGroup::new();
-        fields.add(&name);
-
-        // The shapes, in a colour that both palettes show.
-        let grey = gdk::RGBA::new(0.55, 0.55, 0.6, 1.0);
-        let shapes = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(6).min_children_per_line(6).halign(gtk::Align::Center).row_spacing(4).column_spacing(4).build();
-        let mut buttons: Vec<gtk::ToggleButton> = vec![];
-        for (shape, label, path) in workspaces::icons() {
-            let picture = gtk::Image::builder().paintable(&icons::shape(path, &grey)).pixel_size(18).build();
-            let button = gtk::ToggleButton::builder().child(&picture).tooltip_text(label).active(workspace.icon == shape).css_classes(["flat", "workspace-shape"]).build();
-            if let Some(first) = buttons.first() {
-                button.set_group(Some(first));
-            }
-            button.connect_toggled(clone!(
-                #[strong]
-                change,
-                #[weak]
-                emoji,
-                move |button| {
-                    if button.is_active() {
-                        emoji.set_text("");
-                        change(&|workspace| workspace.icon = shape.into());
-                    }
-                }
-            ));
-            shapes.insert(&button, -1);
-            buttons.push(button);
-        }
-        emoji.connect_changed(clone!(
-            #[strong]
-            change,
-            move |emoji| {
-                let text = emoji.text().trim().to_string();
-                if !text.is_empty() {
-                    buttons.iter().for_each(|button| button.set_active(false));
-                    change(&|workspace| workspace.icon = text.clone());
-                }
-            }
-        ));
-        let pictures = adw::PreferencesGroup::new();
-        pictures.add(&emoji);
-
-        let colors = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
-        let mut first: Option<gtk::ToggleButton> = None;
-        for (i, (label, _)) in COLORS.iter().enumerate() {
-            let swatch = gtk::ToggleButton::builder().tooltip_text(*label).active(i == workspace.color % COLORS.len()).css_classes(["group-swatch".to_string(), format!("group-{i}")]).build();
-            match &first {
-                Some(first) => swatch.set_group(Some(first)),
-                None => first = Some(swatch.clone()),
-            }
-            swatch.connect_toggled(clone!(
-                #[strong]
-                change,
-                move |swatch| {
-                    if swatch.is_active() {
-                        change(&|workspace| workspace.color = i);
-                    }
-                }
-            ));
-            colors.append(&swatch);
-        }
-
-        let delete = gtk::Button::builder().label("Delete Workspace…").css_classes(["destructive-action"]).build();
-        // The last workspace stays.
-        delete.set_visible(self.workspaces.all().len() > 1);
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(6).margin_bottom(18).margin_start(18).margin_end(18).build();
-        for part in [fields.upcast_ref::<gtk::Widget>(), shapes.upcast_ref(), pictures.upcast_ref(), colors.upcast_ref()] {
-            content.append(part);
-        }
-        content.append(&delete);
-        let toolbar = adw::ToolbarView::builder().content(&content).build();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        let window = adw::Window::builder().transient_for(self.window()).modal(true).title("Workspace").default_width(400).resizable(false).content(&toolbar).build();
+        let editor = editors::workspace(&workspace, self.workspaces.all().len() < 2, move |edit| change(edit));
+        let (name, delete) = (editor.name, editor.delete);
+        let window = adw::Window::builder().transient_for(self.window()).modal(true).title("Workspace").default_width(400).resizable(false).content(&editor.root).build();
         closes_on_escape(&window);
 
-        name.connect_changed(clone!(
-            #[strong]
-            change,
-            move |name| {
-                let text = name.text().to_string();
-                change(&|workspace| workspace.name = text.clone());
-            }
-        ));
         name.connect_entry_activated(clone!(
             #[weak]
             window,

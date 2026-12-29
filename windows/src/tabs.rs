@@ -109,7 +109,10 @@ impl Browser {
                     let tab = this.moving.borrow_mut().remove(at);
                     this.all.borrow_mut().push(tab.clone());
                     // Groups are of the window it left, and it is in the workspace shown here.
-                    tab.more.group.set(None);
+                    // One that was only dragged out and let go where it was keeps what it had.
+                    if !tab.browser().is_some_and(|before| Rc::ptr_eq(&before, &this)) {
+                        tab.more.group.set(None);
+                    }
                     tab.more.picked.set(false);
                     tab.more.workspace.set(this.workspace());
                     tab.move_to(&this);

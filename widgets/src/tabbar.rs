@@ -90,6 +90,24 @@ pub fn move_pages(from: &adw::TabView, to: &adw::TabView) {
     from.transfer_page(&front, to, place);
 }
 
+/// Runs `act`, which moves tabs of `view` to other tab views or back, without any of it being
+/// drawn: no tab is shown only because it passed through the front, and the bar animates nothing.
+pub fn unseen(view: &adw::TabView, bar: &adw::TabBar, act: impl FnOnce()) {
+    let with_bar = bar.view().is_some();
+    if with_bar {
+        // Hidden before it lets go of the tabs: hiding ends its animations, which need them.
+        bar.set_visible(false);
+        bar.set_view(None::<&adw::TabView>);
+    }
+    view.set_visible(false);
+    act();
+    view.set_visible(true);
+    if with_bar {
+        bar.set_view(Some(view));
+        bar.set_visible(true);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,7 +122,11 @@ mod tests {
     fn tabs_move_to_a_view_that_is_not_shown_and_back() {
         adw::init().unwrap();
         let (shown, away) = (adw::TabView::new(), adw::TabView::new());
-        let window = gtk::Window::builder().child(&shown).default_width(400).default_height(300).build();
+        let bar = adw::TabBar::builder().view(&shown).build();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&bar);
+        column.append(&shown);
+        let window = gtk::Window::builder().child(&column).default_width(400).default_height(300).build();
         window.present();
         let pages: Vec<_> = ["a", "b", "c", "d", "e"].iter().map(|name| {
             let page = shown.append(&gtk::Label::new(Some(name)));
@@ -137,7 +159,26 @@ mod tests {
         }
         shown.set_selected_page(&pages[2]);
         let context = gtk::glib::MainContext::default();
-        while context.iteration(false) {}
+        let settle = || while context.iteration(false) {};
+        settle();
         assert!(pages[2].child().is_mapped() && !pages[3].child().is_mapped());
+        // Unseen: none of them is on screen on the way, and the bar has the tabs again afterwards.
+        let mapped = std::rc::Rc::new(std::cell::Cell::new(0));
+        for page in &pages {
+            let mapped = mapped.clone();
+            page.child().connect_map(move |_| mapped.set(mapped.get() + 1));
+        }
+        unseen(&shown, &bar, || move_pages(&shown, &away));
+        settle();
+        assert_eq!((shown.n_pages(), mapped.get(), bar_tabs(&bar).len()), (0, 0, 0));
+        unseen(&shown, &bar, || {
+            for page in &pages {
+                away.transfer_page(page, &shown, last_place(&shown, page));
+            }
+            shown.set_selected_page(&pages[3]);
+        });
+        settle();
+        assert_eq!((titles(&shown).as_str(), mapped.get(), bar_tabs(&bar).len()), ("a! b! c d e", 1, 5));
+        assert!(pages[3].child().is_mapped() && bar.view().as_ref() == Some(&shown) && bar.is_visible());
     }
 }

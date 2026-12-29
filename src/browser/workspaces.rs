@@ -4,11 +4,10 @@
 //! tabs of the others are left alone and go to sleep like any tab in the background. The list of
 //! workspaces is in `crate::workspaces`.
 use super::{Browser, Tab};
-use crate::groups::COLORS;
 use crate::workspaces::{NONE, Workspace, neighbour};
 use adw::prelude::*;
 use gtk::glib::clone;
-use gtk::{gdk, gio, glib};
+use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -454,88 +453,13 @@ impl Browser {
         };
         let change = Rc::new(change);
 
-        let name = adw::EntryRow::builder().title("Name").text(&workspace.name).max_length(24).build();
-        let emoji = adw::EntryRow::builder().title("Or an emoji as its picture").max_length(8).build();
-        if workspace.shape().is_none() {
-            emoji.set_text(&workspace.icon);
-        }
-        let fields = adw::PreferencesGroup::new();
-        fields.add(&name);
-
-        // The shapes, in a colour that both palettes show.
-        let grey = gdk::RGBA::new(0.55, 0.55, 0.6, 1.0);
-        let shapes = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(6)
-            .min_children_per_line(6)
-            .halign(gtk::Align::Center)
-            .row_spacing(4)
-            .column_spacing(4)
-            .build();
-        let mut buttons: Vec<gtk::ToggleButton> = vec![];
-        for (shape, label, path) in crate::workspaces::icons() {
-            let picture = gtk::Image::builder().paintable(&crate::containers::picture(path, &grey)).pixel_size(18).build();
-            let button = gtk::ToggleButton::builder()
-                .child(&picture)
-                .tooltip_text(label)
-                .active(workspace.icon == shape)
-                .css_classes(["flat", "workspace-shape"])
-                .build();
-            if let Some(first) = buttons.first() {
-                button.set_group(Some(first));
-            }
-            button.connect_toggled(clone!(
-                #[strong]
-                change,
-                #[weak]
-                emoji,
-                move |button| {
-                    if button.is_active() {
-                        emoji.set_text("");
-                        change(&|w| w.icon = shape.into());
-                    }
-                }
-            ));
-            shapes.insert(&button, -1);
-            buttons.push(button);
-        }
-        emoji.connect_changed(clone!(
+        let last = self.app.workspaces.all().len() < 2;
+        let editor = r3dbrowser_widgets::editors::workspace(&workspace, last, clone!(
             #[strong]
             change,
-            move |emoji| {
-                let text = emoji.text().trim().to_string();
-                if !text.is_empty() {
-                    buttons.iter().for_each(|b| b.set_active(false));
-                    change(&|w| w.icon = text.clone());
-                }
-            }
+            move |edit| change(edit)
         ));
-        let pictures = adw::PreferencesGroup::new();
-        pictures.add(&emoji);
-
-        let colors = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
-        let mut first: Option<gtk::ToggleButton> = None;
-        for (i, (label, _)) in COLORS.iter().enumerate() {
-            let swatch = gtk::ToggleButton::builder()
-                .tooltip_text(*label)
-                .active(i == workspace.color % COLORS.len())
-                .css_classes(["group-swatch".to_string(), format!("group-{i}")])
-                .build();
-            match &first {
-                Some(first) => swatch.set_group(Some(first)),
-                None => first = Some(swatch.clone()),
-            }
-            swatch.connect_toggled(clone!(
-                #[strong]
-                change,
-                move |swatch| {
-                    if swatch.is_active() {
-                        change(&|w| w.color = i);
-                    }
-                }
-            ));
-            colors.append(&swatch);
-        }
+        let (name, delete) = (editor.name, editor.delete);
 
         // Where its new tabs open.
         let containers = self.app.containers.all();
@@ -559,33 +483,9 @@ impl Browser {
         let tabs = adw::PreferencesGroup::new();
         tabs.add(&container);
 
-        let delete = gtk::Button::builder().label("Delete Workspace…").css_classes(["destructive-action"]).build();
-        // The last workspace stays.
-        delete.set_visible(self.app.workspaces.all().len() > 1);
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(6)
-            .margin_bottom(18)
-            .margin_start(18)
-            .margin_end(18)
-            .build();
-        for part in [fields.upcast_ref::<gtk::Widget>(), shapes.upcast_ref(), pictures.upcast_ref(), colors.upcast_ref(), tabs.upcast_ref()] {
-            content.append(part);
-        }
-        content.append(&delete);
-        let toolbar = adw::ToolbarView::builder().content(&content).build();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        let dialog = adw::Dialog::builder().title("Workspace").content_width(400).child(&toolbar).build();
+        editor.content.insert_child_after(&tabs, Some(&editor.colors));
+        let dialog = adw::Dialog::builder().title("Workspace").content_width(400).child(&editor.root).build();
 
-        name.connect_changed(clone!(
-            #[strong]
-            change,
-            move |name| {
-                let text = name.text().to_string();
-                change(&|w| w.name = text.clone());
-            }
-        ));
         name.connect_entry_activated(clone!(
             #[weak]
             dialog,

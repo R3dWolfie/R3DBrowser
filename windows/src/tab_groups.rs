@@ -6,6 +6,7 @@ use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib};
 use r3dbrowser_core::groups::{self, Group};
+use r3dbrowser_widgets::editors;
 use r3dbrowser_widgets::sidebar::Target;
 use r3dbrowser_widgets::tabbar::dot;
 use std::rc::Rc;
@@ -232,50 +233,17 @@ impl Browser {
     /// drawn in the browser's window shows above a page.
     pub fn edit_group(self: &Rc<Self>, id: u32) {
         let Some((group, _)) = self.group(id) else { return };
-        let name = adw::EntryRow::builder().title("Name").text(&group.name).build();
-        let fields = adw::PreferencesGroup::new();
-        fields.add(&name);
-        let colors = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
-        let mut first: Option<gtk::ToggleButton> = None;
-        for (i, (label, _)) in groups::COLORS.iter().enumerate() {
-            let swatch = gtk::ToggleButton::builder().tooltip_text(*label).active(i == group.color).css_classes(["group-swatch".to_string(), format!("group-{i}")]).build();
-            match &first {
-                Some(first) => swatch.set_group(Some(first)),
-                None => first = Some(swatch.clone()),
-            }
-            swatch.connect_toggled(clone!(
-                #[weak(rename_to = this)]
-                self,
-                move |swatch| {
-                    if swatch.is_active() {
-                        this.change_group(id, |group| group.color = i);
-                    }
-                }
-            ));
-            colors.append(&swatch);
-        }
-        let ungroup = gtk::Button::builder().label("Ungroup").hexpand(true).build();
-        let close = gtk::Button::builder().label("Close Group").hexpand(true).css_classes(["destructive-action"]).build();
-        let buttons = gtk::Box::builder().spacing(8).homogeneous(true).build();
-        buttons.append(&ungroup);
-        buttons.append(&close);
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(6).margin_bottom(18).margin_start(18).margin_end(18).build();
-        content.append(&fields);
-        content.append(&colors);
-        content.append(&buttons);
-        let toolbar = adw::ToolbarView::builder().content(&content).build();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        let window = adw::Window::builder().transient_for(self.window()).modal(true).title("Tab Group").default_width(380).resizable(false).content(&toolbar).build();
-        crate::spaces::closes_on_escape(&window);
-
-        name.connect_changed(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |name| {
-                this.change_group(id, |group| group.name = name.text().into());
+        let this = Rc::downgrade(self);
+        let editor = editors::group(&group, move |edit| {
+            if let Some(this) = this.upgrade() {
+                this.change_group(id, |group| edit(group));
                 this.save_soon();
             }
-        ));
+        });
+        let (name, ungroup, close) = (editor.name, editor.ungroup, editor.close);
+        let window = adw::Window::builder().transient_for(self.window()).modal(true).title("Tab Group").default_width(380).resizable(false).content(&editor.root).build();
+        crate::spaces::closes_on_escape(&window);
+
         name.connect_entry_activated(clone!(
             #[weak]
             window,
