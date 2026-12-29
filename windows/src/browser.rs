@@ -1806,8 +1806,9 @@ fn main_menu() -> gio::Menu {
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &crate::tabs::menu());
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Translate Page", "translate-page"), ("Summarize with Kagi", "summarize-kagi"), ("QR Code for This Page", "qr-code"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Install as App…", "install-app"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
-    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
-    menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Task Manager", "task-manager"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions"), ("Sync", "sync")]));
+    menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Task Manager", "task-manager"), ("Developer Tools", "inspect"), ("Import from Another Browser…", "import"), ("Update Ad Blocker", "update-filters"), ("Keyboard Shortcuts", "shortcuts"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("Quit", "quit")]));
     menu
 }
 
