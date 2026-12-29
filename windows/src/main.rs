@@ -19,6 +19,7 @@ mod crash;
 mod default_browser;
 mod dialogs;
 mod downloads;
+mod drops;
 mod elsewhere;
 mod errors;
 mod extensions;

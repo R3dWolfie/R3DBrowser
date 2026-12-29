@@ -154,15 +154,11 @@ impl Browser {
         let parts = self.parts();
         // A link dragged onto the tabs opens in a tab of its own.
         for tabs in [self.tab_bar(), parts.sidebar.root.upcast_ref()] {
-            let drop = gtk::DropTarget::new(glib::Type::STRING, gdk::DragAction::COPY);
-            drop.connect_drop(clone!(
+            crate::drops::take_text(tabs, clone!(
                 #[weak(rename_to = this)]
                 self,
-                #[upgrade_or]
-                false,
-                move |_, value, _, _| value.get::<String>().is_ok_and(|text| this.drop_link(&text))
+                move |text| this.drop_link(&text)
             ));
-            tabs.add_controller(drop);
         }
         let overview = gtk::Button::builder().icon_name("view-grid-symbolic").tooltip_text("Tab overview").action_name("win.tab-overview").css_classes(["flat"]).build();
         let strip = self.strip();
@@ -291,12 +287,11 @@ impl Browser {
         self.window().add_action(&edit);
     }
 
-    /// Opens what was dropped on the tabs, if it is an address. Returns whether it was.
-    fn drop_link(self: &Rc<Self>, text: &str) -> bool {
+    /// Opens what was dropped on the tabs, if it is an address.
+    fn drop_link(self: &Rc<Self>, text: &str) {
         let first = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'));
-        let Some(uri) = first.filter(|line| line.starts_with("http://") || line.starts_with("https://")) else { return false };
+        let Some(uri) = first.filter(|line| line.starts_with("http://") || line.starts_with("https://")) else { return };
         self.open(uri, true);
-        true
     }
 
     /// Shows the tab bar or the sidebar, as the settings say.

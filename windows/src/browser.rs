@@ -300,6 +300,16 @@ impl Browser {
         let bar = UrlBar::new();
         // A window of its own: nothing GTK draws can be seen on top of WebKit's window.
         bar.attach_window();
+        crate::drops::take_text(&bar.entry, clone!(
+            #[weak(rename_to = entry)]
+            bar.entry,
+            move |text| {
+                let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+                entry.grab_focus();
+                entry.set_text(line);
+                entry.set_position(-1);
+            }
+        ));
         // The menu's list of bookmarks, filled when the menu opens.
         let (bookmarks, elsewhere) = (gio::Menu::new(), gio::Menu::new());
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();

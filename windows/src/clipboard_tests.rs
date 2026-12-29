@@ -219,7 +219,11 @@ const COPY_MOVE_LINK: u32 = 7;
 /// Holds what is on the clipboard over a place of the page until the page has answered, and lets it go there.
 /// Returns what Windows was told would become of it: 1 for a copy.
 async fn drop_at(browser: &Browser, x: i32, y: i32) -> u32 {
-    let window = window(browser);
+    drop_on(window(browser), x, y).await
+}
+
+/// The same with any window, such as the browser's own.
+async fn drop_on(window: HWND, x: i32, y: i32) -> u32 {
     let mut at = POINT { x, y };
     // SAFETY: the pointer Windows keeps for the window's drop target, and the clipboard as something dragged. Both
     // are COM objects of this thread, called the way Windows calls them.
@@ -289,6 +293,17 @@ file.onchange = async () => got.content = 'field: ' + await file.files[0].text()
         until_page_says(&browser, "return field.value", "a word").await;
         println!("ok: text is dropped");
         assert_eq!(drop_at(&browser, 600, 420).await, 0, "text that nothing takes is not accepted");
+
+        // A link on the tabs opens in a tab of its own.
+        let tabs = browser.tabs.n_pages();
+        put(page, &[(TEXT, bytes(&format!("{site}/")))]);
+        let bar = browser.tab_bar().compute_bounds(browser.window()).unwrap();
+        let (left, top) = browser.window().surface_transform();
+        let scale = browser.window().surface().unwrap().scale();
+        let at = |value: f32, shadow: f64| ((f64::from(value) + shadow) * scale) as i32;
+        assert_eq!(drop_on(browser.hwnd(), at(bar.x() + bar.width() / 2.0, left), at(bar.y() + bar.height() / 2.0, top)).await, 1);
+        until("the link is opened", || browser.tabs.n_pages() == tabs + 1).await;
+        go(&browser, &site, "Drop").await;
 
         // Beside everything that takes files, one is opened.
         put(page, &[(FILES, files(&[&file]))]);
