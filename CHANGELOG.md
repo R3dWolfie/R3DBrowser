@@ -12,6 +12,10 @@ release whose number is higher than its own.
 - Windows: what you type is checked for spelling by Windows itself, in the languages of your list there. A
   right click on a marked word offers corrections, and "Learn Spelling" adds it to your own words.
 - Spell checking can be switched off in the settings.
+- Video calls in web pages, where the installed WebKitGTK has WebRTC, as on Arch Linux. It would show every
+  site this computer's addresses, so only Discord, Meet, Teams and other sites for calls find it, and those
+  you allow under the lock. The settings can also give it to all sites or switch it off completely.
+  It needs GStreamer's "bad" plugins (`gst-plugins-bad` on Arch).
 - Netflix, Spotify, Disney+ and others that play only in browsers with a licence for their protection:
   the browser offers to open them in Firefox or another one that has it. The settings can make that automatic.
 - Windows: the tabs of the last ordinary window come back too if a private one was closed after it.

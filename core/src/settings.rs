@@ -35,6 +35,15 @@ pub enum Elsewhere {
     Never,
 }
 
+/// Which sites find WebRTC, for calls.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Calls {
+    /// Those known for calls and those the user allows, with "calls" in `permissions`.
+    CallSites,
+    Everywhere,
+    Off,
+}
+
 /// How much is done against sites that recognise the computer by how it draws and sounds.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum Fingerprinting {
@@ -120,6 +129,7 @@ pub struct Settings {
     pub spell_check: bool,
     /// Netflix and the like.
     pub elsewhere: Elsewhere,
+    pub calls: Calls,
     /// Sites can differ, with "autoplay" in `permissions`.
     pub autoplay: Autoplay,
     /// Sites can go without, with "fingerprinting" in `permissions`. Private windows never do.
@@ -228,6 +238,7 @@ impl Default for Settings {
             reject_cookies: true,
             spell_check: true,
             elsewhere: Elsewhere::Ask,
+            calls: Calls::CallSites,
             autoplay: Autoplay::BlockAudio,
             fingerprinting: Fingerprinting::Standard,
             permissions: BTreeMap::new(),

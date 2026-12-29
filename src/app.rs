@@ -61,6 +61,8 @@ pub struct App {
     /// The session file as it was at the start, until the tabs are restored from it.
     saved_session: RefCell<Value>,
     pub web_settings: webkit6::Settings,
+    /// The same with WebRTC, for pages that may make calls.
+    pub call_settings: webkit6::Settings,
     /// Added to views where ads are blocked.
     pub youtube_script: UserScript,
     pub logo: gdk::Texture,
@@ -98,6 +100,32 @@ fn web_context() -> WebContext {
     WebContext::builder().memory_pressure_settings(&memory).build()
 }
 
+/// The settings of WebKit for pages without WebRTC, and for those that may make calls. The same
+/// where the installed WebKit has none.
+fn web_settings() -> (webkit6::Settings, webkit6::Settings) {
+    let make = |calls| {
+        webkit6::Settings::builder()
+            .enable_developer_extras(true)
+            .enable_back_forward_navigation_gestures(true)
+            // Every wish for a new window is put to `Browser`, which blocks the unasked ones
+            // and says so. WebKit would block them without a word.
+            .javascript_can_open_windows_automatically(true)
+            .enable_webrtc(calls)
+            .build()
+    };
+    let without = make(false);
+    let feature = |name: &str| {
+        let all = webkit6::Settings::all_features()?;
+        (0..all.length()).filter_map(|at| all.get(at)).find(|feature| feature.identifier().as_deref() == Some(name))
+    };
+    // What changes the sound and picture of a call has a switch of its own, which stays on.
+    if let Some(feature) = feature("WebRTCEncodedTransform") {
+        without.set_feature_enabled(&feature, false);
+    }
+    let with = if feature("PeerConnection").is_some() { make(true) } else { without.clone() };
+    (without, with)
+}
+
 impl App {
     pub fn new(gtk: &adw::Application, data_dir: &Path) -> Rc<Self> {
         Self::start(gtk, data_dir, None)
@@ -130,6 +158,7 @@ impl App {
             std::fs::read(data_dir.join("session.json")).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default();
         // Read before the first tab, which notes the time it is made.
         let clock = serde_json::from_value(saved_session["clock"].clone()).unwrap_or_default();
+        let (web_settings, call_settings) = web_settings();
         let this = Rc::new(Self {
             workspaces: crate::workspaces::Workspaces::load(data_dir),
             clock: Cell::new(clock),
@@ -149,13 +178,8 @@ impl App {
             context: web_context(),
             containers: crate::containers::Containers::load(data_dir, &cache),
             session,
-            web_settings: webkit6::Settings::builder()
-                .enable_developer_extras(true)
-                .enable_back_forward_navigation_gestures(true)
-                // Every wish for a new window is put to `Browser`, which blocks the unasked ones
-                // and says so. WebKit would block them without a word.
-                .javascript_can_open_windows_automatically(true)
-                .build(),
+            web_settings,
+            call_settings,
             youtube_script: UserScript::new(
                 include_str!("youtube.js"),
                 UserContentInjectedFrames::AllFrames,
@@ -474,8 +498,10 @@ impl App {
         });
         self.apply_theme();
         self.apply_keys();
-        self.web_settings.set_default_font_size(self.settings.borrow().font_size);
-        self.web_settings.set_minimum_font_size(self.settings.borrow().min_font_size);
+        for web in [&self.web_settings, &self.call_settings] {
+            web.set_default_font_size(self.settings.borrow().font_size);
+            web.set_minimum_font_size(self.settings.borrow().min_font_size);
+        }
         self.context.set_spell_checking_enabled(self.settings.borrow().spell_check);
         self.apply_to_containers();
         let windows = self.windows.borrow().clone();

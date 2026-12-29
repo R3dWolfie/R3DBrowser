@@ -3,6 +3,7 @@ mod app;
 mod apps;
 mod apps_page;
 mod autoplay;
+mod calls;
 mod blocker;
 mod browser;
 mod consent;

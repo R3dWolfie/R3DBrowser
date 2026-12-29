@@ -198,6 +198,11 @@ pub struct Tab {
     hiding: RefCell<Option<(String, UserStyleSheet)>>,
     /// The fingerprinting protection `view` has.
     pub(crate) fingerprint: RefCell<Option<crate::fingerprint::Installed>>,
+    pub(crate) calls: RefCell<Option<crate::calls::Installed>>,
+    /// The address of the page that is shown.
+    pub(crate) shown: RefCell<String>,
+    /// Another page opened it, and may wait for an answer from it.
+    pub(crate) from_page: Cell<bool>,
     group: Cell<Option<u32>>,
     /// The container whose cookies and site data the tab uses, if any. Never in a private window.
     pub(crate) container: Cell<Option<u32>>,
@@ -475,6 +480,9 @@ impl Browser {
             dark: Cell::default(),
             hiding: RefCell::default(),
             fingerprint: RefCell::default(),
+            calls: Default::default(),
+            shown: RefCell::default(),
+            from_page: Cell::default(),
             // A tab opened from a grouped tab belongs with it.
             group: Cell::new(parent.and_then(|p| self.tab_of(p)).and_then(|t| t.group.get())),
             // And a tab opened from a tab in a container stays in it.
@@ -520,6 +528,7 @@ impl Browser {
         tab.guessed.replace(if guessed { uri.clone() } else { String::new() });
         let view = tab.view.borrow().clone(); // Ends the borrow: `make_view` replaces the value.
         let view = view.unwrap_or_else(|| self.make_view(&tab, None));
+        crate::calls::prepare(self, &view, &uri);
         extensions::headers::load(self, &view, &uri);
         view.grab_focus();
     }
@@ -570,6 +579,7 @@ impl Browser {
                 return;
             }
         }
+        crate::calls::prepare(self, &view, &uri);
         extensions::headers::load(self, &view, &uri);
     }
 
@@ -712,7 +722,9 @@ impl Browser {
             self.connect_passwords(tab, &content);
         }
         crate::consent::connect(tab, &content);
-        let view = WebView::builder().user_content_manager(&content).settings(&self.app.web_settings);
+        tab.from_page.set(opener.is_some());
+        let settings = opener.and_then(WebViewExt::settings).unwrap_or(self.app.web_settings.clone());
+        let view = WebView::builder().user_content_manager(&content).settings(&settings);
         let context = tab.control.borrow().as_ref().map(|c| c.context.clone());
         let view = match opener {
             Some(opener) => view.related_view(opener),
@@ -736,7 +748,9 @@ impl Browser {
         tab.hiding.take();
         // What a new window shows first, before anything loads, is its opener's.
         tab.fingerprint.take();
+        tab.calls.take();
         crate::fingerprint::update(self, tab, &opener.and_then(|o| o.uri()).unwrap_or_default());
+        crate::calls::update(self, tab);
         tab.failed.take();
         tab.cover_with(None);
         tab.committed.take();
@@ -832,6 +846,8 @@ impl Browser {
                     let uri = view.uri().unwrap_or_default();
                     // For a page that came back whole from history, without an answer to wait for.
                     crate::fingerprint::update(&this, &tab, &uri);
+                    crate::calls::update(&this, &tab);
+                    crate::calls::settle(&this, &tab, &uri);
                     tab.committed.replace(passwords::origin(&uri).unwrap_or_else(|| uri.into()));
                     tab.close_panel("popup"); // It was about the page that is gone.
                     tab.forget_forms();
@@ -1012,6 +1028,10 @@ impl Browser {
             // last moment to give it the protection of its own site.
             if response.is_main_frame_main_resource() && let Some(uri) = response.response().and_then(|r| r.uri()) {
                 crate::fingerprint::update(self, tab, &uri);
+                crate::calls::update(self, tab);
+                if crate::calls::cross(self, tab, &uri, response) {
+                    return true;
+                }
             }
         }
         false

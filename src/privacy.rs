@@ -15,7 +15,7 @@ use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
 
 /// What a site can be allowed for good: the name in the settings file, and the one people see.
 const KINDS: &[(&str, &str)] =
-    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::autoplay::KIND, "Autoplay"), (crate::fingerprint::KIND, "Fingerprinting"), (crate::dark::KIND, "Dark pages")];
+    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::calls::KIND, "Calls"), (crate::autoplay::KIND, "Autoplay"), (crate::fingerprint::KIND, "Fingerprinting"), (crate::dark::KIND, "Dark pages")];
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {
@@ -394,6 +394,19 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
             #[weak]
             app,
             move |at| app.change(|s| s.autoplay = crate::autoplay::CHOICES[at].1)
+        ),
+    ));
+    let choices: Vec<&str> = crate::calls::CHOICES.iter().map(|c| c.0).collect();
+    let chosen = crate::calls::CHOICES.iter().position(|c| c.1 == app.settings.borrow().calls).unwrap_or_default();
+    group.add(&choice(
+        "Calls in web pages (WebRTC)",
+        "A site that has it can learn this computer's addresses, behind some VPNs too. The lock in the address bar allows it on one site",
+        &choices,
+        chosen,
+        clone!(
+            #[weak]
+            app,
+            move |at| app.change(|s| s.calls = crate::calls::CHOICES[at].1)
         ),
     ));
     let choices: Vec<&str> = crate::browser::ELSEWHERE.iter().map(|c| c.0).collect();

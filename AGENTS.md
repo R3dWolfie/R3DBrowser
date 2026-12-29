@@ -66,6 +66,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/wallet_page.rs` | The cards and addresses on that page |
 | `src/default_browser.rs` | Desktop entry, icon and `xdg-settings`. Tests must never run it on the real home |
 | `src/fingerprint.rs` | Fingerprinting protection: a seed for each site and session, and which tabs get `src/fingerprint.js`, the noise in what a page reads back |
+| `core/src/calls.rs`, `src/calls.rs` | Calls in web pages (WebRTC): which sites find it, WebKit's switch for each tab, and the script behind that |
 | `src/browser/elsewhere.rs` | Netflix and the like, which WebKit has no key for: the offer to open them in Firefox or another browser that has one. The services are in `core/src/elsewhere.rs` |
 | `core/src/dark.rs`, `src/dark.rs` | Dark pages: which pages get `src/dark.js`, which looks whether a page is light, and `src/dark.css`, which turns it dark. In `src/`, the tabs of the Linux version and the site's switch |
 | `src/autoplay.rs` | Whether a site may start video and sound by itself: the rule WebKit gets for each navigation |

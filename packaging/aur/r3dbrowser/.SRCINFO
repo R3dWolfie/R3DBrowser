@@ -22,6 +22,7 @@ pkgbase = r3dbrowser
 	depends = gcc-libs
 	depends = glibc
 	optdepends = nss: import passwords from Firefox
+	optdepends = gst-plugins-bad: video calls in web pages
 	source = r3dbrowser::git+https://github.com/R3dWolfie/R3DBrowser.git#tag=v0.3.0
 	sha256sums = SKIP
 

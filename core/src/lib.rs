@@ -2,6 +2,7 @@
 //! and nothing decides where the profile is: each shell hands its data directory in.
 pub mod address;
 pub mod autoplay;
+pub mod calls;
 pub mod consent;
 pub mod crash;
 pub mod dark;

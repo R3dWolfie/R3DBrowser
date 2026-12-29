@@ -127,6 +127,9 @@ impl Host for Browser {
         if let Some(line) = crate::fingerprint::site_row(self, uri, popover) {
             content.append(&line);
         }
+        if let Some(line) = crate::calls::site_row(self, uri, popover) {
+            content.append(&line);
+        }
         if let Some(line) = crate::dark::site_row(self, uri, popover) {
             content.append(&line);
         }
