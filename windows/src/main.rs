@@ -17,6 +17,7 @@ mod icons;
 mod import;
 mod keys;
 mod net;
+mod newtab;
 mod password_window;
 mod passwords;
 mod print;

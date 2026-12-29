@@ -2,6 +2,7 @@
 pub mod extensions;
 pub mod history_view;
 pub mod icons;
+pub mod newtab;
 pub mod prefs;
 pub mod prefs_groups;
 pub mod shortcuts;

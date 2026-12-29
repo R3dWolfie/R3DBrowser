@@ -198,6 +198,12 @@ mod tests {
         println!("ok: {uri} shows {}", title(browser));
     }
 
+    /// The button with this tooltip, somewhere inside `root`.
+    fn button(root: &gtk::Widget, tip: &str) -> Option<gtk::Button> {
+        let own = root.downcast_ref::<gtk::Button>().filter(|button| button.tooltip_text().is_some_and(|text| text == tip)).cloned();
+        own.or_else(|| std::iter::successors(root.first_child(), |child| child.next_sibling()).find_map(|child| button(&child, tip)))
+    }
+
     /// What a script says in the page in front.
     async fn ask(browser: &Rc<Browser>, script: &str) -> String {
         let said = Rc::new(RefCell::new(None));
@@ -208,7 +214,8 @@ mod tests {
     }
 
     /// What the settings say reaches pages that are open, the windows and the keys; a start opens
-    /// what it is set to; cookies of other sites are refused, and clearing forgets. Needs our own
+    /// what it is set to; a blank tab has shortcuts to sites; cookies of other sites are refused, and
+    /// clearing forgets. Needs our own
     /// build of WebKit; opens windows for some seconds.
     /// usage: cargo test -- --ignored settings_take_effect
     #[test]
@@ -280,6 +287,26 @@ mod tests {
             browser.change(|s| s.keys.clear());
             assert_eq!(app.accels_for_action("win.new-tab"), ["<Control>t"]);
             println!("ok: shortcuts");
+
+            // A blank tab shows shortcuts to sites, which open them and can be removed.
+            let home = format!("{site}/home");
+            browser.store.pin(None, &home, "Start").unwrap();
+            browser.open("", true);
+            let page = || browser.tabs.selected_page().map(|page| page.child()).unwrap();
+            let tile = || button(&page(), &format!("Start\n{home}"));
+            until("the shortcut on the new tab page", || browser.tabs.n_pages() == 2 && tile().is_some()).await;
+            tile().unwrap().emit_clicked();
+            until("the shortcut's page", || title(&browser) == "Home").await;
+            browser.open("", true);
+            until("the shortcut in the next blank tab", || tile().is_some()).await;
+            tile().unwrap().activate_action("tile.remove", None).unwrap();
+            until("the shortcut to go once it is removed", || tile().is_none()).await;
+            let blank = browser.current().unwrap();
+            browser.close_page(blank.page());
+            until("the blank tab to close", || browser.tabs.n_pages() == 2).await;
+            let shortcut = browser.current().unwrap();
+            browser.close_page(shortcut.page());
+            until("one tab again", || browser.tabs.n_pages() == 1).await;
 
             // New tabs open the home page if that is wanted, and the home command goes there.
             browser.change(|s| s.new_tab_is_homepage = true);

@@ -1505,25 +1505,7 @@ impl Browser {
 
     /// What a tab without an address shows.
     pub fn blank_page(self: &Rc<Self>) -> gtk::Widget {
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(32)
-            .valign(gtk::Align::Center)
-            .css_classes(["new-tab-column"])
-            .build();
-        column.append(&gtk::Image::builder().paintable(&self.logo).pixel_size(104).build());
-        let pill = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        pill.append(&gtk::Image::from_icon_name("system-search-symbolic"));
-        pill.append(&gtk::Label::new(Some("Search or enter address")));
-        let search = gtk::Button::builder().child(&pill).css_classes(["search-pill"]).action_name("win.address").build();
-        column.append(&adw::Clamp::builder().maximum_size(640).child(&search).build());
-        if self.private {
-            let text = "This window keeps no history, and forgets cookies and site data when the last private window closes. Downloads and bookmarks stay.";
-            let label = gtk::Label::builder().label(text).wrap(true).justify(gtk::Justification::Center).css_classes(["dim-label"]).build();
-            column.append(&adw::Clamp::builder().maximum_size(520).child(&label).build());
-        }
-        let clamp = adw::Clamp::builder().maximum_size(1000).child(&column).build();
-        gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).css_classes(["new-tab"]).build().upcast()
+        r3dbrowser_widgets::newtab::page::<Shared>(self, self.private)
     }
 
     fn restore(self: &Rc<Self>, tabs: &[Kept], front: i32) {
