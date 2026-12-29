@@ -62,11 +62,6 @@ impl View {
         view
     }
 
-    /// A load was asked for. WebKit says so itself only once the page has begun to answer.
-    pub fn expect_load(&self) {
-        self.loading.set(true);
-    }
-
     /// The process its page is in.
     #[cfg(test)]
     pub fn process(&self) -> u32 {

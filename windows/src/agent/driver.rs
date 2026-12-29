@@ -67,31 +67,43 @@ impl Drop for Asked {
     }
 }
 
+/// A load that WebKit was asked for is cancelled when another takes its place.
+const CANCELLED: i32 = -999;
+/// How long a page that was asked for may take to begin, and a step in the history to show
+/// whether it loads a page or only moves within the one that is there.
+const TO_BEGIN: Duration = Duration::from_secs(25);
+const TO_STEP: Duration = Duration::from_millis(500);
+
 /// One connection's hold on one tab.
 pub struct Grant {
     pub control: Rc<Control<Asked>>,
-    /// Back or Forward was asked for, and the page has not said yet whether it loads or only moves.
-    settling: Cell<u32>,
+    /// The agent asked the page to go somewhere, and the page has not said yet that it does:
+    /// WebKit tells of a load only once it has begun. Counted, so that each wait ends by itself.
+    expecting: Cell<u32>,
 }
 
 impl Grant {
     pub fn new(owner: u32) -> Self {
-        Self { control: Rc::new(Control::new(owner, shared::next_id())), settling: Cell::default() }
+        Self { control: Rc::new(Control::new(owner, shared::next_id())), expecting: Cell::default() }
     }
 
+    fn expects(&self) -> bool {
+        self.expecting.get() != 0
+    }
+
+    /// The page has said what it does, or nothing is to be expected of it any more.
     fn settled(&self) {
-        self.settling.set(0);
+        self.expecting.set(0);
     }
 
-    /// WebKit tells of a load only once it has begun, and of a move inside a page at once.
-    /// Without either, half a second is as long as a step in the history is waited for.
-    fn settle(self: &Rc<Self>) {
+    /// Something was asked of the page that it begins within `limit`, or not at all.
+    fn expect(self: &Rc<Self>, limit: Duration) {
         thread_local!(static NEXT: Cell<u32> = const { Cell::new(1) });
         let number = NEXT.replace(NEXT.get().wrapping_add(1).max(1));
-        self.settling.set(number);
+        self.expecting.set(number);
         let grant = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(500), move || {
-            if let Some(grant) = grant.upgrade().filter(|grant| grant.settling.get() == number) {
+        glib::timeout_add_local_once(limit, move || {
+            if let Some(grant) = grant.upgrade().filter(|grant| grant.expecting.get() == number) {
                 grant.settled();
                 grant.control.changed();
             }
@@ -142,8 +154,13 @@ impl Events for Watch {
     }
 
     fn failed(&self, uri: &str, code: i32, why: &str) {
-        self.grant.settled();
-        self.grant.control.load_failed();
+        // What ends as another page is asked for is the page before, not the one that was asked for.
+        if code == CANCELLED && self.grant.expects() {
+            self.grant.control.changed();
+        } else {
+            self.grant.settled();
+            self.grant.control.load_failed();
+        }
         self.inner.failed(uri, code, why);
     }
 
@@ -154,7 +171,13 @@ impl Events for Watch {
     /// Only to the web, and into frames that are empty: never to a file, an extension's page or
     /// one of the browser's own.
     fn may_go(&self, to: &Going) -> bool {
-        shared::may_go(to.uri) && self.inner.may_go(to)
+        let may = shared::may_go(to.uri) && self.inner.may_go(to);
+        if !may && to.whole_page {
+            // WebKit says nothing more of a page it was not let go to.
+            self.grant.settled();
+            self.grant.control.load_failed();
+        }
+        may
     }
 
     fn loads(&self, load: extension::Load) {
@@ -253,7 +276,7 @@ pub struct Driven {
 
 impl shared::Page for Driven {
     fn load(&self, uri: &str) {
-        self.view.expect_load();
+        self.grant.expect(TO_BEGIN);
         let (view, uri) = (self.view.clone(), uri.to_string());
         // Not before the ad blocker has found its lists, as with any page.
         self.browser.once_pages_may_load(move || view.load(&uri));
@@ -265,7 +288,7 @@ impl shared::Page for Driven {
 
     fn go_back(&self) {
         self.view.back();
-        self.grant.settle();
+        self.grant.expect(TO_STEP);
     }
 
     fn can_go_forward(&self) -> bool {
@@ -274,16 +297,16 @@ impl shared::Page for Driven {
 
     fn go_forward(&self) {
         self.view.forward();
-        self.grant.settle();
+        self.grant.expect(TO_STEP);
     }
 
     fn reload(&self) {
-        self.view.expect_load();
+        self.grant.expect(TO_BEGIN);
         self.view.reload(false);
     }
 
     fn is_loading(&self) -> bool {
-        self.view.is_loading() || self.grant.settling.get() != 0
+        self.view.is_loading() || self.grant.expects()
     }
 
     fn uri(&self) -> String {
