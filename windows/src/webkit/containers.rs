@@ -33,6 +33,20 @@ impl Engine {
         made.1.0
     }
 
+    /// A container's cookies are taken or refused as everyone's are. Said with every new page,
+    /// as for ordinary ones, and when the setting changes.
+    fn tell_container_about_cookies(&self, id: u32) {
+        let store = self.containers.0.borrow().get(&id).map(|made| made.0.0);
+        if let Some(store) = store {
+            self.tell_store_about_cookies(store);
+        }
+    }
+
+    pub(super) fn tell_containers_about_cookies(&self) {
+        let ids: Vec<u32> = self.containers.0.borrow().keys().copied().collect();
+        ids.into_iter().for_each(|id| self.tell_container_about_cookies(id));
+    }
+
     /// Lets go of a container's cookies and site data: for when it is deleted, once its pages are
     /// closed. What is on disk is the caller's to remove.
     pub fn forget_container(&self, id: u32) {
@@ -49,6 +63,8 @@ impl Engine {
 impl View {
     /// A page in a container, which keeps what sites store in `data`.
     pub fn in_container(engine: &Engine, id: u32, data: &Path, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
-        Self::for_page(engine.container(id, data), parent, events)
+        let view = Self::for_page(engine.container(id, data), parent, events);
+        engine.tell_container_about_cookies(id);
+        view
     }
 }

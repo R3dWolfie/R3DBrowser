@@ -248,7 +248,8 @@ impl Browser {
         });
         // The command's own keys work in the small window too.
         let keys = gtk::ShortcutController::new();
-        for key in crate::browser::keys_of("picture-in-picture") {
+        let keys_now = crate::browser::keys_of(&self.settings.borrow(), "picture-in-picture");
+        for key in &keys_now {
             let end = end.clone();
             let action = gtk::CallbackAction::new(move |_, _| {
                 end();

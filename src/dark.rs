@@ -5,7 +5,9 @@ use crate::passwords;
 use adw::prelude::*;
 use gtk::gio;
 use gtk::glib::{self, clone};
-pub use r3dbrowser_core::dark::{CHOICES, KIND, set_site, wanted};
+#[cfg(test)]
+pub use r3dbrowser_core::dark::KIND;
+pub use r3dbrowser_core::dark::{set_site, wanted};
 use r3dbrowser_core::dark::{STYLE, source};
 use std::cell::OnceCell;
 use std::rc::Rc;

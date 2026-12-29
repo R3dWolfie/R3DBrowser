@@ -235,6 +235,14 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_freeze_is_noted
+      - name: Test that settings take effect
+        # Text size, zoom, the toolbar, shortcuts, the home page, the settings window and its search,
+        # cookies of other sites, clearing. The last line printed says how far it came.
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture settings_take_effect
       - name: Test that a chosen file is read
         working-directory: windows
         timeout-minutes: 5

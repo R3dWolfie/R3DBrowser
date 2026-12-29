@@ -273,6 +273,24 @@ fn sites_of(pattern: &str, options: &str) -> Vec<String> {
     site.iter().filter(|d| valid(d)).map(|d| d.to_string()).collect()
 }
 
+/// Whether a filter list can be at this address.
+pub fn valid_list(url: &str) -> bool {
+    let rest = url.strip_prefix("https://").or(url.strip_prefix("http://")).unwrap_or_default();
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    crate::address::host_of(host).is_some() && !path.is_empty() && !url.contains(char::is_whitespace)
+}
+
+/// "5 minutes ago"
+pub fn ago(seconds: u64) -> String {
+    let (n, unit) = match seconds {
+        0..60 => return "just now".into(),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86400 => (seconds / 3600, "hour"),
+        _ => (seconds / 86400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

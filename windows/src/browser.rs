@@ -2,7 +2,7 @@
 use crate::blocker::Blocker;
 use crate::history::{self, Places};
 use crate::shared::{Kept, KeptWindow, Shared};
-use crate::settings::{ACCENTS, Autoplay, Fingerprinting, Scheme, Settings};
+use crate::settings::{ACCENTS, Autoplay, Fingerprinting, Scheme, Settings, Startup};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::passwords::Vault;
@@ -40,7 +40,7 @@ const fn action(name: &'static str, keys: &'static [&'static str], run: fn(&Rc<B
 
 /// The commands of the Linux version that work here, with its names and shortcuts.
 const ACTIONS: &[Action] = &[
-    action("new-tab", &["<Ctrl>t"], |b| b.open("", true)),
+    action("new-tab", &["<Ctrl>t"], |b| b.new_tab()),
     action("close-tab", &["<Ctrl>w"], |b| b.close_tab()),
     action("close-other-tabs", &[], |b| b.close_other_tabs()),
     action("close-tabs-right", &[], |b| b.close_tabs_to_the_right()),
@@ -52,7 +52,7 @@ const ACTIONS: &[Action] = &[
     action("move-tab-to-window", &[], |b| b.move_tab_to_new_window()),
     action("history", &["<Ctrl>h"], history_view::show),
     action("clear-history", &["<Ctrl><Shift>Delete"], |b| history_view::clear(b, || {})),
-    action("downloads", &["<Ctrl>j", "<Ctrl><Shift>y"], |b| b.show_downloads()),
+    action("downloads", &["<Ctrl><Shift>y", "<Ctrl>j"], |b| b.show_downloads()),
     action("sleep-tab", &[], |b| b.sleep_tab()),
     action("new-window", &["<Ctrl>n"], |b| drop(b.open_window(false))),
     action("new-private-window", &["<Ctrl><Shift>p"], |b| drop(b.open_window(true))),
@@ -83,8 +83,10 @@ const ACTIONS: &[Action] = &[
     action("tab-7", &["<Ctrl>7"], |b| b.select_tab(6)),
     action("tab-8", &["<Ctrl>8"], |b| b.select_tab(7)),
     action("last-tab", &["<Ctrl>9"], |b| b.select_tab(b.tabs.n_pages() - 1)),
+    action("home", &["<Alt>Home"], |b| b.go_home()),
     action("address", &["<Ctrl>l", "F6"], |b| b.focus_address()),
     action("bookmark", &["<Ctrl>d"], |b| b.toggle_bookmark()),
+    action("bookmarks", &["<Ctrl><Shift>o"], r3dbrowser_widgets::bookmarks::show),
     action("back", &["<Alt>Left"], |b| b.go_back()),
     action("forward", &["<Alt>Right"], |b| b.with_view(|v| v.forward())),
     action("reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
@@ -104,19 +106,26 @@ const ACTIONS: &[Action] = &[
     action("save-page", &["<Ctrl>s"], |b| b.save_page()),
     action("screenshot", &["<Ctrl><Shift>s"], |b| b.screenshot()),
     action("picture-in-picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
-    action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
-    action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
-    action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
+    action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.zoom(Some(1.1))),
+    action("zoom-out", &["<Ctrl>minus"], |b| b.zoom(Some(1.0 / 1.1))),
+    action("zoom-reset", &["<Ctrl>0"], |b| b.zoom(None)),
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
     action("task-manager", &["<Shift>Escape"], crate::tasks::show),
     action("command-palette", &["<Ctrl>k"], crate::palette::open),
     action("passwords", &[], password_window::open),
+    action("shortcuts", &["<Ctrl>question"], |b| r3dbrowser_widgets::shortcuts::show::<Shared>(b, None)),
     action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
+    action("sync", &[], |b| settings_window::open(b, "sync")),
     action("extensions", &[], |b| settings_window::open(b, "extensions")),
     action("check-for-updates", &[], |b| b.check_for_updates(true)),
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
+
+/// Every command's name, and the default shortcuts of those that only this version has.
+pub fn actions() -> impl Iterator<Item = (&'static str, &'static [&'static str])> {
+    ACTIONS.iter().map(|action| (action.name, action.keys))
+}
 
 /// A page that fills the screen, as a video does.
 struct FullScreen {
@@ -178,6 +187,8 @@ pub struct Browser {
     back: gtk::Button,
     forward: gtk::Button,
     reload: gtk::Button,
+    /// Only there if the settings say so.
+    pub home: gtk::Button,
     menu: gtk::MenuButton,
     pub downloads_button: gtk::MenuButton,
     /// Sites where a private window blocks ads differently from the saved choice.
@@ -218,23 +229,26 @@ pub fn commands() -> impl Iterator<Item = &'static str> {
     ACTIONS.iter().map(|action| action.name)
 }
 
-/// The keys of a command.
-pub fn keys_of(name: &str) -> &'static [&'static str] {
-    ACTIONS.iter().find(|action| action.name == name).map_or(&[], |action| action.keys)
+/// The keys of a command as they are now: the user's own, or the defaults.
+pub fn keys_of(settings: &Settings, name: &str) -> Vec<String> {
+    let own = ACTIONS.iter().find(|action| action.name == name).map_or(&[][..], |action| action.keys);
+    crate::shortcuts::keys(settings, name, own)
 }
 
 /// The command for a key, if it has one. `key` is the one without Shift, such as "t" or "1".
-fn command(key: gdk::Key, held: gdk::ModifierType) -> Option<&'static Action> {
-    ACTIONS.iter().find(|action| {
-        action.keys.iter().filter_map(|keys| gtk::accelerator_parse(*keys)).any(|(k, m)| k == key.to_lower() && m == held)
-    })
+fn command(settings: &Settings, key: gdk::Key, held: gdk::ModifierType) -> Option<&'static Action> {
+    let name = crate::shortcuts::pressed(settings, key, held)?;
+    ACTIONS.iter().find(|action| action.name == name)
 }
 
 impl Browser {
     /// The browser as it was when it was closed. Returns the window that was used last.
     pub fn new(app: &adw::Application, data: &Path) -> Rc<Self> {
         let shared = Shared::open(data);
-        let mut saved = shared.saved_tabs();
+        let startup = shared.settings.borrow().startup;
+        // Left by a restart into a new version, which brings the tabs back whatever the setting.
+        let restarted = std::fs::remove_file(data.join("restore-once")).is_ok();
+        let mut saved = if startup == Startup::RestoreTabs || restarted { shared.saved_tabs() } else { Vec::new() };
         // The first start, or one after a start with nothing open.
         if saved.is_empty() {
             saved.push(KeptWindow::default());
@@ -242,7 +256,11 @@ impl Browser {
         let mut last = None;
         for kept in &saved {
             let window = Self::build(app, shared.clone(), false);
-            window.restore(kept);
+            if kept.tabs.is_empty() {
+                window.start_with(startup == Startup::Homepage);
+            } else {
+                window.restore(kept);
+            }
             if let Some(before) = last.replace(window)
                 && !crate::apps::unshown()
             {
@@ -262,7 +280,7 @@ impl Browser {
     /// Another window with a blank tab.
     pub fn open_window(&self, private: bool) -> Rc<Self> {
         let window = self.empty_window(private);
-        window.open("", true);
+        if private { window.open("", true) } else { window.new_tab() }
         window.present();
         window
     }
@@ -273,6 +291,7 @@ impl Browser {
         let back = button("go-previous-symbolic", "Back", "back");
         let forward = button("go-next-symbolic", "Forward", "forward");
         let reload = button("view-refresh-symbolic", "Reload", "reload-or-stop");
+        let home = button("go-home-symbolic", "Homepage", "home");
         let bar = UrlBar::new();
         // A window of its own: nothing GTK draws can be seen on top of WebKit's window.
         bar.attach_window();
@@ -289,6 +308,7 @@ impl Browser {
                 if button.menu_model().is_none() {
                     let marks = gio::Menu::new();
                     marks.append(Some("Bookmark This Page"), Some("win.bookmark"));
+                    marks.append(Some("Show All Bookmarks"), Some("win.bookmarks"));
                     marks.append_section(None, &bookmarks);
                     let model = main_menu();
                     model.insert_submenu(1, Some("Bookmarks"), &marks);
@@ -301,6 +321,7 @@ impl Browser {
         header.pack_start(&back);
         header.pack_start(&forward);
         header.pack_start(&reload);
+        header.pack_start(&home);
         header.pack_end(&menu);
         if private {
             let mark = gtk::Box::builder().spacing(6).tooltip_text("Nothing done in this window is remembered").css_classes(["private-mark"]).build();
@@ -374,6 +395,7 @@ impl Browser {
             back,
             forward,
             reload,
+            home,
             menu: menu.clone(),
             downloads_button,
             flipped: RefCell::default(),
@@ -390,6 +412,7 @@ impl Browser {
         });
         browser.shared.windows.borrow_mut().push(browser.clone());
         browser.apply_theme();
+        browser.apply_layout();
         browser.connect(app);
         browser.connect_tabs();
         browser.connect_layout();
@@ -441,7 +464,10 @@ impl Browser {
                 move |_, _| (action.run)(&this)
             ));
             self.window.add_action(&entry);
-            app.set_accels_for_action(&format!("win.{}", action.name), action.keys);
+        }
+        let keys: Vec<(&str, Vec<String>)> = ACTIONS.iter().map(|action| (action.name, crate::shortcuts::keys(&self.settings.borrow(), action.name, action.keys))).collect();
+        for (name, keys) in &keys {
+            app.set_accels_for_action(&format!("win.{name}"), &keys.iter().map(String::as_str).collect::<Vec<_>>());
         }
         self.add_choice("search", self.settings.borrow().search.clone(), |settings, search| settings.search = search);
         self.add_choice("accent", self.settings.borrow().accent_hue.to_string(), |settings, hue| {
@@ -641,6 +667,8 @@ impl Browser {
                     Some(Noted::Default) => default_browser::choose(),
                     Some(Noted::Undo) => this.reopen_closed(),
                     Some(Noted::Update) => {
+                        // The tabs come back after it, whatever the settings say a start opens.
+                        let _ = std::fs::write(this.data.join("restore-once"), "");
                         RESTART.set(true);
                         this.quit();
                     }
@@ -736,7 +764,7 @@ impl Browser {
         self.window.add_action(&action);
     }
 
-    fn apply_theme(&self) {
+    pub fn apply_theme(&self) {
         let manager = adw::StyleManager::default();
         let scheme = match self.settings.borrow().scheme {
             Scheme::Dark => adw::ColorScheme::ForceDark,
@@ -790,6 +818,8 @@ impl Browser {
             engine.set_scripts(self.scripts());
             let settings = self.settings.borrow();
             engine.check_spelling(settings.spell_check.then(spelling::languages).as_deref());
+            engine.set_font_sizes(settings.font_size, settings.min_font_size);
+            engine.refuse_cookies_of_others(settings.block_third_party_cookies);
             let this = Rc::downgrade(self);
             let failed = move |why: &str| {
                 if let Some(this) = this.upgrade() {
@@ -820,8 +850,14 @@ impl Browser {
     }
 
     /// The script that does it, if they are. Made once, so that a site reads the same all session.
-    fn protection(&self) -> Option<&str> {
-        self.protects().then(|| self.protection.get_or_init(fingerprint::script).as_str())
+    fn protection(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if !self.protects() {
+            return None;
+        }
+        let script = self.protection.get_or_init(fingerprint::script);
+        // But for the sites the user took out, under the lock in the address bar.
+        let exempt = fingerprint::exempt(&self.settings.borrow());
+        Some(if exempt.is_empty() { script.as_str().into() } else { fingerprint::except(script, &exempt).into() })
     }
 
     fn scripts(&self) -> Scripts<'_> {
@@ -1294,21 +1330,14 @@ impl Browser {
         let key = WidgetExt::display(&self.window).translate_key(message.wParam as u32, gdk::ModifierType::empty(), 0);
         let Some((key, ..)) = key else { return };
         let (this, held) = (self.clone(), keys::held(message.lParam));
-        if let Some(action) = command(key, held).filter(|action| self.has_command(action.name)) {
+        let action = command(&self.settings.borrow(), key, held).filter(|action| self.has_command(action.name));
+        if let Some(action) = action {
             glib::idle_add_local_once(move || (action.run)(&this));
         } else if !held.is_empty() && !self.private && !self.extensions.registry.active.borrow().is_empty() {
             glib::idle_add_local_once(move || {
                 toolbar::press::<Shared>(&this, &this, key, held);
             });
         }
-    }
-
-    pub fn download_dir(&self) -> PathBuf {
-        let chosen = self.settings.borrow().download_dir.clone();
-        if !chosen.is_empty() {
-            return chosen.into();
-        }
-        glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| glib::home_dir().join("Downloads"))
     }
 
     /// A line that an extension wants the user to see.
@@ -1571,25 +1600,7 @@ impl Browser {
 
     /// What a tab without an address shows.
     pub fn blank_page(self: &Rc<Self>) -> gtk::Widget {
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(32)
-            .valign(gtk::Align::Center)
-            .css_classes(["new-tab-column"])
-            .build();
-        column.append(&gtk::Image::builder().paintable(&self.logo).pixel_size(104).build());
-        let pill = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        pill.append(&gtk::Image::from_icon_name("system-search-symbolic"));
-        pill.append(&gtk::Label::new(Some("Search or enter address")));
-        let search = gtk::Button::builder().child(&pill).css_classes(["search-pill"]).action_name("win.address").build();
-        column.append(&adw::Clamp::builder().maximum_size(640).child(&search).build());
-        if self.private {
-            let text = "This window keeps no history, and forgets cookies and site data when the last private window closes. Downloads and bookmarks stay.";
-            let label = gtk::Label::builder().label(text).wrap(true).justify(gtk::Justification::Center).css_classes(["dim-label"]).build();
-            column.append(&adw::Clamp::builder().maximum_size(520).child(&label).build());
-        }
-        let clamp = adw::Clamp::builder().maximum_size(1000).child(&column).build();
-        gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&clamp).css_classes(["new-tab"]).build().upcast()
+        r3dbrowser_widgets::newtab::page::<Shared>(self, self.private)
     }
 
     fn restore(self: &Rc<Self>, window: &KeptWindow) {
@@ -1723,6 +1734,14 @@ impl Host for Browser {
                 this.save_settings();
                 this.with_view(|view| view.reload(false));
             });
+            if self.protects() {
+                let (site, protected) = (uri.clone(), !fingerprint::exempt(&self.settings.borrow()).contains(&r3dbrowser_core::logins::origin(&uri).unwrap_or_default()));
+                self.site_switch(content, popover, "Fingerprinting protection on this site", protected, move |this, on| {
+                    fingerprint::set_site(&mut this.settings.borrow_mut(), &site, !on);
+                    this.save_settings();
+                    this.renew_scripts(); // A page keeps what it was given when it loaded.
+                });
+            }
             self.site_switch(content, popover, "Dark pages on this site", dark, move |this, on| {
                 r3dbrowser_core::dark::set_site(&mut this.settings.borrow_mut(), &uri, on, dark_theme);
                 this.save_settings();
@@ -3449,6 +3468,12 @@ mod tests {
                 assert_eq!(Some([screen[0], screen[1]]), common, "the smallest common screen the window fits on");
                 assert_eq!((screen[..2].to_vec(), [screen[4], screen[5]]), (screen[2..4].to_vec(), [0, 0]));
             }
+            // A site the user took out reads what is real, and the other one still does not.
+            fingerprint::set_site(&mut browser.settings.borrow_mut(), &first, true);
+            browser.renew_scripts();
+            let (exempt, kept) = (read(&first).await, read(&second).await);
+            assert_eq!(exempt["webgl"], real["webgl"], "a site that goes without protection");
+            assert_eq!(kept["webgl"], two["webgl"], "the other site is protected as before");
         });
         println!("sites_cannot_recognise_the_computer passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.

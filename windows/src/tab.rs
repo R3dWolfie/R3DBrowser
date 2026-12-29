@@ -542,7 +542,8 @@ impl Events for Link {
         self.with(|tab, browser| {
             if let Some(view) = tab.view() {
                 backdrop::arrived(view.window());
-                tab.here.replace(view.shown());
+                let before = tab.here.replace(view.shown());
+                browser.zoom_for(&view, &before);
             }
             extensions::loaded(&browser, &tab, Load::Committed);
             tab.readerable.set(None);

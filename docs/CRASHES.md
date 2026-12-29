@@ -6,7 +6,7 @@ or **No, Thanks**. The settings can change that. Whoever does not say yes is ask
 After a crash, R3DBrowser asks whether to send a report: **Send**, **Always Send** or
 **Don't Send**. Nothing is sent before that answer, and "Don't Send" lets that crash go.
 After "Always Send", reports go without asking, and a note says so, with a button that stops it.
-Windows only so far. The Linux version will use the same server and the same report.
+The Windows and the Linux version do the same, with the same report and the same server.
 
 ## What a report holds
 
@@ -16,12 +16,12 @@ Every field, and nothing else; the server refuses a report with any other
 | Field | Example |
 |---|---|
 | `version` | `0.2.1` (`before 0.2.1` for a crash of a version installed earlier) |
-| `platform`, `os` | `windows`, `Windows 11 Home 23H2 (22631.4602)` |
-| `engine` | `webkit-own-331445-3`, the WebKit build it ran on |
-| `graphics` | `Intel(R) UHD Graphics 31.0.101.2111`, each card with its driver's version |
-| `process` | `R3DBrowser.exe`, or one of WebKit's: `WebKitWebProcess.exe` and so on |
+| `platform`, `os` | `windows`, `Windows 11 Home 23H2 (22631.4602)`; `linux`, `Arch Linux (7.3.8)`: the system's name and the kernel's version, without what a kernel of one's own is called |
+| `engine` | `webkit-own-331445-3`, the WebKit build it ran on; on Linux `webkitgtk-2.54.1` |
+| `graphics` | `Intel(R) UHD Graphics 31.0.101.2111`, each card with its driver's version; on Linux `10de:2684 nvidia`, the numbers of its maker and model with the driver's name |
+| `process` | `R3DBrowser.exe`, or one of WebKit's: `WebKitWebProcess.exe` and so on; on Linux without the `.exe` |
 | `kind` | `crash` (the system saw it) or `panic` (our own code noticed something impossible) |
-| `code`, `module`, `module_version`, `offset` | `0xc0000005` in `WebKit2.dll` at `0x13a4f2c` |
+| `code`, `module`, `module_version`, `offset` | `0xc0000005` in `WebKit2.dll` at `0x13a4f2c`; on Linux the signal, `SIGSEGV` in `libwebkitgtk-6.0.so.4` at `0x1a2b3c4` |
 | `panic` | For a panic: the place in our source, then its message with every address, path and email address taken out. When the window froze: for how long, and where the program was stuck, as `frozen in WebKit2.dll+1a2b: for 7 s, ntdll.dll+9d3 WebKit2.dll+1a2b+3c4d` |
 | `date` | `2026-12-27`: the day, not the time |
 
@@ -41,6 +41,16 @@ A window that does not answer for five seconds is no crash for Windows, which on
 the program. A thread of the browser's own looks for that (`windows/src/freeze.rs`) and notes which
 calls the main thread was in: the names of the program files, some of which may be of other
 programs that put themselves into every window, and the places in them.
+
+On Linux, from the journal, where systemd's core dump service notes every crash
+(`src/crash.rs`): the program, the signal, and the calls the crashing thread was in. The browser
+asks `journalctl` for these fields alone, of this user's crashes of the last two weeks, and takes
+those of its own program and of WebKit's processes that ran in the browser's own group of
+processes, which the desktop names after it: another browser with the same engine has its own.
+Of the calls it keeps each file's name and the place in it, as `libc.so.6+8e5cc
+libwebkitgtk-6.0.so.4+1a2b3c4`, in the field `panic`. The command line, the environment and the
+dump itself are never read. Without systemd, or without its core dump service, only panics are
+reported. A panic ends the browser, which the journal notes as a crash too: that one is left out.
 
 ## Where it goes
 

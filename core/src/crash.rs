@@ -1,9 +1,12 @@
-//! Crash reports: what one holds, cleaned of anything personal, and how Windows' own record of a
-//! crash is read. Finding crashes, asking whether to send, and sending are each version's own.
+//! Crash reports: what one holds, cleaned of anything personal, how a panic of our own is noted,
+//! and how the system's own record of a crash is read: Windows' Application log, and on Linux what
+//! systemd's core dump service writes to the journal. Finding crashes, asking whether to send, and
+//! sending are each version's own.
 //!
 //! A report says which version crashed, on which system and graphics card, in which of its
 //! processes, and where: the file and the place in it. Never a page, a path, or anything typed.
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// Where reports go: the sync server, which keeps them without anything about who sent them.
 pub const ADDRESS: &str = "https://sync.r3dwolfie.com/v1/crash";
@@ -106,6 +109,132 @@ pub fn scrub(text: &str) -> String {
 /// Today, as 2026-12-27, in UTC.
 pub fn today() -> String {
     glib::DateTime::now_utc().and_then(|now| now.format("%F")).map(String::from).unwrap_or_default()
+}
+
+/// Notes a panic of this program in a file in `folder`, before Rust's own hook says it. `process`
+/// is the program's file name.
+pub fn watch(folder: PathBuf, version: &'static str, process: &'static str) {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let place = info.location().map(|at| format!("{}:{}:{}", at.file(), at.line(), at.column())).unwrap_or_default();
+        let report = Report::panic(version, process, &place, info.payload_as_str().unwrap_or_default(), &today());
+        let name = format!("panic-{}.json", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+        let _ = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(folder.join(name), serde_json::to_vec(&report).unwrap_or_default()));
+        before(info);
+    }));
+}
+
+/// The panics noted in `folder` that were not reported yet, the oldest first and at most `most`:
+/// their files, to delete once they are sent or refused, and what they say.
+pub fn panics(folder: &Path, most: usize) -> (Vec<PathBuf>, Vec<Report>) {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("panic-")))
+        .collect();
+    files.sort();
+    files.truncate(most);
+    let reports = files.iter().filter_map(|path| serde_json::from_slice(&std::fs::read(path).ok()?).ok()).collect();
+    (files, reports)
+}
+
+/// When a noted panic happened, in microseconds since 1970: its file is named after that.
+pub fn panic_time(file: &Path) -> Option<u64> {
+    let name = file.file_name()?.to_str()?;
+    Some(name.strip_prefix("panic-")?.strip_suffix(".json")?.parse::<u128>().ok()? as u64 / 1000)
+}
+
+// ---- Linux ----
+
+/// A crash as systemd's core dump service records it in the journal. Only what is named here is
+/// ever read of an entry: not the command line, the environment or the dump itself.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Dump {
+    /// When, in microseconds since 1970. Tells the entries apart, and only grows.
+    pub time: u64,
+    pub date: String,
+    /// The program that crashed, by its file name.
+    pub process: String,
+    /// Where the program is and in which group of processes it ran: to tell ours from others
+    /// with the same name. Never sent.
+    pub path: String,
+    pub group: String,
+    /// The signal that ended it, as SIGSEGV.
+    pub signal: String,
+    /// The calls the crashing thread was in, the innermost first: the file and the place in it.
+    pub frames: Vec<(String, String)>,
+}
+
+/// The fields of a journal entry that `dump` reads, for asking the journal for these alone.
+pub const DUMP_FIELDS: &str = "MESSAGE,COREDUMP_EXE,COREDUMP_COMM,COREDUMP_CGROUP,COREDUMP_SIGNAL,COREDUMP_SIGNAL_NAME,COREDUMP_TIMESTAMP";
+/// What marks an entry of the journal as a core dump.
+pub const DUMP_MESSAGE: &str = "fc2e22bc6ee647b6b90729ab34a250b1";
+
+/// Reads a crash from an entry of the journal as `journalctl -o json` writes it, if it is one.
+pub fn dump(entry: &serde_json::Value) -> Option<Dump> {
+    let text = |name: &str| entry[name].as_str().unwrap_or_default();
+    let time: u64 = text("COREDUMP_TIMESTAMP").parse().ok()?;
+    let path = text("COREDUMP_EXE");
+    let process = path.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or(text("COREDUMP_COMM"));
+    if process.is_empty() {
+        return None;
+    }
+    let signal = Some(text("COREDUMP_SIGNAL_NAME")).filter(|name| !name.is_empty()).map_or_else(|| text("COREDUMP_SIGNAL").to_string(), String::from);
+    let date = glib::DateTime::from_unix_utc((time / 1_000_000) as i64).and_then(|at| at.format("%F")).map(String::from).unwrap_or_default();
+    Some(Dump { time, date, process: process.into(), path: path.into(), group: text("COREDUMP_CGROUP").into(), signal, frames: frames(text("MESSAGE")) })
+}
+
+/// The calls of the thread that crashed, which the entry's text lists first: lines such as
+/// `#0  0x00007f8e2c4a15cc __pthread_kill_implementation (libc.so.6 + 0x8e5cc)`. Only the file's
+/// name and the place in it are kept. Nothing where the service could not read the dump.
+fn frames(message: &str) -> Vec<(String, String)> {
+    const MOST: usize = 12;
+    let trace = message.split("Stack trace of thread").nth(1).unwrap_or_default();
+    let lines = trace.lines().skip(1).map(str::trim).take_while(|line| line.starts_with('#'));
+    let frame = |line: &str| {
+        let (module, offset) = line.rsplit_once('(')?.1.strip_suffix(')')?.rsplit_once(" + ")?;
+        let module = Some(module.trim()).filter(|module| *module != "n/a")?.rsplit('/').next()?;
+        (!module.is_empty() && offset.starts_with("0x")).then(|| (module.to_string(), offset.to_string()))
+    };
+    lines.filter_map(frame).take(MOST).collect()
+}
+
+impl Dump {
+    /// Whether the program that crashed is ours: the browser itself, or one of the engine's
+    /// processes in the browser's own group, which the desktop names after `app_id`. Another
+    /// browser with the same engine has its processes in a group of its own.
+    pub fn is_ours(&self, exe: &str, app_id: &str) -> bool {
+        (!exe.is_empty() && self.path == exe) || (!app_id.is_empty() && self.group.contains(app_id))
+    }
+
+    /// Whether this is how a panic that was noted at `panic` (in microseconds since 1970) ended:
+    /// the program stops itself right after one, which the system records as a crash of its own.
+    pub fn follows(&self, panic: u64, exe: &str) -> bool {
+        // The journal's times are whole seconds.
+        self.path == exe && self.signal == "SIGABRT" && self.time + 1_000_000 >= panic && self.time < panic + 10_000_000
+    }
+}
+
+impl Report {
+    /// The version is left for `on` to fill in, unless the crash is known to be of another.
+    pub fn dump(dump: &Dump) -> Self {
+        // Where the program was before it got to ending itself, which is always in the same place.
+        let ending = |module: &str| module.starts_with("libc.so") || module.starts_with("ld-linux") || module.starts_with("libpthread");
+        let at = dump.frames.iter().find(|frame| !ending(&frame.0)).or(dump.frames.first()).cloned().unwrap_or_default();
+        let calls: Vec<String> = dump.frames.iter().map(|(module, offset)| format!("{module}+{}", offset.trim_start_matches("0x"))).collect();
+        Self {
+            process: dump.process.clone(),
+            kind: "crash".into(),
+            code: dump.signal.clone(),
+            module: at.0,
+            offset: at.1,
+            panic: calls.join(" "),
+            date: dump.date.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 /// A crash as Windows records it in its Application log: "Application Error", event 1000.
@@ -292,5 +421,58 @@ mod tests {
         assert!(cut.ends_with('…'));
         assert_eq!(scrub("  short  "), "short");
         assert_eq!(today().len(), 10);
+    }
+
+    #[test]
+    fn a_core_dump_in_the_journal_is_read() {
+        let message = "Process 4242 (WebKitWebProcess) of user 1000 dumped core.\n\nModule libfoo.so from rpm foo-1.2\n\
+            Stack trace of thread 4242:\n\
+            #0  0x00007f8e2c4a15cc __pthread_kill_implementation (libc.so.6 + 0x8e5cc)\n\
+            #1  0x00007f8e2c44ad02 raise (libc.so.6 + 0x37d02)\n\
+            #2  0x00007f8e31a2b3c4 _ZN7WebCore4Page4drawEv (/usr/lib/libwebkitgtk-6.0.so.4 + 0x1a2b3c4)\n\
+            #3  0x0000000000000000 n/a (n/a + 0x0)\n\
+            #4  0x000055d0c0de1234 main (WebKitWebProcess + 0x1234)\n\n\
+            Stack trace of thread 4243:\n#0  0x00007f8e2c4a0000 poll (libc.so.6 + 0x1000)\nELF object binary architecture: AMD x86-64";
+        let group = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-com.r3dwolfie.r3dbrowser-77.scope";
+        let entry = serde_json::json!({
+            "MESSAGE": message, "COREDUMP_EXE": "/usr/lib/webkitgtk-6.0/WebKitWebProcess", "COREDUMP_COMM": "WebKitWebProces", "COREDUMP_CGROUP": group,
+            "COREDUMP_SIGNAL": "6", "COREDUMP_SIGNAL_NAME": "SIGABRT", "COREDUMP_TIMESTAMP": "1798329600000000", "COREDUMP_CMDLINE": "never read",
+        });
+        let dump = dump(&entry).unwrap();
+        assert_eq!((dump.process.as_str(), dump.signal.as_str(), dump.date.as_str(), dump.time), ("WebKitWebProcess", "SIGABRT", "2026-12-27", 1798329600000000));
+        assert_eq!(dump.frames.len(), 4, "the crashing thread's calls that are in a file: {:?}", dump.frames);
+        assert!(dump.is_ours("/usr/bin/R3DBrowser", "com.r3dwolfie.r3dbrowser") && !dump.is_ours("/usr/bin/R3DBrowser", "org.gnome.Epiphany"));
+        assert!(!dump.follows(1798329599000000, "/usr/bin/R3DBrowser"), "a page's process is not the browser");
+
+        let report = Report::dump(&dump);
+        assert_eq!((report.kind.as_str(), report.code.as_str(), report.module.as_str(), report.offset.as_str()), ("crash", "SIGABRT", "libwebkitgtk-6.0.so.4", "0x1a2b3c4"));
+        assert_eq!(report.panic, "libc.so.6+8e5cc libc.so.6+37d02 libwebkitgtk-6.0.so.4+1a2b3c4 WebKitWebProcess+1234");
+        let sent = serde_json::to_string(&report).unwrap();
+        assert!(!sent.contains("user") && !sent.contains("/usr") && !sent.contains("never read") && !sent.contains("4242"), "{sent}");
+
+        // The browser's own end after a panic is that panic, not one more crash.
+        let own = Dump { path: "/usr/bin/R3DBrowser".into(), signal: "SIGABRT".into(), time: 5_000_000, ..Default::default() };
+        assert!(own.follows(4_000_000, "/usr/bin/R3DBrowser") && own.follows(5_900_000, "/usr/bin/R3DBrowser"));
+        assert!(!own.follows(7_000_000, "/usr/bin/R3DBrowser") && !own.follows(4_000_000, "/opt/other"));
+        assert!(own.is_ours("/usr/bin/R3DBrowser", "com.r3dwolfie.r3dbrowser"), "started from a terminal, in no group of its own");
+
+        // Without a trace, and with a number for the signal: still a crash of a known program.
+        let bare = super::dump(&serde_json::json!({"COREDUMP_COMM": "R3DBrowser", "COREDUMP_SIGNAL": "11", "COREDUMP_TIMESTAMP": "1798329600000000", "MESSAGE": null})).unwrap();
+        assert_eq!((bare.process.as_str(), bare.signal.as_str(), bare.frames.len()), ("R3DBrowser", "11", 0));
+        assert_eq!(Report::dump(&bare).module, "");
+        assert!(super::dump(&serde_json::json!({"MESSAGE": "Started Session 3."})).is_none());
+    }
+
+    #[test]
+    fn noted_panics_are_found_oldest_first() {
+        let dir = crate::testing::tempdir().unwrap();
+        for (name, place) in [("panic-2000000.json", "b.rs:2:2"), ("panic-1000000.json", "a.rs:1:1"), ("last-seen", ""), ("panic-3000000.json", "c.rs:3:3")] {
+            let report = Report::panic("0.4.0", "R3DBrowser", place, "it broke", "2026-12-27");
+            std::fs::write(dir.path().join(name), serde_json::to_vec(&report).unwrap()).unwrap();
+        }
+        let (files, reports) = panics(dir.path(), 2);
+        assert_eq!(reports.iter().map(|report| report.panic.as_str()).collect::<Vec<_>>(), ["a.rs:1:1: it broke", "b.rs:2:2: it broke"]);
+        assert_eq!(files.iter().map(|file| panic_time(file)).collect::<Vec<_>>(), [Some(1000), Some(2000)]);
+        assert!(panics(&dir.path().join("none"), 5).1.is_empty());
     }
 }

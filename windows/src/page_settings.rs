@@ -27,20 +27,6 @@ fn group(page: &adw::PreferencesPage, title: &str, description: &str) -> adw::Pr
     group
 }
 
-/// A number to set, which holds at once.
-fn number(browser: &Rc<Browser>, title: &str, subtitle: &str, (least, most, step): (f64, f64, f64), now: f64, set: fn(&Rc<Browser>, f64)) -> adw::SpinRow {
-    let row = adw::SpinRow::with_range(least, most, step);
-    row.set_title(title);
-    row.set_subtitle(subtitle);
-    row.set_value(now);
-    row.connect_value_notify(clone!(
-        #[weak]
-        browser,
-        move |row| set(&browser, row.value())
-    ));
-    row
-}
-
 /// A list to choose from. `chosen` gets the place of what was picked.
 fn choice(title: &str, names: &[&str], now: usize, chosen: impl Fn(&adw::ComboRow, usize) + 'static) -> adw::ComboRow {
     let row = adw::ComboRow::builder().title(title).use_markup(false).model(&gtk::StringList::new(names)).selected(now as u32).build();
@@ -91,8 +77,8 @@ fn host_of(text: &str) -> Option<String> {
     fits.then(|| name.to_string())
 }
 
-/// Translation and summaries, both with Kagi.
-fn kagi(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
+/// Translation and summaries, both with Kagi, for the page of general settings.
+pub fn translation(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
     use r3dbrowser_core::translate::{self, languages, name};
     let chosen = browser.settings.borrow().translate_into.clone();
     let translation = group(page, "Translation", "With Kagi Translate, which needs a Kagi account. The free kind is enough.");
@@ -200,25 +186,8 @@ fn kagi(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
     ));
 }
 
-/// Adds them to the page of general settings.
-pub fn add(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
-    let sizes = r3dbrowser_core::reader::SIZES;
-    let reader = group(page, "Reader View", "");
-    let now = browser.settings.borrow().reader_text_size.clamp(sizes.0, sizes.1);
-    reader.add(&number(browser, "Reader view text size", "In percent. The A− and A+ buttons of reader view change it too", (sizes.0.into(), sizes.1.into(), 10.0), now.into(), |browser, size| {
-        browser.set_reader_text_size(size as u32)
-    }));
-    let pip = group(page, "Picture-in-Picture", "");
-    pip.add(&switch(
-        browser,
-        "Pop out playing videos",
-        "A video playing with sound goes on in a small window when you switch to another tab, and comes back when you return",
-        |s| s.pip_auto,
-        |s, on| s.pip_auto = on,
-    ));
-
-    kagi(browser, page);
-    let other = group(page, "Other Browsers", "");
+/// Which sites are offered for another browser, for the settings of what sites may do.
+pub fn other_browsers(browser: &Rc<Browser>) -> adw::ComboRow {
     let choices: Vec<&str> = crate::elsewhere::CHOICES.iter().map(|choice| choice.0).collect();
     let chosen = crate::elsewhere::CHOICES.iter().position(|choice| choice.1 == browser.settings.borrow().elsewhere).unwrap_or_default();
     let row = choice("Netflix, calls and other sites for another browser", &choices, chosen, clone!(
@@ -230,22 +199,11 @@ pub fn add(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
         }
     ));
     row.set_subtitle("Protected video plays only in browsers with a licence for it, such as Firefox");
-    other.add(&row);
-    let group = group(
-        page,
-        "Mouse Gestures",
-        "Hold the right mouse button over a page and draw a shape. A right click without moving opens the menu as ever.",
-    );
-    let gestures = adw::ExpanderRow::builder().title("Mouse gestures").show_enable_switch(true).expanded(true).build();
-    gestures.set_enable_expansion(browser.settings.borrow().mouse_gestures);
-    gestures.connect_enable_expansion_notify(clone!(
-        #[weak]
-        browser,
-        move |row| {
-            browser.settings.borrow_mut().mouse_gestures = row.enables_expansion();
-            browser.save_settings();
-        }
-    ));
+    row
+}
+
+/// A line for each shape, under the switch for mouse gestures.
+pub fn gesture_rows(gestures: &adw::ExpanderRow) {
     for (shape, gesture) in r3dbrowser_core::gestures::GESTURES {
         let row = adw::ActionRow::builder().title(gesture.label()).build();
         if gesture.action().is_none() {
@@ -254,7 +212,6 @@ pub fn add(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
         row.add_suffix(&gtk::Label::builder().label(r3dbrowser_core::gestures::arrows(shape)).css_classes(["keycap"]).build());
         gestures.add_row(&row);
     }
-    group.add(&gestures);
 }
 
 #[cfg(test)]

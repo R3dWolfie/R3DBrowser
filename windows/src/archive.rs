@@ -2,6 +2,7 @@
 //! archive, and the list of archived tabs. The rules are in `r3dbrowser_core::tidy` and the
 //! archive is in the store, both as on Linux.
 use crate::browser::Browser;
+use crate::shared::Shared;
 use crate::tab::Tab;
 use crate::{address, history};
 use adw::prelude::*;
@@ -125,9 +126,10 @@ impl Browser {
     }
 }
 
-/// The setting of after how long a tab goes to the archive, for the settings window.
-pub fn setting(browser: &Rc<Browser>, group: &adw::PreferencesGroup) {
-    let now = browser.settings.borrow().archive_days;
+/// The setting of after how long a tab goes to the archive, for the group of the settings that
+/// is about tabs that sleep.
+pub fn setting(shared: &Rc<Shared>, group: &adw::PreferencesGroup) {
+    let now = shared.settings.borrow().archive_days;
     let mut days = tidy::ARCHIVE_DAYS.to_vec();
     if !days.contains(&now) {
         days.push(now);
@@ -141,19 +143,16 @@ pub fn setting(browser: &Rc<Browser>, group: &adw::PreferencesGroup) {
     let labels: Vec<String> = days.iter().map(label).collect();
     let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
     let about = "They are closed and listed under Archived Tabs. Pinned tabs, tabs playing sound and sites that never sleep stay";
-    let row = adw::ComboRow::builder().title("Archive tabs not used for").subtitle(about).use_markup(false).model(&gtk::StringList::new(&labels)).build();
-    row.set_selected(days.iter().position(|days| *days == now).unwrap_or(0) as u32);
-    row.connect_selected_notify(clone!(
+    let at = days.iter().position(|days| *days == now).unwrap_or(0);
+    group.add(&r3dbrowser_widgets::prefs::choice("Archive tabs not used for", about, &labels, at, clone!(
         #[weak]
-        browser,
-        move |row| {
-            if let Some(chosen) = days.get(row.selected() as usize) {
-                browser.settings.borrow_mut().archive_days = *chosen;
-                browser.save_settings();
+        shared,
+        move |at| {
+            if let Some(chosen) = days.get(at).copied() {
+                shared.change(|settings| settings.archive_days = chosen);
             }
         }
-    ));
-    group.add(&row);
+    )));
 }
 
 /// One line of the list: the page, when it was archived and where, and what to do with it.

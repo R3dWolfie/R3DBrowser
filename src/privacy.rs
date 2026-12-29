@@ -2,6 +2,9 @@
 //! for the ad blocker.
 use crate::app::App;
 use crate::blocker::LISTS;
+use r3dbrowser_core::address::cookie_of;
+use r3dbrowser_core::filters::{ago, valid_list};
+use r3dbrowser_core::permissions::describe;
 use crate::browser::Browser;
 use crate::passwords;
 use crate::preferences::{Prefs, Removable, choice, host_of, switch};
@@ -12,10 +15,6 @@ use gtk::{gio, glib};
 use std::rc::Rc;
 use webkit6::prelude::*;
 use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
-
-/// What a site can be allowed for good: the name in the settings file, and the one people see.
-const KINDS: &[(&str, &str)] =
-    &[("camera", "Camera"), ("microphone", "Microphone"), ("location", "Location"), ("notifications", "Notifications"), ("popups", "Pop-ups"), (crate::calls::KIND, "Calls"), (crate::autoplay::KIND, "Autoplay"), (crate::fingerprint::KIND, "Fingerprinting"), (crate::dark::KIND, "Dark pages")];
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {
@@ -104,19 +103,6 @@ pub fn request(browser: &Rc<Browser>, uri: &str, request: &PermissionRequest) {
     dialog.present(Some(&browser.window));
 }
 
-/// "Camera allowed · Location blocked"
-fn describe(site: &std::collections::BTreeMap<String, bool>) -> String {
-    let known = KINDS.iter().filter_map(|(kind, name)| Some((name, site.get(*kind)?)));
-    // Dark pages are no wish of the site's to allow or block.
-    let word = |name: &str, allow: bool| match (name == "Dark pages", allow) {
-        (true, true) => "on",
-        (true, false) => "off",
-        (false, true) => "allowed",
-        (false, false) => "blocked",
-    };
-    known.map(|(name, allow)| format!("{name} {}", word(name, *allow))).collect::<Vec<_>>().join(" · ")
-}
-
 // ---- Clearing data ----
 
 #[derive(Clone, Copy)]
@@ -126,12 +112,6 @@ pub struct Clear {
     pub cache: bool,
     /// How far back, in seconds; `None` for everything.
     pub seconds: Option<i64>,
-}
-
-/// Whether a cookie for `domain` (as cookies write it: `.example.com`) belongs to one of the hosts.
-fn cookie_of(domain: &str, hosts: &std::collections::BTreeSet<String>) -> bool {
-    let domain = domain.trim_start_matches('.');
-    hosts.iter().any(|host| host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.')))
 }
 
 /// Removes browsing data of normal windows, containers included. Private windows keep nothing to
@@ -502,23 +482,6 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
 }
 
 /// A filter list is fetched from the web, as a file.
-fn valid_list(url: &str) -> bool {
-    let rest = url.strip_prefix("https://").or(url.strip_prefix("http://")).unwrap_or_default();
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    host_of(host).is_some() && !path.is_empty() && !url.contains(char::is_whitespace)
-}
-
-/// "5 minutes ago"
-fn ago(seconds: u64) -> String {
-    let (n, unit) = match seconds {
-        0..60 => return "just now".into(),
-        60..3600 => (seconds / 60, "minute"),
-        3600..86400 => (seconds / 3600, "hour"),
-        _ => (seconds / 86400, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

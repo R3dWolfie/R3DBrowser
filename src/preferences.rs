@@ -2,25 +2,31 @@
 //! for a file of their own. Every control changes the setting at once, through `App::change`.
 use crate::app::App;
 use crate::browser::Browser;
-use crate::settings::{ACCENTS, Scheme, Settings, Startup, valid_search};
+use crate::settings::Settings;
+pub use r3dbrowser_core::address::host_of;
+pub use r3dbrowser_widgets::prefs::{Removable, choice, keep, switch};
+use r3dbrowser_widgets::prefs::Frame;
+use r3dbrowser_widgets::prefs_groups as groups;
 use crate::{default_browser, password_manager, privacy, shortcuts};
 use adw::prelude::*;
 use gtk::glib::clone;
-use gtk::{gdk, gio, glib, pango};
-use std::cell::{Cell, RefCell};
+use gtk::{gio, glib, pango};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 use webkit6::prelude::*;
 
 /// What the pages of the open settings window share.
 pub struct Prefs {
     pub app: Rc<App>,
     pub window: adw::Window,
+    /// The window itself, its sidebar and its search, which are `widgets/src/prefs.rs`.
+    frame: Rc<Frame>,
     toasts: adw::ToastOverlay,
+    #[cfg(test)]
     stack: gtk::Stack,
+    #[cfg(test)]
     sidebar: gtk::ListBox,
-    search: gtk::SearchEntry,
 }
 
 /// The pages, in the order of the sidebar: name, title and icon.
@@ -69,29 +75,22 @@ pub fn toasts() -> Option<adw::ToastOverlay> {
 impl Prefs {
     /// A group on a page. The search field finds groups by their titles and their rows.
     pub fn group(&self, page: &adw::PreferencesPage, title: &str, description: &str) -> adw::PreferencesGroup {
-        let group = adw::PreferencesGroup::builder().title(title).build();
-        if !description.is_empty() {
-            group.set_description(Some(description));
-        }
-        page.add(&group);
-        group
+        r3dbrowser_widgets::prefs::group(page, title, description)
     }
 
     pub fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        self.frame.toast(text);
     }
 
     /// A message with a button, as for "Undo".
     pub fn toast_with(&self, text: &str, button: &str, clicked: impl Fn() + 'static) {
-        let toast = adw::Toast::builder().title(text).use_markup(false).button_label(button).timeout(8).build();
-        toast.connect_button_clicked(move |_| clicked());
-        self.toasts.add_toast(toast);
+        self.frame.toast_with(text, button, clicked);
     }
 
     /// Searches the settings for these words, as typing them into the search field does.
     pub fn find(&self, text: &str) {
-        self.search.set_text(text);
-        self.search(text);
+        self.frame.search.set_text(text);
+        self.frame.search(text);
     }
 
     /// The name of the page shown.
@@ -101,27 +100,27 @@ impl Prefs {
     }
 
     pub fn show_page(&self, name: &str) {
-        let mut row = self.sidebar.first_child();
-        while let Some(widget) = row {
-            if widget.widget_name() == name {
-                self.sidebar.select_row(widget.downcast_ref::<gtk::ListBoxRow>());
-            }
-            row = widget.next_sibling();
-        }
+        self.frame.show_page(name);
+    }
+
+    #[cfg(test)]
+    pub fn search(&self, text: &str) {
+        self.frame.search(text);
     }
 }
 
 fn build(app: &Rc<App>) -> Rc<Prefs> {
-    let stack = gtk::Stack::new();
-    let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&stack));
-    let sidebar = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-    let window = adw::Window::builder().title("Settings").default_width(1040).default_height(760).build();
-    window.add_css_class("settings");
-    let search = gtk::SearchEntry::builder().placeholder_text("Search settings").margin_start(10).margin_end(10).margin_bottom(6).build();
-    let prefs = Rc::new(Prefs { app: app.clone(), window, toasts, stack, sidebar, search });
-    let (window, stack, sidebar, search) = (&prefs.window, &prefs.stack, &prefs.sidebar, &prefs.search);
-
+    let frame = Frame::new();
+    let prefs = Rc::new(Prefs {
+        app: app.clone(),
+        window: frame.window.clone(),
+        toasts: frame.toasts.clone(),
+        #[cfg(test)]
+        stack: frame.stack.clone(),
+        #[cfg(test)]
+        sidebar: frame.sidebar.clone(),
+        frame,
+    });
     let pages = [
         general(&prefs),
         appearance(&prefs),
@@ -135,454 +134,58 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
         about(&prefs),
     ];
     for ((name, title, icon), page) in PAGES.iter().zip(&pages) {
-        stack.add_titled(page, Some(name), title);
-        let line = gtk::Box::builder().spacing(12).margin_top(4).margin_bottom(4).build();
-        line.append(&gtk::Image::from_icon_name(icon));
-        line.append(&gtk::Label::builder().label(*title).xalign(0.0).build());
-        sidebar.append(&gtk::ListBoxRow::builder().child(&line).name(*name).build());
+        prefs.frame.add(name, title, icon, page);
     }
-    let nothing = adw::StatusPage::builder().icon_name("edit-find-symbolic").title("No Settings Found").description("Try other words.").build();
-    stack.add_named(&nothing, Some("nothing"));
-
-    let side = adw::ToolbarView::builder().content(&gtk::ScrolledWindow::builder().child(sidebar).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
-    side.add_top_bar(&adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Settings", "")).build());
-    side.add_top_bar(search);
-    let main = adw::ToolbarView::builder().content(&prefs.toasts).build();
-    main.add_top_bar(&adw::HeaderBar::new());
-    let content = adw::NavigationPage::builder().title("General").child(&main).tag("content").build();
-    let split = adw::NavigationSplitView::builder()
-        .sidebar(&adw::NavigationPage::builder().title("Settings").child(&side).build())
-        .content(&content)
-        .min_sidebar_width(230.0)
-        .max_sidebar_width(270.0)
-        .build();
-    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 720.0, adw::LengthUnit::Sp));
-    narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-    window.add_breakpoint(narrow);
-    window.set_content(Some(&split));
-
-    sidebar.connect_row_selected(clone!(
-        #[weak]
-        stack,
-        #[weak]
-        content,
-        move |_, row| {
-            let Some(row) = row else { return };
-            stack.set_visible_child_name(&row.widget_name());
-            let title = stack.page(&stack.visible_child().expect("the page was just shown")).title();
-            content.set_title(&title.unwrap_or_default());
-        }
-    ));
-    sidebar.connect_row_activated(clone!(
-        #[weak]
-        split,
-        move |_, _| split.set_show_content(true)
-    ));
-    search.connect_search_changed(clone!(
-        #[weak]
-        prefs,
-        move |search| prefs.search(&search.text())
-    ));
-    search.set_key_capture_widget(Some(sidebar));
-
-    // Escape and Ctrl+W close the window, as they close a tab or a dialog.
-    let keys = gtk::ShortcutController::new();
-    for trigger in ["Escape", "<Ctrl>w"] {
-        let close = gtk::CallbackAction::new(|window, _| {
-            if let Some(window) = window.downcast_ref::<gtk::Window>() {
-                window.close();
-            }
-            glib::Propagation::Stop
-        });
-        keys.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(trigger), Some(close)));
-    }
-    window.add_controller(keys);
-    window.connect_close_request(|_| {
+    prefs.window.connect_close_request(|_| {
         OPEN.with(|open| open.take());
         glib::Propagation::Proceed
     });
     prefs
 }
 
-/// Calls `visit` for every widget below `root`. Returning false skips that widget's children.
-fn walk(root: &gtk::Widget, visit: &mut dyn FnMut(&gtk::Widget) -> bool) {
-    let mut child = root.first_child();
-    while let Some(widget) = child {
-        if visit(&widget) {
-            walk(&widget, visit);
-        }
-        child = widget.next_sibling();
-    }
-}
-
-impl Prefs {
-    /// Shows only the groups, and the pages, that have the words.
-    pub fn search(&self, text: &str) {
-        let words: Vec<String> = text.to_lowercase().split_whitespace().map(Into::into).collect();
-        let mut first = None;
-        let mut row = self.sidebar.first_child();
-        while let Some(entry) = row {
-            let name = entry.widget_name();
-            let page = self.stack.child_by_name(&name).expect("every sidebar row has a page");
-            let title = self.stack.page(&page).title().unwrap_or_default().to_lowercase();
-            let whole_page = words.iter().all(|w| title.contains(w));
-            let mut found = whole_page;
-            walk(&page, &mut |widget| {
-                let Some(group) = widget.downcast_ref::<adw::PreferencesGroup>() else { return true };
-                let mut text = format!("{} {}", group.title(), group.description().unwrap_or_default());
-                walk(widget, &mut |inner| {
-                    if let Some(row) = inner.downcast_ref::<adw::PreferencesRow>() {
-                        text += &format!(" {}", row.title());
-                        if row.find_property("subtitle").is_some() {
-                            text += &format!(" {}", row.property::<Option<String>>("subtitle").unwrap_or_default());
-                        }
-                    }
-                    true
-                });
-                let text = text.to_lowercase();
-                let shown = whole_page || words.iter().all(|w| text.contains(w));
-                group.set_visible(shown);
-                found |= shown;
-                false
-            });
-            entry.set_visible(found);
-            if found && first.is_none() {
-                first = Some(entry.clone());
-            }
-            row = entry.next_sibling();
-        }
-        let selected = self.sidebar.selected_row().filter(|row| row.is_visible());
-        match selected.map(|row| row.upcast()).or(first) {
-            Some(row) => {
-                self.sidebar.select_row(row.downcast_ref::<gtk::ListBoxRow>());
-                self.stack.set_visible_child_name(&row.widget_name());
-            }
-            None => self.stack.set_visible_child_name("nothing"),
-        }
-    }
-}
-
 // ---- Rows ----
 
-/// A switch for one setting.
-pub fn switch(app: &Rc<App>, title: &str, subtitle: &str, get: fn(&Settings) -> bool, set: fn(&mut Settings, bool)) -> adw::SwitchRow {
-    let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(get(&app.settings.borrow())).build();
-    row.connect_active_notify(clone!(
-        #[weak]
-        app,
-        move |row| app.change(|s| set(s, row.is_active()))
-    ));
-    row
-}
-
-/// A row that offers a few choices. `chosen` gets the position of the one picked.
-pub fn choice(title: &str, subtitle: &str, options: &[&str], selected: usize, chosen: impl Fn(usize) + 'static) -> adw::ComboRow {
-    let row = adw::ComboRow::builder().title(title).subtitle(subtitle).model(&gtk::StringList::new(options)).selected(selected as u32).build();
-    row.connect_selected_notify(move |row| chosen(row.selected() as usize));
-    row
-}
-
-fn number(title: &str, subtitle: &str, range: (f64, f64), value: f64, changed: impl Fn(f64) + 'static) -> adw::SpinRow {
-    let row = adw::SpinRow::with_range(range.0, range.1, 1.0);
-    row.set_title(title);
-    row.set_subtitle(subtitle);
-    row.set_value(value);
-    row.connect_value_notify(move |row| changed(row.value()));
-    row
-}
-
-/// Keeps `value` alive for as long as the widget is, for things only weak references point to.
-pub fn keep<T: 'static>(widget: &impl IsA<gtk::Widget>, value: T) {
-    widget.connect_destroy(move |_| {
-        let _ = &value;
-    });
-}
-
-/// A list of things the user can remove again, such as sites, inside a group. It lives as long
-/// as its group.
-pub struct Removable {
-    group: glib::WeakRef<adw::PreferencesGroup>,
-    rows: RefCell<Vec<adw::ActionRow>>,
-    empty: String,
-    items: Box<dyn Fn() -> Vec<Item>>,
-    remove: Box<dyn Fn(&str)>,
-}
-
-/// Title, subtitle, and the key `remove` is called with.
-pub type Item = (String, String, String);
-
-impl Removable {
-    /// `empty` is what the list says when there is nothing in it. `items` reads what to show;
-    /// it is asked again after every `remove`.
-    pub fn new(group: &adw::PreferencesGroup, empty: &str, items: impl Fn() -> Vec<Item> + 'static, remove: impl Fn(&str) + 'static) -> Rc<Self> {
-        let list = Rc::new(Self {
-            group: group.downgrade(),
-            rows: RefCell::default(),
-            empty: empty.into(),
-            items: Box::new(items),
-            remove: Box::new(remove),
-        });
-        keep(group, list.clone());
-        list.refresh();
-        list
+impl r3dbrowser_widgets::prefs::Host for App {
+    fn settings(&self) -> std::cell::Ref<'_, Settings> {
+        self.settings.borrow()
     }
 
-    pub fn refresh(self: &Rc<Self>) {
-        let Some(group) = self.group.upgrade() else { return };
-        for row in self.rows.take() {
-            group.remove(&row);
-        }
-        let mut rows = Vec::new();
-        for (title, subtitle, key) in (self.items)() {
-            let row = adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build();
-            let button = gtk::Button::builder()
-                .icon_name("user-trash-symbolic")
-                .tooltip_text("Remove")
-                .valign(gtk::Align::Center)
-                .css_classes(["flat"])
-                .build();
-            button.connect_clicked(clone!(
-                #[weak(rename_to = list)]
-                self,
-                move |_| {
-                    (list.remove)(&key);
-                    list.refresh();
-                }
-            ));
-            row.add_suffix(&button);
-            rows.push(row);
-        }
-        if rows.is_empty() && !self.empty.is_empty() {
-            let row = adw::ActionRow::builder().title(&self.empty).build();
-            row.add_css_class("dim-label");
-            rows.push(row);
-        }
-        rows.iter().for_each(|row| group.add(row));
-        self.rows.replace(rows);
+    fn change(self: &Rc<Self>, edit: &dyn Fn(&mut Settings)) {
+        App::change(self, |settings| edit(settings));
     }
-}
 
-/// The host in what someone typed: `https://Mail.Example.com/inbox` or `mail.example.com`.
-pub fn host_of(text: &str) -> Option<String> {
-    let text = text.trim().to_lowercase();
-    let rest = text.split_once("://").map_or(text.as_str(), |(_, rest)| rest);
-    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
-    let valid = host.contains('.') || host == "localhost";
-    let valid = valid && host.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '-'));
-    valid.then(|| host.to_string())
-}
-
-/// A homepage as typed: empty for the new tab page, or an address, with `https://` if it has none.
-fn homepage_address(text: &str) -> Option<String> {
-    let text = text.trim();
-    let lower = text.to_lowercase();
-    if text.is_empty() || ["http://", "https://", "file://", "about:"].iter().any(|s| lower.starts_with(s)) {
-        return (!text.contains(char::is_whitespace)).then(|| text.to_string());
+    fn current_address(self: &Rc<Self>) -> Option<String> {
+        Some(self.front().current_view()?.uri()?.to_string()).filter(|uri| uri.starts_with("http"))
     }
-    host_of(text).map(|_| format!("https://{text}"))
-}
 
-/// The address of the page in front.
-fn current_address(app: &Rc<App>) -> Option<String> {
-    Some(app.front().current_view()?.uri()?.to_string()).filter(|uri| uri.starts_with("http"))
+    fn download_folder(&self) -> PathBuf {
+        download_folder(&self.settings.borrow())
+    }
+
+    fn default_zoom_changed(&self, old: f64, new: f64) {
+        for window in self.windows.borrow().iter() {
+            window.default_zoom_changed(old, new);
+        }
+    }
 }
 
 // ---- General ----
 
 fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
-    let app = &prefs.app;
+    let (app, frame) = (&prefs.app, &prefs.frame);
     let page = adw::PreferencesPage::new();
     let settings = app.settings.borrow().clone();
 
     let group = prefs.group(&page, "Default Browser", "");
     group.add(&default_browser_row(prefs));
-
-    let group = prefs.group(&page, "Startup", "");
-    let options = [Startup::RestoreTabs, Startup::Homepage, Startup::NewTab];
-    let at = options.iter().position(|o| *o == settings.startup).unwrap_or(0);
-    group.add(&choice("When R3DBrowser starts", "", &["Continue where you left off", "Open the homepage", "Open a new tab"], at, {
-        let app = app.clone();
-        move |at| app.change(|s| s.startup = options[at])
-    }));
-
-    let group = prefs.group(&page, "Homepage", "Leave the address empty for the new tab page.");
-    let home = adw::EntryRow::builder().title("Homepage address").text(&settings.homepage).show_apply_button(true).build();
-    let current = gtk::Button::builder().label("Use Current Page").valign(gtk::Align::Center).css_classes(["flat"]).build();
-    home.add_suffix(&current);
-    home.connect_apply(clone!(
-        #[weak]
-        prefs,
-        move |home| match homepage_address(&home.text()) {
-            Some(address) => {
-                home.remove_css_class("error");
-                home.set_text(&address);
-                prefs.app.change(|s| s.homepage = address);
-            }
-            None => {
-                home.add_css_class("error");
-                prefs.toast("That is not a web address");
-            }
-        }
-    ));
-    current.connect_clicked(clone!(
-        #[weak]
-        prefs,
-        #[weak]
-        home,
-        move |_| match current_address(&prefs.app) {
-            Some(address) => {
-                home.set_text(&address);
-                home.remove_css_class("error");
-                prefs.app.change(|s| s.homepage = address);
-            }
-            None => prefs.toast("The tab in front has no web page"),
-        }
-    ));
-    group.add(&home);
-    group.add(&switch(app, "Open the homepage in new tabs", "", |s| s.new_tab_is_homepage, |s, on| s.new_tab_is_homepage = on));
-    group.add(&switch(app, "Show the home button", "In the toolbar", |s| s.home_button, |s, on| s.home_button = on));
-
-    let group = prefs.group(&page, "Search", "");
-    let engines = settings.engines();
-    let mut names: Vec<&str> = engines.iter().map(|e| e.0.as_str()).collect();
-    names.push("Another one");
-    let at = engines.iter().position(|e| e.1 == settings.search).unwrap_or(engines.len());
-    let custom = adw::EntryRow::builder()
-        .title("Search address, with %s where the words go")
-        .text(&settings.search)
-        .show_apply_button(true)
-        .visible(at == engines.len())
-        .build();
-    group.add(&choice("Search engine", "Used when you type words in the address bar", &names, at, {
-        let (app, custom, engines) = (app.clone(), custom.clone(), engines.clone());
-        move |at| {
-            custom.set_visible(at == engines.len());
-            match engines.get(at) {
-                Some(engine) => app.change(|s| s.search = engine.1.clone()),
-                None => {
-                    custom.grab_focus();
-                }
-            }
-        }
-    }));
-    custom.connect_apply(clone!(
-        #[weak]
-        prefs,
-        move |custom| {
-            let address = custom.text().trim().to_string();
-            if valid_search(&address) {
-                custom.remove_css_class("error");
-                prefs.app.change(|s| s.search = address);
-                prefs.toast("Search engine changed");
-            } else {
-                custom.add_css_class("error");
-                prefs.toast("A search address looks like https://example.com/search?q=%s");
-            }
-        }
-    ));
-    group.add(&custom);
-
-    let group = prefs.group(&page, "Downloads", "");
-    let folder = adw::ActionRow::builder().title("Save files to").use_markup(false).subtitle_selectable(true).build();
-    let choose = gtk::Button::builder().label("Choose…").valign(gtk::Align::Center).build();
-    let reset = gtk::Button::builder()
-        .icon_name("edit-undo-symbolic")
-        .tooltip_text("Back to the Downloads folder")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat"])
-        .build();
-    folder.add_suffix(&reset);
-    folder.add_suffix(&choose);
-    let show_folder = clone!(
-        #[weak]
-        app,
-        #[weak]
-        folder,
-        #[weak]
-        reset,
-        move || {
-            folder.set_subtitle(&download_folder(&app.settings.borrow()).to_string_lossy());
-            reset.set_visible(!app.settings.borrow().download_dir.is_empty());
-        }
-    );
-    show_folder();
-    choose.connect_clicked(clone!(
-        #[weak]
-        prefs,
-        #[strong]
-        show_folder,
-        move |_| {
-            let start = gio::File::for_path(download_folder(&prefs.app.settings.borrow()));
-            let dialog = gtk::FileDialog::builder().title("Save Files To").initial_folder(&start).build();
-            let show_folder = show_folder.clone();
-            glib::spawn_future_local(async move {
-                let chosen = dialog.select_folder_future(Some(&prefs.window)).await.ok().and_then(|f| f.path());
-                if let Some(path) = chosen.and_then(|p| p.to_str().map(String::from)) {
-                    prefs.app.change(|s| s.download_dir = path);
-                    show_folder();
-                }
-            });
-        }
-    ));
-    reset.connect_clicked(clone!(
-        #[weak]
-        app,
-        move |_| {
-            app.change(|s| s.download_dir.clear());
-            show_folder();
-        }
-    ));
-    group.add(&folder);
-    group.add(&switch(app, "Always ask where to save", "", |s| s.ask_where_to_save, |s, on| s.ask_where_to_save = on));
-
+    groups::startup(app, &page);
+    groups::homepage(app, frame, &page);
+    groups::search(app, frame, &page);
+    groups::downloads(app, frame, &page);
     crate::browser::translation_settings(prefs, &page);
+    groups::zoom(app, &page);
 
-    let group = prefs.group(&page, "Zoom", "");
-    let mut zooms = vec![50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
-    let percent = (settings.zoom * 100.0).round() as i32;
-    if !zooms.contains(&percent) {
-        zooms.push(percent);
-        zooms.sort();
-    }
-    let labels: Vec<String> = zooms.iter().map(|z| format!("{z}%")).collect();
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let at = zooms.iter().position(|z| *z == percent).unwrap_or(0);
-    group.add(&choice("Default zoom", "Pages you have not zoomed yourself", &labels, at, {
-        let app = app.clone();
-        move |at| {
-            let (old, new) = (app.settings.borrow().zoom, zooms[at] as f64 / 100.0);
-            app.change(|s| s.zoom = new);
-            for window in app.windows.borrow().iter() {
-                window.default_zoom_changed(old, new);
-            }
-        }
-    }));
-
-    let group = prefs.group(
-        &page,
-        "Sleeping Tabs",
-        "Tabs you have not looked at for a while are unloaded to free memory. They come back as you left them when you select them. Pinned tabs and tabs playing sound never sleep.",
-    );
-    let mut times = vec![0, 1, 5, 15, 30, 60, 240];
-    if !times.contains(&settings.sleep_minutes) {
-        times.push(settings.sleep_minutes);
-        times.sort();
-    }
-    let labels: Vec<String> = times
-        .iter()
-        .map(|t| match *t {
-            0 => "Never".into(),
-            1 => "1 minute".into(),
-            t if t % 60 == 0 => format!("{} hour{}", t / 60, if t == 60 { "" } else { "s" }),
-            t => format!("{t} minutes"),
-        })
-        .collect();
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let at = times.iter().position(|t| *t == settings.sleep_minutes).unwrap_or(0);
-    group.add(&choice("Put tabs to sleep after", "", &labels, at, {
-        let app = app.clone();
-        move |at| app.change(|s| s.sleep_minutes = times[at])
-    }));
+    let group = groups::sleeping_tabs(app, &page);
     let mut days = crate::tidy::ARCHIVE_DAYS.to_vec();
     if !days.contains(&settings.archive_days) {
         days.push(settings.archive_days);
@@ -604,87 +207,10 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         move |at| app.change(|s| s.archive_days = days[at])
     }));
 
-    let group = prefs.group(&page, "Sites That Never Sleep", "For chat, mail and anything else that must keep running in the background.");
-    let add_current = gtk::Button::builder().label("Add Current Site").css_classes(["flat"]).build();
-    group.set_header_suffix(Some(&add_current));
-    let add = adw::EntryRow::builder().title("Add a site, such as mail.example.com").show_apply_button(true).build();
-    group.add(&add);
-    let list = Removable::new(
-        &group,
-        "No sites yet",
-        clone!(
-            #[weak]
-            app,
-            #[upgrade_or_default]
-            move || app.settings.borrow().never_sleep.iter().map(|site| (site.clone(), String::new(), site.clone())).collect()
-        ),
-        clone!(
-            #[weak]
-            app,
-            move |site| app.change(|s| {
-                s.never_sleep.remove(site);
-            })
-        ),
-    );
-    let add_site = clone!(
-        #[weak]
-        prefs,
-        #[upgrade_or]
-        false,
-        move |text: &str| match host_of(text) {
-            Some(host) => {
-                prefs.app.change(|s| {
-                    s.never_sleep.insert(host);
-                });
-                list.refresh();
-                true
-            }
-            None => {
-                prefs.toast("That is not the name of a site");
-                false
-            }
-        }
-    );
-    add.connect_apply({
-        let add_site = add_site.clone();
-        move |add| {
-            if add_site(&add.text()) {
-                add.set_text("");
-            }
-        }
-    });
-    add_current.connect_clicked(clone!(
-        #[weak]
-        prefs,
-        move |_| match current_address(&prefs.app) {
-            Some(address) => {
-                add_site(&address);
-            }
-            None => prefs.toast("The tab in front has no web page"),
-        }
-    ));
 
-    let group = prefs.group(&page, "Picture-in-Picture", "");
-    group.add(&switch(
-        app,
-        "Pop out playing videos",
-        "A video playing with sound goes on in a small window when you switch to another tab, and comes back when you return",
-        |s| s.pip_auto,
-        |s, on| s.pip_auto = on,
-    ));
-
-    let group = prefs.group(
-        &page,
-        "Mouse Gestures",
-        "Hold the right mouse button over a page and draw a shape. A right click without moving opens the menu as ever.",
-    );
-    let gestures = adw::ExpanderRow::builder().title("Mouse gestures").show_enable_switch(true).expanded(true).build();
-    gestures.set_enable_expansion(settings.mouse_gestures);
-    gestures.connect_enable_expansion_notify(clone!(
-        #[weak]
-        app,
-        move |row| app.change(|s| s.mouse_gestures = row.enables_expansion())
-    ));
+    groups::never_sleep(app, frame, &page);
+    groups::picture_in_picture(app, &page);
+    let gestures = groups::mouse_gestures(app, &page);
     for (shape, gesture) in crate::gestures::GESTURES {
         let row = adw::ActionRow::builder().title(gesture.label()).build();
         if gesture.action().is_none() {
@@ -693,7 +219,6 @@ fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         row.add_suffix(&gtk::Label::builder().label(crate::gestures::arrows(shape)).css_classes(["keycap"]).build());
         gestures.add_row(&row);
     }
-    group.add(&gestures);
     page
 }
 
@@ -784,174 +309,14 @@ pub fn decide_destination(browser: &Rc<Browser>, download: &webkit6::Download, s
 fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let app = &prefs.app;
     let page = adw::PreferencesPage::new();
-    let settings = app.settings.borrow().clone();
-
-    let group = prefs.group(&page, "Theme", "");
-    let themes = gtk::Box::builder().spacing(12).homogeneous(true).build();
-    let mut first: Option<gtk::ToggleButton> = None;
-    for (scheme, label, class) in [(Scheme::Dark, "Dark", "dark"), (Scheme::Light, "Light", "light"), (Scheme::System, "Follow System", "system")] {
-        let preview = gtk::Box::builder().css_classes(["theme-preview", class]).height_request(64).build();
-        preview.append(&gtk::Box::builder().css_classes(["bar"]).hexpand(true).valign(gtk::Align::Start).height_request(14).build());
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
-        content.append(&preview);
-        content.append(&gtk::Label::new(Some(label)));
-        let button = gtk::ToggleButton::builder().child(&content).active(settings.scheme == scheme).css_classes(["theme"]).build();
-        match &first {
-            Some(first) => button.set_group(Some(first)),
-            None => first = Some(button.clone()),
-        }
-        button.connect_toggled(clone!(
-            #[weak]
-            app,
-            move |button| {
-                if button.is_active() {
-                    app.change(|s| s.scheme = scheme);
-                }
-            }
-        ));
-        themes.append(&button);
-    }
-    group.add(&themes);
-    let group = prefs.group(&page, "Pages", "");
-    let choices: Vec<&str> = crate::dark::CHOICES.iter().map(|c| c.0).collect();
-    let chosen = crate::dark::CHOICES.iter().position(|c| c.1 == settings.dark_pages).unwrap_or_default();
-    group.add(&choice(
-        "Dark pages",
-        "Light sites are shown dark. Ctrl+Alt+D turns it off on one site",
-        &choices,
-        chosen,
-        clone!(
-            #[weak]
-            app,
-            move |at| app.change(|s| s.dark_pages = crate::dark::CHOICES[at].1)
-        ),
-    ));
-
-    let group = prefs.group(&page, "Accent Colour", "");
-    let swatches = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).margin_top(10).margin_bottom(10).build();
-    let hue = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 359.0, 1.0);
-    hue.set_value(settings.accent_hue as f64);
-    hue.set_hexpand(true);
-    hue.add_css_class("hue");
-    // The wheel over the slider scrolls the page like anywhere else, instead of changing the colour.
-    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-    wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
-    wheel.connect_scroll(clone!(
-        #[weak]
-        hue,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, _, dy| {
-            let scrolled = hue.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>();
-            if let Some(page) = scrolled.map(|s| s.vadjustment()) {
-                page.set_value(page.value() + dy * page.step_increment().max(40.0));
-            }
-            glib::Propagation::Stop
-        }
-    ));
-    hue.add_controller(wheel);
-    // Their colours cannot come from the palette: each shows a hue other than the current one.
-    let colours = gtk::CssProvider::new();
-    let css: String = ACCENTS.iter().map(|(_, hue)| format!("button.swatch.hue-{hue} {{ background-color: oklch(0.6 0.19 {hue}); }}\n")).collect();
-    colours.load_from_string(&css);
-    gtk::style_context_add_provider_for_display(&gdk::Display::default().expect("no display"), &colours, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    let buttons: Rc<Vec<(u16, gtk::ToggleButton)>> = Rc::new(
-        ACCENTS
-            .iter()
-            .map(|(name, hue)| {
-                let button = gtk::ToggleButton::builder().tooltip_text(*name).css_classes(["swatch", &format!("hue-{hue}")]).build();
-                button.set_child(Some(&gtk::Image::from_icon_name("object-select-symbolic")));
-                swatches.append(&button);
-                (*hue, button)
-            })
-            .collect(),
-    );
-    // Set while the controls are made to match the setting, so that they do not change it back.
-    let syncing = Rc::new(Cell::new(false));
-    let sync = clone!(
-        #[weak]
-        app,
-        #[weak]
-        hue,
-        #[strong]
-        buttons,
-        #[strong]
-        syncing,
-        move || {
-            syncing.set(true);
-            let now = app.settings.borrow().accent_hue;
-            buttons.iter().for_each(|(hue, button)| button.set_active(*hue == now));
-            hue.set_value(now as f64);
-            syncing.set(false);
-        }
-    );
-    sync();
-    for (colour, button) in buttons.iter() {
-        let colour = *colour;
-        button.connect_toggled(clone!(
-            #[weak]
-            app,
-            #[strong]
-            syncing,
-            #[strong]
-            sync,
-            move |_| {
-                if !syncing.get() {
-                    app.change(|s| s.accent_hue = colour);
-                    sync();
-                }
-            }
-        ));
-    }
-    // Dragging the slider recolours everything as it moves, but not more often than the screen
-    // can show, and the settings file is not rewritten for every step in between.
-    let pending: Rc<Cell<Option<glib::SourceId>>> = Rc::default();
-    hue.connect_value_changed(clone!(
-        #[weak]
-        app,
-        #[strong]
-        sync,
-        move |hue| {
-            if syncing.get() {
-                return;
-            }
-            if let Some(timer) = pending.take() {
-                timer.remove();
-            }
-            let (value, pending_done, sync) = (hue.value() as u16, pending.clone(), sync.clone());
-            pending.set(Some(glib::timeout_add_local_once(Duration::from_millis(30), move || {
-                pending_done.take();
-                app.change(|s| s.accent_hue = value);
-                sync();
-            })));
-        }
-    ));
-    let presets = adw::ActionRow::builder().title("Colour").build();
-    presets.add_suffix(&swatches);
-    group.add(&presets);
-    let custom = adw::ActionRow::builder().title("Any colour").build();
-    custom.add_suffix(&hue);
-    group.add(&custom);
+    groups::theme(app, &page);
+    groups::dark_pages(app, &page);
+    groups::accent(app, &page);
 
     let group = prefs.group(&page, "Layout", "");
     group.add(&switch(app, "Vertical tabs", "Tabs in a list at the side instead of a strip on top", |s| s.vertical_tabs, |s, on| s.vertical_tabs = on));
     group.add(&switch(app, "Compact toolbar", "Smaller buttons and less space around them", |s| s.compact, |s, on| s.compact = on));
-
-    let group = prefs.group(&page, "Text on Pages", "");
-    group.add(&number("Font size", "For pages that do not choose one. Most browsers use 16", (9.0, 40.0), settings.font_size as f64, {
-        let app = app.clone();
-        move |size| app.change(|s| s.font_size = size as u32)
-    }));
-    group.add(&number("Smallest font size", "No page shows text smaller than this. 0 for no limit", (0.0, 24.0), settings.min_font_size as f64, {
-        let app = app.clone();
-        move |size| app.change(|s| s.min_font_size = size as u32)
-    }));
-    let sizes = crate::browser::READER_SIZES;
-    group.add(&number("Reader view text size", "In percent. The A− and A+ buttons of reader view change it too", (sizes.0 as f64, sizes.1 as f64), settings.reader_text_size.clamp(sizes.0, sizes.1) as f64, {
-        let app = app.clone();
-        move |size| app.change(|s| s.reader_text_size = size as u32)
-    }));
-    group.add(&switch(app, "Check spelling", "Of what you type, in the languages your system is set to", |s| s.spell_check, |s, on| s.spell_check = on));
+    groups::text_on_pages(app, &page, Some(crate::browser::READER_SIZES));
     page
 }
 
@@ -1021,37 +386,16 @@ fn about(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         }
     ));
     group.add(&check);
+    groups::crash_reports(app, &page);
     page
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn typed_sites_and_homepages() {
-        for (typed, host) in [
-            ("mail.example.com", Some("mail.example.com")),
-            (" https://Mail.Example.com:8443/inbox?x=1 ", Some("mail.example.com")),
-            ("localhost:3000", Some("localhost")),
-            ("exam ple.com", None),
-            ("example", None),
-            (".example.com", None),
-            ("", None),
-        ] {
-            assert_eq!(host_of(typed).as_deref(), host, "{typed}");
-        }
-        for (typed, address) in [
-            ("", Some("")),
-            ("example.com/start", Some("https://example.com/start")),
-            ("http://localhost:3000/", Some("http://localhost:3000/")),
-            ("about:blank", Some("about:blank")),
-            ("two words", None),
-            ("https://a.test/two words", None),
-        ] {
-            assert_eq!(homepage_address(typed).as_deref(), address, "{typed}");
-        }
-    }
+    use crate::settings::Scheme;
+    use r3dbrowser_widgets::prefs::walk;
+    use std::time::Duration;
 
     const PAGE: &str = r#"<!doctype html><title>Shop</title><div id="sponsor">ad</div><p>Text</p>"#;
 

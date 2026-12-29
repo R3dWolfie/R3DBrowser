@@ -8,13 +8,6 @@ use r3dbrowser_core::history;
 use r3dbrowser_widgets::palette::{self, Item, shortcut_label};
 use std::rc::{Rc, Weak};
 
-/// The pages of the settings window, by the name it knows them by.
-const SETTINGS: &[(&str, &str, &str)] = &[
-    ("general", "General", "preferences-system-symbolic"),
-    ("sync", "Sync", "emblem-synchronizing-symbolic"),
-    ("extensions", "Extensions", "application-x-addon-symbolic"),
-];
-
 enum What {
     Command(&'static str),
     Tab(Weak<Browser>, glib::WeakRef<adw::TabPage>),
@@ -38,7 +31,7 @@ fn items(browser: &Rc<Browser>) -> (Vec<Item>, Vec<What>) {
     for name in commands().chain(["vertical-tabs"]).filter(|name| *name != "command-palette" && browser.has_command(name)) {
         let title = r3dbrowser_core::commands::label(name);
         if !title.is_empty() {
-            let hint = keys_of(name).first().and_then(|keys| shortcut_label(keys)).unwrap_or_default();
+            let hint = keys_of(&browser.settings.borrow(), name).first().and_then(|keys| shortcut_label(keys)).unwrap_or_default();
             add(themed("system-run-symbolic"), true, title.into(), String::new(), hint, What::Command(name));
         }
     }
@@ -76,7 +69,7 @@ fn items(browser: &Rc<Browser>) -> (Vec<Item>, Vec<What>) {
         }
     }
     // Pages that are commands too, such as Extensions, are in the list already.
-    for (name, title, icon) in SETTINGS.iter().filter(|page| commands().all(|command| command != page.0)) {
+    for (name, title, icon) in settings_window::PAGES.iter().filter(|page| commands().all(|command| command != page.0)) {
         add(themed(icon), true, title.to_string(), String::new(), "Settings".into(), What::Settings(name));
     }
     (items, whats)
@@ -92,7 +85,7 @@ pub fn open(browser: &Rc<Browser>) {
     let window = Rc::downgrade(browser);
     // The keyboard is with the page until the browser's own window takes it.
     browser.take_keyboard();
-    let palette = palette::open(&parent, Rc::as_ptr(browser).addr(), items, false, move |item, _| {
+    let palette = palette::open(&parent, Rc::as_ptr(browser).addr(), items, true, move |item, query| {
         let Some(browser) = window.upgrade() else { return };
         match item.and_then(|item| whats.get(item)) {
             Some(What::Command(name)) => gio::prelude::ActionGroupExt::activate_action(browser.window(), name, None),
@@ -107,7 +100,8 @@ pub fn open(browser: &Rc<Browser>) {
             Some(What::Workspace(id)) => browser.show_workspace(*id),
             Some(What::Archived(id)) => browser.reopen_archived(*id),
             Some(What::Settings(page)) => settings_window::open(&browser, page),
-            None => {}
+            // What was typed is looked for in the settings, as on Linux.
+            None => settings_window::find(&browser, query),
         }
     });
     // Once it has closed, by a choice or without one, the page has the keyboard again.
@@ -128,6 +122,6 @@ mod tests {
         // What has no words is only ever a button or a line of a tab's menu.
         let unnamed: Vec<&str> = commands().filter(|name| r3dbrowser_core::commands::label(name).is_empty()).collect();
         assert_eq!(unnamed, ["tab-reload", "reload-or-stop"]);
-        assert!(SETTINGS.iter().any(|page| page.0 == "general"));
+        assert!(settings_window::PAGES.iter().any(|page| page.0 == "general"));
     }
 }

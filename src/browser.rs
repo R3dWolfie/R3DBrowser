@@ -903,6 +903,9 @@ impl Browser {
             ));
             // Ended from the task manager, or gone by itself.
             let ended = reason == webkit6::WebProcessTerminationReason::TerminatedByApi;
+            if !ended {
+                crate::crash::look(&this.app, &[3, 10, 30]); // The system notes a crash some time after it.
+            }
             let status = adw::StatusPage::builder()
                 .icon_name("computer-fail-symbolic")
                 .title(if ended { "This page was ended" } else { "This page crashed" })
@@ -1183,6 +1186,11 @@ impl Browser {
 
     pub fn toast(&self, text: &str) {
         self.ui.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+    }
+
+    /// A message that is more than a line of text: one with a button, or one that stays.
+    pub fn add_toast(&self, toast: adw::Toast) {
+        self.ui.toasts.add_toast(toast);
     }
 
     /// Runs whenever another tab comes to the front.

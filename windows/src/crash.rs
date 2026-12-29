@@ -29,15 +29,7 @@ pub fn record() {
 
 /// Notes a panic of this program in a file, before Rust's own hook says it.
 pub fn watch(data: &Path) {
-    let folder = folder(data);
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let place = info.location().map(|at| format!("{}:{}:{}", at.file(), at.line(), at.column())).unwrap_or_default();
-        let report = Report::panic(env!("CARGO_PKG_VERSION"), "R3DBrowser.exe", &place, info.payload_as_str().unwrap_or_default(), &crash::today());
-        let name = format!("panic-{}.json", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
-        let _ = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(folder.join(name), serde_json::to_vec(&report).unwrap_or_default()));
-        before(info);
-    }));
+    crash::watch(folder(data), env!("CARGO_PKG_VERSION"), "R3DBrowser.exe");
 }
 
 /// Crashes not yet reported, and how to let them go once they are sent or refused.
@@ -69,16 +61,7 @@ impl Found {
 /// the main thread.
 pub fn found(data: &Path, ours: &[PathBuf]) -> Found {
     let folder = folder(data);
-    let mut panics: Vec<PathBuf> = std::fs::read_dir(&folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("panic-")))
-        .collect();
-    panics.sort();
-    panics.truncate(AT_ONCE);
-    let mut reports: Vec<Report> = panics.iter().filter_map(|path| serde_json::from_slice(&std::fs::read(path).ok()?).ok()).collect();
+    let (panics, mut reports) = crash::panics(&folder, AT_ONCE);
     let seen: u64 = std::fs::read_to_string(folder.join("last-seen")).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
     let ours: Vec<String> = ours.iter().map(|folder| folder.to_string_lossy().into_owned()).collect();
     let faults: Vec<Fault> = faults(seen).into_iter().filter(|fault| ours.iter().any(|folder| fault.in_folder(folder))).collect();
