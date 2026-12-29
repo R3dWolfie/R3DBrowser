@@ -59,7 +59,7 @@ pub fn safe(path: &str) -> bool {
 fn plain_on_windows(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+        || ["COM", "LPT"].iter().any(|port| stem.strip_prefix(port).is_some_and(|number| matches!(number, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")));
     !name.ends_with(['.', ' ']) && !device
 }
 
@@ -132,8 +132,9 @@ impl CopyLimit {
     fn folder(&mut self, source: &Path, dest: &Path, dir: &Path) -> Result<()> {
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
-            let name = path.strip_prefix(source)?.to_str().context("Invalid file name")?;
-            let to = self.entry(dest, name)?;
+            // As an archive names it, on Windows too.
+            let name = path.strip_prefix(source)?.to_str().context("Invalid file name")?.replace(std::path::MAIN_SEPARATOR, "/");
+            let to = self.entry(dest, &name)?;
             if path.symlink_metadata()?.is_dir() {
                 self.folder(source, dest, &path)?;
             } else {
@@ -566,7 +567,7 @@ mod tests {
         for name in ["aux.js", "CON", "nul.tar.gz", "com1", "lpt9.txt", "file.", "file ", ".. ", "..."] {
             assert!(!plain_on_windows(name), "{name}");
         }
-        for name in ["auxiliary.js", "console.js", "icon.png", ".hidden", "com.js", "comma.js", "ü ber.html"] {
+        for name in ["auxiliary.js", "console.js", "icon.png", ".hidden", "com.js", "comb.js", "comma.js", "ü ber.html"] {
             assert!(plain_on_windows(name), "{name}");
         }
     }
