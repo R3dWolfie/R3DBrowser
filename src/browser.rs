@@ -34,6 +34,7 @@ mod autofill;
 mod bench;
 mod containers;
 mod context;
+mod elsewhere;
 mod errors;
 mod gestures;
 mod panels;
@@ -53,6 +54,7 @@ pub use tidy::archived_tabs;
 mod translate;
 mod workspaces;
 pub(crate) use workspaces::icon as workspace_icon;
+pub(crate) use elsewhere::CHOICES as ELSEWHERE;
 pub(crate) use translate::settings as translation_settings;
 mod webapp;
 pub(crate) use webapp::confirm_uninstall;
@@ -178,6 +180,8 @@ pub struct Tab {
     /// Whether the page looks like an article; `None` until it has been looked at.
     readerable: Cell<Option<bool>>,
     translate: translate::State,
+    /// The service this tab last offered to open in another browser.
+    offered_elsewhere: Cell<&'static str>,
     passkeys: passkeys::State,
     /// The small window the tab's video plays in, while it does.
     pip: RefCell<Option<pip::Pip>>,
@@ -461,6 +465,7 @@ impl Browser {
             autofill: Default::default(),
             readerable: Cell::default(),
             translate: Default::default(),
+            offered_elsewhere: Cell::default(),
             passkeys: Default::default(),
             pip: RefCell::default(),
             panels,
@@ -867,6 +872,7 @@ impl Browser {
             crate::dark::apply(&this, &tab, matches!(event, LoadEvent::Committed | LoadEvent::Finished));
             this.refresh();
             this.translation_load_changed(&tab, event);
+            this.locked_page_arrived(&tab, event);
         }));
         view.connect_web_process_terminated(on!(|this, tab, _, reason| {
             this.sleep(&tab);

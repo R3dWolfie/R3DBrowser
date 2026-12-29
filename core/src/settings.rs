@@ -26,6 +26,15 @@ pub enum Autoplay {
     BlockAll,
 }
 
+/// What happens with a page that plays only in browsers with a licence for its protection.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub enum Elsewhere {
+    /// Offer to open it in another browser.
+    Ask,
+    Always,
+    Never,
+}
+
 /// How much is done against sites that recognise the computer by how it draws and sounds.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub enum Fingerprinting {
@@ -109,6 +118,8 @@ pub struct Settings {
     pub reject_cookies: bool,
     /// Check the spelling of what is typed on pages, in the languages the system is set to.
     pub spell_check: bool,
+    /// Netflix and the like.
+    pub elsewhere: Elsewhere,
     /// Sites can differ, with "autoplay" in `permissions`.
     pub autoplay: Autoplay,
     /// Sites can go without, with "fingerprinting" in `permissions`. Private windows never do.
@@ -216,6 +227,7 @@ impl Default for Settings {
             block_third_party_cookies: true,
             reject_cookies: true,
             spell_check: true,
+            elsewhere: Elsewhere::Ask,
             autoplay: Autoplay::BlockAudio,
             fingerprinting: Fingerprinting::Standard,
             permissions: BTreeMap::new(),

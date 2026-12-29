@@ -12,6 +12,8 @@ release whose number is higher than its own.
 - Windows: what you type is checked for spelling by Windows itself, in the languages of your list there. A
   right click on a marked word offers corrections, and "Learn Spelling" adds it to your own words.
 - Spell checking can be switched off in the settings.
+- Netflix, Spotify, Disney+ and others that play only in browsers with a licence for their protection:
+  the browser offers to open them in Firefox or another one that has it. The settings can make that automatic.
 - Windows: the tabs of the last ordinary window come back too if a private one was closed after it.
 - Windows: a download from a link that opens a new tab is no longer lost now and then.
 - Sync: if the file or keyring with the saved logins is lost, they come back from the server. They

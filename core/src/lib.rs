@@ -5,6 +5,7 @@ pub mod autoplay;
 pub mod consent;
 pub mod crash;
 pub mod dark;
+pub mod elsewhere;
 pub mod extensions;
 #[cfg(feature = "filters")]
 pub mod filters;

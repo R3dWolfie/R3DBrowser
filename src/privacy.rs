@@ -396,6 +396,19 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
             move |at| app.change(|s| s.autoplay = crate::autoplay::CHOICES[at].1)
         ),
     ));
+    let choices: Vec<&str> = crate::browser::ELSEWHERE.iter().map(|c| c.0).collect();
+    let chosen = crate::browser::ELSEWHERE.iter().position(|c| c.1 == app.settings.borrow().elsewhere).unwrap_or_default();
+    group.add(&choice(
+        "Netflix and other protected video",
+        "It plays only in browsers with a licence for it, such as Firefox",
+        &choices,
+        chosen,
+        clone!(
+            #[weak]
+            app,
+            move |at| app.change(|s| s.elsewhere = crate::browser::ELSEWHERE[at].1)
+        ),
+    ));
     Removable::new(
         &group,
         "No remembered answers",
