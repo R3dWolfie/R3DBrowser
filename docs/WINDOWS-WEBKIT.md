@@ -21,7 +21,7 @@ says so.
 | Ad blocking, by switching content extensions on | **Very likely yes.** The code is shared with Linux and has its Windows pieces. The C functions are there. Nobody upstream builds it on Windows, so expect small fixes. |
 | Building on GitHub's Windows machines | **This is how it is built.** Nothing to install and no licence to accept here. From nothing it takes about 1 hour 20 minutes; after a small change, 5 minutes, because the build tree is kept. Section 3. |
 | Building on this Linux machine | Supported upstream since March 2026 (bug 282276) and faster, but it needs packages installed and Microsoft's licence for the Windows SDK accepted by the owner. Not used. |
-| Sandbox | Nothing upstream, no bug open. The way processes pass handles to each other must change first. A first useful step is about 1 to 2 months. |
+| Sandbox | **Ours since December 2026**: pages run in an AppContainer. Nothing upstream, no bug open. Section 4. |
 | Missing C functions | All four gaps are still missing. Two can be done with an injected bundle and no patch; cookies and URL schemes need small patches. |
 | Keeping it current | Monthly, at the commit WebKit's own Windows builder last passed, plus an early rebuild when a WebKit security advisory names a bug used in attacks. A workflow does all of it, down to a pull request with a green check; a person is needed when a patch, the build or a test breaks. Section 6. |
 
@@ -845,7 +845,29 @@ if nobody takes it up.
 
 ## 4. Sandbox
 
-### Today
+### Since December 2026
+
+Pages run in an AppContainer, on Windows 10 and 11. That is steps 1 and 3 below, and it took days, not years: by
+then our build had video play from bytes that WebKit fetches, and drew in the graphics process.
+
+- `0026` turns handle passing around. The browser copies handles into a page's process and out of it. The page's
+  process has no right to open any other.
+- `0027` starts the page's process in the container the browser names (`WKPageSandboxSetAppContainer`), and names pipes as
+  containers need it. What a page's process asked Windows for by itself and may not have now, the browser answers:
+  so far that is the time of a file the user has chosen.
+- `windows/src/webkit/sandbox.rs` makes the container, `R3DBrowser.Page`, one for all pages of the user, and lets it read the
+  program's own folder. That takes a seventh of a second once per installation. The uninstaller deletes it.
+- In it a page's process can read and write no files of the user, reach no network, and not open the browser's
+  process; what it starts is in the container too. The test `pages_run_in_a_sandbox` takes the rights of a page's
+  process and tries to read a file, to write one and to open the browser, and looks that it has no right to the network.
+- If the container cannot be made, pages run without it as before, and the browser says so on its error output.
+
+Not in it: the network and the graphics process. All sites share the one container, so it keeps the computer apart
+from pages, not one site from another; those have processes of their own, but no more than that.
+
+What follows is how it was before, and how the way there looked.
+
+### Before
 
 `Source/WebKit/UIProcess/Launcher/win/ProcessLauncherWin.cpp` starts page, network and graphics
 processes with a plain `CreateProcess`, with the user's full rights, and lets the child inherit

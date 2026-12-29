@@ -292,6 +292,8 @@ jobs:
           if ($answer -ne "R3DBrowser $version") { throw "the installed program answered: $answer" }
           Start-Process -Wait "$folder\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           if (Test-Path "$folder\R3DBrowser.exe") { throw 'the uninstaller left the program behind' }
+          # The tests before this one made it.
+          if (Test-Path "$env:LOCALAPPDATA\Packages\R3DBrowser.Page") { throw 'the uninstaller left the container of pages behind' }
       - name: Test that an installed copy updates itself
         # The same installer stands in for a newer version's, signed with a key made for the test.
         timeout-minutes: 5

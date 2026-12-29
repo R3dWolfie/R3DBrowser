@@ -176,3 +176,17 @@ begin
     Exec(Home + '\R3DBrowser.exe', '', Home, SW_SHOW, ewNoWait, Code);
   end;
 end;
+
+function DeleteAppContainerProfile(Name: String): Integer;
+  external 'DeleteAppContainerProfile@userenv.dll stdcall delayload uninstallonly';
+
+// The container that pages run in (windows/src/webkit/sandbox.rs), with its folder.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    try
+      DeleteAppContainerProfile('R3DBrowser.Page');
+    except
+      // It is empty, and in no one's way.
+    end;
+end;

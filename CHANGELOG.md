@@ -5,6 +5,8 @@ release whose number is higher than its own.
 
 ## Unreleased
 
+- Windows: pages run in a sandbox. Should a site break out of its page through a mistake in WebKit, it still
+  cannot reach your files, the network or the browser itself.
 - Windows: sites are told whether the browser is dark, so those with a dark look of their own use it.
 - Windows: pages with much script respond faster. Whatever a page wanted done at once had to wait a
   sixtieth of a second for it, sometimes two.

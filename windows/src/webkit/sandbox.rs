@@ -14,7 +14,7 @@ use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeriveA
 use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 
-/// The container's name for Windows, one for all pages of this user.
+/// The container's name for Windows, one for all pages of this user. The uninstaller deletes it.
 const NAME: &str = "R3DBrowser.Page";
 /// `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`: to read, and to load as a program's code.
 const READ: u32 = 0x0012_00a9;

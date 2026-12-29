@@ -2965,9 +2965,10 @@ mod tests {
             eprintln!("{why}");
             std::process::abort();
         }));
+        let data = tempfile::tempdir().unwrap();
+        crate::find_gstreamer(data.path());
         crate::webkit::load(&crate::webkit_dir()).unwrap();
         adw::init().unwrap();
-        let data = tempfile::tempdir().unwrap();
         let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
         app.register(gio::Cancellable::NONE).unwrap();
         let browser = Browser::new(&app, data.path());
@@ -3294,9 +3295,10 @@ mod tests {
             eprintln!("{why}");
             std::process::abort();
         }));
+        let data = tempfile::tempdir().unwrap();
+        crate::find_gstreamer(data.path());
         crate::webkit::load(&crate::webkit_dir()).unwrap();
         adw::init().unwrap();
-        let data = tempfile::tempdir().unwrap();
         let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
         app.register(gio::Cancellable::NONE).unwrap();
         let browser = Browser::new(&app, data.path());
