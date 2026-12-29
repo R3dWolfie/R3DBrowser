@@ -164,6 +164,7 @@ api! {
     WKHitTestResultCopyAbsoluteMediaURL(Ref) -> Ref;
     WKHitTestResultIsContentEditable(Ref) -> bool;
     WKPageStopLoading(Ref);
+    WKPageTerminate(Ref);
     WKPageReload(Ref);
     WKPageReloadFromOrigin(Ref);
     WKPageGoBack(Ref);
@@ -1512,6 +1513,11 @@ impl View {
 
     pub fn stop(&self) {
         wk!(WKPageStopLoading(self.page));
+    }
+
+    /// Ends the process of the page at once. Its tab hears of that as of a crash.
+    pub fn end(&self) {
+        wk!(WKPageTerminate(self.page));
     }
 
     pub fn reload(&self, without_cache: bool) {

@@ -37,6 +37,7 @@ mod spelling;
 mod sync;
 mod tab;
 mod tabs;
+mod tasks;
 mod translate;
 mod update;
 mod webkit;

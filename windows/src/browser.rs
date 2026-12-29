@@ -106,6 +106,7 @@ const ACTIONS: &[Action] = &[
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
+    action("task-manager", &["<Shift>Escape"], crate::tasks::show),
     action("command-palette", &["<Ctrl>k"], crate::palette::open),
     action("passwords", &[], password_window::open),
     action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
@@ -1718,7 +1719,7 @@ fn main_menu() -> gio::Menu {
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Translate Page", "translate-page"), ("Summarize with Kagi", "summarize-kagi"), ("QR Code for This Page", "qr-code"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
-    menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Task Manager", "task-manager"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
 }
 
