@@ -657,14 +657,14 @@ mod tests {
             };
             let body = match name {
                 "/pay" => format!(
-                    "<title>Loading</title><form id='f' action='/done'>{}{}{}</form>{}",
+                    "<title>Loading</title><form id='f' action='/done'>{}{}{}<button style='display:none'></button></form>{}",
                     field("number", 0, "autocomplete=cc-number"),
                     field("expires", 150, "autocomplete=cc-exp placeholder=MM/YY"),
                     field("holder", 300, "autocomplete=cc-name"),
                     say("number, expires, holder")
                 ),
                 "/ship" => format!(
-                    "<title>Loading</title><form id='f' action='/done'>{}{}{}</form>{}",
+                    "<title>Loading</title><form id='f' action='/done'>{}{}{}<button style='display:none'></button></form>{}",
                     field("who", 0, "autocomplete=name"),
                     field("street", 150, "autocomplete=address-line1"),
                     field("code", 300, "autocomplete=postal-code"),

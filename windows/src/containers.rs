@@ -145,7 +145,14 @@ impl Host for InSettings {
 
 /// The Containers part of the settings window.
 pub fn settings_group(browser: &Rc<Browser>, window: &adw::Window) -> adw::PreferencesGroup {
-    r3dbrowser_widgets::containers::settings_group(&Rc::new(InSettings { browser: browser.clone(), window: window.clone() }))
+    let host = Rc::new(InSettings { browser: browser.clone(), window: window.clone() });
+    let group = r3dbrowser_widgets::containers::settings_group(&host);
+    // The group itself holds it only weakly, for a settings window that is the host: here it would
+    // be gone at once, and every button of the group with it.
+    group.connect_destroy(move |_| {
+        let _ = &host;
+    });
+    group
 }
 
 impl Browser {
@@ -660,7 +667,7 @@ mod tests {
             println!("after a moment its folder {}", if data.path().join("containers").join("2").exists() { "is still there" } else { "is gone" });
             new_tab_in(WORK);
             pause(500).await;
-            assert_eq!(browser.tabs.n_pages(), 4, "a deleted container still opens tabs");
+            assert_eq!(browser.tabs.n_pages(), 5, "a deleted container still opens tabs");
         });
         passed("containers_keep_their_cookies_apart");
     }

@@ -774,7 +774,14 @@ impl r3dbrowser_widgets::apps::Host for InSettings {
 
 /// The Apps part of the settings window.
 pub fn settings_group(browser: &Rc<Browser>, window: &adw::Window) -> adw::PreferencesGroup {
-    r3dbrowser_widgets::apps::group(&Rc::new(InSettings { browser: browser.clone(), window: window.clone() }))
+    let host = Rc::new(InSettings { browser: browser.clone(), window: window.clone() });
+    let group = r3dbrowser_widgets::apps::group(&host);
+    // The group itself holds it only weakly, for a settings window that is the host: here it would
+    // be gone at once, and every button of the group with it.
+    group.connect_destroy(move |_| {
+        let _ = &host;
+    });
+    group
 }
 
 #[cfg(test)]

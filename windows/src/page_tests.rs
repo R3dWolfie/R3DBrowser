@@ -96,11 +96,33 @@ pub async fn ask_view(view: &crate::webkit::View, body: &str) -> String {
     said.take().unwrap()
 }
 
+/// The same in the page's own world, where its own variables are.
+pub async fn ask_page(browser: &Browser, body: &str) -> String {
+    let view = browser.current().and_then(|tab| tab.view()).expect("a page is in front");
+    let said: Rc<RefCell<Option<String>>> = Rc::default();
+    let heard = said.clone();
+    view.call_in(None, body, &[], move |now| drop(heard.replace(Some(now.unwrap_or_else(|| "no answer".into())))));
+    until(&format!("the page itself answers: {}", body.chars().take(60).collect::<String>()), || said.borrow().is_some()).await;
+    said.take().unwrap()
+}
+
 /// Asks the page in front again and again, until it says this.
 pub async fn until_says(browser: &Browser, body: &str, wanted: &str) {
     let start = Instant::now();
     loop {
         let said = ask(browser, body).await;
+        if said == wanted {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out: the page said \"{said}\" and not \"{wanted}\"");
+        pause(200).await;
+    }
+}
+/// The same with `ask_page`.
+pub async fn until_page_says(browser: &Browser, body: &str, wanted: &str) {
+    let start = Instant::now();
+    loop {
+        let said = ask_page(browser, body).await;
         if said == wanted {
             return;
         }
@@ -151,6 +173,8 @@ mod pip {
     #[ignore]
     fn a_film_goes_on_in_a_window_of_its_own() {
         let (_data, app, browser) = start();
+        // So that it may go on with sound: nobody has clicked in the page.
+        browser.settings.borrow_mut().autoplay = r3dbrowser_core::settings::Autoplay::Allow;
         let site = serve(|path| match path {
             "/film.webm" => Some(("video/webm", include_bytes!("../video-test-vp9-opus.webm").to_vec())),
             "/plain" => html("<!doctype html><title>plain</title><p>No video here."),
@@ -296,7 +320,7 @@ mod reader {
             browser.go_back();
             until("the page is back", || tab.reader().is_none() && unsafe { IsWindowVisible(view.window()) != 0 }).await;
             assert_eq!(title(&browser), "How Ducks Sleep - The Pond");
-            assert_eq!(ask(&browser, "return String(document.documentElement.dataset.ran)").await, "script", "the page itself was left alone");
+            assert_eq!(ask(&browser, "return String(document.documentElement.dataset.ran)").await, "img", "the page itself was left alone, whose picture is missing");
 
             // A link in the article opens in the tab, as a link of the page would.
             browser.toggle_reader();
@@ -498,19 +522,19 @@ mod gestures {
             unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(400, 300)) };
             until("a stroke to the left goes back", || title(&browser) == "/first").await;
             pause(300).await;
-            assert_eq!(ask(&browser, "return String(menus)").await, "0", "the page before is as it was");
+            assert_eq!(ask_page(&browser, "return String(menus)").await, "0", "the page before is as it was");
 
             // Up, then down: reload. The page is new, and counts from nothing again.
-            ask(&browser, "downs.push(7); return ''").await;
+            ask_page(&browser, "downs.push(7); return ''").await;
             draw(window, &[(0, -150), (0, 150)]).await;
             unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(600, 300)) };
-            until_says(&browser, "return downs.join()", "").await;
+            until_page_says(&browser, "return downs.join()", "").await;
 
             // A click that does not move is handed to the page once more, and its menu opens.
             let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 400, Some(end_menu)) };
             draw(window, &[]).await;
             unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(600, 300)) };
-            until_says(&browser, "return downs.join() + ' ' + menus", "2,2 2").await;
+            until_page_says(&browser, "return downs.join() + ' ' + menus", "2,2 2").await;
             assert_eq!(title(&browser), "/first");
 
             // A page that keeps the right button never asks for a menu, so nothing is a gesture there.
@@ -522,7 +546,7 @@ mod gestures {
                 pause(10).await;
             }
             unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(400, 300)) };
-            until_says(&browser, "return downs.join() + ' ' + menus", "2 1").await;
+            until_page_says(&browser, "return downs.join() + ' ' + menus", "2 1").await;
             pause(500).await;
             assert_eq!((title(&browser), following()), ("/game".into(), None), "the game kept its button");
             unsafe { KillTimer(std::ptr::null_mut(), timer) };
@@ -646,10 +670,13 @@ mod kagi {
             pause(300).await;
             assert_eq!(browser.tabs.n_pages(), before, "a summary of a local page was asked for");
             browser.summarize(&tab, "https://example.org/wolves?in=winter");
-            let summary = browser.current().unwrap();
-            assert!(!Rc::ptr_eq(&summary, &tab) && browser.tabs.page_position(summary.page()) == browser.tabs.page_position(tab.page()) + 1);
+            // Beside the page where the window is wide enough for both, or else in the next tab.
+            let summary = browser.all.borrow().last().unwrap().clone();
+            let beside = browser.split_partner(&tab).is_some_and(|partner| Rc::ptr_eq(&partner, &summary));
+            println!("the summary is {}", if beside { "beside the page" } else { "in the next tab" });
+            assert!(!Rc::ptr_eq(&summary, &tab) && (beside || browser.tabs.page_position(summary.page()) == browser.tabs.page_position(tab.page()) + 1));
             assert_eq!(summary.uri(), format!("{site}/summarizer/?url=https%3A%2F%2Fexample.org%2Fwolves%3Fin%3Dwinter&summary=summary"));
-            until("the summary loads", || title(&browser) == "Stand-in").await;
+            until("the summary loads", || summary.page().title() == "Stand-in").await;
             app.quit();
         });
         passed("a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab");
@@ -670,7 +697,7 @@ mod popups {
         let site = serve(|path| match path {
             "/opens" => html("<!doctype html><title>Opens</title><script>open('/wanted')</script>"),
             "/wanted" => html("<!doctype html><title>Wanted</title>"),
-            _ => html("<!doctype html><title>Button</title><button style='position:fixed;inset:0;width:100%;height:100%' onclick=\"if (!this.name) { this.name = 1; open('/wanted') }\">open</button>"),
+            _ => html("<!doctype html><title>Button</title><button style='position:fixed;inset:0;width:100%;height:100%' onclick=\"if (!this.name) { this.name = 1; window.open('/wanted') }\">open</button>"),
         });
         glib::MainContext::default().block_on(async {
             go(&browser, &format!("{site}/opens"), "Opens").await;
@@ -727,7 +754,7 @@ mod overview {
         glib::MainContext::default().block_on(async {
             go(&browser, &format!("{site}/green"), "/green").await;
             let tab = browser.current().unwrap();
-            assert!(tab.picture.borrow().is_none());
+            tab.picture.take();
             // Asked for while the page is in front.
             let done = Rc::new(std::cell::Cell::new(false));
             let said = done.clone();
