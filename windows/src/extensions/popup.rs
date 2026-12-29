@@ -14,10 +14,12 @@ use r3dbrowser_widgets::extensions::toolbar::button_of;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, SetFocus, VK_ESCAPE};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_CLIPCHILDREN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_STYLE, GetWindowLongPtrW, GetWindowRect, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_CLIPCHILDREN,
+};
 
 /// Its size until the page has said how large it is, and the most it gets, as in other browsers.
 const FIRST: (i32, i32) = (320, 240);
@@ -210,10 +212,29 @@ impl Popup {
         let popup = Rc::downgrade(self);
         view.call(MEASURE, &[], move |size| {
             if let (Some(popup), Some((width, height))) = (popup.upgrade(), size.as_deref().and_then(fitting)) {
+                let (wider, higher) = (width - popup.area.width(), height - popup.area.height());
                 popup.area.set_content_width(width);
                 popup.area.set_content_height(height);
+                if wider < 0 || higher < 0 {
+                    popup.shrink(wider, higher);
+                }
             }
         });
+    }
+
+    /// On its own GTK for Windows makes a window larger only. It would also undo a smaller size
+    /// that is asked for in the usual way, but takes one that is there.
+    fn shrink(&self, wider: i32, higher: i32) {
+        let Some(surface) = self.window.surface() else { return };
+        let pixels = |value: i32| (f64::from(value) * surface.scale()).round() as i32;
+        // SAFETY: plain calls on a window that exists.
+        unsafe {
+            let mut now: RECT = std::mem::zeroed();
+            if GetWindowRect(self.hwnd(), &mut now) != 0 {
+                let (width, height) = (now.right - now.left + pixels(wider), now.bottom - now.top + pixels(higher));
+                SetWindowPos(self.hwnd(), std::ptr::null_mut(), 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+            }
+        }
     }
 
     /// Puts WebKit's window over the area, and the popup under its button, inside the screen.
