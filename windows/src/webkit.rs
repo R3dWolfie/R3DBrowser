@@ -105,7 +105,8 @@ api! {
     WKUserContentControllerRemoveScriptMessageHandlerInWorld(Ref, Ref, Ref);
     WKPageCallAsyncJavaScriptInWorld(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKPageCallAsyncJavaScriptWithoutUserGesture(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
-    WKPageEvaluateJavaScriptInMainFrame(Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
+    WKPageEvaluateJavaScriptInWorld(Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
+    WKPageTakeSnapshot(Ref, *mut c_void, extern "C" fn(*const u8, u32, u32, u32, *mut c_void));
     WKScriptMessageGetBody(Ref) -> Ref;
     WKScriptMessageGetFrameInfo(Ref) -> Ref;
     WKFrameInfoGetPage(Ref) -> Ref;
@@ -835,6 +836,38 @@ extern "C" fn called(result: Ref, _: Ref, done: *mut c_void) {
     done((!result.is_null()).then(|| value_of(result)));
 }
 
+type Ran = Box<dyn FnOnce(Result<Value, String>)>;
+
+extern "C" fn ran(result: Ref, error: Ref, done: *mut c_void) {
+    // SAFETY: the pointer `View::run_in` made, which WebKit hands back exactly once.
+    let done = unsafe { Box::from_raw(done.cast::<Ran>()) };
+    done(match (result.is_null(), error.is_null()) {
+        (false, _) => Ok(value_of(result)),
+        (true, false) => Err(text_of(error)),
+        (true, true) => Ok(Value::Null),
+    });
+}
+
+/// What can be seen of a page: rows from the top, four bytes for each pixel, blue first.
+pub struct Picture {
+    pub pixels: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub row: usize,
+}
+
+type Taken = Box<dyn FnOnce(Option<Picture>)>;
+
+extern "C" fn taken(pixels: *const u8, width: u32, height: u32, row: u32, done: *mut c_void) {
+    // SAFETY: the pointer `View::picture` made, handed back once, and as many rows as WebKit says,
+    // which are there as long as this call.
+    let (done, pixels) = unsafe {
+        let pixels = (!pixels.is_null()).then(|| std::slice::from_raw_parts(pixels, row as usize * height as usize).to_vec());
+        (Box::from_raw(done.cast::<Taken>()), pixels)
+    };
+    done(pixels.map(|pixels| Picture { pixels, width, height, row: row as usize }));
+}
+
 /// What a script returned. WebKit leaves out what is null or undefined in a list or an object.
 fn value_of(object: Ref) -> Value {
     let kind = wk!(WKGetTypeID(object));
@@ -1306,11 +1339,16 @@ impl View {
         }
     }
 
-    /// Runs a script in the page's own world, as if the page had it, and gives the value of its last
-    /// statement: `None` if it has none, or the script failed.
-    pub fn run_in_page(&self, script: &str, done: impl FnOnce(Option<Value>) + 'static) {
-        let done = Box::into_raw(Box::new(Box::new(done) as Called)).cast();
-        wk!(WKPageEvaluateJavaScriptInMainFrame(self.page, string(script).0, done, called));
+    /// Runs a script in a world, or in the page's own as if the page had it. What it declares stays
+    /// there for the next one. Gives the value of its last statement, or why it failed.
+    pub fn run_in(&self, world: Option<&str>, script: &str, done: impl FnOnce(Result<Value, String>) + 'static) {
+        let done = Box::into_raw(Box::new(Box::new(done) as Ran)).cast();
+        wk!(WKPageEvaluateJavaScriptInWorld(self.page, string(script).0, string(world.unwrap_or_default()).0, done, ran));
+    }
+
+    pub fn picture(&self, done: impl FnOnce(Option<Picture>) + 'static) {
+        let done = Box::into_raw(Box::new(Box::new(done) as Taken)).cast();
+        wk!(WKPageTakeSnapshot(self.page, done, taken));
     }
 
     /// Tells the page that it no longer fills the screen.

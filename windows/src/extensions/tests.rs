@@ -239,6 +239,19 @@ fn extensions_run() {
         assert_eq!(call(&background, &format!("return (await fetch('{site}/frame')).status")).await, "200");
         assert!(call(&background, &format!("return (await fetch('{}/frame')).status", site.replace("127.0.0.1", "localhost"))).await.starts_with("error:"));
         assert!(call(&background, "return eval('1')").await.starts_with("error:"));
+        // What one script declares the next one has, in its world and in no other. One that fails says why.
+        for world in [Some(rt.world.as_str()), None] {
+            let run = async |source: &str| Shared::run(&view, source, world).await.map_err(|why| why.to_string());
+            assert_eq!(run("const kept = 20; kept").await, Ok(json!(20)));
+            assert_eq!(run("kept + 22").await, Ok(json!(42)));
+            assert_eq!(run("undefined").await, Ok(Value::Null));
+            assert!(run("nowhere()").await.unwrap_err().contains("nowhere"));
+            assert_eq!(js(&view, "typeof kept").await, if world.is_some() { "undefined" } else { "number" });
+        }
+        let picture = Shared::picture(&view).await.unwrap();
+        let picture = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(picture)).unwrap();
+        println!("a picture of {} x {}", picture.width(), picture.height());
+        assert!(picture.width() > 200 && picture.height() > 200);
         println!("ok: tabs, scripting, cookies and permissions");
 
         // Rules and scripts that it adds as it goes.

@@ -6,9 +6,9 @@ use crate::settings_window;
 use crate::webkit::RuleList;
 use crate::webkit::extension::Piece;
 use adw::prelude::*;
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use futures_channel::oneshot;
-use gtk::gio;
+use gtk::{gdk, gio, glib};
 use r3dbrowser_core::extensions::package::{Package, Staged};
 use r3dbrowser_core::extensions::store::Origin;
 use r3dbrowser_core::extensions::{Cookie, Host, Script, System, api};
@@ -354,21 +354,22 @@ impl Host for Shared {
     }
 
     async fn run(page: &Rc<View>, source: &str, world: Option<&str>) -> Result<Value> {
-        // A page may forbid `eval` in its own world, but not in another.
-        if world.is_some() {
-            return answer(page, "return (0, eval)(source)", &[("source", source)], world).await;
-        }
         let (sender, receiver) = oneshot::channel();
-        page.run_in_page(source, move |value| drop(sender.send(value)));
-        Ok(receiver.await.context("The page is gone")?.unwrap_or_default())
+        page.run_in(world, source, move |value| drop(sender.send(value)));
+        receiver.await.context("The page is gone")?.map_err(|why| anyhow!("{why}"))
     }
 
     async fn call(page: &Rc<View>, body: &str, world: Option<&str>) -> Result<Value> {
         answer(page, body, &[], world).await
     }
 
-    async fn picture(_: &Rc<View>) -> Result<Vec<u8>> {
-        bail!("Pictures of a page are not supported on Windows yet") // The C interface has no way to one.
+    async fn picture(page: &Rc<View>) -> Result<Vec<u8>> {
+        let (sender, receiver) = oneshot::channel();
+        page.picture(move |picture| drop(sender.send(picture)));
+        let picture = receiver.await.ok().flatten().context("The page gave no picture")?;
+        let pixels = glib::Bytes::from_owned(picture.pixels);
+        let texture = gdk::MemoryTexture::new(picture.width as i32, picture.height as i32, gdk::MemoryFormat::B8g8r8a8Premultiplied, &pixels, picture.row);
+        Ok(texture.save_to_png_bytes().to_vec())
     }
 
     fn in_tab(tab: &Rc<Tab>) -> Room {
