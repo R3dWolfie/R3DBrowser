@@ -735,6 +735,12 @@ mod popups {
             browser.close_page(browser.current().unwrap().page());
             until("back at the page", || browser.tabs.n_pages() == 1).await;
 
+            // The offer goes with the page it is about.
+            tab.load(&format!("{site}/opens"));
+            until("the page is told off again", || tab.panel("popup").is_some()).await;
+            go(&browser, &format!("{site}/wanted"), "Wanted").await;
+            assert!(tab.panel("popup").is_none(), "what a page wanted is offered on the next one");
+
             // Allowed for the site, its windows open as they are asked for.
             let origin = site.clone();
             browser.settings.borrow_mut().permissions.entry(origin).or_default().insert("popups".into(), true);

@@ -571,6 +571,7 @@ impl Events for Link {
             tab.told_again.set(false);
             tab.readerable.set(None);
             tab.close_reader();
+            tab.close_panel("popup"); // It was about the page that is gone.
             browser.translation_arrived(&tab);
             {
                 // Later: this may close the tab, and WebKit is still calling.
