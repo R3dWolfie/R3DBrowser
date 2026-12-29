@@ -13,6 +13,7 @@
   contain: none !important;
   container-type: normal !important;
   will-change: auto !important;
+  overflow: visible !important; /* It cuts no film that is fixed to the window, but WebKit may only see that late. */
   clip-path: none !important;
   mask: none !important;
   opacity: 1 !important;
