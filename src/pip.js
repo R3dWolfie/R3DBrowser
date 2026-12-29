@@ -2,14 +2,18 @@
 // pip.css. Called with the address of the video that was right-clicked, if one was. Returns the
 // video's shape, or nothing if the page has no video.
 (function (wanted) {
-  const videos = [];
-  const collect = (root) => {
-    for (const element of root.querySelectorAll("*")) {
-      if (element.localName === "video") videos.push(element);
-      if (element.shadowRoot) collect(element.shadowRoot);
-    }
+  const films = () => {
+    const found = [];
+    const collect = (root) => {
+      for (const element of root.querySelectorAll("*")) {
+        if (element.localName === "video") found.push(element);
+        if (element.shadowRoot) collect(element.shadowRoot);
+      }
+    };
+    collect(document);
+    return found;
   };
-  collect(document);
+  const videos = films();
   // How much of it is on screen.
   const seen = (element) => {
     const box = element.getBoundingClientRect();
@@ -42,14 +46,27 @@
     }
   };
   mark();
-  // Players move their video to another place in the page when the window gets small.
-  const moved = new MutationObserver(mark);
+  // Players move their video to another place in the page when the window gets small, or start anew
+  // with another one, as YouTube's does.
+  let missing = 0; // Since when there is none.
+  const follow = () => {
+    if (!chosen.isConnected && !frame) {
+      const other = films().find((video) => playing(video) || video.autoplay || video.currentSrc);
+      if (!other) return void (missing ||= Date.now());
+      chosen = other;
+      chosen.setAttribute("r3d-pip", "");
+      marked.push(chosen);
+    }
+    missing = 0;
+    mark();
+  };
+  const moved = new MutationObserver(follow);
   moved.observe(document, { childList: true, subtree: true });
   globalThis.r3dPip = {
-    video: frame ? null : chosen,
     // "playing", "paused", "frame" for a player that cannot be asked, or "gone".
     state() {
-      if (!chosen.isConnected) return "gone";
+      if (!chosen.isConnected) follow();
+      if (!chosen.isConnected) return Date.now() - missing < 3000 ? "paused" : "gone";
       return frame ? "frame" : chosen.paused ? "paused" : "playing";
     },
     toggle() {

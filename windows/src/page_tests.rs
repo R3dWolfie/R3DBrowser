@@ -205,6 +205,12 @@ mod pip {
             unsafe { (GetWindowRect(view.window(), &mut page), GetWindowRect(small, &mut window)) };
             println!("the small window is at {},{} to {},{}, its page at {},{} to {},{}", window.left, window.top, window.right, window.bottom, page.left, page.top, page.right, page.bottom);
             assert!(page.right - page.left >= 200 && page.left >= window.left && page.right <= window.right, "the page is inside the small window");
+            // A player that starts anew with another film element, as YouTube's may in a small window.
+            ask(&browser, "film.replaceWith(film.cloneNode()); return ''").await;
+            pause(4500).await;
+            assert!(tab.in_pip(), "the small window closed when the page made its film anew");
+            until_says(&browser, "const box = film.getBoundingClientRect(); return [box.left, box.top, box.width === innerWidth, box.height === innerHeight].join()", "0,0,true,true").await;
+            until_says(&browser, "return String(film.readyState > 2 && !film.paused)", "true").await;
             let before: f64 = ask(&browser, "return String(film.currentTime + film.played.length)").await.parse().unwrap();
             pause(1200).await;
             assert_eq!(ask(&browser, "return String(!film.paused)").await, "true", "it plays on, at {before}");

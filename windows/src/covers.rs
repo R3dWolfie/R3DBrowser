@@ -9,10 +9,15 @@ use gtk::glib;
 use gtk::glib::clone;
 use std::rc::Rc;
 
-/// Puts WebKit's window over an empty area of the window it is in, in real pixels.
-pub fn fit(view: &View, area: &gtk::DrawingArea) {
-    let Some(native) = area.native() else { return };
-    let (Some(bounds), Some(surface)) = (area.compute_bounds(&native), native.surface()) else { return };
+/// Puts WebKit's window over an empty area of the window it is in, in real pixels. Returns whether the
+/// area has a size yet: it has none when it is first shown, and a page that is made that small lays itself
+/// out for nothing. YouTube even starts its player anew, and the film with it.
+pub fn fit(view: &View, area: &gtk::DrawingArea) -> bool {
+    let Some(native) = area.native() else { return false };
+    let (Some(bounds), Some(surface)) = (area.compute_bounds(&native), native.surface()) else { return false };
+    if bounds.width() < 1.0 || bounds.height() < 1.0 {
+        return false;
+    }
     let (left, top) = native.surface_transform(); // The shadow around a window belongs to it.
     let scale = surface.scale();
     let pixels = |value: f64| (value * scale).round() as i32;
@@ -22,28 +27,39 @@ pub fn fit(view: &View, area: &gtk::DrawingArea) {
     backdrop::tint(view.window(), area.color());
     view.set_scale(scale);
     view.place(x, y, right - x, bottom - y);
+    true
 }
 
-/// An empty area that marks where a page belongs. The page is shown while the area is, and follows it.
-pub fn area_for(view: &Rc<View>) -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).css_classes(["page-area"]).build();
+/// Shows a page where an area is once that is on screen, and keeps it there.
+pub fn follow(view: &Rc<View>, area: &gtk::DrawingArea) {
     area.connect_resize(clone!(
         #[weak]
         view,
         move |area, _, _| {
             let area = area.clone();
             // The place in the window is only known once the layout is done.
-            glib::idle_add_local_once(move || fit(&view, &area));
+            glib::idle_add_local_once(move || {
+                if fit(&view, &area) && area.is_mapped() && !view.is_shown() {
+                    view.set_visible(true);
+                }
+            });
         }
     ));
     area.connect_map(clone!(
         #[weak]
         view,
         move |area| {
-            fit(&view, area);
-            view.set_visible(true);
+            if fit(&view, area) {
+                view.set_visible(true);
+            }
         }
     ));
+}
+
+/// An empty area that marks where a page belongs. The page is shown while the area is, and follows it.
+pub fn area_for(view: &Rc<View>) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::builder().hexpand(true).vexpand(true).css_classes(["page-area"]).build();
+    follow(view, &area);
     area.connect_unmap(clone!(
         #[weak]
         view,

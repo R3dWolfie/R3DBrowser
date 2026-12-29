@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetQueueStatus, KillTimer, MSG, MoveWindow, QS_INPUT, SW_HIDE, SW_SHOWNA, SetTimer, ShowWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, GWL_STYLE, GetQueueStatus, GetWindowLongPtrW, KillTimer, MSG, MoveWindow, QS_INPUT, SW_HIDE, SW_SHOWNA, SetTimer, ShowWindow, WS_VISIBLE,
+};
 
 /// Any WebKit object. They are all reference counted; "Create" and "Copy" hand over a reference.
 pub type Ref = *const c_void;
@@ -1565,6 +1567,12 @@ impl View {
             MoveWindow(self.window(), x, y, width, height, 1);
             UpdateWindow(self.window()); // Until it has painted, one sees through what is new of it.
         }
+    }
+
+    /// Whether it was shown last, and not hidden. The window it is in may be hidden for all that.
+    pub fn is_shown(&self) -> bool {
+        // SAFETY: as in `place`.
+        unsafe { GetWindowLongPtrW(self.window(), GWL_STYLE) as u32 & WS_VISIBLE != 0 }
     }
 
     pub fn set_visible(&self, visible: bool) {

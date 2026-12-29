@@ -538,6 +538,12 @@ mod pages {
                 testing::shot(&format!("pip-{name}")).await;
             }
 
+            // A player that starts anew with another film element, as YouTube's may in a small window.
+            js(&view, "film.replaceWith(film.cloneNode())").await;
+            pause(4500).await;
+            assert!(tab.in_pip(), "the small window closed when the page made its film anew");
+            assert_eq!(js(&view, fills).await, "0,0,true,true,hidden", "the new film is not shown alone");
+
             // It does not sleep in the background, however long it is left.
             browser.open("", true);
             assert!(!browser.sleepy_tabs().iter().any(|t| Rc::ptr_eq(t, &tab)));

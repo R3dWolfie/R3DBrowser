@@ -129,7 +129,14 @@ impl Tab {
             tab,
             move |_, _, _| {
                 // The place in the window is only known once the layout is done.
-                glib::idle_add_local_once(move || tab.place());
+                glib::idle_add_local_once(move || {
+                    if tab.place()
+                        && tab.area.is_mapped()
+                        && let Some(view) = tab.view().filter(|view| !view.is_shown())
+                    {
+                        view.set_visible(true);
+                    }
+                });
             }
         ));
         // Mapped means this tab is the selected one and shows its web page.
@@ -141,8 +148,10 @@ impl Tab {
                 if tab.moving.get() || tab.in_pip() {
                     return;
                 }
-                tab.place();
-                if let Some(view) = tab.view() {
+                // An area that was never shown has no size yet: the page comes with it, in a moment.
+                if tab.place()
+                    && let Some(view) = tab.view()
+                {
                     view.set_visible(true);
                 }
             }
@@ -406,9 +415,10 @@ impl Tab {
         self.page().set_title(&other.page().title());
     }
 
-    /// Puts WebKit's window over the empty area, in real pixels.
-    pub fn place(&self) {
-        self.place_shorter(0);
+    /// Puts WebKit's window over the empty area, in real pixels. Returns whether it did: not while the
+    /// page is elsewhere, nor before the area has a size, or the page would be laid out for nothing.
+    pub fn place(&self) -> bool {
+        self.place_shorter(0)
     }
 
     /// Has the page drawn from nothing, after so many milliseconds, by changing its size for a moment.
@@ -417,18 +427,23 @@ impl Tab {
             glib::timeout_add_local_once(Duration::from_millis(after), clone!(
                 #[weak(rename_to = tab)]
                 self,
-                move || tab.place_shorter(shorter)
+                move || {
+                    tab.place_shorter(shorter);
+                }
             ));
         }
     }
 
     /// `place`, but with so many pixels left out at the bottom.
-    fn place_shorter(&self, by: i32) {
-        let (Some(view), Some(native)) = (self.view(), self.area.native()) else { return };
+    fn place_shorter(&self, by: i32) -> bool {
+        let (Some(view), Some(native)) = (self.view(), self.area.native()) else { return false };
         if self.moving.get() || self.in_pip() {
-            return;
+            return false;
         }
-        let (Some(bounds), Some(surface)) = (self.area.compute_bounds(&native), native.surface()) else { return };
+        let (Some(bounds), Some(surface)) = (self.area.compute_bounds(&native), native.surface()) else { return false };
+        if bounds.width() < 1.0 || bounds.height() < 1.0 {
+            return false;
+        }
         let (left, top) = native.surface_transform(); // The shadow around a window belongs to it.
         let scale = surface.scale();
         let pixels = |value: f64| (value * scale).round() as i32;
@@ -438,6 +453,7 @@ impl Tab {
         backdrop::tint(view.window(), self.area.color());
         view.set_scale(scale);
         view.place(x, y, right - x, (bottom - y - by).max(0));
+        true
     }
 
     fn show_error(self: &Rc<Self>, title: &str, why: &str) {

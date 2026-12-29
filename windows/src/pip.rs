@@ -336,23 +336,7 @@ impl Browser {
         view.move_to(small);
         // Clicks are for the window: it is dragged by any part of it.
         view.set_reachable(false);
-        area.connect_resize(clone!(
-            #[weak]
-            view,
-            move |area, _, _| {
-                let area = area.clone();
-                // The place in the window is only known once the layout is done.
-                glib::idle_add_local_once(move || crate::covers::fit(&view, &area));
-            }
-        ));
-        area.connect_map(clone!(
-            #[weak]
-            view,
-            move |area| {
-                crate::covers::fit(&view, area);
-                view.set_visible(true);
-            }
-        ));
+        crate::covers::follow(view, &area);
 
         // A page that takes the video out of itself gets its tab back. The button follows the video,
         // which the page can stop too. One that goes elsewhere is seen by `Tab` itself.
