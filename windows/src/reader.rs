@@ -106,7 +106,7 @@ impl Events for Link {
         }
     }
 
-    fn new_page(&self, _: Ref) -> Option<Rc<View>> {
+    fn new_page(&self, _: Ref, _: &crate::webkit::Opening) -> Option<Rc<View>> {
         None
     }
 

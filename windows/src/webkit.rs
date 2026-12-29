@@ -513,7 +513,7 @@ pub trait Events {
     }
     fn crashed(&self);
     /// The page wants a window of its own: build it with `View::for_page`.
-    fn new_page(&self, configuration: Ref) -> Option<Rc<View>>;
+    fn new_page(&self, configuration: Ref, opening: &Opening) -> Option<Rc<View>>;
     fn close(&self);
     /// Our own script says something, in a page of `origin`. No script of the page can.
     fn message(&self, _origin: &str, _text: &str) {}
@@ -833,8 +833,19 @@ extern "C" fn did_not_handle_key(_: Ref, message: *const MSG, info: Info) {
     }
 }
 
-extern "C" fn create_new_page(_: Ref, configuration: Ref, _: Ref, _: Ref, info: Info) -> Ref {
-    match tab(info).and_then(|tab| tab.new_page(configuration)) {
+/// A window that a page wants opened.
+pub struct Opening<'a> {
+    /// What it is to show, as far as that is known.
+    pub uri: &'a str,
+    /// The user asked for it, with a click or a key. Without that the page opens it by itself.
+    pub asked: bool,
+}
+
+extern "C" fn create_new_page(_: Ref, configuration: Ref, action: Ref, _: Ref, info: Info) -> Ref {
+    let request = Owned(wk!(WKNavigationActionCopyRequest(action)));
+    let uri = if request.0.is_null() { String::new() } else { url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0) };
+    let opening = Opening { uri: &uri, asked: wk!(WKNavigationActionHasUnconsumedUserGesture(action)) };
+    match tab(info).and_then(|tab| tab.new_page(configuration, &opening)) {
         Some(view) => wk!(WKRetain(view.page)),
         None => null(),
     }
@@ -1125,7 +1136,9 @@ impl Engine {
         let preferences = Owned(wk!(WKPreferencesCreate()));
         wk!(WKPreferencesSetMediaCapabilitiesEnabled(preferences.0, false)); // As WebKit's own sample does.
         wk!(WKPreferencesSetDeveloperExtrasEnabled(preferences.0, true));
-        wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, false)); // No pop-ups without a click.
+        // Every window a page wants comes to `Events::new_page`, which holds back those nobody asked
+        // for and says so. Off, WebKit would drop them without a word.
+        wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, true));
         wk!(WKPreferencesSetFullScreenEnabled(preferences.0, true));
         wk!(WKPreferencesSetAsynchronousSpellCheckingEnabled(preferences.0, true)); // Typing does not wait for it.
 

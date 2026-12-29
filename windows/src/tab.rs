@@ -679,12 +679,19 @@ impl Events for Link {
         });
     }
 
-    fn new_page(&self, configuration: Ref) -> Option<Rc<View>> {
+    fn new_page(&self, configuration: Ref, opening: &crate::webkit::Opening) -> Option<Rc<View>> {
         let mut made = None;
         self.with(|tab, browser| {
-            if tab.extension().is_none() {
-                made = Some(browser.adopt_page(configuration, tab.page()));
+            if tab.extension().is_some() {
+                return;
             }
+            // A window the user did not ask for with a click or a key.
+            if !opening.asked && !browser.allows_popups(&tab) {
+                let uri = Some(opening.uri.to_string()).filter(|uri| uri.starts_with("http"));
+                // Later: this opens a window of its own while WebKit is still calling.
+                return drop(glib::idle_add_local_once(move || browser.popup_blocked(&tab, uri)));
+            }
+            made = Some(browser.adopt_page(configuration, tab.page()));
         });
         made
     }
