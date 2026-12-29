@@ -8,6 +8,14 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Stores(RefCell<HashMap<u32, (Owned, Owned)>>);
 
+impl Stores {
+    /// Calls `act` with the cookies and site data of each container used so far.
+    pub(super) fn each_store(&self, act: impl Fn(Ref)) {
+        let stores: Vec<Ref> = self.0.borrow().values().map(|made| made.0.0).collect();
+        stores.into_iter().for_each(act);
+    }
+}
+
 impl Engine {
     /// What a page of this container is made with. Its cookies and site data are kept in `data`,
     /// laid out as the profile is for ordinary tabs (see `Engine::new`).
@@ -26,6 +34,7 @@ impl Engine {
             wk!(WKWebsiteDataStoreConfigurationSetCookieStorageFile(store.0, place("cookies.db").0));
             let store = Owned(wk!(WKWebsiteDataStoreCreateWithConfiguration(store.0)));
             wk!(WKWebsiteDataStoreEnableDefaultNetworkProxySettings(store.0));
+            self.tell_of_certificates(store.0);
             let configuration = Self::configure(&store, &self.context, &self.preferences, self.contents.ordinary.0);
             extension::serve_files(&configuration);
             (store, configuration)

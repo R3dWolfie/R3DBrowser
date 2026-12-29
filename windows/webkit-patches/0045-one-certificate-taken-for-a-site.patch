@@ -1,0 +1,528 @@
+A site whose certificate nobody vouches for can be taken for what it is, by its one certificate and no other.
+
+Until now the Windows port could only go on with such a site by asking again without looking at certificates at
+all (disableServerTrustEvaluation), which believes whoever answers the second time. The browser never did that,
+and so there was no way past the error.
+
+Now the browser names exceptions: for a data store, a host and the one certificate, in DER, that the user has
+seen and accepted (WKWebsiteDataStoreAcceptCertificateForHost; none takes it away again). It goes to the network
+process by the message WebKitGTK has for this, which the curl port had left empty, and is kept by the session:
+an ordinary, a private and a container's data store each have their own.
+
+For a request to such a host, and a web socket, three things change, and nothing is switched off:
+- curl is told not to compare the name (CURLOPT_SSL_VERIFYHOST), because the excepted certificate may be for
+  another one. CurlSSLVerifier does it instead: exactly the excepted certificate is accepted, whatever is wrong
+  with it; any other one must hold for the chain as ever and for the name, by X509_check_host or, for an
+  address, X509_check_ip_asc.
+- curl is given the key of the excepted certificate to check too (CURLOPT_PINNEDPUBLICKEY). curl only shares a
+  connection, and only takes up an earlier TLS session, among transfers that ask for the same checks. So a
+  connection made under an exception serves no request without that exception: not another data store's, and
+  none of this one's once the exception is withdrawn or names another key.
+- HTTP/3 is left out for it, since its connections are set up apart from the others.
+
+The check is attached to every connection a transfer sets up, not only to its first as before: a second try, or
+the second of two addresses tried at once, used to get OpenSSL's own check without what 0017 added, which was
+harmless while curl compared the name and would not be now.
+
+Nobody has compiled this. Windows only: elsewhere the new functions are not there and nothing changes.
+
+To try it: a server with a self-signed certificate; the page fails; after the call it loads, also its pictures
+and a web socket; a private window still fails; with another certificate on the server it fails again, with
+X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT; and a certificate that is valid but for another name fails with
+X509_V_ERR_HOSTNAME_MISMATCH.
+
+diff --git a/Source/WebCore/platform/network/curl/CurlContext.cpp b/Source/WebCore/platform/network/curl/CurlContext.cpp
+index 620638c..21632db 100644
+--- a/Source/WebCore/platform/network/curl/CurlContext.cpp
++++ b/Source/WebCore/platform/network/curl/CurlContext.cpp
+@@ -35,11 +35,16 @@
+ #include "CurlStreamScheduler.h"
+ #include "HTTPHeaderMap.h"
+ #include <NetworkLoadMetrics.h>
++#include <array>
+ #include <mutex>
++#include <openssl/evp.h>
++#include <openssl/x509.h>
++#include <span>
+ #include <wtf/FileSystem.h>
+ #include <wtf/MainThread.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/text/Base64.h>
+ #include <wtf/text/CString.h>
+ #include <wtf/text/MakeString.h>
+ 
+@@ -364,12 +369,58 @@ CURLcode CurlHandle::willSetupSslCtx(void* sslCtx)
+     if (!sslCtx)
+         return CURLE_ABORTED_BY_CALLBACK;
+ 
++    // Every connection of this transfer, not only its first: one of them may be a second try.
+     if (!m_sslVerifier)
+         lazyInitialize(m_sslVerifier, makeUnique<CurlSSLVerifier>(sslCtx));
++    else
++        m_sslVerifier->attach(sslCtx);
++
++#if OS(WINDOWS)
++    if (!m_acceptedCertificate.isEmpty())
++        m_sslVerifier->acceptCertificateForHost(m_url.host().toString(), m_acceptedCertificate);
++#endif
+ 
+     return CURLE_OK;
+ }
+ 
++#if OS(WINDOWS)
++void CurlHandle::acceptCertificate(const CertificateInfo::Certificate& certificate)
++{
++    if (certificate.isEmpty() || !m_url.protocolIs("https"_s))
++        return;
++
++    const unsigned char* bytes = certificate.span().data();
++    auto* x509 = d2i_X509(nullptr, &bytes, certificate.size());
++    if (!x509)
++        return;
++
++    // What curl calls the key of a certificate: the hash of the key as the certificate has it.
++    auto* key = X509_get_X509_PUBKEY(x509);
++    Vector<uint8_t> encodedKey(std::max(i2d_X509_PUBKEY(key, nullptr), 0));
++    if (auto* end = encodedKey.mutableSpan().data(); !encodedKey.isEmpty())
++        i2d_X509_PUBKEY(key, &end);
++    std::array<uint8_t, EVP_MAX_MD_SIZE> hash;
++    unsigned hashSize = 0;
++    bool hashed = !encodedKey.isEmpty() && EVP_Digest(encodedKey.span().data(), encodedKey.size(), hash.data(), &hashSize, EVP_sha256(), nullptr) == 1 && hashSize <= hash.size();
++    X509_free(x509);
++    if (!hashed)
++        return;
++
++    // curl checks that key itself, and only shares a connection among transfers that ask for the same
++    // one. So a connection made under an exception serves nobody without that exception.
++    auto pin = makeString("sha256//"_s, String { base64EncodeToString(std::span<const uint8_t> { hash }.first(hashSize)) });
++    if (curl_easy_setopt(m_handle, CURLOPT_PINNEDPUBLICKEY, pin.utf8().data()) != CURLE_OK)
++        return;
++
++    // The certificate may be for another name, so curl does not look at the name: CurlSSLVerifier
++    // does, for every certificate but this one. The chain is checked as ever.
++    m_acceptedCertificate = certificate;
++    setSslVerifyHost(VerifyHost::LooseNameCheck);
++    // Not over HTTP/3, whose connections are set up apart from the others.
++    curl_easy_setopt(m_handle, CURLOPT_HTTP_VERSION, CurlContext::singleton().isHttp2Enabled() ? CURL_HTTP_VERSION_2TLS : CURL_HTTP_VERSION_1_1);
++}
++#endif
++
+ CURLcode CurlHandle::willSetupSslCtxCallback(CURL*, void* sslCtx, void* userData)
+ {
+     return static_cast<CurlHandle*>(userData)->willSetupSslCtx(sslCtx);
+diff --git a/Source/WebCore/platform/network/curl/CurlContext.h b/Source/WebCore/platform/network/curl/CurlContext.h
+index 757359c..2a29bc0 100644
+--- a/Source/WebCore/platform/network/curl/CurlContext.h
++++ b/Source/WebCore/platform/network/curl/CurlContext.h
+@@ -277,6 +277,10 @@ public:
+     void setHttpAuthUserPass(const String&, const String&, long authType = CURLAUTH_ANY);
+ 
+     void disableServerTrustEvaluation();
++#if OS(WINDOWS)
++    // Takes this certificate, in DER, for that of the URL's host, whatever is wrong with it. After setURL.
++    WEBCORE_EXPORT void acceptCertificate(const CertificateInfo::Certificate&);
++#endif
+     void setCACertPath(UTF8CStringView);
+     void setCACertBlob(void*, size_t);
+     void setSslVerifyPeer(VerifyPeer);
+@@ -339,6 +343,9 @@ private:
+     char m_errorBuffer[CURL_ERROR_SIZE] { };
+ 
+     URL m_url;
++#if OS(WINDOWS)
++    CertificateInfo::Certificate m_acceptedCertificate;
++#endif
+     CurlSList m_localhostAlias;
+     CurlSList m_requestHeaders;
+     CurlSList m_proxyRequestHeaders;
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+index 53fee1f..5435493 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
++++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+@@ -216,6 +216,10 @@ CURL* CurlRequest::setupTransfer()
+ 
+     if (m_shouldDisableServerTrustEvaluation)
+         m_curlHandle->disableServerTrustEvaluation();
++#if OS(WINDOWS)
++    else
++        m_curlHandle->acceptCertificate(m_acceptedCertificate);
++#endif
+ 
+     m_curlHandle->setHeaderCallbackFunction(didReceiveHeaderCallback, this);
+     m_curlHandle->setWriteCallbackFunction(didReceiveDataCallback, this);
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.h b/Source/WebCore/platform/network/curl/CurlRequest.h
+index 3b06060..aaaa052 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.h
++++ b/Source/WebCore/platform/network/curl/CurlRequest.h
+@@ -25,6 +25,7 @@
+ 
+ #pragma once
+ 
++#include "CertificateInfo.h"
+ #include "CurlFormDataStream.h"
+ #include "CurlMultipartHandle.h"
+ #include "CurlMultipartHandleClient.h"
+@@ -65,6 +66,8 @@ public:
+     WEBCORE_EXPORT void setUserPass(const String&, const String&);
+     bool isServerTrustEvaluationDisabled() { return m_shouldDisableServerTrustEvaluation; }
+     void disableServerTrustEvaluation() { m_shouldDisableServerTrustEvaluation = true; }
++    // The certificate, in DER, that the user takes for that of the request's host. Before the transfer starts.
++    void acceptCertificate(CertificateInfo::Certificate&& certificate) { m_acceptedCertificate = WTF::move(certificate); }
+     void enableLocalhostAlias() { m_localhostAlias = CurlHandle::LocalhostAlias::Enable; }
+ 
+     WEBCORE_EXPORT void resume();
+@@ -147,6 +150,7 @@ private:
+     String m_password;
+     unsigned long m_authType { CURLAUTH_ANY };
+     bool m_shouldDisableServerTrustEvaluation { false };
++    CertificateInfo::Certificate m_acceptedCertificate;
+     CurlHandle::LocalhostAlias m_localhostAlias { CurlHandle::LocalhostAlias::Disable };
+ 
+     std::unique_ptr<CurlHandle> m_curlHandle;
+diff --git a/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp b/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp
+index a4c0340..fd2b367 100644
+--- a/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp
++++ b/Source/WebCore/platform/network/curl/CurlSSLVerifier.cpp
+@@ -34,6 +34,7 @@
+ 
+ #if OS(WINDOWS)
+ #include "CertificateTrustWin.h"
++#include <openssl/x509v3.h>
+ #endif
+ 
+ namespace WebCore {
+@@ -80,16 +81,72 @@ static int verifyWithWindows(X509_STORE_CTX* ctx, void*)
+     X509_STORE_CTX_set_error(ctx, X509_V_OK);
+     return 1;
+ }
++
++// For a site the user made an exception for, curl does not look at the name in the certificate: the
++// one certificate that was excepted may be for another. So the name is checked here, for every
++// certificate but that one.
++static int verifyForConnection(X509_STORE_CTX* ctx, void*)
++{
++    int verified = verifyWithWindows(ctx, nullptr);
++    auto* ssl = static_cast<SSL*>(X509_STORE_CTX_get_ex_data(ctx, SSL_get_ex_data_X509_STORE_CTX_idx()));
++    auto* verifier = ssl ? static_cast<CurlSSLVerifier*>(SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl))) : nullptr;
++    if (!verifier || !verifier->checksHost())
++        return verified;
++    return verifier->verifyForHost(ctx, verified);
++}
++
++void CurlSSLVerifier::acceptCertificateForHost(const String& host, const CertificateInfo::Certificate& certificate)
++{
++    // As curl compares it: an address without its brackets, a name without the dot at its end.
++    auto name = host;
++    if (name.startsWith('[') && name.endsWith(']') && name.length() > 2)
++        name = name.substring(1, name.length() - 2);
++    if (name.endsWith('.'))
++        name = name.left(name.length() - 1);
++    m_host = name.utf8();
++    m_acceptedCertificate = certificate;
++}
++
++int CurlSSLVerifier::verifyForHost(X509_STORE_CTX* ctx, int verified) const
++{
++    auto* certificate = X509_STORE_CTX_get0_cert(ctx);
++    if (!certificate) {
++        X509_STORE_CTX_set_error(ctx, X509_V_ERR_APPLICATION_VERIFICATION);
++        return 0;
++    }
++
++    if (encoded(certificate) == m_acceptedCertificate) {
++        X509_STORE_CTX_set_error(ctx, X509_V_OK);
++        return 1;
++    }
++
++    if (verified != 1)
++        return verified;
++
++    // An address is compared with the addresses a certificate names and never with its names; -2 says it is no address.
++    int namesAddress = X509_check_ip_asc(certificate, m_host.data(), 0);
++    bool isForHost = namesAddress == -2 ? X509_check_host(certificate, m_host.data(), m_host.length(), 0, nullptr) == 1 : namesAddress == 1;
++    if (isForHost)
++        return 1;
++
++    X509_STORE_CTX_set_error(ctx, X509_V_ERR_HOSTNAME_MISMATCH);
++    return 0;
++}
+ #endif
+ 
+ CurlSSLVerifier::CurlSSLVerifier(void* sslCtx)
++{
++    attach(sslCtx);
++}
++
++void CurlSSLVerifier::attach(void* sslCtx)
+ {
+     auto* ctx = static_cast<SSL_CTX*>(sslCtx);
+ 
+     SSL_CTX_set_app_data(ctx, this);
+     SSL_CTX_set_verify(ctx, SSL_CTX_get_verify_mode(ctx), verifyCallback);
+ #if OS(WINDOWS)
+-    SSL_CTX_set_cert_verify_callback(ctx, verifyWithWindows, nullptr);
++    SSL_CTX_set_cert_verify_callback(ctx, verifyForConnection, nullptr);
+ #endif
+ 
+ #if !defined(LIBRESSL_VERSION_NUMBER)
+diff --git a/Source/WebCore/platform/network/curl/CurlSSLVerifier.h b/Source/WebCore/platform/network/curl/CurlSSLVerifier.h
+index 0dc0ea7..ae4682c 100644
+--- a/Source/WebCore/platform/network/curl/CurlSSLVerifier.h
++++ b/Source/WebCore/platform/network/curl/CurlSSLVerifier.h
+@@ -30,6 +30,7 @@
+ #include "OpenSSLHelper.h"
+ #include <wtf/Noncopyable.h>
+ #include <wtf/TZoneMalloc.h>
++#include <wtf/text/CString.h>
+ #include <wtf/text/WTFString.h>
+ 
+ namespace WebCore {
+@@ -40,13 +41,28 @@ class CurlSSLVerifier {
+ public:
+     CurlSSLVerifier(void* sslCtx);
+ 
++    // A transfer can set up more than one connection, each with a context of its own.
++    void attach(void* sslCtx);
++
+     std::unique_ptr<WebCore::CertificateInfo> createCertificateInfo(std::optional<long>&&);
+ 
++#if OS(WINDOWS)
++    // From now on certificates are checked for this host here, since curl was told not to. This one,
++    // in DER, is taken for the host's whatever is wrong with it.
++    void acceptCertificateForHost(const String& host, const CertificateInfo::Certificate&);
++    bool checksHost() const { return !m_acceptedCertificate.isEmpty(); }
++    int verifyForHost(X509_STORE_CTX*, int verified) const;
++#endif
++
+ private:
+     static int verifyCallback(int, X509_STORE_CTX*);
+     void collectInfo(X509_STORE_CTX*);
+ 
+     CertificateInfo::CertificateChain m_certificateChain;
++#if OS(WINDOWS)
++    CString m_host;
++    CertificateInfo::Certificate m_acceptedCertificate;
++#endif
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/network/curl/CurlStream.cpp b/Source/WebCore/platform/network/curl/CurlStream.cpp
+index e7708fd..4bdd11b 100644
+--- a/Source/WebCore/platform/network/curl/CurlStream.cpp
++++ b/Source/WebCore/platform/network/curl/CurlStream.cpp
+@@ -37,7 +37,7 @@ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(CurlStream);
+ 
+-CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
++CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias, CertificateInfo::Certificate&& acceptedCertificate)
+     : m_scheduler(scheduler)
+     , m_streamID(streamID)
+ {
+@@ -50,6 +50,12 @@ CurlStream::CurlStream(CurlStreamScheduler& scheduler, CurlStreamID streamID, UR
+ 
+     if (serverTrustEvaluation == ServerTrustEvaluation::Disable)
+         m_curlHandle->disableServerTrustEvaluation();
++#if OS(WINDOWS)
++    else
++        m_curlHandle->acceptCertificate(acceptedCertificate);
++#else
++    UNUSED_PARAM(acceptedCertificate);
++#endif
+ 
+     m_curlHandle->enableConnectionOnly();
+ 
+diff --git a/Source/WebCore/platform/network/curl/CurlStream.h b/Source/WebCore/platform/network/curl/CurlStream.h
+index af04c9f..ff67f72 100644
+--- a/Source/WebCore/platform/network/curl/CurlStream.h
++++ b/Source/WebCore/platform/network/curl/CurlStream.h
+@@ -56,12 +56,12 @@ public:
+         virtual void didFail(CurlStreamID, CURLcode, CertificateInfo&&) = 0;
+     };
+ 
+-    static std::unique_ptr<CurlStream> create(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias)
++    static std::unique_ptr<CurlStream> create(CurlStreamScheduler& scheduler, CurlStreamID streamID, URL&& url, ServerTrustEvaluation serverTrustEvaluation, LocalhostAlias localhostAlias, CertificateInfo::Certificate&& acceptedCertificate)
+     {
+-        return makeUnique<CurlStream>(scheduler, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias);
++        return makeUnique<CurlStream>(scheduler, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias, WTF::move(acceptedCertificate));
+     }
+ 
+-    CurlStream(CurlStreamScheduler&, CurlStreamID, URL&&, ServerTrustEvaluation, LocalhostAlias);
++    CurlStream(CurlStreamScheduler&, CurlStreamID, URL&&, ServerTrustEvaluation, LocalhostAlias, CertificateInfo::Certificate&&);
+     virtual ~CurlStream();
+ 
+     void send(UniqueArray<uint8_t>&&, size_t);
+diff --git a/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp b/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp
+index 22cdd90..9e4dd0e 100644
+--- a/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp
++++ b/Source/WebCore/platform/network/curl/CurlStreamScheduler.cpp
+@@ -44,7 +44,7 @@ CurlStreamScheduler::~CurlStreamScheduler()
+     ASSERT(isMainThread());
+ }
+ 
+-CurlStreamID CurlStreamScheduler::createStream(const URL& url, CurlStream::Client& client, CurlStream::ServerTrustEvaluation serverTrustEvaluation, CurlStream::LocalhostAlias localhostAlias)
++CurlStreamID CurlStreamScheduler::createStream(const URL& url, CurlStream::Client& client, CurlStream::ServerTrustEvaluation serverTrustEvaluation, CurlStream::LocalhostAlias localhostAlias, CertificateInfo::Certificate&& acceptedCertificate)
+ {
+     ASSERT(isMainThread());
+ 
+@@ -55,8 +55,8 @@ CurlStreamID CurlStreamScheduler::createStream(const URL& url, CurlStream::Clien
+     auto streamID = m_currentStreamID;
+     m_clientList.add(streamID, &client);
+ 
+-    callOnWorkerThread([this, streamID, url = URL { url }, serverTrustEvaluation, localhostAlias] mutable {
+-        m_streamList.add(streamID, CurlStream::create(*this, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias));
++    callOnWorkerThread([this, streamID, url = URL { url }, serverTrustEvaluation, localhostAlias, acceptedCertificate = WTF::move(acceptedCertificate)] mutable {
++        m_streamList.add(streamID, CurlStream::create(*this, streamID, WTF::move(url), serverTrustEvaluation, localhostAlias, WTF::move(acceptedCertificate)));
+     });
+ 
+     return streamID;
+diff --git a/Source/WebCore/platform/network/curl/CurlStreamScheduler.h b/Source/WebCore/platform/network/curl/CurlStreamScheduler.h
+index 4aa8f5e..10651d0 100644
+--- a/Source/WebCore/platform/network/curl/CurlStreamScheduler.h
++++ b/Source/WebCore/platform/network/curl/CurlStreamScheduler.h
+@@ -44,7 +44,8 @@ public:
+     CurlStreamScheduler();
+     virtual ~CurlStreamScheduler();
+ 
+-    WEBCORE_EXPORT CurlStreamID createStream(const URL&, CurlStream::Client&, CurlStream::ServerTrustEvaluation, CurlStream::LocalhostAlias);
++    // The certificate, in DER, is the one the user takes for that of the URL's host, if there is such a one.
++    WEBCORE_EXPORT CurlStreamID createStream(const URL&, CurlStream::Client&, CurlStream::ServerTrustEvaluation, CurlStream::LocalhostAlias, CertificateInfo::Certificate&& acceptedCertificate = { });
+     WEBCORE_EXPORT void destroyStream(CurlStreamID);
+     WEBCORE_EXPORT void send(CurlStreamID, UniqueArray<uint8_t>&&, size_t);
+ 
+diff --git a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
+index 0d06bff..6a4ce6f 100644
+--- a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
++++ b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
+@@ -140,6 +140,10 @@ Ref<CurlRequest> NetworkDataTaskCurl::createCurlRequest(ResourceRequest&& reques
+     const auto captureMetrics = shouldCaptureExtraNetworkLoadMetrics() ? CurlRequest::CaptureNetworkLoadMetrics::Extended : CurlRequest::CaptureNetworkLoadMetrics::Basic;
+     auto curlRequest = CurlRequest::create(request, *this, captureMetrics);
+ 
++    // Every request of the task: the first one, and those a redirect or a password leads to.
++    if (auto* session = static_cast<NetworkSessionCurl*>(m_session.get()))
++        curlRequest->acceptCertificate(session->acceptedCertificate(curlRequest->resourceRequest().url()));
++
+     if (protect(NetworkProcess::singleton())->localhostAliasesForTesting().contains<StringViewHashTranslator>(curlRequest->resourceRequest().url().host()))
+         curlRequest->enableLocalhostAlias();
+ 
+diff --git a/Source/WebKit/NetworkProcess/curl/NetworkProcessCurl.cpp b/Source/WebKit/NetworkProcess/curl/NetworkProcessCurl.cpp
+index f26cceb..d4f9bfc 100644
+--- a/Source/WebKit/NetworkProcess/curl/NetworkProcessCurl.cpp
++++ b/Source/WebKit/NetworkProcess/curl/NetworkProcessCurl.cpp
+@@ -42,9 +42,13 @@ void NetworkProcess::platformInitializeNetworkProcess(const NetworkProcessCreati
+ {
+ }
+ 
+-void NetworkProcess::allowSpecificHTTPSCertificateForHost(PAL::SessionID, const CertificateInfo& certificateInfo, const String& host)
++// One certificate, in DER, that the user takes for the host's although nobody vouches for it; or none,
++// which takes the host's away. See WKWebsiteDataStoreAcceptCertificateForHost.
++void NetworkProcess::allowSpecificHTTPSCertificateForHost(PAL::SessionID sessionID, const CertificateInfo& certificateInfo, const String& host)
+ {
+-    notImplemented();
++    auto& chain = certificateInfo.certificateChain();
++    if (CheckedPtr session = networkSession(sessionID))
++        static_cast<NetworkSessionCurl&>(*session).acceptCertificateForHost(host, chain.isEmpty() ? CertificateInfo::Certificate { } : CertificateInfo::Certificate { chain[0] });
+ }
+ 
+ void NetworkProcess::clearDiskCache(WallTime modifiedSince, CompletionHandler<void()>&& completionHandler)
+diff --git a/Source/WebKit/NetworkProcess/curl/NetworkSessionCurl.h b/Source/WebKit/NetworkProcess/curl/NetworkSessionCurl.h
+index 1a0f416..121ef12 100644
+--- a/Source/WebKit/NetworkProcess/curl/NetworkSessionCurl.h
++++ b/Source/WebKit/NetworkProcess/curl/NetworkSessionCurl.h
+@@ -27,6 +27,10 @@
+ 
+ #include "AuthenticationChallengeDisposition.h"
+ #include "NetworkSession.h"
++#include <WebCore/CertificateInfo.h>
++#include <wtf/HashMap.h>
++#include <wtf/URL.h>
++#include <wtf/text/StringHash.h>
+ 
+ namespace WebKit {
+ 
+@@ -46,7 +50,24 @@ public:
+ 
+     void didReceiveChallenge(WebSocketTask&, WebCore::AuthenticationChallenge&&, CompletionHandler<void(WebKit::AuthenticationChallengeDisposition, const WebCore::Credential&)>&&);
+ 
++    // The certificates the user takes for those of hosts although nobody vouches for them: one for
++    // each host, in DER, for this session alone. An empty one takes the host's away.
++    void acceptCertificateForHost(const String& host, WebCore::CertificateInfo::Certificate&& certificate)
++    {
++        if (certificate.isEmpty())
++            m_acceptedCertificates.remove(host.convertToASCIILowercase());
++        else if (!host.isEmpty())
++            m_acceptedCertificates.set(host.convertToASCIILowercase(), WTF::move(certificate));
++    }
++    WebCore::CertificateInfo::Certificate acceptedCertificate(const URL& url) const
++    {
++        if (m_acceptedCertificates.isEmpty() || url.host().isEmpty())
++            return { };
++        return m_acceptedCertificates.get(url.host().convertToASCIILowercase());
++    }
++
+ private:
++    HashMap<String, WebCore::CertificateInfo::Certificate> m_acceptedCertificates;
+     RefPtr<WebSocketTask> createWebSocketTask(WebPageProxyIdentifier, std::optional<WebCore::FrameIdentifier>, std::optional<WebCore::PageIdentifier>, NetworkSocketChannel&, const WebCore::ResourceRequest&, const String& protocol, const WebCore::ClientOrigin&, bool, bool, OptionSet<WebCore::AdvancedPrivacyProtections>, WebCore::StoredCredentialsPolicy, WebCore::IsInitiatedByWorker) final;
+ };
+ 
+diff --git a/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp b/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp
+index 7e5950f..dae1327 100644
+--- a/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp
++++ b/Source/WebKit/NetworkProcess/curl/WebSocketTaskCurl.cpp
+@@ -61,7 +61,8 @@ WebSocketTask::WebSocketTask(NetworkSocketChannel& channel, WebPageProxyIdentifi
+     if (networkSession() && protect(NetworkProcess::singleton())->localhostAliasesForTesting().contains<StringViewHashTranslator>(m_request.url().host()))
+         localhostAlias = WebCore::CurlStream::LocalhostAlias::Enable;
+ 
+-    m_streamID = m_scheduler.createStream(request.url(), *this, WebCore::CurlStream::ServerTrustEvaluation::Enable, localhostAlias);
++    auto acceptedCertificate = networkSession() ? networkSession()->acceptedCertificate(request.url()) : WebCore::CertificateInfo::Certificate { };
++    m_streamID = m_scheduler.createStream(request.url(), *this, WebCore::CurlStream::ServerTrustEvaluation::Enable, localhostAlias, WTF::move(acceptedCertificate));
+ }
+ 
+ WebSocketTask::~WebSocketTask()
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.cpp b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.cpp
+index b7b35e5..1e7da34 100644
+--- a/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.cpp
++++ b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.cpp
+@@ -48,6 +48,8 @@
+ #include "WebURLSchemeHandler.h"
+ #include "WebURLSchemeTask.h"
+ #include "WebUserContentControllerProxy.h"
++#include "WebsiteDataStore.h"
++#include <WebCore/CertificateInfo.h>
+ #include <WebCore/Cookie.h>
+ #include <WebCore/ExceptionDetails.h>
+ #include <WebCore/HTTPHeaderNames.h>
+@@ -376,6 +378,14 @@ void WKHTTPCookieStoreObserveChanges(WKHTTPCookieStoreRef cookieStore, const voi
+     observers->append(WTF::move(observer));
+ }
+ 
++void WKWebsiteDataStoreAcceptCertificateForHost(WKWebsiteDataStoreRef dataStore, WKStringRef host, const uint8_t* certificate, size_t size)
++{
++    WebCore::CertificateInfo::CertificateChain chain;
++    if (certificate && size)
++        chain.append(WebCore::CertificateInfo::Certificate { std::span { certificate, size } });
++    protect(toImpl(dataStore))->allowSpecificHTTPSCertificateForHost(WebCore::CertificateInfo { 0, WTF::move(chain) }, toWTFString(host));
++}
++
+ void WKPageObserveResourceLoads(WKPageRef page, WKPageResourceLoadCallback callback, const void* clientInfo)
+ {
+     protect(toImpl(page))->setResourceLoadClient(callback ? makeUnique<CallbackResourceLoadClient>(callback, clientInfo) : nullptr);
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.h b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.h
+index 69ac980..fcf82e1 100644
+--- a/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.h
++++ b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.h
+@@ -87,6 +87,13 @@ WK_EXPORT void WKHTTPCookieStoreDeleteCookie(WKHTTPCookieStoreRef cookieStore, c
+ /* From now on, for as long as the program runs. */
+ WK_EXPORT void WKHTTPCookieStoreObserveChanges(WKHTTPCookieStoreRef cookieStore, const void* context, WKHTTPCookieStoreChangedFunction callback);
+ 
++/* From now on the pages of this data store take one certificate, in DER, for that of a host, whatever is
++   wrong with it: signed by nobody known, out of date, or made out for another name. Every other
++   certificate the host shows is checked as ever, name included. One certificate for each host; without
++   one (null, or of no size) the host's is taken away again. It holds for this data store alone, and
++   until the program that loads pages ends: after a crash of that one it has to be said again. */
++WK_EXPORT void WKWebsiteDataStoreAcceptCertificateForHost(WKWebsiteDataStoreRef dataStore, WKStringRef host, const uint8_t* certificate, size_t size);
++
+ /* What a page loads. */
+ typedef enum { kWKResourceLoadSent, kWKResourceLoadRedirected, kWKResourceLoadAnswered, kWKResourceLoadFinished, kWKResourceLoadFailed } WKResourceLoadEvent;
+ typedef struct WKResourceLoad {

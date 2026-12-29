@@ -243,6 +243,18 @@ api! {
 
 static API: OnceLock<Api> = OnceLock::new();
 
+/// What only a newer build of WebKit has. The browser starts without any of it.
+struct Newer {
+    /// `WKWebsiteDataStoreAcceptCertificateForHost`, of our patch `0045`.
+    accept_certificate: Option<unsafe extern "C" fn(Ref, Ref, *const u8, usize)>,
+}
+
+static NEWER: OnceLock<Newer> = OnceLock::new();
+
+fn newer() -> &'static Newer {
+    NEWER.get().expect("WebKit is loaded first")
+}
+
 /// Loads WebKit from its own folder, where its other libraries and page processes are too.
 pub fn load(folder: &Path) -> Result<(), String> {
     let dll = folder.join("WebKit2.dll");
@@ -251,6 +263,9 @@ pub fn load(folder: &Path) -> Result<(), String> {
         .map_err(|why| format!("{} could not be loaded: {why}", dll.display()))?;
     // SAFETY: the signatures in `api!` are those of this build's headers.
     let api = unsafe { Api::find(&library) }?;
+    // SAFETY: the signature is that of `WKExtensionSupport.h`, where the function is there at all.
+    let accept_certificate = unsafe { library.get(b"WKWebsiteDataStoreAcceptCertificateForHost\0") }.ok().map(|found| *found);
+    let _ = NEWER.set(Newer { accept_certificate });
     std::mem::forget(library); // WebKit's threads cannot be stopped, so it is never unloaded.
     API.set(api).map_err(|_| String::from("WebKit is already loaded"))?;
     // Without it pages are shown all the same, as they were before there was one.
@@ -279,6 +294,8 @@ pub mod extension;
 pub mod plain;
 #[path = "webkit/sandbox.rs"]
 mod sandbox;
+#[path = "webkit/certificates.rs"]
+mod certificates;
 #[path = "webkit/containers.rs"]
 mod containers;
 
@@ -1063,6 +1080,8 @@ pub struct Engine {
     private: RefCell<Option<Owned>>,
     /// The same with cookies and site data of their own, for the tabs of containers.
     containers: containers::Stores,
+    /// The certificates taken for those of hosts in ordinary tabs and containers, in DER.
+    accepted: RefCell<HashMap<String, Vec<u8>>>,
     /// A page that another one opens gets the same as that one.
     contents: Rc<Contents>,
     /// Cookies of other sites than the one a page is of are refused.
@@ -1112,7 +1131,7 @@ impl Engine {
             lists: RefCell::default(),
             extensions: RefCell::default(),
         };
-        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
+        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), accepted: RefCell::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
     }
 
     fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: Ref) -> Owned {
