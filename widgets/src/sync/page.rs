@@ -8,10 +8,12 @@ use r3dbrowser_core::sync::{self, account, devices};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// The page has this, so it must not hold on to the page, nor to the window the page is in: they
+/// would never go away.
 struct Page<H> {
     app: Rc<H>,
-    window: adw::Window,
-    page: adw::PreferencesPage,
+    window: glib::WeakRef<adw::Window>,
+    page: glib::WeakRef<adw::PreferencesPage>,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
     /// The account's passkeys, as last fetched for this window.
     passkeys: RefCell<Vec<(String, String, i64)>>,
@@ -19,10 +21,11 @@ struct Page<H> {
 
 /// The page, for `window` to show. Its dialogs open over that window.
 pub fn page<H: Host>(app: &Rc<H>, window: &adw::Window) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
     let this = Rc::new(Page {
         app: app.clone(),
-        window: window.clone(),
-        page: adw::PreferencesPage::new(),
+        window: window.downgrade(),
+        page: page.downgrade(),
         groups: RefCell::default(),
         passkeys: RefCell::default(),
     });
@@ -34,13 +37,12 @@ pub fn page<H: Host>(app: &Rc<H>, window: &adw::Window) -> adw::PreferencesPage 
         true
     }));
     // The devices are asked for when the page is looked at, not when the window opens.
-    this.page.connect_map(clone!(
+    page.connect_map(clone!(
         #[weak]
         this,
         move |_| this.fetch()
     ));
     // Only weak references point to it: it lives as long as what it draws.
-    let page = this.page.clone();
     page.connect_destroy(move |_| {
         let _ = &this;
     });
@@ -72,7 +74,9 @@ impl<H: Host> Page<H> {
         if !description.is_empty() {
             group.set_description(Some(description));
         }
-        self.page.add(&group);
+        if let Some(page) = self.page.upgrade() {
+            page.add(&group);
+        }
         self.groups.borrow_mut().push(group.clone());
         group
     }
@@ -83,7 +87,11 @@ impl<H: Host> Page<H> {
         button.connect_clicked(clone!(
             #[weak(rename_to = this)]
             self,
-            move |_| open(&this.app, this.window.upcast_ref())
+            move |_| {
+                if let Some(window) = this.window.upgrade() {
+                    open(&this.app, window.upcast_ref());
+                }
+            }
         ));
         line.add_suffix(&button);
         group.add(&line);
@@ -116,8 +124,9 @@ impl<H: Host> Page<H> {
     }
 
     fn draw(self: &Rc<Self>) {
+        let Some(page) = self.page.upgrade() else { return };
         for group in self.groups.take() {
-            self.page.remove(&group);
+            page.remove(&group);
         }
         let email = self.app.settings().sync_email.clone();
         let about = format!("Keep your {} the same on all your computers. Everything is encrypted on this computer first: the server cannot read it.", H::WHAT);
@@ -143,7 +152,11 @@ impl<H: Host> Page<H> {
             unlock.connect_clicked(clone!(
                 #[weak(rename_to = this)]
                 self,
-                move |_| drop(dialogs::unlock(&this.app, this.window.upcast_ref()))
+                move |_| {
+                    if let Some(window) = this.window.upgrade() {
+                        dialogs::unlock(&this.app, window.upcast_ref());
+                    }
+                }
             ));
             account.add_suffix(&unlock);
         } else {

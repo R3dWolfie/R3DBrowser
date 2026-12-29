@@ -889,6 +889,10 @@ fn a_version_without_cards_leaves_them_alone() {
         }
         testing::shot("little-signed-in").await;
         window.close();
+        let gone = window.downgrade();
+        drop((toolbar, form, key, window));
+        testing::pause(600).await;
+        assert!(gone.upgrade().is_none(), "the closed settings are still there");
         account::sign_out(&little).await;
         mine(&before).await;
     });

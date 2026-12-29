@@ -354,6 +354,9 @@ mod tests {
             assert!(on_server("bookmarks", &secrets.token).await == bookmarks && on_server("cards", &secrets.token).await == cards);
             until("the settings offer to sign in", || texts(settings.upcast_ref()).iter().any(|text| text == "Create Account")).await;
             settings.close();
+            let gone = settings.downgrade();
+            drop(settings);
+            until("the closed settings are gone", || gone.upgrade().is_none()).await;
 
             // A forgotten password, with the recovery key: the data stays, the first one is signed out.
             account::reset_start(&second, EMAIL).await.unwrap();
