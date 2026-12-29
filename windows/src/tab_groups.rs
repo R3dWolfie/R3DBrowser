@@ -35,59 +35,6 @@ impl Browser {
         }
     }
 
-    /// The groups of the workspace on screen, on the Tabs page of the main menu as they are now:
-    /// each with how many tabs it has, a way to its tabs, and one to its name and colour.
-    pub fn list_groups(&self, button: &gtk::MenuButton) {
-        use gtk::gio;
-        use gtk::gio::prelude::*;
-        let Some(model) = button.menu_model() else { return };
-        let listed = self.accounts.group_menu.borrow().clone();
-        let list = match listed {
-            Some(list) => list,
-            None => {
-                // The page is a submenu of one of the menu's sections.
-                let links = |model: &gio::MenuModel, link: &str| (0..model.n_items()).filter_map(|at| Some((at, model.item_link(at, link)?))).collect::<Vec<_>>();
-                let label = |model: &gio::MenuModel, at: i32| model.item_attribute_value(at, "label", None).and_then(|label| label.get::<String>());
-                let sections = links(&model, "section");
-                let pages = sections.iter().flat_map(|(_, section)| links(section, "submenu").into_iter().map(move |(at, page)| (label(section, at), page)));
-                let Some(page) = pages.into_iter().find(|(name, _)| name.as_deref() == Some("Tabs")).and_then(|(_, page)| page.downcast::<gio::Menu>().ok()) else { return };
-                let list = gio::Menu::new();
-                page.append_section(None, &list);
-                self.accounts.group_menu.replace(Some(list.clone()));
-                list
-            }
-        };
-        list.remove_all();
-        for group in self.groups() {
-            let count = self.group(group.id).map_or(0, |found| found.1);
-            let entries = gio::Menu::new();
-            for (label, action) in [("Show Its Tabs", "win.show-group"), ("Rename, Recolour or Dissolve…", "win.edit-group")] {
-                let item = gio::MenuItem::new(Some(label), None);
-                item.set_action_and_target_value(Some(action), Some(&group.id.to_variant()));
-                entries.append_item(&item);
-            }
-            // An underscore would underline the letter after it.
-            list.append_submenu(Some(&format!("{}  ({count})", group.label().replace('_', "__"))), &entries);
-        }
-    }
-
-    /// The commands of that list, which name a group.
-    pub fn connect_group_menu(self: &Rc<Self>) {
-        use gtk::gio;
-        use gtk::gio::prelude::*;
-        let commands: [(&str, fn(&Rc<Browser>, u32)); 2] = [("show-group", |this, id| this.show_group(id)), ("edit-group", |this, id| this.edit_group(id))];
-        for (name, run) in commands {
-            let action = gio::SimpleAction::new(name, Some(gtk::glib::VariantTy::UINT32));
-            let this = Rc::downgrade(self);
-            action.connect_activate(move |_, id| {
-                if let (Some(this), Some(id)) = (this.upgrade(), id.and_then(|id| id.get::<u32>())) {
-                    run(&this, id);
-                }
-            });
-            self.window().add_action(&action);
-        }
-    }
-
     fn group_tabs(&self, id: u32) -> Vec<Rc<Tab>> {
         self.in_order().into_iter().filter(|tab| tab.more.group.get() == Some(id)).collect()
     }

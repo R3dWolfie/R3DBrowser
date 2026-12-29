@@ -173,10 +173,14 @@ api! {
     WKContextMenuItemSeparatorItem() -> Ref;
     WKContextMenuItemGetTag(Ref) -> u32;
     WKContextMenuItemGetEnabled(Ref) -> bool;
+    WKContextMenuItemGetType(Ref) -> u32;
     WKHitTestResultCopyAbsoluteLinkURL(Ref) -> Ref;
     WKHitTestResultCopyAbsoluteImageURL(Ref) -> Ref;
     WKHitTestResultCopyAbsoluteMediaURL(Ref) -> Ref;
     WKHitTestResultIsContentEditable(Ref) -> bool;
+    WKHitTestResultCopyLinkLabel(Ref) -> Ref;
+    WKHitTestResultCopyLinkTitle(Ref) -> Ref;
+    WKPageExecuteCommand(Ref, Ref);
     WKPageStopLoading(Ref);
     WKPageTerminate(Ref);
     WKPageReload(Ref);
@@ -506,9 +510,9 @@ pub trait Events {
     }
     /// What the page asks for, while `View::observe` has it told.
     fn loads(&self, _load: extension::Load) {}
-    /// What goes into the menu that is opened on the page, after WebKit's own lines.
-    fn menu(&self, _hit: &extension::Hit) -> Vec<extension::Line> {
-        vec![]
+    /// The menu that is opened on the page, from the one WebKit made. `None` leaves it as it is.
+    fn menu(&self, _hit: &extension::Hit, _webkit: &[extension::Entry]) -> Option<Vec<extension::Line>> {
+        None
     }
     /// One of those was chosen, by its number.
     fn menu_chosen(&self, _number: usize) {}
@@ -532,6 +536,12 @@ pub trait Events {
     }
     /// The page wants this frame of it printed.
     fn print(&self, _frame: Frame) {}
+    /// Whether whatever is loaded here is to become a file, not a page.
+    fn gets_files(&self) -> bool {
+        false
+    }
+    /// A download that began here ended before there was a file.
+    fn not_gotten(&self, _why: &str) {}
     /// A key press neither the page nor WebKit used.
     fn key(&self, message: &MSG);
     /// `answer` has to be called in the end; `None` stands for Cancel.
@@ -737,7 +747,7 @@ extern "C" fn decide_action(_: Ref, action: Ref, listener: Ref, _: Ref, info: In
     if tab(info).is_some_and(|tab| !tab.may_go(&to)) {
         return wk!(WKFramePolicyListenerIgnore(listener));
     }
-    if wk!(WKNavigationActionShouldPerformDownload(action)) {
+    if wk!(WKNavigationActionShouldPerformDownload(action)) || tab(info).is_some_and(|tab| tab.gets_files()) {
         return wk!(WKFramePolicyListenerDownload(listener)); // A link with "download".
     }
     let rules = tab(info).map(|tab| tab.rules(&uri)).unwrap_or(SiteRules { autoplay: Autoplay::BlockAudio, blocks_ads: true });
@@ -847,8 +857,14 @@ extern "C" fn download_finished(download: Ref, _: Info) {
     download_ended(download, None);
 }
 
-extern "C" fn download_failed(download: Ref, error: Ref, _: Ref, _: Info) {
-    download_ended(download, Some(&text_of(Owned(wk!(WKErrorCopyLocalizedDescription(error))).0)));
+extern "C" fn download_failed(download: Ref, error: Ref, _: Ref, info: Info) {
+    let why = text_of(Owned(wk!(WKErrorCopyLocalizedDescription(error))).0);
+    if !DOWNLOADS.with_borrow(|all| all.contains_key(&download))
+        && let Some(tab) = tab(info)
+    {
+        tab.not_gotten(&why);
+    }
+    download_ended(download, Some(&why));
 }
 
 extern "C" fn close(_: Ref, info: Info) {
@@ -1600,6 +1616,11 @@ impl View {
     pub fn redraw(&self) {
         extern "C" fn done(_: Ref, _: *const c_void) {}
         wk!(WKPageForceRepaint(self.page, null(), done));
+    }
+
+    /// Has WebKit do one of its commands for text, as "SelectAll", where the cursor is.
+    pub fn edit(&self, command: &str) {
+        wk!(WKPageExecuteCommand(self.page, string(command).0));
     }
 
     /// Runs the body of a function in the page, in the world of our own scripts, with these texts as

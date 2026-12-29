@@ -2,10 +2,12 @@
 pub mod apps;
 pub mod bookmarks;
 pub mod containers;
+pub mod downloads;
 pub mod editors;
 pub mod extensions;
 pub mod history_view;
 pub mod icons;
+pub mod menu;
 pub mod newtab;
 pub mod palette;
 pub mod passkeys;

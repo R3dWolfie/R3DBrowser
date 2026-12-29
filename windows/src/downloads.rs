@@ -1,61 +1,52 @@
-//! What was downloaded since the start, in a list behind a button of the toolbar.
+//! Getting files. The list of them and its button are shared (widgets/src/downloads.rs).
 use crate::browser::Browser;
-use crate::webkit::{Cancel, Progress};
+use crate::webkit::{Answer, Cancel, Events, Opening, Progress, Question, Ref, View};
+use adw::prelude::*;
 use gtk::glib::clone;
-use gtk::prelude::*;
-use gtk::{gio, glib, pango};
-use std::cell::{Cell, RefCell};
+use gtk::{gio, glib};
+use r3dbrowser_core::address;
+pub use r3dbrowser_widgets::downloads::Downloads;
+use r3dbrowser_widgets::downloads::{Host, Item, State};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
-#[derive(Clone, PartialEq)]
-pub enum State {
-    Loading,
-    Done,
-    Failed(String),
-    Cancelled,
-}
+pub type Button = r3dbrowser_widgets::downloads::Button<Browser>;
 
-pub struct Item {
+/// A download that runs.
+struct Getting {
+    item: Rc<Item>,
+    downloads: Rc<Downloads>,
     /// Where it is written.
-    pub path: PathBuf,
+    path: PathBuf,
     /// Where the user wants it, if they were asked and said so. It moves there once it is whole.
     place: RefCell<Option<PathBuf>>,
     /// The user is being asked where it should go.
     asking: Cell<bool>,
     /// Where it came from. Empty if that is nobody's business, as in a private window.
     from: String,
-    received: Cell<i64>,
-    /// As the server says; 0 or less if it does not.
-    total: i64,
-    pub state: RefCell<State>,
-    cancel: Cancel,
     browser: Weak<Browser>,
 }
 
-impl Item {
-    /// Where it is, or will be, in the end.
-    fn file(&self) -> PathBuf {
-        self.place.borrow().clone().unwrap_or_else(|| self.path.clone())
-    }
-
-    fn name(&self) -> String {
-        self.file().file_name().unwrap_or_default().to_string_lossy().into()
-    }
-
+impl Getting {
     /// It is whole and its place is known: it moves there, and the user hears of it.
     fn arrived(&self) {
-        let moved = self.place.borrow().as_ref().map_or(Ok(()), |place| move_file(&self.path, place));
-        if let Err(why) = &moved {
-            self.place.take(); // It stays where it was written.
-            eprintln!("could not move a download to its place: {why}");
-        }
-        from_the_internet(&self.file(), &self.from);
+        let moved = self.place.take().map_or(Ok(()), |place| {
+            move_file(&self.path, &place)?;
+            self.item.path.replace(place.to_string_lossy().into());
+            Ok::<_, std::io::Error>(())
+        });
+        let file = PathBuf::from(&*self.item.path.borrow());
+        from_the_internet(&file, &self.from);
+        self.downloads.ended(&self.item, State::Done);
         if let Some(browser) = self.browser.upgrade() {
+            let name = self.item.name();
             match moved {
-                Ok(()) => browser.notify(&format!("Downloaded {}", self.name()), Some(&self.file())),
-                Err(why) => browser.notify(&format!("Downloaded {}, which could not be moved: {why}", self.name()), Some(&self.file())),
+                Ok(()) => browser.notify(&format!("Downloaded {name}"), Some(&file)),
+                // It stays where it was written.
+                Err(why) => browser.notify(&format!("Downloaded {name}, which could not be moved: {why}"), Some(&file)),
             }
         }
     }
@@ -63,56 +54,59 @@ impl Item {
     /// The user said where it should go, or with `None` that it should not be kept at all.
     fn placed(&self, place: Option<PathBuf>) {
         self.asking.set(false);
-        let done = *self.state.borrow() == State::Done;
         match place {
             Some(place) => {
                 self.place.replace(Some(place).filter(|place| *place != self.path));
-                if done {
+                if *self.item.state.borrow() == State::Done {
                     self.arrived();
                 }
             }
+            None if self.item.active() => self.item.cancel(),
             None => {
-                if *self.state.borrow() == State::Loading {
-                    self.cancel.now();
-                }
-                self.state.replace(State::Cancelled);
-                let _ = std::fs::remove_file(&self.path);
+                self.downloads.ended(&self.item, State::Cancelled);
+                remove(&self.path);
             }
-        }
-    }
-
-    pub fn says(&self) -> String {
-        let (received, total) = (self.received.get().max(0) as u64, self.total);
-        match &*self.state.borrow() {
-            State::Loading if total > 0 => format!("{} of {}", glib::format_size(received), glib::format_size(total as u64)),
-            State::Loading => glib::format_size(received).into(),
-            State::Done => glib::format_size(received).into(),
-            State::Failed(why) => format!("Failed: {why}"),
-            State::Cancelled => "Cancelled".into(),
         }
     }
 }
 
-impl Progress for Item {
+impl Progress for Getting {
     fn received(&self, more: i64) {
-        self.received.set(self.received.get() + more);
+        self.item.received.set(self.item.received.get().saturating_add_signed(more));
     }
 
     fn ended(&self, why: Option<&str>) {
-        if *self.state.borrow() == State::Cancelled {
-            return;
+        if !self.item.active() {
+            return remove(&self.path); // Cancelled. Half a file is of no use.
         }
-        self.state.replace(why.map_or(State::Done, |why| State::Failed(why.into())));
         match why {
-            // While the user is still asked where it should go, it waits for the answer.
-            None if self.asking.get() => {}
-            None => self.arrived(),
-            Some(why) => {
-                if let Some(browser) = self.browser.upgrade() {
-                    browser.notify(&format!("Download failed: {why}"), None);
+            None => {
+                self.item.state.replace(State::Done);
+                // While the user is still asked where it should go, it waits for the answer.
+                if !self.asking.get() {
+                    self.arrived();
                 }
             }
+            Some(why) => {
+                remove(&self.path);
+                failed(&self.browser, &self.downloads, &self.item, why);
+            }
         }
+    }
+}
+
+fn failed(browser: &Weak<Browser>, downloads: &Downloads, item: &Item, why: &str) {
+    downloads.ended(item, State::Failed(why.into()));
+    if let Some(browser) = browser.upgrade() {
+        browser.notify(&format!("Download failed: {why}"), None);
+    }
+}
+
+/// Removes what there is of a file. WebKit may still be writing to it, so this comes back once.
+fn remove(path: &Path) {
+    if std::fs::remove_file(path).is_err() && path.exists() {
+        let path = path.to_path_buf();
+        glib::timeout_add_local_once(Duration::from_secs(2), move || drop(std::fs::remove_file(path)));
     }
 }
 
@@ -132,183 +126,214 @@ fn from_the_internet(path: &Path, from: &str) {
     }
 }
 
-impl Browser {
-    /// Notes a download that starts, and shows the button for the list.
-    pub fn download(self: &Rc<Self>, path: PathBuf, from: String, total: i64, cancel: Cancel) -> Rc<Item> {
-        let from = if self.private { String::new() } else { from };
-        let asking = self.settings.borrow().ask_where_to_save;
-        let item = Rc::new(Item {
-            path,
-            place: RefCell::default(),
-            asking: Cell::new(asking),
-            from,
-            received: Cell::default(),
-            total,
-            state: RefCell::new(State::Loading),
-            cancel,
-            browser: Rc::downgrade(self),
+/// A page that nobody sees, which gets one file: WebKit has no other way to ask for one by its
+/// address.
+struct Fetch {
+    browser: Weak<Browser>,
+    downloads: Rc<Downloads>,
+    item: Rc<Item>,
+    view: OnceCell<Rc<View>>,
+}
+
+thread_local! {
+    /// Those that wait for their site to answer.
+    static FETCHING: RefCell<Vec<Rc<Fetch>>> = const { RefCell::new(vec![]) };
+}
+
+impl Fetch {
+    /// It has done what it was for.
+    fn done(&self) {
+        let this: *const Self = self;
+        // Later: WebKit is still calling.
+        glib::idle_add_local_once(move || {
+            let gone = FETCHING.with_borrow_mut(|all| all.extract_if(.., |fetch| std::ptr::eq(Rc::as_ptr(fetch), this)).collect::<Vec<_>>());
+            drop(gone);
         });
-        self.downloads.borrow_mut().push(item.clone());
-        for window in self.windows.borrow().iter() {
-            window.downloads_button.set_visible(true);
+    }
+
+    fn fail(&self, why: &str) {
+        if self.item.active() {
+            failed(&self.browser, &self.downloads, &self.item, why);
         }
+        self.done();
+    }
+}
+
+/// What WebKit tells of that page.
+struct Asked(Weak<Fetch>);
+
+impl Events for Asked {
+    fn changed(&self) {}
+    fn started(&self) {}
+    fn arrived(&self) {}
+
+    fn failed(&self, _: &str, code: i32, why: &str) {
+        // Turned into a download, which is what it is for.
+        if ![-999, 102].contains(&code) {
+            self.not_gotten(why);
+        }
+    }
+
+    fn crashed(&self) {
+        self.not_gotten("the page that asked for it crashed");
+    }
+
+    fn gets_files(&self) -> bool {
+        true
+    }
+
+    fn not_gotten(&self, why: &str) {
+        // Once the file comes, what happens to the page that asked for it is of no matter.
+        if let Some(fetch) = self.0.upgrade().filter(|fetch| fetch.item.path.borrow().is_empty()) {
+            fetch.fail(why);
+        }
+    }
+
+    fn new_page(&self, _: Ref, _: &Opening) -> Option<Rc<View>> {
+        None
+    }
+
+    fn close(&self) {}
+    fn key(&self, _: &MSG) {}
+
+    fn ask(&self, site: &str, question: Question, answer: Answer) {
+        match self.0.upgrade().and_then(|fetch| fetch.browser.upgrade()) {
+            Some(browser) => {
+                let site = site.to_string();
+                glib::idle_add_local_once(move || crate::dialogs::ask(browser.window(), &site, question, answer));
+            }
+            None => answer(None),
+        }
+    }
+
+    fn enter_full_screen(&self, ready: Box<dyn FnOnce()>) {
+        ready();
+    }
+
+    fn left_full_screen(&self) {}
+
+    fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
+        let fetch = self.0.upgrade()?;
+        fetch.done();
+        let browser = fetch.browser.upgrade().filter(|_| fetch.item.active())?;
+        let path = browser.place_for(suggested)?;
+        Some((path.clone(), browser.get(fetch.item.clone(), path, from, size, cancel)))
+    }
+}
+
+impl Host for Browser {
+    fn downloads(&self) -> &Rc<Downloads> {
+        &self.downloads
+    }
+
+    fn is_private(&self) -> bool {
+        self.private
+    }
+
+    fn window(&self) -> gtk::Window {
+        Browser::window(self).clone().upcast()
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.download_dir()
+    }
+
+    fn fetch(self: &Rc<Self>, uri: &str) {
+        let fetch = Rc::new(Fetch { browser: Rc::downgrade(self), downloads: self.downloads.clone(), item: self.downloads.add(self, uri), view: OnceCell::new() });
+        let view = View::new(self.engine(), self.private, self.hwnd(), Rc::new(Asked(Rc::downgrade(&fetch))));
+        view.load(uri);
+        let _ = fetch.view.set(view);
+        let (weak, downloads, item) = (Rc::downgrade(&fetch), self.downloads.clone(), fetch.item.clone());
+        fetch.item.set_cancel(move || {
+            downloads.ended(&item, State::Cancelled);
+            if let Some(fetch) = weak.upgrade() {
+                fetch.done();
+            }
+        });
+        FETCHING.with_borrow_mut(|all| all.push(fetch));
+    }
+}
+
+impl Browser {
+    /// A free place in the folder for downloads.
+    fn place_for(&self, suggested: &str) -> Option<PathBuf> {
+        let folder = self.download_dir();
+        std::fs::create_dir_all(&folder).ok()?;
+        Some(address::free_path(&folder, &crate::tab::windows_name(suggested)))
+    }
+
+    /// A page asks for a file: where it is to be written, and who hears how it gets on.
+    pub fn download(self: &Rc<Self>, from: &str, suggested: &str, total: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
+        let path = self.place_for(suggested)?;
+        let item = self.downloads.add(self, from);
+        Some((path.clone(), self.get(item, path, from, total, cancel)))
+    }
+
+    /// Follows a download from here on.
+    fn get(self: &Rc<Self>, item: Rc<Item>, path: PathBuf, from: &str, total: i64, cancel: Cancel) -> Rc<dyn Progress> {
+        item.path.replace(path.to_string_lossy().into());
+        item.total.set(total.max(0) as u64);
+        let (downloads, cancelled) = (self.downloads.clone(), Rc::downgrade(&item));
+        item.set_cancel(move || {
+            if let Some(item) = cancelled.upgrade() {
+                downloads.ended(&item, State::Cancelled);
+            }
+            cancel.now();
+        });
+        self.downloads.changed(true);
+        let asking = self.settings.borrow().ask_where_to_save;
+        let from = if self.private { String::new() } else { from.to_string() };
+        let getting = Rc::new(Getting { item, downloads: self.downloads.clone(), path, place: RefCell::default(), asking: Cell::new(asking), from, browser: Rc::downgrade(self) });
         if asking {
             // Later: a window made while WebKit is still calling freezes the program.
             glib::idle_add_local_once(clone!(
                 #[weak(rename_to = this)]
                 self,
                 #[strong]
-                item,
-                move || this.ask_where(&item)
+                getting,
+                move || this.ask_where(&getting)
             ));
         }
-        item
+        getting
     }
 
     /// Asks where a download should go. It loads meanwhile, into the folder for downloads, and
     /// moves once it is whole. Closing the dialog cancels it, as on Linux.
-    fn ask_where(self: &Rc<Self>, item: &Rc<Item>) {
-        let folder = item.path.parent().map(gio::File::for_path);
-        let dialog = gtk::FileDialog::builder().title("Save File").initial_name(item.name()).build();
+    fn ask_where(self: &Rc<Self>, getting: &Rc<Getting>) {
+        let folder = getting.path.parent().map(gio::File::for_path);
+        let dialog = gtk::FileDialog::builder().title("Save File").initial_name(getting.item.name()).build();
         dialog.set_initial_folder(folder.as_ref());
-        let item = item.clone();
-        dialog.save(Some(self.window()), gio::Cancellable::NONE, move |chosen| item.placed(chosen.ok().and_then(|file| file.path())));
+        let getting = getting.clone();
+        dialog.save(Some(Browser::window(self)), gio::Cancellable::NONE, move |chosen| getting.placed(chosen.ok().and_then(|file| file.path())));
     }
 
-    /// The button for the toolbar, and its list, which is made anew each time it opens.
-    pub fn connect_downloads(self: &Rc<Self>) {
-        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(420).width_request(380).child(&list).build();
-        let folder = gtk::Button::builder().label("Open Downloads Folder").margin_top(6).css_classes(["flat"]).build();
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.append(&scroll);
-        column.append(&folder);
-        let popover = gtk::Popover::builder().child(&column).build();
-        self.downloads_button.set_popover(Some(&popover));
-        self.downloads_button.set_visible(!self.downloads.borrow().is_empty());
-        folder.connect_clicked(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_| {
-                this.downloads_button.popdown();
-                gtk::FileLauncher::new(Some(&gio::File::for_path(this.download_dir()))).launch(Some(this.window()), gio::Cancellable::NONE, |_| {});
-            }
-        ));
-        popover.connect_map(clone!(
-            #[weak(rename_to = this)]
-            self,
-            #[weak]
-            list,
-            move |popover| {
-                this.fill_downloads(&list);
-                // For as long as it is open, what is still loading moves on.
-                glib::timeout_add_local(Duration::from_millis(300), clone!(
-                    #[weak]
-                    popover,
-                    #[weak]
-                    list,
-                    #[weak]
-                    this,
-                    #[upgrade_or]
-                    glib::ControlFlow::Break,
-                    move || {
-                        if !popover.is_mapped() {
-                            return glib::ControlFlow::Break;
-                        }
-                        this.renew_downloads(&list);
-                        glib::ControlFlow::Continue
-                    }
-                ));
-            }
-        ));
-        self.downloads_button.connect_active_notify(clone!(
+    /// Puts the button for the list into the toolbar, at `place`.
+    pub fn connect_downloads(self: &Rc<Self>, place: &gtk::Box) {
+        let button = Button::new(self);
+        place.append(&button.root);
+        button.root.connect_active_notify(clone!(
             #[weak(rename_to = this)]
             self,
             move |_| this.settle_keyboard()
         ));
+        let _ = self.downloads_button.set(button);
     }
 
-    fn fill_downloads(self: &Rc<Self>, list: &gtk::ListBox) {
-        list.remove_all();
-        for item in self.downloads.borrow().iter().rev() {
-            list.append(&self.download_row(item));
+    /// Opens the list: the Downloads command.
+    pub fn show_downloads(&self) {
+        if let Some(button) = self.downloads_button.get() {
+            self.take_keyboard();
+            button.show();
         }
     }
 
-    /// Rows whose download has moved on say so; one that has come to its end gets other buttons.
-    fn renew_downloads(self: &Rc<Self>, list: &gtk::ListBox) {
-        let items: Vec<_> = self.downloads.borrow().iter().rev().cloned().collect();
-        let changed = items.iter().enumerate().any(|(at, item)| {
-            let Some(row) = list.row_at_index(at as i32) else { return true };
-            let loading = *item.state.borrow() == State::Loading;
-            let bar = named(row.upcast_ref(), "progress").and_downcast::<gtk::ProgressBar>();
-            if let Some(bar) = bar.as_ref().filter(|_| loading) {
-                advance(bar, item);
-            }
-            if let Some(says) = named(row.upcast_ref(), "says").and_downcast::<gtk::Label>() {
-                says.set_label(&item.says());
-            }
-            bar.is_some() != loading
-        });
-        if changed {
-            self.fill_downloads(list);
-        }
+    pub fn downloads_open(&self) -> bool {
+        self.downloads_button.get().is_some_and(|button| button.root.is_active())
     }
 
-    fn download_row(self: &Rc<Self>, item: &Rc<Item>) -> gtk::ListBoxRow {
-        let words = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).valign(gtk::Align::Center).build();
-        words.append(&gtk::Label::builder().label(item.name()).xalign(0.0).ellipsize(pango::EllipsizeMode::Middle).build());
-        let loading = *item.state.borrow() == State::Loading;
-        if loading {
-            let bar = gtk::ProgressBar::builder().name("progress").build();
-            advance(&bar, item);
-            words.append(&bar);
+    pub fn close_downloads(&self) {
+        if let Some(button) = self.downloads_button.get() {
+            button.popover.popdown();
         }
-        words.append(&gtk::Label::builder().name("says").label(item.says()).xalign(0.0).wrap(true).css_classes(["caption", "dim-label"]).build());
-        let line = gtk::Box::builder().spacing(6).margin_top(8).margin_bottom(8).margin_start(12).margin_end(8).build();
-        line.append(&words);
-        let button = |icon: &str, tip: &str, act: Box<dyn Fn(&Rc<Browser>, &Rc<Item>)>| {
-            let button = gtk::Button::builder().icon_name(icon).tooltip_text(tip).valign(gtk::Align::Center).css_classes(["flat"]).build();
-            button.connect_clicked(clone!(
-                #[weak(rename_to = this)]
-                self,
-                #[strong]
-                item,
-                move |_| act(&this, &item)
-            ));
-            line.append(&button);
-        };
-        if loading {
-            button("process-stop-symbolic", "Cancel", Box::new(|_, item| {
-                item.state.replace(State::Cancelled);
-                item.cancel.now();
-            }));
-        } else if *item.state.borrow() == State::Done {
-            button("document-open-symbolic", "Open", Box::new(|this, item| {
-                this.downloads_button.popdown();
-                gtk::FileLauncher::new(Some(&gio::File::for_path(item.file()))).launch(Some(this.window()), gio::Cancellable::NONE, |_| {});
-            }));
-            button("folder-symbolic", "Show in Folder", Box::new(|this, item| {
-                this.downloads_button.popdown();
-                gtk::FileLauncher::new(Some(&gio::File::for_path(item.file()))).open_containing_folder(Some(this.window()), gio::Cancellable::NONE, |_| {});
-            }));
-        }
-        gtk::ListBoxRow::builder().child(&line).activatable(false).build()
     }
-}
-
-fn advance(bar: &gtk::ProgressBar, item: &Item) {
-    if item.total > 0 {
-        bar.set_fraction((item.received.get() as f64 / item.total as f64).clamp(0.0, 1.0));
-    } else {
-        bar.pulse();
-    }
-}
-
-/// The widget of this name in another one.
-fn named(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
-    if widget.widget_name() == name {
-        return Some(widget.clone());
-    }
-    std::iter::successors(widget.first_child(), |child| child.next_sibling()).find_map(|child| named(&child, name))
 }

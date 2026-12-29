@@ -153,10 +153,15 @@ impl Tab {
 impl Browser {
     /// Shows the video of the tab in front in a small window, or puts it back.
     pub fn toggle_pip(self: &Rc<Self>) {
-        if let Some(tab) = self.current()
-            && !tab.end_pip()
-        {
-            self.pip_of(&tab, None, false);
+        if let Some(tab) = self.current() {
+            self.toggle_pip_of(&tab, None);
+        }
+    }
+
+    /// The same for a tab, and the video at an address, as one that was clicked.
+    pub fn toggle_pip_of(self: &Rc<Self>, tab: &Rc<Tab>, media: Option<String>) {
+        if !tab.end_pip() {
+            self.pip_of(tab, media, false);
         }
     }
 

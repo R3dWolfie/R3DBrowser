@@ -8,6 +8,8 @@ use package::{matches, strings};
 #[derive(Default)]
 pub struct Hit {
     pub link: Option<String>,
+    /// The text of the link, or what it says of itself.
+    pub label: Option<String>,
     pub image: Option<String>,
     pub media: Option<String>,
     pub editable: bool,
@@ -173,7 +175,7 @@ impl<H: Host> Runtime<H> {
                 continue;
             }
             let info = json!({"menuItemId":item["id"],"parentMenuItemId":parent,"pageUrl":uri,
-                "linkUrl":hit.and_then(|h|h.link.as_deref()),"srcUrl":hit.and_then(|h|h.image.as_deref().or(h.media.as_deref())),
+                "linkUrl":hit.and_then(|h|h.link.as_deref()),"linkText":hit.and_then(|h|h.label.as_deref()),"srcUrl":hit.and_then(|h|h.image.as_deref().or(h.media.as_deref())),
                 "editable":hit.is_some_and(|h|h.editable)});
             menu.push(Entry::Item {
                 title,

@@ -168,6 +168,7 @@ fn observe(app: &Rc<App>, rt: &Rc<Runtime>, view: &WebView, id: u32) -> Vec<glib
             if rt.has_menu(&tab) && tab.view.borrow().as_ref() == Some(view) {
                 let hit = shared::menus::Hit {
                     link: hit.link_uri().map(Into::into),
+                    label: hit.link_label().or(hit.link_title()).map(Into::into),
                     image: hit.image_uri().map(Into::into),
                     media: hit.media_uri().map(Into::into),
                     editable: hit.context_is_editable(),

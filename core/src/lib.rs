@@ -20,6 +20,7 @@ pub mod gestures;
 pub mod groups;
 pub mod history;
 pub mod logins;
+pub mod page_menu;
 pub mod passkeys;
 pub mod permissions;
 pub mod pip;

@@ -31,12 +31,14 @@ mod import;
 mod archive;
 mod keys;
 mod layout;
+mod menu;
 mod more_commands;
 mod net;
 mod newtab;
 mod overview;
 mod passkeys;
 mod password_window;
+mod page_menu;
 mod page_settings;
 mod palette;
 #[cfg(test)]

@@ -469,8 +469,36 @@ pub struct ContextMenuClient {
 /// What a page has under the mouse where its menu is opened.
 pub type Hit = menus::Hit;
 
+/// WebKit's numbers for the entries that the menu is arranged by (`WKContextMenuItemTypes.h`).
+pub mod tag {
+    pub const OPEN_LINK_IN_WINDOW: u32 = 1;
+    pub const OPEN_IMAGE_IN_WINDOW: u32 = 4;
+    pub const DOWNLOAD_IMAGE: u32 = 5;
+    pub const COPY_IMAGE: u32 = 6;
+    pub const OPEN_FRAME_IN_WINDOW: u32 = 7;
+    pub const COPY: u32 = 8;
+    pub const RELOAD: u32 = 12;
+    pub const CUT: u32 = 13;
+    pub const PASTE: u32 = 14;
+    pub const SEARCH_WEB: u32 = 21;
+    pub const OPEN_LINK: u32 = 33;
+    pub const FONTS: u32 = 40;
+    pub const OPEN_MEDIA_IN_WINDOW: u32 = 75;
+    pub const FULL_SCREEN: u32 = 80;
+    pub const OPEN_LINK_HERE: u32 = 90;
+}
+
+/// An entry of the menu WebKit made.
+pub struct Entry {
+    pub tag: u32,
+    pub enabled: bool,
+    pub separator: bool,
+}
+
 /// A line of a menu.
 pub enum Line {
+    /// WebKit's own, by its place in the menu WebKit made.
+    Webkit(usize),
     Separator,
     Submenu(String, Vec<Line>),
     /// `number` comes back when it is chosen.
@@ -485,13 +513,15 @@ fn title(text: &str) -> Owned {
     string(&text.replace('&', "&&"))
 }
 
-fn append(menu: &Owned, lines: Vec<Line>) {
+/// `webkit` is the menu that WebKit made.
+fn append(menu: &Owned, lines: Vec<Line>, webkit: Ref) {
     for line in lines {
         let item = match line {
+            Line::Webkit(at) => Owned::also(wk!(WKArrayGetItemAtIndex(webkit, at))),
             Line::Separator => Owned::also(wk!(WKContextMenuItemSeparatorItem())),
             Line::Submenu(text, lines) => {
                 let items = Owned(wk!(WKMutableArrayCreate()));
-                append(&items, lines);
+                append(&items, lines, webkit);
                 Owned(wk!(WKContextMenuItemCreateAsSubmenu(title(&text).0, true, items.0)))
             }
             Line::Item { title: text, enabled, checked, number } => {
@@ -518,29 +548,28 @@ pub fn menu_turned_down() -> bool {
 }
 
 extern "C" fn get_menu(_: Ref, proposed: Ref, new: *mut Ref, hit: Ref, _: Ref, info: Info) {
-    const COPY: u32 = 8; // kWKContextMenuItemTagCopy
-    let menu = Owned(wk!(WKMutableArrayCreate()));
-    let mut copies = false;
-    for at in 0..wk!(WKArrayGetSize(proposed)) {
+    const SEPARATOR: u32 = 2; // kWKContextMenuItemTypeSeparator
+    let entry = |at| {
         let item = wk!(WKArrayGetItemAtIndex(proposed, at));
-        copies |= wk!(WKContextMenuItemGetTag(item)) == COPY && wk!(WKContextMenuItemGetEnabled(item));
-        wk!(WKArrayAppendItem(menu.0, item));
-    }
+        Entry { tag: wk!(WKContextMenuItemGetTag(item)), enabled: wk!(WKContextMenuItemGetEnabled(item)), separator: wk!(WKContextMenuItemGetType(item)) == SEPARATOR }
+    };
+    let webkit: Vec<Entry> = (0..wk!(WKArrayGetSize(proposed))).map(entry).collect();
     let address = |url: Ref| Some(url_text(Owned(url).0)).filter(|url| !url.is_empty());
+    let text = |text: Ref| Some(text_of(Owned(text).0)).filter(|text| !text.trim().is_empty());
     let hit = Hit {
         link: address(wk!(WKHitTestResultCopyAbsoluteLinkURL(hit))),
+        label: text(wk!(WKHitTestResultCopyLinkLabel(hit))).or_else(|| text(wk!(WKHitTestResultCopyLinkTitle(hit)))),
         image: address(wk!(WKHitTestResultCopyAbsoluteImageURL(hit))),
         media: address(wk!(WKHitTestResultCopyAbsoluteMediaURL(hit))),
         editable: wk!(WKHitTestResultIsContentEditable(hit)),
         // The C interface does not say. WebKit offers to copy only what is selected.
-        selection: copies,
+        selection: webkit.iter().any(|entry| entry.tag == tag::COPY && entry.enabled),
     };
     TURNED_DOWN.set(tab(info).is_some_and(|tab| tab.turns_down_menu(&hit)));
-    let lines = tab(info).map(|tab| tab.menu(&hit)).unwrap_or_default();
-    if !lines.is_empty() {
-        append(&menu, vec![Line::Separator]);
-        append(&menu, lines);
-    }
+    let all = || (0..webkit.len()).map(Line::Webkit).collect();
+    let lines = tab(info).and_then(|tab| tab.menu(&hit, &webkit)).unwrap_or_else(all);
+    let menu = Owned(wk!(WKMutableArrayCreate()));
+    append(&menu, lines, proposed);
     let menu = wk!(WKRetain(menu.0));
     // SAFETY: a place for one reference, which WebKit gives back.
     unsafe { *new = menu };

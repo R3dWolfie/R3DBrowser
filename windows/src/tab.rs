@@ -24,6 +24,8 @@ pub struct Tab {
     owner: RefCell<Option<String>>,
     /// What extensions put into the menu that was opened last on its page.
     pub menu_choices: RefCell<extensions::Choices>,
+    /// What our own entries in it do.
+    pub page_menu: RefCell<Vec<crate::page_menu::Chosen>>,
     /// Where its page last said that it is.
     here: RefCell<String>,
     /// The window it is in.
@@ -93,6 +95,7 @@ impl Tab {
             id: NEXT.replace(NEXT.get() + 1),
             owner: RefCell::default(),
             menu_choices: RefCell::default(),
+            page_menu: RefCell::default(),
             here: RefCell::default(),
             window: RefCell::new(Rc::downgrade(browser)),
             forms: autofill::State::default(),
@@ -627,9 +630,9 @@ impl Events for Link {
         self.with(|tab, browser| extensions::loads(&browser, &tab, &load));
     }
 
-    fn menu(&self, hit: &extension::Hit) -> Vec<extension::Line> {
-        let mut lines = vec![];
-        self.with(|tab, browser| lines = extensions::menu(&browser, &tab, hit));
+    fn menu(&self, hit: &extension::Hit, webkit: &[extension::Entry]) -> Option<Vec<extension::Line>> {
+        let mut lines = None;
+        self.with(|tab, browser| lines = Some(crate::page_menu::menu(&browser, &tab, hit, webkit)));
         lines
     }
 
@@ -640,7 +643,7 @@ impl Events for Link {
     }
 
     fn menu_chosen(&self, number: usize) {
-        self.with(|tab, browser| extensions::menu_chosen(&browser, &tab, number));
+        self.with(|tab, browser| crate::page_menu::chosen(&browser, &tab, number));
     }
 
     fn message(&self, origin: &str, text: &str) {
@@ -778,15 +781,12 @@ impl Events for Link {
     fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
         let tab = self.0.upgrade().filter(|tab| tab.extension().is_none())?;
         let browser = tab.browser()?;
-        let folder = browser.download_dir();
-        std::fs::create_dir_all(&folder).ok()?;
-        let path = address::free_path(&folder, &windows_name(suggested));
-        let progress = browser.download(path.clone(), from.into(), size, cancel);
+        let started = browser.download(from, suggested, size, cancel)?;
         // A tab that was opened for it and shows nothing else has served its purpose.
         if tab.view().is_some_and(|view| view.shown().is_empty()) {
             glib::idle_add_local_once(move || browser.download_only(&tab));
         }
-        Some((path, progress))
+        Some(started)
     }
 }
 

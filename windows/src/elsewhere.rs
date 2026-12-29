@@ -108,14 +108,20 @@ impl Browser {
         }
     }
 
-    /// Shows the page in front as a QR code, made here: nothing is asked of anyone, and no account
-    /// is needed. The QR Code for This Page command.
+    /// Shows the page in front as a QR code: the QR Code for This Page command.
     pub fn show_qr_code(self: &Rc<Self>) {
-        let Some(address) = self.current().map(|tab| tab.uri()) else { return };
-        if !sendable(&address) {
+        if let Some(tab) = self.current() {
+            self.qr_code(&tab.uri());
+        }
+    }
+
+    /// Shows an address as a QR code, made here: nothing is asked of anyone, and no account is
+    /// needed.
+    pub fn qr_code(self: &Rc<Self>, address: &str) {
+        if !sendable(address) {
             return self.notify("Only web pages have a QR code", None);
         }
-        let Some(content) = r3dbrowser_widgets::qr::content(&address, self.window().scale_factor().max(1) as usize) else {
+        let Some(content) = r3dbrowser_widgets::qr::content(address, self.window().scale_factor().max(1) as usize) else {
             return self.notify("This address is too long for a QR code", None);
         };
         // A window of its own, under the buttons of the toolbar.

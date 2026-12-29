@@ -357,6 +357,7 @@ impl Browser {
         self.chrome.get().map(|c| c.sidebar.clone())
     }
 
+    #[cfg(test)]
     pub(crate) fn downloads_button(&self) -> Option<Rc<downloads::Button>> {
         self.chrome.get().map(|c| c.downloads.clone())
     }

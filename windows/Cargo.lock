@@ -1484,6 +1484,7 @@ dependencies = [
  "libadwaita",
  "qrcode",
  "r3dbrowser-core",
+ "serde",
  "serde_json",
 ]
 

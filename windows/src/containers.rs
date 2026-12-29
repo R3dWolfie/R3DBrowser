@@ -30,8 +30,6 @@ pub struct Marks {
     /// The lines on the tabs of the tab bar are about to be set again.
     queued: Cell<bool>,
     chip: RefCell<Option<Chip>>,
-    /// The part of the main menu that lists the containers, once the menu was opened.
-    menu: RefCell<Option<gio::Menu>>,
 }
 
 /// The container's name at the end of the address bar.
@@ -371,7 +369,6 @@ impl Browser {
 
     pub fn connect_containers(self: &Rc<Self>) {
         self.renew_private_seeds();
-        self.connect_group_menu();
         self.tabs.connect_selected_page_notify(clone!(
             #[weak(rename_to = this)]
             self,
@@ -446,20 +443,6 @@ impl Browser {
                 }
             }
         ));
-        // The main menu, which is made when it is first opened.
-        let menus = all_under(self.window().upcast_ref()).into_iter().filter_map(|widget| widget.downcast::<gtk::MenuButton>().ok());
-        if let Some(button) = menus.into_iter().find(|button| button.is_primary()) {
-            button.connect_active_notify(clone!(
-                #[weak(rename_to = this)]
-                self,
-                move |button| {
-                    if button.is_active() {
-                        this.list_containers(button);
-                        this.list_groups(button);
-                    }
-                }
-            ));
-        }
         // Right-click on the button for a new tab lists the containers.
         let buttons = all_under(self.tab_bar()).into_iter().filter(|widget| widget.has_css_class("new-tab-button"));
         for button in buttons {
@@ -478,71 +461,16 @@ impl Browser {
         }
     }
 
-    /// "New Container Tab" in the main menu, with the containers as they are now.
-    fn list_containers(&self, button: &gtk::MenuButton) {
-        let Some(model) = button.menu_model().and_downcast::<gio::Menu>() else { return };
-        let marks = &self.accounts.containers;
-        if marks.menu.borrow().is_none() {
-            let (section, list) = (gio::Menu::new(), gio::Menu::new());
-            section.append_submenu(Some("New Container Tab"), &list);
-            model.insert_section(1, None, &section);
-            marks.menu.replace(Some(list));
-        }
-        let list = marks.menu.borrow();
-        let Some(list) = list.as_ref() else { return };
-        list.remove_all();
-        let entries = gio::Menu::new();
-        for container in self.containers().all() {
-            // An underscore would underline the letter after it.
-            let item = gio::MenuItem::new(Some(&container.label().replace('_', "__")), None);
-            item.set_action_and_target_value(Some("win.new-container-tab"), Some(&container.id.to_variant()));
-            entries.append_item(&item);
-        }
-        list.append_section(None, &entries);
-        let manage = gio::Menu::new();
-        manage.append(Some("Manage Containers…"), Some("win.manage-containers"));
-        list.append_section(None, &manage);
-    }
-
     /// The containers to open a tab in, under the button for a new tab. Made for this one use.
     fn show_new_tab_menu(self: &Rc<Self>, button: &gtk::Widget) {
         let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["menu-page", "container-menu"]).build();
         let popover = gtk::Popover::builder().child(&page).css_classes(["main-menu"]).build();
         page.append(&gtk::Label::builder().label("New container tab").xalign(0.0).css_classes(["menu-caption"]).build());
-        let entry = |picture: &gtk::Image, label: &str| {
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            line.append(picture);
-            line.append(&gtk::Label::builder().label(label).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
-            gtk::Button::builder().child(&line).css_classes(["flat", "menu-item"]).build()
-        };
-        for container in self.containers().all() {
-            let button = entry(&image(&container, 16), container.label());
-            button.set_tooltip_text(Some(&format!("New tab in {}", container.label())));
-            button.connect_clicked(clone!(
-                #[weak(rename_to = this)]
-                self,
-                #[weak]
-                popover,
-                move |_| {
-                    popover.popdown();
-                    this.new_container_tab(container.id);
-                }
-            ));
-            page.append(&button);
-        }
-        page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let manage = entry(&gtk::Image::from_icon_name("emblem-system-symbolic"), "Manage Containers…");
-        manage.connect_clicked(clone!(
-            #[weak(rename_to = this)]
-            self,
+        self.container_entries(&page, clone!(
             #[weak]
             popover,
-            move |_| {
-                popover.popdown();
-                settings_window::open(&this, "privacy");
-            }
+            move || popover.popdown()
         ));
-        page.append(&manage);
         popover.set_parent(button);
         popover.connect_closed(|popover| {
             // After the chosen entry has run.
@@ -553,6 +481,42 @@ impl Browser {
             ));
         });
         popover.popup();
+    }
+
+    /// Lists the containers to open a tab in, and the way to manage them. `close` closes the menu
+    /// they are listed in.
+    pub fn container_entries(self: &Rc<Self>, page: &gtk::Box, close: impl Fn() + Clone + 'static) {
+        let entry = |picture: &gtk::Image, label: &str| {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            line.append(picture);
+            line.append(&gtk::Label::builder().label(label).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
+            gtk::Button::builder().child(&line).css_classes(["flat", "menu-item"]).build()
+        };
+        for container in self.containers().all() {
+            let button = entry(&image(&container, 16), container.label());
+            button.set_tooltip_text(Some(&format!("New tab in {}", container.label())));
+            let close = close.clone();
+            button.connect_clicked(clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |_| {
+                    close();
+                    this.new_container_tab(container.id);
+                }
+            ));
+            page.append(&button);
+        }
+        page.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let manage = entry(&gtk::Image::from_icon_name("emblem-system-symbolic"), "Manage Containers…");
+        manage.connect_clicked(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| {
+                close();
+                settings_window::open(&this, "privacy");
+            }
+        ));
+        page.append(&manage);
     }
 
     /// "Reopen in Container" for the tab menu.

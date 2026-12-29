@@ -133,10 +133,27 @@ impl Browser {
         let length = self.closed.borrow().len();
         let together = if count < 2 || length != after { 1 } else { count };
         let closed = self.closed.borrow_mut().split_off(length.saturating_sub(together));
-        let tabs: Vec<_> = closed.iter().map(|(uri, _)| self.add_tab(uri, None)).collect();
-        tabs.iter().zip(&closed).for_each(|(tab, closed)| self.set_container(tab, closed.1));
+        let tabs: Vec<_> = closed.iter().map(|(uri, ..)| self.add_tab(uri, None)).collect();
+        tabs.iter().zip(&closed).for_each(|(tab, closed)| self.set_container(tab, closed.2));
         if let Some(last) = tabs.last() {
             self.select(last);
+        }
+    }
+
+    /// Addresses and titles of closed tabs, the newest first.
+    pub fn recently_closed(&self) -> Vec<(String, String)> {
+        self.closed.borrow().iter().rev().map(|(uri, title, _)| (uri.clone(), title.clone())).collect()
+    }
+
+    /// Opens one of those again, by its place among them.
+    pub fn reopen(self: &Rc<Self>, index: usize) {
+        self.layout.closed_together.take();
+        let closed = {
+            let mut closed = self.closed.borrow_mut();
+            closed.len().checked_sub(index + 1).map(|at| closed.remove(at))
+        };
+        if let Some((uri, _, container)) = closed {
+            self.open_in(container, &uri, true);
         }
     }
 

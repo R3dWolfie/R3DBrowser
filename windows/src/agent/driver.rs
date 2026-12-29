@@ -189,8 +189,8 @@ impl Events for Watch {
         self.inner.loads(load);
     }
 
-    fn menu(&self, hit: &extension::Hit) -> Vec<extension::Line> {
-        self.inner.menu(hit)
+    fn menu(&self, hit: &extension::Hit, webkit: &[extension::Entry]) -> Option<Vec<extension::Line>> {
+        self.inner.menu(hit, webkit)
     }
 
     fn menu_chosen(&self, number: usize) {

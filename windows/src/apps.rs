@@ -564,7 +564,7 @@ impl Browser {
     }
 
     /// Opens a page in a window of the browser itself, and shows that window.
-    fn open_in_browser(self: &Rc<Self>, uri: &str) {
+    pub fn open_in_browser(self: &Rc<Self>, uri: &str) {
         let shared: Rc<Shared> = Rc::clone(self);
         if let Some(left) = shared.open_apps(vec![uri.to_string()]) {
             let browser = shared.front().unwrap_or_else(|| self.empty_window(false));

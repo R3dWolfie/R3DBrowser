@@ -3,7 +3,7 @@
 use crate::blocker::Blocker;
 use crate::browser::Browser;
 use crate::dialogs;
-use crate::downloads::Item;
+use crate::downloads::Downloads;
 use crate::history::Places;
 use crate::icons::Icons;
 use crate::passwords::Vault;
@@ -49,7 +49,7 @@ pub struct Shared {
     /// The open windows, the one used last at the end.
     pub windows: RefCell<Vec<Rc<Browser>>>,
     pub icons: Rc<Icons>,
-    pub downloads: RefCell<Vec<Rc<Item>>>,
+    pub downloads: Rc<Downloads>,
     /// Tabs on their way from one window to another.
     pub moving: RefCell<Vec<Rc<Tab>>>,
     /// The certificates the user took for those of sites although nobody vouches for them.
@@ -125,7 +125,7 @@ impl Shared {
             data: data.into(),
             windows: RefCell::default(),
             icons: Rc::new(Icons::new(data.join("icons"))),
-            downloads: RefCell::default(),
+            downloads: Downloads::load(&data.join("downloads.json")),
             moving: RefCell::default(),
             certificates: Default::default(),
             workspaces: Workspaces::load(data),
@@ -166,6 +166,7 @@ impl Shared {
         if !self.ending.get() {
             self.save_tabs();
         }
+        self.downloads.window_closed(window);
         self.windows.borrow_mut().retain(|other| !Rc::ptr_eq(other, window));
         if self.windows.borrow().is_empty() {
             self.extensions.end();

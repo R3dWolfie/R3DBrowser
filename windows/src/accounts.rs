@@ -18,8 +18,6 @@ pub struct OfTab {
 #[derive(Default)]
 pub struct OfWindow {
     pub containers: containers::Marks,
-    /// The part of the main menu's Tabs page that lists the groups, once the menu was opened.
-    pub group_menu: RefCell<Option<gtk::gio::Menu>>,
     /// The app this window is of, and where its header names the page. See apps.rs.
     pub app: RefCell<Option<Installed>>,
     pub app_title: RefCell<Option<adw::WindowTitle>>,

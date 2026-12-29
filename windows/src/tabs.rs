@@ -40,24 +40,6 @@ impl TabMenu {
 }
 
 /// The entries of the main menu that are about tabs.
-pub fn menu() -> gio::Menu {
-    let tabs = gio::Menu::new();
-    for (label, action) in [
-        ("Add This Tab to New Group", "new-group"),
-        ("Tab Overview", "tab-overview"),
-        ("Close Duplicate Tabs", "close-duplicate-tabs"),
-        ("Archived Tabs", "archived-tabs"),
-        ("New Workspace", "new-workspace"),
-        ("Split View", "split-view"),
-        ("Vertical Tabs", "vertical-tabs"),
-    ] {
-        tabs.append(Some(label), Some(&format!("win.{action}")));
-    }
-    let section = gio::Menu::new();
-    section.append_submenu(Some("Tabs"), &tabs);
-    section
-}
-
 /// The menu that is open under one of these widgets.
 pub fn open_popover(widget: &gtk::Widget) -> Option<gtk::Popover> {
     if let Some(popover) = widget.downcast_ref::<gtk::Popover>().filter(|popover| popover.is_mapped()) {
@@ -134,12 +116,23 @@ impl Browser {
             #[weak(rename_to = this)]
             self,
             move |_, device| {
-                if let Some(device) = device.and_then(|device| device.get::<String>()) {
-                    this.send_tab(&device);
-                }
+                let Some(device) = device.and_then(|device| device.get::<String>()) else { return };
+                let tabs = this.targets().iter().map(|tab| (tab.uri(), tab.page().title().to_string())).collect();
+                this.send_to(&device, tabs);
             }
         ));
         self.window().add_action(&send);
+        let code = gio::SimpleAction::new("tab-qr", None);
+        code.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, _| {
+                if let Some(tab) = this.target() {
+                    this.qr_code(&tab.uri());
+                }
+            }
+        ));
+        self.window().add_action(&code);
         // The icon of a tab that makes sound.
         self.tabs.connect_indicator_activated(clone!(
             #[weak(rename_to = this)]
@@ -224,7 +217,7 @@ impl Browser {
         let Some(tab) = self.tab_of(page) else { return };
         self.split_closing(&tab);
         if !tab.is_blank() && tab.extension().is_none() {
-            self.closed.borrow_mut().push((tab.uri(), tab.accounts.container.get()));
+            self.closed.borrow_mut().push((tab.uri(), tab.page().title().into(), tab.accounts.container.get()));
         }
     }
 
@@ -281,15 +274,32 @@ impl Browser {
         self.tidy_groups();
     }
 
-    /// What the menu offers to send: a section that is empty without another device to send
-    /// to, and in a private window.
-    fn send_menu(&self, tab: &Tab) -> gio::Menu {
+    /// The other devices of the account. None in a private window, which sends no tabs.
+    pub fn send_targets(&self) -> Vec<devices::Device> {
+        if self.private { vec![] } else { devices::others::<Shared>(self) }
+    }
+
+    /// The entries of the tabs' menu for sending them on: `tabs` are the one clicked, or the
+    /// selected ones.
+    fn send_menu(&self, tabs: &[&Tab]) -> gio::Menu {
         let sending = gio::Menu::new();
-        let devices = if self.private || !devices::sendable(&tab.uri()) { vec![] } else { devices::others::<Shared>(self) };
-        if devices.is_empty() {
+        let pages = tabs.iter().filter(|tab| devices::sendable(&tab.uri())).count();
+        if pages == 0 {
             return sending;
         }
-        sending.append_submenu(Some("Send Tab to Device"), &Self::list_of(&devices));
+        let code = gio::Menu::new();
+        // A code is of one page.
+        if let [_] = tabs {
+            code.append(Some("QR Code for This Page"), Some("win.tab-qr"));
+        }
+        let devices = self.send_targets();
+        if devices.is_empty() {
+            return code;
+        }
+        let to = Self::list_of(&devices);
+        to.append_section(None, &code);
+        let label = if pages == 1 { "Send Tab to Device".to_string() } else { format!("Send {pages} Tabs to Device") };
+        sending.append_submenu(Some(&label), &to);
         sending
     }
 
@@ -381,7 +391,7 @@ impl Browser {
         self.add_workspace_menu(&grouping, "Move to Workspace");
         menu.append_section(None, &grouping);
         menu.append_section(None, &self.split_menu(tab));
-        menu.append_section(None, &self.send_menu(tab));
+        menu.append_section(None, &self.send_menu(&[tab]));
         menu.append_section(None, &section(&[
             ("Close", "close-tab"),
             ("Close Other Tabs", "close-other-tabs"),
@@ -438,6 +448,7 @@ impl Browser {
             let label = if together { "Close Split View" } else { "Open in Split View" };
             menu.append_section(None, &section(&[(label.into(), "split-view")]));
         }
+        menu.append_section(None, &self.send_menu(&tabs.iter().map(|tab| &**tab).collect::<Vec<_>>()));
         menu.append_section(None, &section(&[
             (format!("Close {count} Tabs"), "close-tab"),
             ("Close Other Tabs".into(), "close-other-tabs"),
@@ -446,14 +457,21 @@ impl Browser {
         ]));
     }
 
-    /// Sends the tab a command is for to another device of the account, and says how it went.
-    fn send_tab(self: &Rc<Self>, device: &str) {
-        let Some(tab) = self.target().filter(|_| !self.private) else { return };
-        let (this, device, page) = (self.clone(), device.to_string(), (tab.uri(), tab.page().title().to_string()));
+    /// Sends pages, by address and title, to another device of the account, and says how it went.
+    pub fn send_to(self: &Rc<Self>, device: &str, tabs: Vec<(String, String)>) {
+        if self.private {
+            return self.notify("Private windows send no tabs", None);
+        }
+        let name = self.send_targets().into_iter().find(|d| d.id == device).map_or("the device".to_string(), |d| d.label().to_string());
+        let tabs: Vec<_> = tabs.into_iter().filter(|(url, _)| devices::sendable(url)).take(devices::MOST_SENT).collect();
+        if tabs.is_empty() {
+            return self.notify("Only web pages can be sent", None);
+        }
+        let (this, device) = (self.clone(), device.to_string());
         glib::spawn_future_local(async move {
-            let name = devices::others::<Shared>(&this).into_iter().find(|d| d.id == device).map_or("the device".to_string(), |d| d.label().to_string());
-            match devices::send::<Shared>(&this, &device, &[page]).await {
-                Ok(_) => this.notify(&format!("Sent to {name}"), None),
+            match devices::send::<Shared>(&this, &device, &tabs).await {
+                Ok(1) => this.notify(&format!("Sent to {name}"), None),
+                Ok(sent) => this.notify(&format!("Sent {sent} tabs to {name}"), None),
                 Err(why) => this.notify(&explain(&why), None),
             }
         });

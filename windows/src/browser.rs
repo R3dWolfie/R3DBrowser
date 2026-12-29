@@ -18,7 +18,7 @@ use r3dbrowser_core::sync::devices::{SentTab, many_arrived};
 use r3dbrowser_widgets::extensions::toolbar;
 use r3dbrowser_widgets::{history_view, icons};
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
-use std::cell::{Cell, Ref as Borrowed, RefCell};
+use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -187,8 +187,6 @@ pub struct Browser {
     shared: Rc<Shared>,
     bar: Rc<UrlBar<Browser>>,
     /// The bookmarks as the menu lists them, and what is open on the account's other devices.
-    bookmarks: gio::Menu,
-    elsewhere: gio::Menu,
     /// Everything above the page.
     bars: [gtk::Widget; 4],
     full_screen: RefCell<Option<FullScreen>>,
@@ -198,7 +196,7 @@ pub struct Browser {
     /// Only there if the settings say so.
     pub home: gtk::Button,
     menu: gtk::MenuButton,
-    pub downloads_button: gtk::MenuButton,
+    pub downloads_button: OnceCell<Rc<crate::downloads::Button>>,
     /// Sites where a private window blocks ads differently from the saved choice.
     flipped: RefCell<BTreeSet<String>>,
     /// What is told about a site when its lock is clicked.
@@ -210,8 +208,8 @@ pub struct Browser {
     noted: RefCell<Option<Noted>>,
     /// Counts the notes, so that each is only hidden by its own timer.
     notes: Cell<u32>,
-    /// Addresses of closed tabs, the last one at the end.
-    pub closed: RefCell<Vec<(String, Option<u32>)>>,
+    /// Addresses, titles and containers of closed tabs, the last one at the end.
+    pub closed: RefCell<Vec<(String, String, Option<u32>)>>,
     /// There is a print dialog, or something is being printed.
     pub printing: Cell<bool>,
     /// Whether the page in front is still loading.
@@ -313,28 +311,7 @@ impl Browser {
                 entry.set_position(-1);
             }
         ));
-        // The menu's list of bookmarks, filled when the menu opens.
-        let (bookmarks, elsewhere) = (gio::Menu::new(), gio::Menu::new());
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
-        // Built when first opened: its widgets and icons would be a good part of starting up.
-        menu.set_create_popup_func(clone!(
-            #[strong]
-            bookmarks,
-            #[strong]
-            elsewhere,
-            move |button| {
-                if button.menu_model().is_none() {
-                    let marks = gio::Menu::new();
-                    marks.append(Some("Bookmark This Page"), Some("win.bookmark"));
-                    marks.append(Some("Show All Bookmarks"), Some("win.bookmarks"));
-                    marks.append_section(None, &bookmarks);
-                    let model = main_menu();
-                    model.insert_submenu(1, Some("Bookmarks"), &marks);
-                    model.insert_section(2, None, &elsewhere);
-                    button.set_menu_model(Some(&model));
-                }
-            }
-        ));
         let header = adw::HeaderBar::builder().title_widget(&bar.entry).build();
         header.pack_start(&back);
         header.pack_start(&forward);
@@ -347,8 +324,8 @@ impl Browser {
             mark.append(&gtk::Label::new(Some("Private")));
             header.pack_end(&mark);
         }
-        let downloads_button = gtk::MenuButton::builder().icon_name("folder-download-symbolic").tooltip_text("Downloads").visible(false).build();
-        header.pack_end(&downloads_button);
+        let downloads_place = gtk::Box::default();
+        header.pack_end(&downloads_place);
         let extension_bar = gtk::Box::builder().visible(false).build();
         header.pack_end(&extension_bar);
         let tools = crate::covers::Tools::new();
@@ -406,8 +383,6 @@ impl Browser {
             accounts: Default::default(),
             shared,
             bar,
-            bookmarks,
-            elsewhere,
             bars,
             full_screen: RefCell::default(),
             back,
@@ -415,7 +390,7 @@ impl Browser {
             reload,
             home,
             menu: menu.clone(),
-            downloads_button,
+            downloads_button: OnceCell::new(),
             flipped: RefCell::default(),
             about_site: glib::WeakRef::new(),
             find,
@@ -435,20 +410,11 @@ impl Browser {
         browser.connect_tabs();
         browser.connect_layout();
         browser.connect_containers();
-        browser.connect_downloads();
+        browser.connect_downloads(&downloads_place);
         crate::agent::connect_window(&browser, &toolbar);
         extensions::show_buttons(&browser);
         extensions::window_event(&browser, "windows.onCreated");
-        menu.connect_active_notify(clone!(
-            #[weak]
-            browser,
-            move |menu| {
-                if menu.is_active() {
-                    browser.list_bookmarks();
-                    browser.list_tabs_elsewhere();
-                }
-            }
-        ));
+        r3dbrowser_widgets::menu::attach(&browser, &menu);
         // WebKit's windows are children of this one, which must not paint over them.
         WidgetExt::realize(&browser.window);
         // SAFETY: the window exists from here to the end of the program.
@@ -553,17 +519,6 @@ impl Browser {
         ));
 
         self.bar.connect(self);
-        let open_bookmark = gio::SimpleAction::new("open-bookmark", Some(glib::VariantTy::STRING));
-        open_bookmark.connect_activate(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |_, address| {
-                if let Some(address) = address.and_then(|a| a.get::<String>()) {
-                    this.navigate(&address);
-                }
-            }
-        ));
-        self.window.add_action(&open_bookmark);
 
         // A click on the toolbar does not take the keyboard from WebKit's window by itself.
         let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -801,6 +756,7 @@ impl Browser {
             popover.page-panel-window > contents { padding: 0; border: none; background: none; box-shadow: none; }
             popover.page-panel-window .page-panel { margin: 0; }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
+        crate::page_menu::dress(manager.is_dark());
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::layout::css() + &crate::containers::css()));
         self.apply_dark_pages();
     }
@@ -979,15 +935,6 @@ impl Browser {
             self.flipped.borrow_mut().insert(host.to_string());
         }
         self.with_view(|view| view.reload(false));
-    }
-
-    fn show_downloads(&self) {
-        if self.downloads_button.is_visible() {
-            self.take_keyboard();
-            self.downloads_button.popup();
-        } else {
-            gtk::FileLauncher::new(Some(&gio::File::for_path(self.download_dir()))).launch(Some(&self.window), gio::Cancellable::NONE, |_| {});
-        }
     }
 
     fn with_view(&self, act: impl FnOnce(&View)) {
@@ -1229,7 +1176,7 @@ impl Browser {
                 return; // It has closed meanwhile.
             }
             let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
-            let open = r3dbrowser_widgets::palette::current().is_some() || this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || open_popover(this.extension_bar.upcast_ref()).is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
+            let open = r3dbrowser_widgets::palette::current().is_some() || this.menu.is_active() || this.downloads_open() || this.open_tab_menu().is_some() || open_popover(this.extension_bar.upcast_ref()).is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
             // SAFETY: plain Win32 calls.
             unsafe {
                 if open {
@@ -1252,7 +1199,7 @@ impl Browser {
             // SAFETY: plain Win32 call.
             if this.current().and_then(|tab| tab.front_view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
-                this.downloads_button.popdown();
+                this.close_downloads();
                 r3dbrowser_widgets::palette::close(0);
                 for menu in this.open_tab_menu().into_iter().chain(open_popover(this.extension_bar.upcast_ref())) {
                     menu.popdown();
@@ -1304,32 +1251,6 @@ impl Browser {
         }
         crate::sync::changed();
         self.tab_changed(&tab);
-    }
-
-    /// Fills the menu's list of bookmarks. Only when the menu opens: a start should not wait for it.
-    fn list_bookmarks(&self) {
-        self.bookmarks.remove_all();
-        for mark in self.store.bookmarks("").unwrap_or_default() {
-            self.bookmarks.append_item(&page_item(&mark.title, &mark.url));
-        }
-    }
-
-    /// Fills the menu's list of what is open on the account's other devices, as of the last sync.
-    /// It is not there without any, nor in a private window.
-    fn list_tabs_elsewhere(&self) {
-        const LISTED: usize = 30;
-        self.elsewhere.remove_all();
-        let devices = if self.private { vec![] } else { crate::sync::other_devices::<Shared>(self) };
-        if devices.is_empty() {
-            return;
-        }
-        let list = gio::Menu::new();
-        for (name, tabs) in &devices {
-            let section = gio::Menu::new();
-            tabs.iter().take(LISTED).for_each(|(url, title)| section.append_item(&page_item(title, url)));
-            list.append_section(Some(name), &section);
-        }
-        self.elsewhere.append_submenu(Some("Tabs From Other Devices"), &list);
     }
 
     /// Adds tabs that other devices sent, behind the one in front, and says so. They load once
@@ -1814,39 +1735,6 @@ impl Host for Browser {
     }
 }
 
-/// A page as a menu lists it.
-fn page_item(title: &str, url: &str) -> gio::MenuItem {
-    let name = if title.is_empty() { history::tidy(url) } else { title.into() };
-    // An underscore would underline the letter after it.
-    let name: String = name.chars().take(60).collect::<String>().replace('_', "__");
-    let item = gio::MenuItem::new(Some(&name), None);
-    item.set_action_and_target_value(Some("win.open-bookmark"), Some(&url.to_variant()));
-    item
-}
-
-fn main_menu() -> gio::Menu {
-    let menu = gio::Menu::new();
-    let section = |items: &[(&str, &str)]| {
-        let section = gio::Menu::new();
-        for (label, action) in items {
-            let item = gio::MenuItem::new(Some(label), Some(&format!("win.{action}")));
-            // Not there where it cannot be used, as on Linux.
-            if *action == "summarize-kagi" {
-                item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
-            }
-            section.append_item(&item);
-        }
-        section
-    };
-    menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &crate::tabs::menu());
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Translate Page", "translate-page"), ("Summarize with Kagi", "summarize-kagi"), ("QR Code for This Page", "qr-code"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Install as App…", "install-app"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
-    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions"), ("Sync", "sync")]));
-    menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Task Manager", "task-manager"), ("Developer Tools", "inspect"), ("Import from Another Browser…", "import"), ("Update Ad Blocker", "update-filters"), ("Keyboard Shortcuts", "shortcuts"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
-    menu.append_section(None, &section(&[("Quit", "quit")]));
-    menu
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2161,11 +2049,15 @@ mod tests {
             until("the star is empty", || star() == "non-starred-symbolic").await;
             ctrl(&browser, b'D').await;
             until("Ctrl+D bookmarks the page", || star() == "starred-symbolic").await;
-            browser.list_bookmarks(); // As opening the menu does.
-            assert_eq!(browser.bookmarks.n_items(), 1);
             go("/two", "Two").await;
             until("another page has no star", || star() == "non-starred-symbolic").await;
-            gio::prelude::ActionGroupExt::activate_action(&browser.window, "open-bookmark", Some(&format!("{site}/").to_variant()));
+            browser.menu.popup();
+            until("the menu opens", || browser.menu.popover().is_some_and(|menu| menu.is_visible())).await;
+            let entries = r3dbrowser_widgets::menu::entries(&browser.menu);
+            for (entry, keys) in [("New Tab", "Ctrl+T"), ("Bookmark This Page", "Ctrl+D"), ("Show All History", "Ctrl+H"), ("More Tools", ""), ("Task Manager", "Shift+Escape"), ("Shop", "")] {
+                assert!(entries.contains(&(entry.into(), keys.into())), "{entry} {keys} is not in {entries:?}");
+            }
+            r3dbrowser_widgets::menu::click(&browser.menu, &format!("{site}/"));
             until("the menu opens the bookmark", || title(&browser) == "Shop" && star() == "starred-symbolic").await;
             until("it is complete", || !browser.loading.get()).await;
             let kept = Store::open(&data.path().join("browser.db")).unwrap().bookmarks("").unwrap();
@@ -2279,11 +2171,11 @@ mod tests {
             browser.bar.entry.emit_activate();
             until("the download is announced", || browser.note.is_revealed()).await;
             assert_eq!(browser.note.title(), "Downloaded report.txt");
-            let listed: Vec<_> = browser.downloads.borrow().iter().map(|item| item.says()).collect();
-            assert_eq!(listed, ["10 bytes"]);
+            let listed: Vec<_> = browser.downloads.items(&browser).iter().map(|item| item.status()).collect();
+            assert_eq!(listed, ["10 bytes — 127.0.0.1"]);
             let tabs = browser.tabs.n_pages();
             browser.open(&format!("{site}/file"), true);
-            until("a tab opened for a download goes again", || browser.downloads.borrow().len() == 2 && browser.tabs.n_pages() == tabs).await;
+            until("a tab opened for a download goes again", || browser.downloads.items(&browser).len() == 2 && browser.tabs.n_pages() == tabs).await;
             assert_eq!(std::fs::read_to_string(data.path().join("got/report.txt")).unwrap(), "the report");
             browser.note.set_revealed(false);
             go("/save", "Save").await;
