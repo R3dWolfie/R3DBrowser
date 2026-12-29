@@ -17,6 +17,7 @@ mod browser;
 mod containers;
 mod crash;
 mod default_browser;
+mod desktop;
 mod dialogs;
 mod downloads;
 mod drops;

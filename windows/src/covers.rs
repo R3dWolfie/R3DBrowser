@@ -161,6 +161,7 @@ impl Tab {
         self.close_reader();
         self.close_panels();
         self.end_requests();
+        crate::desktop::plays_no_more(self);
     }
 }
 

@@ -250,8 +250,17 @@ impl Host for Shared {
         false
     }
 
-    /// In the browser's own line: GLib has no way to Windows' notifications.
+    /// With a notice of Windows, or in the browser's own line should Windows show none.
     fn notify(self: &Rc<Self>, key: &str, title: &str, text: Option<&str>, token: &str) -> Result<()> {
+        let (this, clicked) = (Rc::downgrade(self), token.to_string());
+        let shown = crate::desktop::notify(&self.data, &format!("extension {key}"), title, text.unwrap_or_default(), move || {
+            if let Some(this) = this.upgrade() {
+                r3dbrowser_core::extensions::api::notice_clicked::<Self>(&this, &clicked);
+            }
+        });
+        if shown {
+            return Ok(());
+        }
         let window = Shared::front(self).context("There is no window")?;
         let text = [Some(title), text].into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(": ");
         window.note_for_extension(&text.chars().take(300).collect::<String>(), key, token);
@@ -259,6 +268,7 @@ impl Host for Shared {
     }
 
     fn withdraw(&self, key: &str) {
+        crate::desktop::withdraw(&format!("extension {key}"));
         self.windows.borrow().iter().for_each(|window| window.withdraw_note(key));
     }
 

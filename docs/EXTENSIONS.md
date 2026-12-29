@@ -38,7 +38,7 @@ The code in `core/src/extensions/` and the pages in `widgets/src/extensions/` ar
 
 - **Scripts**: ordinary tabs share one set of scripts, style sheets and rules, so an extension is connected to all of them at once. Private windows have a set of their own, with the browser's scripts and rules and nothing of an extension.
 - **Popups** have a small window of their own under the button, as large as their page and at most 800 by 600. It closes with Esc or when another window is used. **Options** open in a tab.
-- **Notifications** are shown in the browser's own line under the tabs, one at a time, and not by Windows.
+- **Notifications** are notices of Windows. Should Windows show none, they are in the browser's own line under the tabs, one at a time.
 - **Cookies**: `cookies.onChanged` comes up to four seconds late. WebKit does not tell of changes where it uses curl, so they are looked for while an extension listens.
 - **Where ads are allowed** on a site, the rules of extensions do not hold there either. WebKit's switch is for all rules.
 - **File names**: a package may not have names that Windows takes for another file or a device, such as `aux.js` or one that ends with a dot. A file is only found by the exact name it has.

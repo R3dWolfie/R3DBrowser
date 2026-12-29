@@ -429,7 +429,8 @@ struct UiClient {
     close: extern "C" fn(Ref, Info),
     v0_before_key: [Unused; 9],
     did_not_handle_key: extern "C" fn(Ref, *const MSG, Info),
-    v0_after_key: [Unused; 9],
+    did_not_handle_wheel: extern "C" fn(Ref, *const MSG, Info),
+    v0_after_wheel: [Unused; 8],
     window_frame: extern "C" fn(Ref, Info) -> Rect,
     v0_after_frame: [Unused; 5],
     choose_files: extern "C" fn(Ref, Ref, Ref, Ref, Info),
@@ -562,6 +563,8 @@ pub trait Events {
     }
     /// The mouse is over a link now, or no longer over one.
     fn over_link(&self, _link: Option<&str>) {}
+    /// Two fingers moved sideways on a touchpad: back, or forward.
+    fn swiped(&self, _forward: bool) {}
     /// So many times is the text in the page that `View::find` looks for.
     fn found(&self, _count: u32) {}
     /// The page would lose something that was typed. `answer` says whether it is left all the same.
@@ -615,7 +618,8 @@ pub trait Events {
 }
 
 /// By their names in `UnifiedWebPreferences.yaml`.
-const ON: [&str; 13] = [
+const ON: [&str; 14] = [
+    "EventHandlerDrivenSmoothKeyboardScrollingEnabled", // Space and the arrow keys glide, as the wheel does.
     "TabsToLinks", // The Tab key goes to links too.
     "ShouldPrintBackgrounds",
     "InputTypeDateEnabled",
@@ -1116,6 +1120,53 @@ extern "C" fn download_failed(download: Ref, error: Ref, _: Ref, info: Info) {
 extern "C" fn close(_: Ref, info: Info) {
     if let Some(tab) = tab(info) {
         tab.close();
+    }
+}
+
+/// Two fingers that move sideways on a touchpad, as far as the page has no use for it.
+struct Swipe {
+    last: std::time::Instant,
+    /// How far, in the units of a wheel. To the right is more than zero.
+    way: i32,
+    /// It has led somewhere already, and has to end before the next one.
+    done: bool,
+}
+
+impl Swipe {
+    /// One more part of it. Says where to go: forward with `true`, back with `false`.
+    fn moves(&mut self, way: i32, now: std::time::Instant) -> Option<bool> {
+        const FAR: i32 = 360;
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+        if now.duration_since(self.last) > PAUSE || (self.way != 0 && self.way.signum() != way.signum()) {
+            (self.way, self.done) = (0, false);
+        }
+        self.last = now;
+        self.way += way;
+        if self.done || self.way.abs() < FAR {
+            return None;
+        }
+        self.done = true;
+        Some(self.way > 0)
+    }
+}
+
+extern "C" fn did_not_handle_wheel(_: Ref, message: *const MSG, info: Info) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WHEEL_DELTA, WM_MOUSEHWHEEL};
+    thread_local!(static SWIPE: RefCell<Option<Swipe>> = const { RefCell::new(None) });
+    // SAFETY: WebKit passes the message it was given, or nothing for what a script made up.
+    let Some(message) = (unsafe { message.as_ref() }) else { return };
+    let way = i32::from((message.wParam >> 16) as i16);
+    if message.message != WM_MOUSEHWHEEL || way == 0 {
+        return SWIPE.set(None); // Up or down: a page that is at its end.
+    }
+    // A wheel that can be tilted sends whole notches, and means to scroll.
+    if way % WHEEL_DELTA as i32 == 0 {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let goes = SWIPE.with_borrow_mut(|swipe| swipe.get_or_insert(Swipe { last: now, way: 0, done: false }).moves(way, now));
+    if let (Some(forward), Some(tab)) = (goes, tab(info)) {
+        tab.swiped(forward);
     }
 }
 
@@ -1623,6 +1674,9 @@ impl Engine {
             // A script added this way runs on every site, so it looks itself where it is.
             Piece::script(include_str!("youtube.js"), AT_DOCUMENT_START, true, None),
             Piece::script(include_str!("icon.js"), AT_DOCUMENT_END, true, Some(WORLD)),
+            // What plays, for Windows' media keys: see desktop.rs.
+            Piece::script(include_str!("media-bridge.js"), AT_DOCUMENT_START, true, Some(WORLD)),
+            Piece::script(include_str!("media-page.js"), AT_DOCUMENT_START, true, None),
             // Finds login forms, in the page itself and not in what it embeds.
             Piece::script(include_str!("../../src/page.js"), AT_DOCUMENT_END, true, Some(WORLD)),
             // Shows a video alone while it is in its small window. It finds only what pip.js has marked.
@@ -1803,7 +1857,8 @@ impl View {
             close,
             v0_before_key: [null(); 9],
             did_not_handle_key,
-            v0_after_key: [null(); 9],
+            did_not_handle_wheel,
+            v0_after_wheel: [null(); 8],
             window_frame,
             v0_after_frame: [null(); 5],
             #[cfg(not(test))]
@@ -2191,6 +2246,7 @@ mod tests {
         // The version and the pointer after it take the first two.
         assert_eq!(offset_of!(UiClient, close), (1 + 3) * word);
         assert_eq!(offset_of!(UiClient, did_not_handle_key), (1 + 13) * word);
+        assert_eq!(offset_of!(UiClient, did_not_handle_wheel), (1 + 14) * word);
         assert_eq!(offset_of!(UiClient, window_frame), (1 + 23) * word);
         assert_eq!(offset_of!(UiClient, choose_files), (1 + 29) * word);
         assert_eq!(offset_of!(UiClient, print_frame), (1 + 35) * word);
@@ -2252,6 +2308,18 @@ mod tests {
     /// Compiles a rule list, reads it back from the store, and sees it keep a script from being
     /// asked for. Opens a window for some seconds.
     /// usage: cargo test -- --ignored content_rules_block_a_request
+    #[test]
+    fn a_swipe_leads_somewhere_once() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut swipe = Swipe { last: start, way: 0, done: false };
+        let went: Vec<_> = (1..20).filter_map(|part| swipe.moves(-40, at(part * 10))).collect();
+        assert_eq!(went, [false], "fingers to the right are back, and once is enough");
+        assert_eq!((0..5).filter_map(|part| swipe.moves(100, at(1000 + part * 10))).collect::<Vec<_>>(), [true]);
+        assert_eq!((0..5).filter_map(|part| swipe.moves(30, at(2000 + part * 10))).count(), 0, "not far enough");
+        assert_eq!((0..9).filter_map(|part| swipe.moves(if part % 2 == 0 { 200 } else { -200 }, at(3000 + part * 10))).count(), 0, "to and fro");
+    }
+
     #[test]
     #[ignore]
     fn content_rules_block_a_request() {

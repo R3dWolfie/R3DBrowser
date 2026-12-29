@@ -75,6 +75,8 @@ pub struct Tab {
     pub told_again: Cell<bool>,
     /// What is shown over a corner of its page, by kind.
     pub panels: RefCell<Vec<(&'static str, gtk::Popover)>>,
+    /// What its page says that it plays.
+    pub media: RefCell<crate::desktop::Media>,
     /// What its page asks the user for.
     pub requests: crate::requests::Requests,
     pub translate: crate::translate::State,
@@ -125,6 +127,7 @@ impl Tab {
             refused: RefCell::default(),
             guessed: RefCell::default(),
             told_again: Cell::default(),
+            media: RefCell::default(),
             requests: Default::default(),
             panels: RefCell::default(),
             translate: Default::default(),
@@ -502,6 +505,7 @@ impl Tab {
                 if let Some(tab) = browser.tab_of(&page) {
                     tab.queued.set(false);
                     tab.refresh(&browser);
+                    crate::desktop::plays(&browser, &tab);
                 }
             });
         }
@@ -603,6 +607,7 @@ impl Events for Link {
             let uri = tab.view().map(|view| view.uri()).unwrap_or_default();
             tab.page().set_icon(browser.icon_for(&uri).as_ref());
             tab.forms.login.set(false);
+            crate::desktop::plays_no_more(&tab);
         });
     }
 
@@ -636,6 +641,10 @@ impl Events for Link {
             // Later: this opens a window while WebKit is still calling.
             glib::idle_add_local_once(move || tab.show_link(link.as_deref().filter(|_| shown)));
         });
+    }
+
+    fn swiped(&self, forward: bool) {
+        self.with(|_, browser| browser.side_button(forward));
     }
 
     fn found(&self, count: u32) {

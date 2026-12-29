@@ -206,6 +206,10 @@ impl Browser {
         if message["type"] == "edited" {
             return tab.edited.set(true);
         }
+        if message["type"] == "media" {
+            tab.media.replace(serde_json::from_value(message).unwrap_or_default());
+            return crate::desktop::plays(self, tab);
+        }
         if message["type"] == "passkey" {
             return self.passkey_message(tab, origin, &message);
         }

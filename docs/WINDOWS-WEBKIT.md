@@ -869,6 +869,12 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0048`: WebM films with `loop` go round. GStreamer refuses the kind of seek that repeats a film without a gap when the
   file comes over the network bit by bit, and WebKit waited for ever.
 - `0049`: docked developer tools stay within the page's part of the window, and go and come with its tab.
+- `0050`: the browser learns with which button and which keys a link was clicked, so that the middle button and Ctrl open a
+  tab behind.
+- `0051`: the screen stays on while a film plays (`SetThreadExecutionState`).
+- `0052`: what sites have kept can be removed for the last hour or day.
+- `0053`: the browser shows calendars, colours and suggestions for the fields of a page. The fields themselves, and other
+  things WebKitGTK has on and the Windows port off, are switched on in `windows/src/webkit.rs` (`ON`).
 
 ### The other way: cross-compiled on Linux
 

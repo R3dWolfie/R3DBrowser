@@ -26,10 +26,32 @@ Windows and Linux match with this version. What the Linux version had and the Wi
 - Windows: private windows look different to sites from your other windows, and clearing data clears the containers.
 - Windows: things can be dragged into pages, out of them and about in them. Drop files on a page to send them.
 - Windows: pictures and files can be pasted into pages, and formatted text keeps its looks.
+- Windows: the menu of a right click in a page is the browser's own: open a link in a tab, a window or a private one,
+  send it to another device, search with your search engine, copy a picture's address. It is dark in a dark theme.
+- Windows: the middle button or Ctrl opens a link in a tab behind, Shift in a window. The side buttons of a mouse and
+  two fingers on a touchpad go back and forward.
+- Windows: bookmarks and history come along when you import from another browser.
+- Windows: downloads stay listed after a restart, can be tried again and taken off the list, and programs are asked
+  about before they are opened.
+- Windows: sites that ask for a name and a password in a window of the browser, as routers do, can be used. Links for
+  mail, calls and torrents open their program.
+- Windows: fields for dates and colours, and those with suggestions, can be filled in with the mouse. A field for files
+  shows what the page takes first.
+- Windows: a page can warn before something you typed is lost, and what it asks belongs to its tab and no longer locks
+  the whole browser.
+- Windows: media keys, and what plays in the panel Windows shows with the volume. The screen stays on during a film.
+- Windows: notices of extensions, and of tabs sent from another device, are notices of Windows.
+- Windows: the address of the link under the mouse, a count of what the find bar finds, the shield and the key in the
+  toolbar, a letter for sites without an icon, and the first offers on the new tab page.
+- Windows: passwords are a page of the settings, where they can be checked for weak and reused ones.
+- Windows: each private window has cookies of its own, and is protected from fingerprinting whatever the settings say.
+- Windows: ads that a site serves itself are hidden, by the rules the lists have for that site.
+- Windows: clearing the last hour or day takes what sites kept in it, not only cookies.
 - Linux: crash reports, as on Windows. The browser asks before it sends one.
 
 And in both versions, or in the one that is named:
 
+- The list of downloads has a button that opens their folder.
 - Linux: short films go round again, as the moving pictures of most sites do. WebKitGTK 2.54 went back to their
   start more than a hundred times a second, and asked the site for them each time.
 - Windows: WebM films that are to be repeated no longer stand still at their end.

@@ -15,7 +15,7 @@ use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
 use r3dbrowser_core::filters::Lists;
-use r3dbrowser_core::sync::devices::{SentTab, many_arrived};
+use r3dbrowser_core::sync::devices::{EACH_ANNOUNCED, SentTab, many_arrived};
 use r3dbrowser_widgets::extensions::toolbar;
 use r3dbrowser_widgets::{history_view, icons};
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
@@ -1354,6 +1354,23 @@ impl Browser {
         let Some((_, first)) = tabs.first() else { return };
         let text = if tabs.len() == 1 && left == 0 { format!("Tab from {}: {}", first.sender(), first.name()) } else { many_arrived(tabs.len(), left) };
         self.note_with(&text, "Show", Some(Noted::Tab(first.url.clone())));
+        // And on the desktop, for whoever is not looking here: a few one by one, many together.
+        let notice = |key: &str, title: &str, text: &str, url: &str| {
+            let (this, url) = (Rc::downgrade(self), url.to_string());
+            crate::desktop::notify(&self.data, &format!("sent {key}"), title, text, move || {
+                if let Some(this) = this.upgrade() {
+                    this.present();
+                    if !r3dbrowser_widgets::urlbar::Host::switch_to(&this, &url) {
+                        this.open(&url, true);
+                    }
+                }
+            });
+        };
+        if tabs.len() <= EACH_ANNOUNCED && left == 0 {
+            tabs.iter().for_each(|(id, sent)| notice(id, &format!("Tab from {}", sent.sender()), &sent.name(), &sent.url));
+        } else {
+            notice("all", "Tabs from your other devices", &text, &first.url);
+        }
     }
 
     pub fn focus_page(&self) {

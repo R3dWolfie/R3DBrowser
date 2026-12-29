@@ -65,6 +65,8 @@ Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "R3DBrowserHTML"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "R3DBrowserHTML"
 Root: HKCU; Subkey: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "R3DBrowserHTML"
+; What heads its notices (windows/src/desktop.rs).
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\R3dWolfie.R3DBrowser"; ValueType: string; ValueName: "DisplayName"; ValueData: "R3DBrowser"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "R3DBrowser"; ValueData: "Software\Clients\StartMenuInternet\R3DBrowser\Capabilities"; Flags: uninsdeletevalue
 
 [Run]
