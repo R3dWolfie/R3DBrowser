@@ -26,6 +26,7 @@ mod passwords;
 mod pip;
 mod print;
 mod reader;
+mod saving;
 mod settings_window;
 mod shared;
 mod single;

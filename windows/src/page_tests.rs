@@ -363,3 +363,57 @@ mod errors {
         passed("failed_loads_say_why");
     }
 }
+
+mod saving {
+    use super::*;
+
+    /// Three bands, each 900 high, under a bar that stays at the top of the window.
+    const TALL: &str = "<!doctype html><title>Tall: a/page?</title><body style='margin:0'>
+        <div style='position:fixed;top:0;left:0;right:0;height:40px;background:rgb(255,255,0)'></div>
+        <div style='height:900px;background:rgb(200,0,0)'></div><div style='height:900px;background:rgb(0,160,0)'></div><div style='height:900px;background:rgb(0,0,220)'></div>";
+
+    /// The whole page is in the picture, each part once, and what stays in place only at the top.
+    #[test]
+    #[ignore]
+    fn the_whole_page_is_in_the_picture_and_the_page_is_saved() {
+        let (data, app, browser) = start();
+        let site = serve(|_| html(TALL));
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/"), "Tall: a/page?").await;
+            let tab = browser.current().unwrap();
+            ask(&browser, "scrollTo(0, 700); return ''").await;
+            let folder = data.path().join("shots");
+            let shot = browser.take_screenshot(&tab, &folder).await.expect("a picture is taken");
+            println!("the picture is {}", shot.path.display());
+            assert!(!shot.cut && shot.path.starts_with(&folder));
+            let name = shot.path.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with("Tall a page_ ") && name.ends_with(".png"), "{name}");
+            let picture = gtk::gdk::Texture::from_filename(&shot.path).expect("it is a picture");
+            let (wide, tall) = (picture.width() as usize, picture.height() as usize);
+            let scale = tall as f64 / 2700.0;
+            println!("{wide} by {tall}, {scale} pixels for one of the page's");
+            assert!((1.0..=3.0).contains(&scale) && (scale.fract() == 0.0), "the picture is as tall as the page: {tall}");
+            let mut pixels = vec![0u8; wide * tall * 4];
+            picture.download(&mut pixels, wide * 4);
+            // Blue, green, red of the pixel in the middle of a row of the page.
+            let at = |row: f64| {
+                let start = ((row * scale) as usize * wide + wide / 2) * 4;
+                (pixels[start + 2], pixels[start + 1], pixels[start])
+            };
+            assert_eq!(at(20.0), (255, 255, 0), "the bar is at the top");
+            for (row, colour) in [(60.0, (200, 0, 0)), (890.0, (200, 0, 0)), (910.0, (0, 160, 0)), (1350.0, (0, 160, 0)), (1790.0, (0, 160, 0)), (1810.0, (0, 0, 220)), (2690.0, (0, 0, 220))] {
+                assert_eq!(at(row), colour, "row {row} of the page");
+            }
+            // The page is where it was, and has its bar again.
+            assert_eq!(ask(&browser, "return [scrollY, getComputedStyle(document.querySelector('div')).visibility, typeof globalThis.r3dShot].join()").await, "700,visible,undefined");
+
+            // Saved as a file, it names where its pictures are.
+            let file = data.path().join("saved.html");
+            browser.write_page(&tab.view().unwrap(), &file).await.expect("the page is written");
+            let saved = std::fs::read_to_string(&file).unwrap();
+            assert!(saved.starts_with("\u{feff}<!DOCTYPE html>") && saved.contains(&format!("<base href=\"{site}/\">")) && saved.contains("<title>Tall: a/page?</title>"), "{saved}");
+            app.quit();
+        });
+        passed("the_whole_page_is_in_the_picture_and_the_page_is_saved");
+    }
+}

@@ -130,6 +130,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture failed_loads_say_why
+      - name: Test the picture of a whole page
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture the_whole_page_is_in_the_picture_and_the_page_is_saved
       - name: Test that a crash is reported
         working-directory: windows
         timeout-minutes: 5

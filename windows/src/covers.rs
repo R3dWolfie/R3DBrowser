@@ -108,3 +108,17 @@ impl Tab {
         self.close_reader();
     }
 }
+
+/// What the body of a function returns in a page, in the world of our scripts, once it has.
+pub async fn asked(view: &View, body: &str, arguments: &[(&str, &str)]) -> Option<String> {
+    let (said, heard) = futures_channel::oneshot::channel();
+    view.call(body, arguments, move |answer| drop(said.send(answer)));
+    heard.await.ok().flatten()
+}
+
+/// What can be seen of a page, once WebKit has drawn it.
+pub async fn picture(view: &View) -> Option<crate::webkit::Picture> {
+    let (said, heard) = futures_channel::oneshot::channel();
+    view.picture(move |picture| drop(said.send(picture)));
+    heard.await.ok().flatten()
+}

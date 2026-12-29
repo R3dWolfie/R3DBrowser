@@ -95,6 +95,8 @@ const ACTIONS: &[Action] = &[
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
     action("reader-view", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
+    action("save-page", &["<Ctrl>s"], |b| b.save_page()),
+    action("screenshot", &["<Ctrl><Shift>s"], |b| b.screenshot()),
     action("picture-in-picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
     action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
     action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
@@ -123,6 +125,8 @@ thread_local! {
 /// What the button of a note does.
 enum Noted {
     File(PathBuf),
+    /// A file to open, not to show in its folder.
+    Open(PathBuf),
     /// Another device sent this page.
     Tab(String),
     /// A new version is ready: the button closes the browser for it, and opens it again.
@@ -599,6 +603,7 @@ impl Browser {
                         let file = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
                         file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
                     }
+                    Some(Noted::Open(path)) => gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(Some(&this.window), gio::Cancellable::NONE, |_| {}),
                     Some(Noted::Tab(url)) => {
                         if !Host::switch_to(&this, &url) {
                             this.open(&url, true);
@@ -1274,6 +1279,11 @@ impl Browser {
         self.note_with(text, if file.is_some() { "Show in Folder" } else { "Close" }, file.map(|file| Noted::File(file.into())));
     }
 
+    /// A note about a file, with a button that opens it.
+    pub fn note_to_open(self: &Rc<Self>, text: &str, file: &Path) {
+        self.note_with(text, "Open", Some(Noted::Open(file.into())));
+    }
+
     /// A note that stays until it is answered, or another one comes.
     fn note_with(self: &Rc<Self>, text: &str, button: &str, noted: Option<Noted>) {
         // A crash that was not asked about yet is asked about at the next look.
@@ -1686,7 +1696,7 @@ fn main_menu() -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Print…", "print"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu

@@ -727,7 +727,7 @@ impl Events for Link {
 
 /// A file name without what Windows gives a meaning of its own: `a.txt:b` writes to a hidden
 /// part of `a.txt`, `con` is a device, and a dot or space at the end disappears.
-fn windows_name(name: &str) -> String {
+pub fn windows_name(name: &str) -> String {
     let special = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
     let name = address::safe_name(&name.replace(special, "_"));
     let name = name.trim_end_matches(['.', ' ']);
