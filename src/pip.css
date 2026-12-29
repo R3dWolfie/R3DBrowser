@@ -1,9 +1,11 @@
 /* Picture-in-picture: the marked video alone, filling the view. In the page's user style sheet
    while its view is in the small window, so that it wins from the page's own rules. */
-:root[r3d-pip-path] { background: #000 !important; overflow: hidden !important; filter: none !important; }
+/* `:root` as often as it takes to count for more than any rule of dark.css: a video that was turned
+   back in a page that is not turned any more would have its colours the wrong way round. */
+:root:root:root:root[r3d-pip-path] { background: #000 !important; overflow: hidden !important; filter: none !important; }
 :root[r3d-pip-path] * { visibility: hidden !important; }
 /* Nothing on the way down may give the video another box to fill than the window, or cut it. */
-[r3d-pip-path] {
+[r3d-pip-path], :root:root:root:root [r3d-pip-path] {
   transform: none !important;
   filter: none !important;
   backdrop-filter: none !important;
@@ -17,7 +19,7 @@
 }
 /* The second name is for the page itself, where the rule that hides everything counts for
    more; the first for a video inside a component, which that rule does not reach. */
-[r3d-pip], :root[r3d-pip-path] [r3d-pip] {
+[r3d-pip], :root:root:root:root[r3d-pip-path] [r3d-pip] {
   visibility: visible !important;
   position: fixed !important;
   inset: 0 !important;

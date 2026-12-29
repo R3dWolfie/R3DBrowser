@@ -507,8 +507,17 @@ mod pages {
             let view = load("/", "player").await;
             until("the film to load", || view.is_playing_audio() || !view.is_loading()).await;
             assert!(plays(&view).await);
+            // In a page that was made dark the film is turned back: in the small window nothing is turned at all.
+            app.change(|s| s.scheme = Scheme::Dark);
+            let turned = "[document.documentElement, film].map(it => getComputedStyle(it).filter).join()";
+            let started = std::time::Instant::now();
+            while js(&view, turned).await.split(',').any(|filter| filter == "none") {
+                assert!(started.elapsed().as_secs() < 20, "the page was not made dark: {}", js(&view, turned).await);
+                pause(200).await;
+            }
             browser.toggle_pip();
             until("the small window", || tab.in_pip()).await;
+            assert_eq!(js(&view, turned).await, "none,none", "the film's colours are the wrong way round");
             let window = window_of(&tab).unwrap();
             until("the small window to show", || window.is_mapped() && window.width() > 0).await;
             // The same view, in the other window, with the video alone and filling it.
