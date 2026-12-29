@@ -10,6 +10,7 @@ mod crash;
 mod default_browser;
 mod dialogs;
 mod downloads;
+mod elsewhere;
 mod errors;
 mod extensions;
 mod fingerprint;

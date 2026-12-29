@@ -218,6 +218,19 @@ pub fn add(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
     ));
 
     kagi(browser, page);
+    let other = group(page, "Other Browsers", "");
+    let choices: Vec<&str> = crate::elsewhere::CHOICES.iter().map(|choice| choice.0).collect();
+    let chosen = crate::elsewhere::CHOICES.iter().position(|choice| choice.1 == browser.settings.borrow().elsewhere).unwrap_or_default();
+    let row = choice("Netflix, calls and other sites for another browser", &choices, chosen, clone!(
+        #[weak]
+        browser,
+        move |_, at| {
+            browser.settings.borrow_mut().elsewhere = crate::elsewhere::CHOICES[at].1;
+            browser.save_settings();
+        }
+    ));
+    row.set_subtitle("Protected video plays only in browsers with a licence for it, such as Firefox");
+    other.add(&row);
     let group = group(
         page,
         "Mouse Gestures",

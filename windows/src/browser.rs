@@ -97,6 +97,7 @@ const ACTIONS: &[Action] = &[
     action("reader-view", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
     action("translate-page", &[], |b| b.translate_page()),
     action("summarize-kagi", &["<Ctrl><Alt>k"], |b| b.summarize_page()),
+    action("qr-code", &[], |b| b.show_qr_code()),
     action("save-page", &["<Ctrl>s"], |b| b.save_page()),
     action("screenshot", &["<Ctrl><Shift>s"], |b| b.screenshot()),
     action("picture-in-picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
@@ -1715,7 +1716,7 @@ fn main_menu() -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Translate Page", "translate-page"), ("Summarize with Kagi", "summarize-kagi"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Translate Page", "translate-page"), ("Summarize with Kagi", "summarize-kagi"), ("QR Code for This Page", "qr-code"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu

@@ -64,6 +64,8 @@ pub struct Tab {
     /// What is shown over a corner of its page, by kind.
     pub panels: RefCell<Vec<(&'static str, gtk::Popover)>>,
     pub translate: crate::translate::State,
+    /// The service whose pages were last offered to be opened in another browser, once for each.
+    pub offered_elsewhere: Cell<&'static str>,
 }
 
 impl Tab {
@@ -105,6 +107,7 @@ impl Tab {
             guessed: RefCell::default(),
             panels: RefCell::default(),
             translate: Default::default(),
+            offered_elsewhere: Cell::default(),
         });
         tab.area.connect_resize(clone!(
             #[weak]
@@ -535,6 +538,11 @@ impl Events for Link {
             tab.readerable.set(None);
             tab.close_reader();
             browser.translation_arrived(&tab);
+            {
+                // Later: this may close the tab, and WebKit is still calling.
+                let (browser, tab) = (browser.clone(), tab.clone());
+                glib::idle_add_local_once(move || browser.locked_page_arrived(&tab));
+            }
             if tab.in_pip() {
                 // A page that goes elsewhere takes its video along. Later: WebKit is still calling.
                 let tab = tab.clone();
