@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod agent;
 #[cfg(test)]
 mod accounts_tests;
 mod apply;
@@ -120,6 +121,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
     let data = data_dir();
+    // For an AI agent's client: it speaks to the browser that runs, and is no browser itself.
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        return agent::stdio(&data, std::env::args().any(|argument| argument == "--headless"));
+    }
     if let Err(why) = std::fs::create_dir_all(&data) {
         dialogs::fatal(&format!("{}: {why}", data.display()));
         return glib::ExitCode::FAILURE;
@@ -166,6 +171,7 @@ fn main() -> glib::ExitCode {
             browser.keep_updated();
             browser.offer_to_be_default();
             sync::start::<Shared>(&browser);
+            agent::sync(first);
             Rc::clone(&browser)
         });
         let open = {

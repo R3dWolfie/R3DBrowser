@@ -11,7 +11,7 @@ pub(super) struct Stores(RefCell<HashMap<u32, (Owned, Owned)>>);
 impl Engine {
     /// What a page of this container is made with. Its cookies and site data are kept in `data`,
     /// laid out as the profile is for ordinary tabs (see `Engine::new`).
-    fn container(&self, id: u32, data: &Path) -> Ref {
+    pub(super) fn container(&self, id: u32, data: &Path) -> Ref {
         let mut stores = self.containers.0.borrow_mut();
         let made = stores.entry(id).or_insert_with(|| {
             let store = Owned(wk!(WKWebsiteDataStoreConfigurationCreate()));
@@ -35,7 +35,7 @@ impl Engine {
 
     /// A container's cookies are taken or refused as everyone's are. Said with every new page,
     /// as for ordinary ones, and when the setting changes.
-    fn tell_container_about_cookies(&self, id: u32) {
+    pub(super) fn tell_container_about_cookies(&self, id: u32) {
         let store = self.containers.0.borrow().get(&id).map(|made| made.0.0);
         if let Some(store) = store {
             self.tell_store_about_cookies(store);

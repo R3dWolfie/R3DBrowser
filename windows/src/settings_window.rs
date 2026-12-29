@@ -19,8 +19,7 @@ pub struct Prefs {
     pub frame: Rc<Frame>,
 }
 
-/// The pages, in the order of the sidebar: name, title and icon. As on Linux, whose AI Agents
-/// page has its place here once this version has what it is about.
+/// The pages, in the order of the sidebar: name, title and icon. As on Linux.
 pub const PAGES: &[(&str, &str, &str)] = &[
     ("general", "General", "preferences-system-symbolic"),
     ("appearance", "Appearance", "applications-graphics-symbolic"),
@@ -30,6 +29,7 @@ pub const PAGES: &[(&str, &str, &str)] = &[
     ("sync", "Sync", "emblem-synchronizing-symbolic"),
     ("extensions", "Extensions", "application-x-addon-symbolic"),
     ("apps", "Apps", "view-grid-symbolic"),
+    ("agents", "AI Agents", "system-run-symbolic"),
     ("about", "About & Updates", "help-about-symbolic"),
 ];
 
@@ -98,6 +98,7 @@ fn build(browser: &Rc<Browser>) -> Rc<Prefs> {
         r3dbrowser_widgets::sync::page::<Shared>(&prefs.shared, &prefs.window),
         r3dbrowser_widgets::extensions::page::<Shared>(&prefs.shared),
         settings_pages::apps(&prefs),
+        settings_pages::agents(&prefs),
         settings_pages::about(&prefs),
     ];
     for ((name, title, icon), page) in PAGES.iter().zip(&pages) {

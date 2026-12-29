@@ -11,6 +11,8 @@ pub struct OfTab {
     pub container: Cell<Option<u32>>,
     /// What its page asked about passkeys.
     pub passkeys: crate::passkeys::State,
+    /// The hold an agent has on it.
+    pub agent: crate::agent::OfTab,
 }
 
 #[derive(Default)]
@@ -19,10 +21,14 @@ pub struct OfWindow {
     /// The app this window is of, and where its header names the page. See apps.rs.
     pub app: RefCell<Option<Installed>>,
     pub app_title: RefCell<Option<adw::WindowTitle>>,
+    /// The bar that says that an agent controls the tab in front.
+    pub agent: crate::agent::OfWindow,
 }
 
 #[derive(Default)]
 pub struct OfBrowser {
     /// Read when a container is first asked for.
     pub containers: OnceCell<List>,
+    /// The pipe for agents, and who is connected to it.
+    pub agent: crate::agent::OfBrowser,
 }

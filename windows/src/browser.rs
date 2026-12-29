@@ -114,6 +114,7 @@ const ACTIONS: &[Action] = &[
     action("task-manager", &["<Shift>Escape"], crate::tasks::show),
     action("command-palette", &["<Ctrl>k"], crate::palette::open),
     action("passwords", &[], password_window::open),
+    action("agent-control", &[], crate::agent::preferences),
     action("shortcuts", &["<Ctrl>question"], |b| r3dbrowser_widgets::shortcuts::show::<Shared>(b, None)),
     action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
     action("sync", &[], |b| settings_window::open(b, "sync")),
@@ -418,6 +419,7 @@ impl Browser {
         browser.connect_layout();
         browser.connect_containers();
         browser.connect_downloads();
+        crate::agent::connect_window(&browser, &toolbar);
         extensions::show_buttons(&browser);
         extensions::window_event(&browser, "windows.onCreated");
         menu.connect_active_notify(clone!(
@@ -1074,6 +1076,7 @@ impl Browser {
             return;
         }
         self.tools.show(tab);
+        crate::agent::show(self, tab);
         let (view, uri) = (tab.view(), tab.uri());
         self.back.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_back()));
         self.forward.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_forward()));

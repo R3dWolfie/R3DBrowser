@@ -195,9 +195,9 @@ impl Browser {
         let asked = serde_json::from_str::<Value>(message["text"].as_str().unwrap_or_default()).unwrap_or_default();
         let reply = Reply { tab: tab.clone(), word: message["word"].as_str().unwrap_or_default().to_string() };
         // The page that the tab shows, by the tab's own account and by the document's: a page that
-        // failed to load, an extension's and one still on its way have none. A document that a
-        // site serves sandboxed has an origin that is no site's.
-        let shown = r3dbrowser_core::logins::origin(&tab.uri()).filter(|_| !tab.failed() && tab.extension().is_none());
+        // failed to load, an extension's, one that an AI agent drives and one still on its way have
+        // none. A document that a site serves sandboxed has an origin that is no site's.
+        let shown = r3dbrowser_core::logins::origin(&tab.uri()).filter(|_| !tab.failed() && tab.extension().is_none() && !tab.accounts.agent.controlled());
         let origin = site_of(origin).ok().map(|(origin, _)| origin).filter(|origin| shown.as_ref().is_some_and(|shown| site_of(shown).is_ok_and(|(shown, _)| shown == *origin)));
         let state = &tab.accounts.passkeys;
         // After a no, only a page the user has just touched may put up another dialog.

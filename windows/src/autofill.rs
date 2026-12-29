@@ -196,6 +196,11 @@ impl Browser {
     /// Something `page.js` says about the forms in a page of `origin`.
     pub fn form_message(self: &Rc<Self>, tab: &Rc<Tab>, origin: &str, message: &str) {
         let Ok(message) = serde_json::from_str::<Value>(message) else { return };
+        // A tab that an agent drives is offered nothing, filled with nothing, and nothing typed in
+        // it is offered to be saved. What its page asks about passkeys is answered with no.
+        if tab.accounts.agent.controlled() && !matches!(message["type"].as_str(), Some("edited" | "icons" | "passkey")) {
+            return;
+        }
         if message["type"] == "edited" {
             return tab.edited.set(true);
         }
@@ -274,7 +279,8 @@ impl Browser {
     /// Runs `fill.js`, which refuses if the page is not of `origin` any more. `done` gets what it
     /// says, if it filled something in.
     fn fill(&self, tab: &Tab, origin: &str, what: &str, data: &Value, done: impl FnOnce(Value) + 'static) {
-        if let Some(view) = tab.view() {
+        // Never into a tab that an agent drives, whatever led here.
+        if let Some(view) = tab.view().filter(|_| !tab.accounts.agent.controlled()) {
             let arguments = [("url", origin), ("what", what), ("data", &data.to_string())];
             view.call(include_str!("../../src/fill.js"), &arguments, move |said| {
                 if let Some(said) = said.and_then(|said| serde_json::from_str(&said).ok()) {

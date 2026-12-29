@@ -279,6 +279,8 @@ pub mod extension;
 pub mod plain;
 #[path = "webkit/sandbox.rs"]
 mod sandbox;
+#[path = "webkit/agent.rs"]
+mod agent;
 #[path = "webkit/containers.rs"]
 mod containers;
 
@@ -993,6 +995,8 @@ pub struct Scripts<'a> {
 struct Contents {
     ordinary: Owned,
     private: RefCell<Option<Owned>>,
+    /// The same for the tabs an agent drives, which also never have anything of an extension. See agent.rs.
+    agent: RefCell<Option<Owned>>,
     /// The browser's own scripts and style sheets, for both.
     ours: RefCell<Vec<extension::Piece>>,
     /// What shows a button on the pages of the extension stores, for both.
@@ -1017,6 +1021,9 @@ impl Contents {
         act(self.ordinary.0, false);
         if let Some(private) = &*self.private.borrow() {
             act(private.0, true);
+        }
+        if let Some(agent) = &*self.agent.borrow() {
+            act(agent.0, true);
         }
     }
 
@@ -1063,6 +1070,8 @@ pub struct Engine {
     private: RefCell<Option<Owned>>,
     /// The same with cookies and site data of their own, for the tabs of containers.
     containers: containers::Stores,
+    /// What the tabs load with that an agent drives.
+    agents: agent::Agents,
     /// A page that another one opens gets the same as that one.
     contents: Rc<Contents>,
     /// Cookies of other sites than the one a page is of are refused.
@@ -1107,12 +1116,13 @@ impl Engine {
         let contents = Contents {
             ordinary: content,
             private: RefCell::default(),
+            agent: RefCell::default(),
             ours: RefCell::default(),
             store_button: RefCell::default(),
             lists: RefCell::default(),
             extensions: RefCell::default(),
         };
-        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
+        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), agents: Default::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
     }
 
     fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: Ref) -> Owned {

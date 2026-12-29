@@ -198,6 +198,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture pages_register_and_sign_in_with_passkeys
+      - name: Test that an agent drives a tab through the pipe
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture an_agent_drives_a_tab_through_the_pipe
       - name: Build the sync server
         # As it is on Linux, for the next test alone. Nothing of it gets into the installer.
         working-directory: server

@@ -282,11 +282,11 @@ impl Tab {
     }
 
     /// Shows a page, once the filters of an earlier run are at work, as on Linux.
-    fn show(self: &Rc<Self>, load: impl FnOnce(&View) + 'static) {
+    pub(crate) fn show(self: &Rc<Self>, load: impl FnOnce(&View) + 'static) {
         self.failed.set(false);
         let Some(browser) = self.browser() else { return };
         let view = self.view().unwrap_or_else(|| {
-            let view = browser.view_for(self, Rc::new(Link(Rc::downgrade(self))));
+            let view = crate::agent::view_for(&browser, self, Rc::new(Link(Rc::downgrade(self))));
             self.put(view.clone(), true);
             extensions::observe(&browser, self, &view);
             view

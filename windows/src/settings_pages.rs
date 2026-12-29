@@ -36,6 +36,16 @@ impl prefs::Host for Shared {
     }
 }
 
+// ---- AI Agents ----
+
+/// The page of the Linux version. How a terminal starts this browser is written as Windows reads it.
+pub fn agents(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    let program = std::env::current_exe().unwrap_or_default();
+    groups::agents(&prefs.shared, &prefs.frame, &page, &format!("\"{}\"", program.display()));
+    page
+}
+
 // ---- General ----
 
 pub fn general(prefs: &Rc<Prefs>) -> adw::PreferencesPage {

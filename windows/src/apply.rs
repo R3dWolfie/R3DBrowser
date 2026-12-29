@@ -21,6 +21,7 @@ impl Shared {
             return;
         }
         self.save_settings();
+        crate::agent::sync(self);
         let windows = self.windows.borrow().clone();
         // The menu's marks for what is also a setting.
         windows.iter().for_each(|window| window.show_settings_in_actions(&now));

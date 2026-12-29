@@ -38,14 +38,16 @@ impl Browser {
         let group = tab.more.group.get().and_then(|id| self.group(id)).map(|group| group.0);
         let sound = tab.view().is_some_and(|view| view.plays_sound());
         let themed = |name: &str| Some(gio::ThemedIcon::new(name).upcast::<gio::Icon>());
+        let controlled = tab.accounts.agent.controlled();
         let (icon, tip) = match &group {
+            _ if controlled => (themed("input-keyboard-symbolic"), "An agent controls this tab".to_string()),
             _ if tab.is_muted() => (themed("audio-volume-muted-symbolic"), "Unmute tab".to_string()),
             _ if sound => (themed("audio-volume-high-symbolic"), "Mute tab".to_string()),
             Some(group) => (Some(dot(group.color).upcast()), group.label().to_string()),
             None => (None, String::new()),
         };
         page.set_indicator_icon(icon.as_ref());
-        page.set_indicator_activatable(tab.is_muted() || sound);
+        page.set_indicator_activatable(!controlled && (tab.is_muted() || sound));
         page.set_indicator_tooltip(&tip);
         if let Some(sidebar) = self.sidebar() {
             sidebar.update(page);

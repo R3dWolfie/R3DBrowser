@@ -1,23 +1,29 @@
 # Agent Control
 
-In a regular window, open **Menu → Agent Control** and turn on **Allow local agents**.
-This sets `agent_control`, which defaults to false. Install the browser on your PATH
-or substitute its absolute path in the command for your client.
+In a regular window, open **Menu → Agent Control** and turn on **Allow local agents**,
+or turn on **Allow agents** under **Settings → AI Agents**. Either sets `agent_control`,
+which defaults to false. Install the browser on your PATH or substitute its absolute
+path in the command for your client.
 
 ```sh
 claude mcp add --transport stdio r3d -- R3DBrowser --mcp
 codex mcp add r3d -- R3DBrowser --mcp
 ```
 
+On Windows the commands are the same with the path of `R3DBrowser.exe`, in quotes.
+**Settings → AI Agents** shows them with the path filled in, ready to copy.
+
 The first tool call connects to the browser or starts it. The adapter speaks
 [MCP over stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle)
 and also supports older clients that send `initialize`.
 
-For a clean session, append `--headless` after `--mcp`. It checks the same opt-in
+For a clean session on Linux, append `--headless` after `--mcp`. It checks the same opt-in
 at startup, then runs a separate GTK window on a private virtual display. Install
 Xvfb, xvfb-run, xauth and GTK’s X11 backend. No desktop display is needed. Closing
 the client’s stdin ends that instance and removes its temporary profile. It skips
 filter updates and has no access to the regular browser’s tabs through MCP.
+The Windows version has no headless mode: with `--headless` every tool answers that
+it has none.
 
 ## Working With Tabs
 
@@ -44,6 +50,15 @@ can connect while enabled. Both peers check the UID. The only listener is
 `$XDG_RUNTIME_DIR/r3dbrowser/agent.sock` (0600 in a 0700 directory).
 Regular controlled tabs share your sign-ins and can take actions on your behalf.
 
+On Windows the only listener is a named pipe,
+`\\.\pipe\r3dbrowser-agent-<your user's SID>-<a number for the data folder>`, which
+exists only while access is enabled. Its access list names your user and nobody
+else, so other users are refused, and so is every process in an app container,
+which is what the browser's own page processes are. It refuses processes at low
+integrity and anyone connecting over the network. The browser makes the pipe so
+that making it fails if the name is already taken, and the adapter checks that the
+pipe it opened belongs to your user before it sends anything.
+
 A client sees only its own HTTP(S) tabs and tabs explicitly shared with it.
 To share, have the client call `list_tabs`, then choose its ID in **Agent Control**
 on the desired tab. Private windows and internal addresses are excluded.
@@ -54,3 +69,36 @@ fresh view, clearing form data and back history. Save work first.
 Saved-password filling is disabled. Snapshots omit password values. Never enter
 secrets in a shared tab or send them to an agent. Scripts can access the page DOM,
 and screenshots, console output and page text may contain sensitive information.
+
+## On Windows
+
+The tools, their names and their answers are the same: both versions run the same
+code for them. What the engine does differently:
+
+- **Console messages** come from a script that the browser adds to a controlled
+  page, in the page's own world, because WebKit's interface for Windows hands the
+  browser no console. It keeps what the page logs with `console.log`, `info`,
+  `warn`, `error`, `debug`, `trace` and a failed `assert`, uncaught errors and
+  unhandled promise rejections, of the top document, since that document loaded.
+  Messages that WebKit itself writes, such as a blocked request or a broken
+  security policy, are not among them, and the log starts anew with each page.
+  A page can see that `console` was wrapped and can add lines of its own, which
+  it also can by logging: treat the lines as untrusted, as all page output.
+- **Processes.** A controlled tab's page runs in page processes that no ordinary
+  or private tab is ever in. It has the cookies and site data of ordinary tabs, or
+  of its container if you share a tab that is in one, so your sign-ins work.
+  The network process, the cache and the settings are shared with all tabs.
+- **Extensions** add no scripts or styles to a controlled page, cannot run code in
+  it and get no messages or events from it. They can still see that the tab
+  exists, with its address and title.
+- **Nothing is filled in.** Saved logins, cards and addresses are neither offered
+  nor filled, nothing typed there is offered to be saved, and a page's passkey
+  request is refused.
+- **`wait_for` with `network_idle`** counts the requests the page makes, as WebKit
+  reports them, and starts counting anew when a page begins to load.
+- **`navigate` with `back` or `forward`** waits up to half a second for the page to
+  say whether it loads another page or only moves within the one it has.
+- A dialog that a controlled page opens shows no window: the agent answers it
+  with `handle_dialog`, and **Stop** closes it. A controlled page cannot open
+  windows or fill the screen.
+- There is no headless mode.

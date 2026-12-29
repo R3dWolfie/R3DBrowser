@@ -124,6 +124,19 @@ async fn take(view: &View) -> Result<(Whole, bool), String> {
     Ok((whole, cut))
 }
 
+/// A PNG of the whole page for an agent, as a screenshot has it, but kept nowhere.
+pub async fn whole_page(view: &View) -> Result<glib::Bytes, String> {
+    let taken = take(view).await;
+    asked(view, RESTORE, &[]).await;
+    let (whole, _) = taken?;
+    let packed = gio::spawn_blocking(move || {
+        let stride = whole.width as usize * 4;
+        let pixels = glib::Bytes::from_owned(whole.pixels);
+        gdk::MemoryTexture::new(whole.width as i32, whole.height as i32, gdk::MemoryFormat::B8g8r8a8Premultiplied, &pixels, stride).save_to_png_bytes()
+    });
+    packed.await.map_err(|_| "it could not be packed".to_string())
+}
+
 impl Browser {
     /// Takes a picture of the page in front and says where it went.
     pub fn screenshot(self: &Rc<Self>) {

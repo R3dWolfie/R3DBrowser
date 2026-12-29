@@ -36,7 +36,8 @@ impl shared::Tab<Shared> for Tab {
     }
 
     fn page(&self) -> Option<Rc<View>> {
-        self.view()
+        // Extensions run nothing in a tab that an AI agent drives, and get no message from it.
+        self.view().filter(|_| !self.accounts.agent.controlled())
     }
 
     fn extension(&self) -> Option<String> {

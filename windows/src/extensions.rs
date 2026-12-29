@@ -212,7 +212,8 @@ fn heard(app: &Rc<Shared>, rt: &Rc<Runtime>, message: Message) {
 /// Has a page tell what running extensions want to hear of it. Only then, as it costs something
 /// for all that a page loads.
 pub fn observe(browser: &Browser, tab: &Tab, view: &View) {
-    if browser.private || tab.extension().is_some() {
+    // An agent must not reach what extensions can, such as a password manager filling a login.
+    if browser.private || tab.extension().is_some() || tab.accounts.agent.controlled() {
         return;
     }
     let running = browser.extensions.registry.running();
@@ -224,7 +225,7 @@ pub fn observe(browser: &Browser, tab: &Tab, view: &View) {
 
 /// Calls `act` for the extensions that see this tab.
 fn each(browser: &Browser, tab: &Tab, act: impl Fn(&Rc<Shared>, &Rc<Runtime>, &Rc<View>)) {
-    if browser.private || tab.extension().is_some() {
+    if browser.private || tab.extension().is_some() || tab.accounts.agent.controlled() {
         return;
     }
     let running = browser.extensions.registry.running();
@@ -313,7 +314,7 @@ pub fn load(browser: &Browser, view: &View, uri: &str) {
 /// without the headers an extension wants there. It is then asked for again.
 pub fn may_go(browser: &Browser, tab: &Tab, to: &Going) -> bool {
     let app: &Rc<Shared> = browser;
-    let Some(view) = tab.view() else { return true };
+    let Some(view) = tab.view().filter(|_| !tab.accounts.agent.controlled()) else { return true };
     let shown = view.shown();
     if to.clicked && !to.redirect && store::clicked(app, || None, &shown, to.uri) {
         return false;
