@@ -680,6 +680,7 @@ Studio 2026, whose C++ library refuses any Clang older than 22.
 | Content rule lists (`ENABLE_CONTENT_EXTENSIONS`) | off | **on** | The ad blocker's engine. Section 2 |
 | Video and sound (`USE_GSTREAMER`, `ENABLE_MEDIA_SOURCE`) | Media Foundation, no Media Source | **GStreamer, with Media Source** | Section 1a. `0003-gstreamer-on-windows.patch` makes it possible. WebKit then needs GLib's and our GStreamer's libraries beside the browser, which the archive does not carry |
 | The linker | lld-link of the builder's LLVM 20 | lld-link of LLVM 21.1.8 | LLVM 20's loses arguments on the way to a function of a library that is loaded late, as GLib and GStreamer are. "The linker" below |
+| Optimization (`LTO_MODE=thin`, `USE_PGO_PROFILE`) | file by file | **each library as a whole, and by a profile** | "The profile" below. `0029-optimized-as-a-whole.patch` and `0033-a-profile-on-windows.patch` make it possible |
 | Debugging information | in every object file, and `.pdb` files | none (`NO_DEBUG_INFORMATION`, which `0001-no-debug-information.patch` adds) | It multiplies the size of the build tree, which has to fit in the cache, and we ship none of it |
 | API and layout tests | built | not built | Programs that test WebKit. A large part of the build, used by no one here |
 | The back-forward list written in Swift (`ENABLE_BACK_FORWARD_LIST_SWIFT`, `ENABLE_IPC_TESTING_SWIFT`) | on | off | It needs a Swift toolchain on the machine and 30 MB of Swift libraries beside WebKit. Off, WebKit uses its C++ one, as it does wherever Swift is missing |
@@ -696,6 +697,21 @@ the build tree in `build\linker`. Before packing, the script looks through every
 program it made: none may contain the code the old lld-link put there, and WebKit2.dll must
 contain the new one. `source.txt` in the archive names the linker beside the compiler. When the
 machine's LLVM is 21 or later, this can go.
+
+**The profile.** Firefox and the browsers made from Chromium are compiled twice: the first build counts how
+often each piece of it runs while it is used, and the second makes the frequent pieces fast and the rest small.
+WebKit's own Windows build does neither that nor optimization across files. Ours does both since December 2026.
+What was counted is a file that `windows/webkit-profile.txt` names, kept among this repository's releases. It goes
+on being right when WebKit changes: a function that is not as it was when it was counted is compiled as without a
+profile. So it is made anew now and then, once a year or after large changes, and not every month:
+
+1. Run `webkit-build-windows.yml` by hand on a branch, with "training" ticked. It builds WebKit with counters, in a
+   kept tree of its own. The tests after it may fail, as such a WebKit is slow. The artifact `webkit-maps` has the
+   `llvm-profdata.exe` that fits.
+2. Put that WebKit into an installed browser (or install the artifact `unsigned-windows`) on a Windows machine that
+   nobody uses meanwhile, and run `windows/train.ps1` there. It runs Speedometer and JetStream, opens ten well-known
+   sites and scrolls in them, and has WebKit's processes end so that they write their counts down.
+3. Publish the file as a pre-release, put its address and checksum into `windows/webkit-profile.txt`, and build as usual.
 
 One tool is downloaded: **gperf**, which WebKit needs and the machine lacks. It is GnuWin32's
 3.0.1, the one WebKit's instructions for Windows name, from
@@ -804,6 +820,15 @@ against it. The script notices changed options and configures again.
 Scripts in a world of their own are `0016`: three functions that take the name of a world, beside
 those that only know the page's. `windows/src/webkit.rs` uses them for `src/page.js` and
 `src/fill.js`, and WebKit without this patch does not start with the browser.
+
+What made it slower than on Linux is mended by `0025` and `0030`. Page timers were up to a sixtieth of a second
+late, as Windows counts in such steps: they wait on a precise clock of their own now. And the page was painted once for
+every tile of 512 x 512 that had changed: tiles are as wide as the page now, and a small layer is a single one. `0031`
+has the ad blocker remember what its rules say about an address.
+
+A crash that WebKit wants, when one of its checks fails, names that check since `0032`: the address in a crash report
+is then in the function that gave up, with the code `0xc0000420`. The artifact `webkit-maps` of the run that built the
+engine turns the address into the function's name.
 
 To try YouTube in a virtual machine, set its clock to the time zone its internet address is in. With
 another, YouTube's check for robots fails and videos end after about 45 seconds with "Something went wrong";
