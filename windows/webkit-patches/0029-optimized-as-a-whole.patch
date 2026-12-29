@@ -1,0 +1,15 @@
+A build with -DLTO_MODE=thin is optimized as a whole when it is linked, also with DEVELOPER_MODE=ON, which this
+build needs for the headers and tools it makes.
+
+diff --git a/Source/cmake/WebKitCompilerFlags.cmake b/Source/cmake/WebKitCompilerFlags.cmake
+--- a/Source/cmake/WebKitCompilerFlags.cmake
++++ b/Source/cmake/WebKitCompilerFlags.cmake
+@@ -368,7 +368,7 @@ if (LTO_MODE AND COMPILER_IS_CLANG AND NOT MSVC)
+     # FIXME: consider passing LTO for Swift (it has never been toggled in Xcode
+     # either).
+     add_link_options("$<$<NOT:$<LINK_LANGUAGE:Swift>>:-flto=${LTO_MODE}>")
+-elseif (LTO_MODE AND COMPILER_IS_CLANG AND MSVC AND NOT DEVELOPER_MODE)
++elseif (LTO_MODE AND COMPILER_IS_CLANG AND MSVC)
+     set(CMAKE_C_FLAGS "-flto=${LTO_MODE} ${CMAKE_C_FLAGS}")
+     set(CMAKE_CXX_FLAGS "-flto=${LTO_MODE} ${CMAKE_CXX_FLAGS}")
+     set(CMAKE_EXE_LINKER_FLAGS "/opt:lldlto=2 ${CMAKE_EXE_LINKER_FLAGS}")

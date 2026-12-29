@@ -393,6 +393,8 @@ def configure(root):
         "-DPORT=Win", "-DCMAKE_BUILD_TYPE=Release", "-DDEVELOPER_MODE=ON",
         f"-DCMAKE_C_COMPILER={compiler}", f"-DCMAKE_CXX_COMPILER={compiler}",
         f"-DCMAKE_LINKER={link.as_posix()}",
+        # Libraries of what the compiler hands on for the linker to optimize need its own archiver.
+        f"-DCMAKE_AR={clang().with_name('llvm-lib.exe').as_posix()}",
         f"-DCMAKE_TOOLCHAIN_FILE={Path(env['VCPKG_ROOT'], 'scripts', 'buildsystems', 'vcpkg.cmake').as_posix()}",
         "-DVCPKG_TARGET_TRIPLET=x64-windows-webkit", f"-DVCPKG_MANIFEST_FEATURES={VCPKG_FEATURES}",
         # vcpkg builds the libraries on its own drive, which on these machines is nearly full.
@@ -405,8 +407,11 @@ def configure(root):
     ]
     if training():
         options.append("-DENABLE_LLVM_PROFILE_GENERATION=ON")
-    elif counted := profile(root):
-        options += ["-DUSE_PGO_PROFILE=ON", f"-DPGO_PROFILE_PATH={counted.as_posix()}"]
+    else:
+        # Each library is optimized as a whole while it is linked, not file by file: 7 % in Speedometer 3.1.
+        options.append("-DLTO_MODE=thin")
+        if counted := profile(root):
+            options += ["-DUSE_PGO_PROFILE=ON", f"-DPGO_PROFILE_PATH={counted.as_posix()}"]
     # Ninja runs CMake again by itself when a CMake file has changed, but not when these have.
     asked = build / "configured-with.txt"
     corrected = use_linker(build, link)
@@ -487,7 +492,7 @@ def package(root, folder):
         f"Source: https://github.com/WebKit/WebKit/tree/{commit}\n"
         f"Patches, from windows/webkit-patches/ of https://github.com/R3dWolfie/R3DBrowser, in this order:\n"
         + "".join(f"  {patch.name}  sha256 {hashlib.sha256(patch.read_bytes()).hexdigest()}\n" for patch in patches())
-        + f"Options: {' '.join(OPTIONS)}\nLibraries from vcpkg: {VCPKG_FEATURES}, at the versions vcpkg-configuration.json of that commit names.\n"
+        + f"Options: {' '.join(OPTIONS)}{'' if training() else ' -DLTO_MODE=thin'}\nLibraries from vcpkg: {VCPKG_FEATURES}, at the versions vcpkg-configuration.json of that commit names.\n"
         f"GLib, from {' sha256 '.join(named('webkit-build.txt', 'GTK'))}\n"
         f"GStreamer, from {' sha256 '.join(named('gstreamer-build.txt', 'address'))}\n"
         "Neither is in this archive: it needs their libraries beside it, of these very builds.\n"

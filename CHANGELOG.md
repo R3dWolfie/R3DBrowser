@@ -8,6 +8,8 @@ release whose number is higher than its own.
 - Windows: sites are told whether the browser is dark, so those with a dark look of their own use it.
 - Windows: pages with much script respond faster. Whatever a page wanted done at once had to wait a
   sixtieth of a second for it, sometimes two.
+- Windows: WebKit is optimized as a whole when it is built, not file by file. Everything a page does is
+  about 7 % faster.
 - Windows: a page is painted in fewer pieces, which makes scrolling and every change cheaper.
 - Windows: the ad blocker does not go through its rules again for a picture the page has had before.
 - The ad blocker looks at what to hide once for each page, not again at every picture on it.
