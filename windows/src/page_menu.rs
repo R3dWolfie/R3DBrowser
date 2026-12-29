@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn the_menu_is_webkits_with_ours() {
-        let link = Hit { link: Some("https://a.test/".into()), ..Hit::default() };
+        let link = Hit { link: Some("https://a.example/".into()), ..Hit::default() };
         let of_link = [tag::OPEN_LINK, tag::OPEN_LINK_IN_WINDOW, 2, 3, 0, 57];
         assert_eq!(
             shown(&link, &of_link, false, &["Laptop"]),

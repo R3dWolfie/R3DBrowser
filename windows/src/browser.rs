@@ -2200,6 +2200,8 @@ mod tests {
             }
             r3dbrowser_widgets::menu::click(&browser.menu, &format!("{site}/"));
             until("the menu opens the bookmark", || title(&browser) == "Shop" && star() == "starred-symbolic").await;
+            browser.close_page(browser.current().unwrap().page()); // It opened in a tab of its own.
+            until("the tab before is in front", || title(&browser) == "Two" && browser.tabs.n_pages() == 1).await;
             until("it is complete", || !browser.loading.get()).await;
             let kept = Store::open(&data.path().join("browser.db")).unwrap().bookmarks("").unwrap();
             assert_eq!(kept.iter().map(|mark| (mark.url.as_str(), mark.title.as_str())).collect::<Vec<_>>(), [(format!("{site}/").as_str(), "Shop")]);

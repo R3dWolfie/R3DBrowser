@@ -90,8 +90,9 @@ fn links_open_as_they_are_clicked() {
         until("so does Ctrl", || tabs().len() == 3 && title(&browser) == "Link").await;
         click(&browser, 200, 100, LEFT | CONTROL | SHIFT);
         until("with Shift it is in front", || tabs().len() == 4 && title(&browser) == "Other").await;
-        browser.close_page(browser.current().unwrap().page());
-        until("closing it leads back", || title(&browser) == "Link").await;
+        let first = browser.tab_of(&browser.tabs.nth_page(0)).unwrap();
+        browser.select(&first);
+        until("the first is in front again", || title(&browser) == "Link" && !first.view().unwrap().is_loading()).await;
         click(&browser, 200, 100, LEFT | SHIFT);
         until("Shift alone opens a window", || browser.windows.borrow().len() == 2).await;
         let other = browser.windows.borrow().iter().find(|window| !Rc::ptr_eq(window, &browser)).cloned().unwrap();
