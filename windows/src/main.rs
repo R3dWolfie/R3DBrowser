@@ -10,6 +10,8 @@ mod apps;
 mod autofill;
 mod backdrop;
 mod blocker;
+#[cfg(test)]
+mod clipboard_tests;
 mod covers;
 mod browser;
 mod containers;

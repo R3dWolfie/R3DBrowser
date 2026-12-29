@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
-use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, MSG, MoveWindow, SW_HIDE, SW_SHOWNA, ShowWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, GetQueueStatus, KillTimer, MSG, MoveWindow, QS_INPUT, SW_HIDE, SW_SHOWNA, SetTimer, ShowWindow};
 
 /// Any WebKit object. They are all reference counted; "Create" and "Copy" hand over a reference.
 pub type Ref = *const c_void;
@@ -150,6 +150,7 @@ api! {
     WKViewGetPage(Ref) -> Ref;
     WKViewSetIsInWindow(Ref, bool);
     WKViewSetParentWindow(Ref, HWND);
+    WKViewSetDragCallback(Ref, extern "C" fn(Ref, bool, *const c_void), *const c_void);
     WKPageSetPageNavigationClient(Ref, *const NavigationClient);
     WKPageSetPageUIClient(Ref, *const UiClient);
     WKPageSetPageStateClient(Ref, *const StateClient);
@@ -590,6 +591,32 @@ impl Cancel {
     pub fn now(&self) {
         extern "C" fn done(_: Ref, _: *const c_void) {}
         wk!(WKDownloadCancel(self.0.0, null(), done));
+    }
+}
+
+/// While something of a page is dragged, Windows runs a message loop of its own, and GLib's stands still: the tabs
+/// would neither move nor take what is dropped on them. A timer of Windows's keeps it going, as GTK has it while a
+/// window is resized.
+extern "C" fn dragged(_: Ref, begins: bool, _: *const c_void) {
+    thread_local!(static TIMER: Cell<usize> = const { Cell::new(0) });
+    // SAFETY: a timer of this thread without a window, stopped by the number it got.
+    unsafe {
+        KillTimer(std::ptr::null_mut(), TIMER.take());
+        if begins {
+            TIMER.set(SetTimer(std::ptr::null_mut(), 0, 10, Some(go_on)));
+        }
+    }
+}
+
+unsafe extern "system" fn go_on(_: HWND, _: u32, _: usize, _: u32) {
+    let context = gtk::glib::MainContext::default();
+    // The mouse and the keys are the drag's, and GLib would take what waits there.
+    for _ in 0..20 {
+        // SAFETY: only looks at what kinds of messages wait for this thread.
+        if unsafe { GetQueueStatus(QS_INPUT) } >> 16 != 0 || !context.pending() {
+            break;
+        }
+        context.iteration(false);
     }
 }
 
@@ -1501,6 +1528,7 @@ impl View {
         };
         wk!(WKPageSetFullScreenClientForTesting(page, &full_screen));
         wk!(WKViewSetIsInWindow(view.0, true));
+        wk!(WKViewSetDragCallback(view.0, dragged, null()));
         let this = Rc::new(Self { view, page, id, loading: Cell::default() });
         VIEWS.with_borrow_mut(|views| views.insert(id, Rc::downgrade(&this)));
         this

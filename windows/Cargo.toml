@@ -63,8 +63,9 @@ features = [
 winresource = "0.1"
 
 [dev-dependencies]
-# PrintWindow, to see what a page looks like, how much memory this process has, and crashes made on purpose.
-windows-sys = { version = "0.61", features = ["Win32_Storage_Xps", "Win32_System_ProcessStatus", "Win32_System_ErrorReporting"] }
+# PrintWindow, to see what a page looks like, how much memory this process has, what is on the clipboard as something
+# to drop, and crashes made on purpose.
+windows-sys = { version = "0.61", features = ["Win32_Storage_Xps", "Win32_System_Ole", "Win32_System_ProcessStatus", "Win32_System_ErrorReporting"] }
 tempfile = "3.27.0"
 minisign = "0.11.0"
 

@@ -273,6 +273,14 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_chosen_file_is_read
+      - name: Test copying, pasting and dropping
+        working-directory: windows
+        timeout-minutes: 8
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture pages_copy_and_paste
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -- --ignored --nocapture things_are_dropped_on_pages
       - name: Test that timers go off when they are due
         working-directory: windows
         timeout-minutes: 5
