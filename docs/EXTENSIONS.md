@@ -1,5 +1,7 @@
 # Extension Compatibility
 
+What extensions can do is the same code on Linux and Windows. The table is from Linux; on Windows no real extension was tried yet. What differs there is under [On Windows](#on-windows).
+
 Tested **17 December 2026** on Linux with WebKitGTK 6.0 (2.54.4). All 14 AMO packages installed. **10 worked for the named task, 1 worked partly and 3 failed.** The previous run scored 4, 2 and 8. An extension can pass one check and still have unsupported features. In particular, the Bitwarden check ends at the login screen.
 
 | Extension | AMO version | Result | What happened |
@@ -21,7 +23,7 @@ Tested **17 December 2026** on Linux with WebKitGTK 6.0 (2.54.4). All 14 AMO pac
 
 ## Adding and Updating
 
-`src/extensions/store.js` runs in a script world of its own on addons.mozilla.org and the Chrome Web Store, and puts "Add to R3DBrowser" where the store's own button was. The page cannot reach it, and it can only ask. `src/extensions/store.rs` takes the extension from the address the tab shows, downloads it from the store itself, checks it against the SHA-256 digest the store publishes and the extension's ID, and asks the user in one native dialog. That dialog also holds what the extension would change: the search engine, new tabs, private windows. Signatures are not verified.
+`core/src/extensions/store.js` runs in a script world of its own on addons.mozilla.org and the Chrome Web Store, and puts "Add to R3DBrowser" where the store's own button was. The page cannot reach it, and it can only ask. `core/src/extensions/store.rs` takes the extension from the address the tab shows, downloads it from the store itself, checks it against the SHA-256 digest the store publishes and the extension's ID, and asks the user in one native dialog. That dialog also holds what the extension would change: the search engine, new tabs, private windows. Signatures are not verified.
 
 - **Open pages** the extension has scripts for are loaded again. One with typed text, sound or a camera in use is kept, and the scripts run in it late, in the top frame only.
 - **Chrome Web Store**: if [Mozilla's own list](https://addons.mozilla.org/api/v5/addons/browser-mappings/?browser=chrome) of matching extensions names one, the Firefox version is installed instead. Packages made only for Chrome often miss something.
@@ -30,7 +32,25 @@ Tested **17 December 2026** on Linux with WebKitGTK 6.0 (2.54.4). All 14 AMO pac
 
 Tested on 17 December 2026 with the real stores and real mouse clicks: Kagi Search, Dark Reader, uBlock Origin and SponsorBlock on addons.mozilla.org (the last two up to the dialog or button), Dark Reader and Google Translate on the Chrome Web Store (up to the dialog), and an update of Kagi Search from 0.7.7 to 0.7.8. Kagi's sign-in in private windows was checked with a made-up token up to the header being set. Whether Kagi then signs in was not tested, as that takes an account.
 
+## On Windows
+
+The code in `core/src/extensions/` and the pages in `widgets/src/extensions/` are the ones the Linux version has. `windows/src/extensions/` is what this version does its own way, on WebKit's C interface with our patch `0024`. These things differ:
+
+- **Scripts**: ordinary tabs share one set of scripts, style sheets and rules, so an extension is connected to all of them at once. Private windows have a set of their own, with the browser's scripts and rules and nothing of an extension.
+- **Popups** have a small window of their own under the button, as large as their page and at most 800 by 600. It closes with Esc or when another window is used. **Options** open in a tab.
+- **Notifications** are shown in the browser's own line under the tabs, one at a time, and not by Windows.
+- **Pictures of a page** (`tabs.captureVisibleTab`) are refused: the C interface has no way to one.
+- **`executeScript` in the extension's own world** evaluates each file by itself. What one declares with `const`, `let` or `class` at its top is not there for the next. Declared content scripts are not affected.
+- **A script that fails in the page's own world** (`world: "MAIN"` with files) counts as one that returned nothing: WebKit does not say.
+- **Where ads are allowed** on a site, the rules of extensions do not hold there either. WebKit's switch is for all rules.
+- **File names**: a package may not have names that Windows takes for another file or a device, such as `aux.js` or one that ends with a dot. A file is only found by the exact name it has.
+- `runtime.getPlatformInfo` says `win`, and a manifest's `windows` keys come before its `default` ones.
+
+Its tests with real pages are `extensions_run` and `a_store_page_adds_an_extension` (`windows/src/extensions/tests.rs`), with the sample extension of the Linux tests and a store on the same computer. GitHub's Windows machines run them.
+
 ## Kagi Translate
+
+Only the Linux version offers this. On Windows the extension can be added like any other.
 
 R3DBrowser offers to translate pages with [Kagi Translate](https://addons.mozilla.org/firefox/addon/kagi-translate/), version 0.1.12 when this was written. `src/browser/translate.rs` notices the language of the page in front and shows the offer. The translation is the extension's work alone: the browser adds it from Mozilla's store like any other, checks only whether Kagi's session cookie exists, and then runs the extension's own `translate_page` command, as its shortcut Alt+Shift+T would. The browser never calls Kagi's servers, whose translation interface is private and signed by the extension. If a language is chosen under Settings > General, it is written to the extension's `kagi_translate_default_target_language` setting before each translation.
 

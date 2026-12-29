@@ -121,7 +121,7 @@ Early: version 0.3, made by two people, in daily use by few. Expect rough edges.
   addons.mozilla.org or in the Chrome Web Store, or use the puzzle button for a folder, ZIP, XPI or
   CRX you trust. Signatures are not verified; downloads are checked against the store's digest.
   Extensions are off in private windows, except for headers they add to requests, if you allow it.
-  Background scripts run in a hidden page, sync storage stays local, and only simple network
+  They run on Linux and on Windows. Background scripts run in a hidden page, sync storage stays local, and only simple network
   blocking rules work.
 - A few sites' ads need injected scripts to remove. Only YouTube's are handled.
 - Firefox container cookies and partitioned cookies are not imported.

@@ -888,9 +888,12 @@ checked; it decides how strict step 2 can be.
 ## 5. Gaps in the C interface
 
 Checked in `Source/WebKit/UIProcess/API/C` and `Source/WebKit/WebProcess/InjectedBundle/API/c`.
-All four are missing at this commit; the last one came with our patch `0016` (December 2026), which
-saved passwords needed. An injected bundle is a DLL of ours that WebKit loads
-into each page process; the browser does not have one yet.
+All four are missing at this commit. Our patches have closed all but the snapshots since: the last one
+came with `0016` (December 2026), which saved passwords needed, the first two with `0024`, for
+extensions, which also has scripts, style sheets and message handlers by page and world, what a page
+loads, and headers of a request. What extensions still miss is under "On Windows" in
+`docs/EXTENSIONS.md`. An injected bundle is a DLL of ours that WebKit loads into each page process; the
+browser does not have one yet.
 
 | Gap | In the C interface | With an injected bundle | With a patch |
 |---|---|---|---|

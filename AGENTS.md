@@ -60,6 +60,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/dialogs.rs` | Smaller secondary windows |
 | `src/preferences.rs` | The settings window, its search, and the General, Appearance and About pages |
 | `src/shortcuts.rs` | Reading key presses, shortcut conflicts, and their settings page |
+| `src/extensions.rs`, `src/extensions/` | Extensions in WebKitGTK: connecting them to the content manager of each tab, their own pages, popups. `host.rs` is what `core/src/extensions/` asks of this version, `compat.rs` tries real extensions (`scripts/extension-compat.sh`) |
 | `src/privacy.rs` | Site permissions, cookies, clearing data, and the Privacy & Ads page |
 | `src/password_manager.rs` | The Passwords & Autofill page. Holds no passwords; reads one when it is needed |
 | `src/wallet_page.rs` | The cards and addresses on that page |
@@ -94,10 +95,19 @@ each version hands its data directory in. Code that only one version can use sta
 | `core/src/sync/engine.rs`, `mirror.rs` | One round of sync, and what device and server last agreed on (`sync.db`) |
 | `core/src/sync/account.rs`, `api.rs`, `secrets.rs` | Signing up, in and out, reset; the server's HTTP interface; the session and sync key, for a version to lock away |
 | `core/src/sync/devices.rs` | The account's devices by name, sending a tab to one, and the one request that waits for a tab sent here |
+| `core/src/extensions/mod.rs` | Extensions: `Registry` has those that are installed, `Runtime` is one that runs. `docs/EXTENSIONS.md` has what they can do and the rules for their safety |
+| `core/src/extensions/host.rs` | `Host`: what extensions ask of a version of the browser and its web engine, and no more than that |
+| `core/src/extensions/package.rs`, `permissions.rs`, `access.rs` | Reading and checking a package; what one may do, and asking for more; the same in words |
+| `core/src/extensions/events.rs`, `api.rs`, `tabs.rs`, `action.rs`, `menus.rs`, `navigation.rs` | Messages between an extension's scripts, and what they can call or hear |
+| `core/src/extensions/dynamic.rs`, `rules.rs`, `headers.rs` | Scripts and rules an extension adds as it runs, rules as WebKit's content blockers have them, headers for the pages that open |
+| `core/src/extensions/pages.rs` | The files at `r3dext:` addresses and who may have them, and the background page |
+| `core/src/extensions/store.rs`, `store.js` | Adding from a store's page, and updates |
+| `core/src/extensions/shim.js`, `frame.js` | `browser` and `chrome` for an extension's scripts, and what reaches the frames of a page |
 | `core/src/filters.rs` | Which filter lists there are, how they are turned into WebKit's content blockers, and what a shell keeps on disk about the compiled ones. Behind the feature `filters`, as it brings in the adblock crate |
 | `core/src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 | `widgets/src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star. The window around it is its `Host`. Its list lies over the page (`attach`) or is a window of its own (`attach_window`) |
 | `widgets/src/sync/` | The Sync page of the settings, and the account's dialogs |
+| `widgets/src/extensions/` | The Extensions page of the settings, the questions before one is added or may do more, and the buttons in the toolbar |
 | `widgets/src/icons.rs` | The letter that stands in for a site's icon |
 
 The Windows version is a crate of its own in `windows/`, with its own `Cargo.lock`, around WebKit's
@@ -107,6 +117,8 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | File | Holds |
 |---|---|
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
+| `windows/src/webkit/extension.rs` | The part of it that extensions need, most of it from our patch `0024` |
+| `windows/src/extensions.rs`, `windows/src/extensions/` | Extensions on Windows. All ordinary tabs share what scripts they are given, private ones have a set without those of extensions. `host.rs` answers what `core/` asks, `popup.rs` is the window under a button, `tests.rs` the tests with real pages |
 | `windows/src/blocker.rs` | Ad blocking: the lists of the Linux version, compiled into WebKit's store in the profile, found again at the next start. Needs our own build of WebKit |
 | `windows/src/net.rs` | Downloads and requests the browser makes for itself, those of sync included, through Windows' own HTTP client |
 | `windows/src/fingerprint.rs` | Fingerprinting protection: `src/fingerprint.js` of the Linux version, with a seed that the page works out itself, as all pages share their scripts here |
@@ -200,7 +212,9 @@ On Windows: `. windows\env.ps1`, then `cargo test -p r3dbrowser-windows -p r3dbr
 in `windows/`, which runs the shared tests too. That is why `core/` and `widgets/` have no
 dev-dependencies: cargo gives a project outside the workspace only the crates the code itself needs.
 `cargo test -- --ignored real_pages`
-opens a real window for half a minute, with a throwaway profile. `content_rules_block_a_request` and
+opens a real window for half a minute, with a throwaway profile. `extensions_run` does the same with the sample
+extension the Linux version is tested with (`tests/extensions/probe`), and `a_store_page_adds_an_extension` with a
+store on this computer. `content_rules_block_a_request` and
 `ads_are_blocked`, run the same way, need our own build of WebKit, which `webkit-build.txt` names:
 WebKit's own build has content rule lists switched off. `ads_are_blocked` downloads the real
 filter lists and compiles them, which takes a minute or two. `video_plays` needs our build too,

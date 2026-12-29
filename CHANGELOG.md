@@ -21,6 +21,13 @@ release whose number is higher than its own.
   what syncs are there too. Windows locks the key to your data to your account on this computer.
 - Windows: a tab can be sent to another of your computers, with a right click on it, and one that is
   sent here opens in the background with a note. The menu lists what is open on the others.
+- Windows: extensions, made for Firefox or Chrome, as on Linux. "Add to R3DBrowser" on addons.mozilla.org
+  and in the Chrome Web Store adds one with a click, and Settings > Extensions takes a file or a folder.
+  The browser says what an extension may do before it is added, and asks again when it wants more. Their
+  buttons are in the toolbar, their options open in a tab, and those from a store are kept up to date.
+- Windows: extensions have no part in private windows, but for headers they add to requests, if you allow it.
+- Windows: an extension cannot take a picture of a page yet, and what it wants to tell you is shown in the
+  browser's own line under the tabs.
 - Windows has no payment cards, addresses and passkeys yet. Those you have on other computers stay as they
   are, and signing in to the account with a passkey works on Linux only.
 
