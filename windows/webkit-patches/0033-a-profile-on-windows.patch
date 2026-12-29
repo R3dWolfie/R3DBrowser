@@ -1,8 +1,35 @@
 WebKit can be built with a profile on Windows too: once with counters in it, and then again by what they counted.
 
 WebKit's build files have both for every system but this one, where the linker is not called through the compiler.
+Two files name the file that Apple's builds count into, which would stand in the way of the variable LLVM_PROFILE_FILE.
 windows/build-webkit.py says when each is used, and docs/WINDOWS-WEBKIT.md how the profile is made.
 
+diff --git a/Source/JavaScriptCore/runtime/InitializeThreading.cpp b/Source/JavaScriptCore/runtime/InitializeThreading.cpp
+index 92ed5f5..9601151 100644
+--- a/Source/JavaScriptCore/runtime/InitializeThreading.cpp
++++ b/Source/JavaScriptCore/runtime/InitializeThreading.cpp
+@@ -62,7 +62,7 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ 
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+ 
+-#if ENABLE(LLVM_PROFILE_GENERATION)
++#if ENABLE(LLVM_PROFILE_GENERATION) && !OS(WINDOWS)
+ #if PLATFORM(IOS_FAMILY)
+ #include <wtf/LLVMProfilingUtils.h>
+ extern "C" char __llvm_profile_filename[] = "%t/WebKitPGO/JavaScriptCore_%m_pid%p%c.profraw";
+diff --git a/Source/WebCore/bindings/js/ScriptController.cpp b/Source/WebCore/bindings/js/ScriptController.cpp
+index c7f1d0c..7c07f1e 100644
+--- a/Source/WebCore/bindings/js/ScriptController.cpp
++++ b/Source/WebCore/bindings/js/ScriptController.cpp
+@@ -97,7 +97,7 @@
+ 
+ #define SCRIPTCONTROLLER_RELEASE_LOG_ERROR(channel, fmt, ...) RELEASE_LOG_ERROR(channel, "%p - ScriptController::" fmt, this, ##__VA_ARGS__)
+ 
+-#if ENABLE(LLVM_PROFILE_GENERATION)
++#if ENABLE(LLVM_PROFILE_GENERATION) && !OS(WINDOWS)
+ #if PLATFORM(IOS_FAMILY)
+ #include <wtf/LLVMProfilingUtils.h>
+ extern "C" char __llvm_profile_filename[] = "%t/WebKitPGO/WebCore_%m_pid%p%c.profraw";
 diff --git a/Source/cmake/WebKitCommon.cmake b/Source/cmake/WebKitCommon.cmake
 index eb711f5..8ef7fd0 100644
 --- a/Source/cmake/WebKitCommon.cmake
