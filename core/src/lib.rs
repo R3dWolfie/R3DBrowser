@@ -14,6 +14,7 @@ pub mod firefox;
 pub mod history;
 pub mod logins;
 pub mod pip;
+pub mod reader;
 pub mod settings;
 pub mod store;
 pub mod sync;

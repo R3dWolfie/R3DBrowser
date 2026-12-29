@@ -83,7 +83,7 @@ const ACTIONS: &[Action] = &[
     action("last-tab", &["<Ctrl>9"], |b| b.select_tab(b.tabs.n_pages() - 1)),
     action("address", &["<Ctrl>l", "F6"], |b| b.focus_address()),
     action("bookmark", &["<Ctrl>d"], |b| b.toggle_bookmark()),
-    action("back", &["<Alt>Left"], |b| b.with_view(|v| v.back())),
+    action("back", &["<Alt>Left"], |b| b.go_back()),
     action("forward", &["<Alt>Right"], |b| b.with_view(|v| v.forward())),
     action("reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
     action("reload-all", &["<Ctrl><Shift>r", "<Ctrl>F5"], |b| b.reload(true)),
@@ -94,6 +94,7 @@ const ACTIONS: &[Action] = &[
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
+    action("reader-view", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
     action("picture-in-picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
     action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
     action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
@@ -178,6 +179,8 @@ pub struct Browser {
     pub printing: Cell<bool>,
     /// Whether the page in front is still loading.
     loading: Cell<bool>,
+    /// The buttons of reader view and the like.
+    pub tools: crate::covers::Tools,
 }
 
 impl std::ops::Deref for Browser {
@@ -284,6 +287,8 @@ impl Browser {
         header.pack_end(&downloads_button);
         let extension_bar = gtk::Box::builder().visible(false).build();
         header.pack_end(&extension_bar);
+        let tools = crate::covers::Tools::new();
+        header.pack_end(&tools.bar);
 
         let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
         let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -354,6 +359,7 @@ impl Browser {
             closed: RefCell::default(),
             printing: Cell::default(),
             loading: Cell::default(),
+            tools,
         });
         browser.shared.windows.borrow_mut().push(browser.clone());
         browser.apply_theme();
@@ -963,6 +969,7 @@ impl Browser {
         }
         self.find.set_search_mode(false);
         self.bar.reset(); // What was typed belonged to the tab that was in front.
+        self.look_for_article(&tab);
         self.tab_changed(&tab);
         if tab.is_blank() {
             // Ready to type in, but the list stays shut until it is asked for.
@@ -980,6 +987,7 @@ impl Browser {
         if self.tabs.selected_page().as_ref() != Some(tab.page()) {
             return;
         }
+        self.tools.show(tab);
         let (view, uri) = (tab.view(), tab.uri());
         self.back.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_back()));
         self.forward.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_forward()));
@@ -1107,7 +1115,7 @@ impl Browser {
         let this = self.clone();
         glib::idle_add_local_once(move || {
             // SAFETY: plain Win32 call.
-            if this.current().and_then(|tab| tab.view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
+            if this.current().and_then(|tab| tab.front_view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
                 this.downloads_button.popdown();
                 for menu in this.open_tab_menu().into_iter().chain(open_popover(this.extension_bar.upcast_ref())) {
@@ -1200,7 +1208,7 @@ impl Browser {
 
     pub fn focus_page(&self) {
         if let Some(tab) = self.current().filter(|tab| !tab.failed())
-            && let Some(view) = tab.view()
+            && let Some(view) = tab.front_view()
         {
             GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
             // SAFETY: the window lives as long as the view.
@@ -1677,7 +1685,7 @@ fn main_menu() -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Print…", "print"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu

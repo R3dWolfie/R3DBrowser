@@ -4,6 +4,7 @@
 mod autofill;
 mod backdrop;
 mod blocker;
+mod covers;
 mod browser;
 mod crash;
 mod default_browser;
@@ -23,6 +24,7 @@ mod page_tests;
 mod passwords;
 mod pip;
 mod print;
+mod reader;
 mod settings_window;
 mod shared;
 mod single;

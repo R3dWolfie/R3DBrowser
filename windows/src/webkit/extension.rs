@@ -522,6 +522,22 @@ extern "C" fn get_menu(_: Ref, proposed: Ref, new: *mut Ref, hit: Ref, _: Ref, i
     unsafe { *new = menu };
 }
 
+/// The menu of a page of the browser's own: nothing that opens a window of WebKit's, or loads again
+/// what was made here. What is left copies a link, a picture or what is selected.
+extern "C" fn get_plain_menu(_: Ref, proposed: Ref, new: *mut Ref, _: Ref, _: Ref, _: Info) {
+    const KEPT: [u32; 3] = [3, 6, 8]; // kWKContextMenuItemTagCopyLinkToClipboard, -CopyImageToClipboard and -Copy
+    let menu = Owned(wk!(WKMutableArrayCreate()));
+    for at in 0..wk!(WKArrayGetSize(proposed)) {
+        let item = wk!(WKArrayGetItemAtIndex(proposed, at));
+        if KEPT.contains(&wk!(WKContextMenuItemGetTag(item))) {
+            wk!(WKArrayAppendItem(menu.0, item));
+        }
+    }
+    let menu = wk!(WKRetain(menu.0));
+    // SAFETY: a place for one reference, which WebKit gives back.
+    unsafe { *new = menu };
+}
+
 extern "C" fn item_selected(_: Ref, item: Ref, info: Info) {
     let number = wk!(WKContextMenuItemGetTag(item)).checked_sub(FIRST_NUMBER);
     if let (Some(tab), Some(number)) = (tab(info), number) {
@@ -539,6 +555,13 @@ impl View {
     pub fn extend_menu(&self) {
         let info = std::ptr::without_provenance(self.id);
         let client = ContextMenuClient { version: 2, info, v0_get_menu: null(), item_selected, dismissed: null(), get_menu };
+        wk!(WKPageSetPageContextMenuClient(self.page, &client));
+    }
+
+    /// From now on the page's menu only copies.
+    pub fn plain_menu(&self) {
+        let info = std::ptr::without_provenance(self.id);
+        let client = ContextMenuClient { version: 2, info, v0_get_menu: null(), item_selected, dismissed: null(), get_menu: get_plain_menu };
         wk!(WKPageSetPageContextMenuClient(self.page, &client));
     }
 }

@@ -84,9 +84,13 @@ pub async fn go(browser: &Rc<Browser>, uri: &str, titled: &str) {
 
 /// What the body of a function returns in the page in front, in the world of our scripts.
 pub async fn ask(browser: &Browser, body: &str) -> String {
+    ask_view(&browser.current().and_then(|tab| tab.view()).expect("a page is in front"), body).await
+}
+
+/// The same in any page.
+pub async fn ask_view(view: &crate::webkit::View, body: &str) -> String {
     let said: Rc<RefCell<Option<String>>> = Rc::default();
     let heard = said.clone();
-    let view = browser.current().and_then(|tab| tab.view()).expect("a page is in front");
     view.call(body, &[], move |now| drop(heard.replace(Some(now.unwrap_or_else(|| "no answer".into())))));
     until(&format!("the page answers: {}", body.chars().take(60).collect::<String>()), || said.borrow().is_some()).await;
     said.take().unwrap()
@@ -189,5 +193,101 @@ mod pip {
             app.quit();
         });
         passed("a_video_plays_on_in_a_window_of_its_own");
+    }
+}
+
+mod reader {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    const ARTICLE: &str = r#"<!doctype html><html lang="en"><head><title>How Ducks Sleep - The Pond</title>
+<meta property="og:site_name" content="The Pond"><meta name="author" content="Mallory Drake">
+<script>window.alive = 1;</script></head>
+<body><nav><a href="/">Home</a> <a href="/about">About</a></nav>
+<article><h1>How Ducks Sleep</h1>
+<p>Ducks sleep with one eye open, and the half of the brain behind it awake. PARAGRAPH</p>
+<p><img src="/duck.png" alt="A duck" onerror="document.documentElement.dataset.ran = 'img'"> PARAGRAPH</p>
+<p>Read <a id="next" href="/next">the next part</a>, or <a id="evil" href="javascript:document.documentElement.dataset.ran='link'">this</a>. PARAGRAPH</p>
+<p>PARAGRAPH</p><p>PARAGRAPH</p><p>PARAGRAPH</p>
+<script>document.documentElement.dataset.ran = 'script'</script>
+</article><footer style="height:3000px">Footer</footer></body></html>"#;
+
+    /// An article is found, shown alone in a page that runs nothing, and the page under it stays.
+    #[test]
+    #[ignore]
+    fn reader_view_shows_the_article_and_back_returns_to_the_page() {
+        let (_data, app, browser) = start();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let noted = asked.clone();
+        let site = serve(move |path| {
+            noted.lock().unwrap().push(path.to_string());
+            let filler = "The ducks at the end of a row keep the eye that faces away from the others open, and turn round now and then to rest the other half. ".repeat(4);
+            match path {
+                "/plain" => html("<!doctype html><title>Plain</title><body><input></body>"),
+                "/next" => html("<!doctype html><title>Next</title><p>Next."),
+                // No such picture: its "onerror" would run, if anything did.
+                "/duck.png" => None,
+                _ => html(&ARTICLE.replace("PARAGRAPH", &filler)),
+            }
+        });
+        let hits = |path: &str| asked.lock().unwrap().iter().filter(|asked| *asked == path).count();
+        glib::MainContext::default().block_on(async {
+            // A page that is no article has no button, and the command says why nothing happens.
+            go(&browser, &format!("{site}/plain"), "Plain").await;
+            let tab = browser.current().unwrap();
+            until("the plain page was looked at", || tab.readerable.get() == Some(false)).await;
+            browser.toggle_reader();
+            pause(500).await;
+            assert!(tab.reader().is_none(), "a page without an article has no reader view");
+
+            let uri = format!("{site}/article");
+            go(&browser, &uri, "How Ducks Sleep - The Pond").await;
+            until("the article is found", || tab.readerable.get() == Some(true)).await;
+            let view = tab.view().unwrap();
+            gtk::prelude::WidgetExt::activate_action(browser.window(), "win.reader-view", None).unwrap();
+            until("reader view opens", || tab.reader().is_some()).await;
+            let reader = tab.reader().unwrap();
+            until("the article is in it", || !reader.is_loading() && reader.title() == "How Ducks Sleep - The Pond").await;
+            until("the article is shown and the page under it is not", || unsafe { IsWindowVisible(reader.window()) != 0 && IsWindowVisible(view.window()) == 0 }).await;
+            assert_eq!(ask_view(&reader, "return document.querySelector('h1').textContent").await, "How Ducks Sleep - The Pond");
+            assert_eq!(ask_view(&reader, "return document.querySelector('.site').textContent").await, "The Pond");
+            assert_eq!(ask_view(&reader, "return document.querySelector('.about').textContent").await, "Mallory Drake · 3 min read");
+            let text = ask_view(&reader, "return document.querySelector('article').textContent").await;
+            assert!(text.contains("one eye open") && !text.contains("Footer") && !text.contains("About"), "{text}");
+            // The tab still names the real page.
+            assert_eq!(tab.uri(), uri);
+
+            // Pictures are fetched; nothing in the article runs, and none of our scripts for pages is there.
+            until("the article's picture is asked for again", || hits("/duck.png") >= 2).await;
+            pause(300).await;
+            assert_eq!(ask_view(&reader, "return document.querySelector('img').src").await, format!("{site}/duck.png"));
+            assert_eq!(ask_view(&reader, "return String(document.documentElement.dataset.ran)").await, "undefined", "a script ran in reader view");
+            // Its looks are the browser's: the style sheet is there, with the text size of the settings.
+            let size = "return String(Math.round(parseFloat(getComputedStyle(document.documentElement).fontSize) * 10))";
+            assert_eq!(ask_view(&reader, size).await, "180");
+            browser.reader_text_size(true);
+            pause(500).await;
+            assert_eq!(ask_view(&reader, size).await, "198", "the open article follows the text size");
+            assert_eq!(browser.settings.borrow().reader_text_size, 110);
+
+            // Back closes reader view, and the page is as it was.
+            browser.go_back();
+            until("the page is back", || tab.reader().is_none() && unsafe { IsWindowVisible(view.window()) != 0 }).await;
+            assert_eq!(title(&browser), "How Ducks Sleep - The Pond");
+            assert_eq!(ask(&browser, "return String(document.documentElement.dataset.ran)").await, "script", "the page itself was left alone");
+
+            // A link in the article opens in the tab, as a link of the page would.
+            browser.toggle_reader();
+            until("reader view once more", || tab.reader().is_some_and(|reader| !reader.is_loading() && !reader.title().is_empty())).await;
+            let reader = tab.reader().unwrap();
+            // A click that WebKit takes for the user's: only such a one leads anywhere.
+            ask_view(&reader, "document.getElementById('evil').click(); document.getElementById('next').click(); return ''").await;
+            until("the link opens in the tab", || title(&browser) == "Next").await;
+            until("reader view has closed", || tab.reader().is_none()).await;
+            assert_eq!(tab.uri(), format!("{site}/next"));
+            app.quit();
+        });
+        passed("reader_view_shows_the_article_and_back_returns_to_the_page");
     }
 }

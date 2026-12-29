@@ -76,10 +76,12 @@ api! {
     WKPreferencesSetDeveloperExtrasEnabled(Ref, bool);
     WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(Ref, bool);
     WKPreferencesSetFullScreenEnabled(Ref, bool);
+    WKPreferencesSetJavaScriptMarkupEnabled(Ref, bool);
     WKPreferencesSetAsynchronousSpellCheckingEnabled(Ref, bool);
     WKTextCheckerSetSpellCheckingLanguages(Ref);
     WKPageConfigurationCreate() -> Ref;
     WKPageConfigurationSetWebsiteDataStore(Ref, Ref);
+    WKPageConfigurationGetWebsiteDataStore(Ref) -> Ref;
     WKPageConfigurationSetContext(Ref, Ref);
     WKPageConfigurationSetPreferences(Ref, Ref);
     WKPageConfigurationSetUserContentController(Ref, Ref);
@@ -147,6 +149,7 @@ api! {
     WKPageSetCustomBackingScaleFactor(Ref, f64);
     WKPageForceRepaint(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKPageLoadURL(Ref, Ref);
+    WKPageLoadHTMLString(Ref, Ref, Ref);
     WKPageLoadURLRequest(Ref, Ref);
     WKPageObserveResourceLoads(Ref, Option<extern "C" fn(*const extension::RawLoad, Info)>, Info);
     WKPageSetPageContextMenuClient(Ref, *const extension::ContextMenuClient);
@@ -254,6 +257,8 @@ macro_rules! wk {
 // The path is for the example, which takes this file from here.
 #[path = "webkit/extension.rs"]
 pub mod extension;
+#[path = "webkit/plain.rs"]
+pub mod plain;
 #[path = "webkit/sandbox.rs"]
 mod sandbox;
 

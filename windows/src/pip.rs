@@ -86,20 +86,6 @@ fn without_shadow(window: &adw::Window, with: Rectangle) -> Rectangle {
     (with.0 + left, with.1 + top, with.2 - 2 * left, with.3 - 2 * top)
 }
 
-/// Puts WebKit's window over the empty area of the small window, in real pixels.
-fn fit(view: &View, area: &gtk::DrawingArea) {
-    let Some(native) = area.native() else { return };
-    let (Some(bounds), Some(surface)) = (area.compute_bounds(&native), native.surface()) else { return };
-    let (left, top) = native.surface_transform();
-    let scale = surface.scale();
-    let pixels = |value: f64| (value * scale).round() as i32;
-    let (x, y) = (pixels(bounds.x() as f64 + left), pixels(bounds.y() as f64 + top));
-    let right = pixels(bounds.x() as f64 + left + bounds.width() as f64);
-    let bottom = pixels(bounds.y() as f64 + top + bounds.height() as f64);
-    view.set_scale(scale);
-    view.place(x, y, right - x, bottom - y);
-}
-
 /// Makes the play button say what a press will do.
 fn show_state(play: &gtk::Button, state: &str) {
     let paused = state == "paused";
@@ -338,6 +324,7 @@ impl Browser {
         area.add_controller(drag);
 
         // The note where the page was. Showing it hides the page, which then changes its window.
+        tab.close_reader();
         tab.show_pip_note();
         view.move_to(small);
         // Clicks are for the window: it is dragged by any part of it.
@@ -348,14 +335,14 @@ impl Browser {
             move |area, _, _| {
                 let area = area.clone();
                 // The place in the window is only known once the layout is done.
-                glib::idle_add_local_once(move || fit(&view, &area));
+                glib::idle_add_local_once(move || crate::covers::fit(&view, &area));
             }
         ));
         area.connect_map(clone!(
             #[weak]
             view,
             move |area| {
-                fit(&view, area);
+                crate::covers::fit(&view, area);
                 view.set_visible(true);
             }
         ));

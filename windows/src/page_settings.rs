@@ -26,8 +26,28 @@ fn group(page: &adw::PreferencesPage, title: &str, description: &str) -> adw::Pr
     group
 }
 
+/// A number to set, which holds at once.
+fn number(browser: &Rc<Browser>, title: &str, subtitle: &str, (least, most, step): (f64, f64, f64), now: f64, set: fn(&Rc<Browser>, f64)) -> adw::SpinRow {
+    let row = adw::SpinRow::with_range(least, most, step);
+    row.set_title(title);
+    row.set_subtitle(subtitle);
+    row.set_value(now);
+    row.connect_value_notify(clone!(
+        #[weak]
+        browser,
+        move |row| set(&browser, row.value())
+    ));
+    row
+}
+
 /// Adds them to the page of general settings.
 pub fn add(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
+    let sizes = r3dbrowser_core::reader::SIZES;
+    let reader = group(page, "Reader View", "");
+    let now = browser.settings.borrow().reader_text_size.clamp(sizes.0, sizes.1);
+    reader.add(&number(browser, "Reader view text size", "In percent. The A− and A+ buttons of reader view change it too", (sizes.0.into(), sizes.1.into(), 10.0), now.into(), |browser, size| {
+        browser.set_reader_text_size(size as u32)
+    }));
     let pip = group(page, "Picture-in-Picture", "");
     pip.add(&switch(
         browser,

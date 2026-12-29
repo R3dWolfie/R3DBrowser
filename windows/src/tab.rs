@@ -53,6 +53,10 @@ pub struct Tab {
     recorded: RefCell<String>,
     /// Its video is in a small window of its own, and its page with it.
     pub pip: RefCell<Option<crate::pip::Pip>>,
+    /// The article of its page, while reader view is open.
+    pub reader: RefCell<Option<crate::reader::Reader>>,
+    /// Whether its page looks like an article, once that is known.
+    pub readerable: Cell<Option<bool>>,
 }
 
 impl Tab {
@@ -88,6 +92,8 @@ impl Tab {
             queued: Cell::default(),
             recorded: RefCell::default(),
             pip: RefCell::default(),
+            reader: RefCell::default(),
+            readerable: Cell::default(),
         });
         tab.area.connect_resize(clone!(
             #[weak]
@@ -203,7 +209,7 @@ impl Tab {
             return self.show_own(); // Once more.
         }
         if self.owner.take().is_some() {
-            self.end_pip();
+            self.page_goes();
             drop(self.view.take()); // An extension's page and an ordinary one have nothing in common.
         }
         self.uri.replace(uri.into());
@@ -218,7 +224,7 @@ impl Tab {
     /// Has it show another address once it is looked at: in a page of its own for the extension
     /// `owner`, or an ordinary one.
     pub fn replace(&self, uri: &str, owner: Option<String>) {
-        self.end_pip();
+        self.page_goes();
         drop(self.view.take());
         self.close_list();
         self.session.take();
@@ -315,7 +321,7 @@ impl Tab {
 
     /// Lets go of the page and its process, but not of where it was.
     pub fn sleep(&self) {
-        self.end_pip();
+        self.page_goes();
         let Some(view) = self.view.take() else { return };
         self.close_list();
         if !self.failed.take() && self.owner.borrow().is_none() {
@@ -329,7 +335,7 @@ impl Tab {
 
     /// Back to a blank tab.
     pub fn make_blank(&self) {
-        self.end_pip();
+        self.page_goes();
         drop(self.view.take());
         self.owner.take();
         self.uri.take();
@@ -481,6 +487,7 @@ impl Events for Link {
 
     fn started(&self) {
         self.with(|tab, browser| {
+            tab.close_reader();
             tab.failed.set(false);
             tab.stack.set_visible_child_name("web");
             tab.changed();
@@ -495,6 +502,8 @@ impl Events for Link {
                 tab.here.replace(view.shown());
             }
             extensions::loaded(&browser, &tab, Load::Committed);
+            tab.readerable.set(None);
+            tab.close_reader();
             if tab.in_pip() {
                 // A page that goes elsewhere takes its video along. Later: WebKit is still calling.
                 let tab = tab.clone();
@@ -511,7 +520,10 @@ impl Events for Link {
     }
 
     fn finished(&self) {
-        self.with(|tab, browser| extensions::loaded(&browser, &tab, Load::Finished));
+        self.with(|tab, browser| {
+            extensions::loaded(&browser, &tab, Load::Finished);
+            browser.look_for_article(&tab);
+        });
     }
 
     fn moved(&self) {
