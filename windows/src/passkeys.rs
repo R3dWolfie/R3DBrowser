@@ -31,6 +31,7 @@ const PASSKEY: &str = "passkey";
 /// version does the same with a way to the browser that answers by itself, which WebKit's
 /// interface for Windows does not have.
 pub const BRIDGE: &str = r#"(() => {
+  if (!isSecureContext) return; // Pages without encryption have no passkeys.
   // Made anew for every document, and known to nobody else.
   const word = crypto.randomUUID();
   globalThis.r3dPasskeys = (to, answer) => {

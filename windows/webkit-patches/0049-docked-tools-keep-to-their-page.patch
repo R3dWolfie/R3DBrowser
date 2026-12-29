@@ -1,0 +1,110 @@
+Docked developer tools keep to their page.
+
+The Windows port took all of the application's window for the page and the tools, also the part of it that is only
+the shadow around it, so both stuck out to the right and below. Now it is what the page covered before.
+
+Docked tools stayed on screen when the application showed another page in the place of theirs, as another tab.
+They go and come with their page now, and move with it into another window.
+
+To try it: F12 in one tab, change to another and back, make the window larger, undock and dock the tools, close
+them.
+
+diff --git a/Source/WebKit/UIProcess/Inspector/win/WebInspectorUIProxyWin.cpp b/Source/WebKit/UIProcess/Inspector/win/WebInspectorUIProxyWin.cpp
+index 730e1ff..0c04075 100644
+--- a/Source/WebKit/UIProcess/Inspector/win/WebInspectorUIProxyWin.cpp
++++ b/Source/WebKit/UIProcess/Inspector/win/WebInspectorUIProxyWin.cpp
+@@ -65,15 +65,22 @@ struct InspectedWindowInfo {
+     int parentHeight;
+ };
+ 
+-static InspectedWindowInfo getInspectedWindowInfo(HWND inspectedWindow, HWND parentWindow)
++static InspectedWindowInfo getInspectedWindowInfo(HWND inspectedWindow, HWND parentWindow, HWND inspectorWindow)
+ {
+     RECT rect;
+     ::GetClientRect(inspectedWindow, &rect);
+     ::MapWindowPoints(inspectedWindow, parentWindow, (LPPOINT)&rect, 2);
+ 
+-    RECT parentRect;
+-    ::GetClientRect(parentWindow, &parentRect);
+-    return { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, parentRect.right - parentRect.left, parentRect.bottom - parentRect.top };
++    // The application may have given the page only a part of its window, and leave a shadow around all of it.
++    // What the page covers, together with the inspector while that is docked, is all there is for the two.
++    RECT both = rect;
++    if (::GetParent(inspectorWindow) == parentWindow) {
++        RECT inspectorRect;
++        ::GetClientRect(inspectorWindow, &inspectorRect);
++        ::MapWindowPoints(inspectorWindow, parentWindow, (LPPOINT)&inspectorRect, 2);
++        ::UnionRect(&both, &rect, &inspectorRect); // One without a size does not count.
++    }
++    return { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, both.right, both.bottom };
+ }
+ 
+ static String systemErrorMessage(DWORD errorCode)
+@@ -141,12 +148,21 @@ void WebInspectorUIProxy::windowReceivedMessage(HWND hwnd, UINT msg, WPARAM, LPA
+ 
+         auto windowPos = reinterpret_cast<WINDOWPOS*>(lParam);
+ 
++        // It goes and comes with its page, as when the application shows another one in the same place.
++        if (windowPos->flags & SWP_HIDEWINDOW)
++            ::ShowWindow(m_inspectorViewWindow, SW_HIDE);
++        else if (windowPos->flags & SWP_SHOWWINDOW)
++            ::ShowWindow(m_inspectorViewWindow, SW_SHOWNA);
++
+         if (windowPos->flags & SWP_NOSIZE)
+             return;
+ 
++        // And into another window.
+         HWND parent = GetParent(hwnd);
+-        RECT parentRect;
+-        GetClientRect(parent, &parentRect);
++        if (parent != m_inspectedViewParentWindow) {
++            m_inspectedViewParentWindow = parent;
++            ::SetParent(m_inspectorViewWindow, parent);
++        }
+ 
+         RECT inspectorRect;
+         GetClientRect(m_inspectorViewWindow, &inspectorRect);
+@@ -299,7 +315,7 @@ RefPtr<WebPageProxy> WebInspectorUIProxy::platformCreateFrontendPage()
+         nullptr, // didRemoveNavigationGestureSnapshot
+     };
+ 
+-    RECT r = { 0, 0, static_cast<LONG>(initialWindowWidth), static_cast<LONG>(initialWindowHeight) };
++    RECT r = { }; // It gets its size when it is docked, or put into a window of its own.
+     RefPtr page = inspectedPage();
+     m_inspectedViewWindow = reinterpret_cast<HWND>(page->viewWidget());
+     m_inspectedViewParentWindow = ::GetParent(m_inspectedViewWindow);
+@@ -375,6 +391,7 @@ void WebInspectorUIProxy::platformAttach()
+     auto deviceScaleFactor = protect(inspectorPage())->deviceScaleFactor();
+ 
+     if (m_inspectorDetachWindow && ::GetParent(m_inspectorViewWindow) == m_inspectorDetachWindow) {
++        ::SetWindowPos(m_inspectorViewWindow, 0, 0, 0, 0, 0, SWP_NOZORDER);
+         ::SetParent(m_inspectorViewWindow, m_inspectedViewParentWindow);
+         ::ShowWindow(m_inspectorDetachWindow, SW_HIDE);
+     }
+@@ -413,7 +430,7 @@ void WebInspectorUIProxy::platformDetach()
+ 
+     RECT rect;
+     ::GetClientRect(m_inspectorDetachWindow, &rect);
+-    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow);
++    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow, m_inspectorViewWindow);
+     ::SetParent(m_inspectorViewWindow, m_inspectorDetachWindow);
+     ::SetWindowPos(m_inspectorViewWindow, 0, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOZORDER);
+     ::SetWindowPos(m_inspectedViewWindow, 0, windowInfo.left, windowInfo.top, windowInfo.parentWidth - windowInfo.left, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
+@@ -426,7 +443,7 @@ void WebInspectorUIProxy::platformSetAttachedWindowHeight(unsigned height)
+ {
+     auto deviceScaleFactor = protect(inspectorPage())->deviceScaleFactor();
+     height *= deviceScaleFactor;
+-    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow);
++    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow, m_inspectorViewWindow);
+     ::SetWindowPos(m_inspectorViewWindow, 0, windowInfo.left, windowInfo.parentHeight - height, windowInfo.parentWidth - windowInfo.left, height, SWP_NOZORDER);
+     ::SetWindowPos(m_inspectedViewWindow, 0, windowInfo.left, windowInfo.top, windowInfo.parentWidth - windowInfo.left, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
+ }
+@@ -435,7 +452,7 @@ void WebInspectorUIProxy::platformSetAttachedWindowWidth(unsigned width)
+ {
+     auto deviceScaleFactor = protect(inspectorPage())->deviceScaleFactor();
+     width *= deviceScaleFactor;
+-    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow);
++    auto windowInfo = getInspectedWindowInfo(m_inspectedViewWindow, m_inspectedViewParentWindow, m_inspectorViewWindow);
+     ::SetWindowPos(m_inspectorViewWindow, 0, windowInfo.parentWidth - width, windowInfo.top, width, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
+     ::SetWindowPos(m_inspectedViewWindow, 0, windowInfo.left, windowInfo.top, windowInfo.parentWidth - windowInfo.left, windowInfo.parentHeight - windowInfo.top, SWP_NOZORDER);
+ }
