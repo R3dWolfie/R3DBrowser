@@ -27,6 +27,18 @@ pub struct Requests {
     link: RefCell<Option<(gtk::Popover, gtk::Label)>>,
 }
 
+#[cfg(test)]
+impl Requests {
+    /// The calendar that is open.
+    pub fn calendar(&self) -> Option<gtk::Calendar> {
+        self.picker.borrow().as_ref().and_then(|picker| picker.popover.child()).and_downcast()
+    }
+
+    pub fn suggestions(&self) -> Option<gtk::ListBox> {
+        self.picker.borrow().as_ref().and_then(|picker| picker.list.clone())
+    }
+}
+
 struct Picker {
     popover: gtk::Popover,
     /// The suggestions, if it shows some.
@@ -189,6 +201,20 @@ impl Tab {
 
     // ---- What fields are filled in with ----
 
+    /// Whether this is the window of what is shown for a field.
+    pub fn picks_in(&self, surface: &gdk::Surface) -> bool {
+        self.requests.picker.borrow().as_ref().is_some_and(|picker| picker.popover.surface().as_ref() == Some(surface))
+    }
+
+    /// Escape: closes what is shown for a field. Returns whether something was.
+    pub fn escape_picker(&self) -> bool {
+        let popover = self.requests.picker.borrow().as_ref().map(|picker| picker.popover.clone()).filter(|popover| popover.is_mapped());
+        if let Some(popover) = &popover {
+            popover.popdown();
+        }
+        popover.is_some()
+    }
+
     fn close_picker(&self) {
         if let Some(picker) = self.requests.picker.take() {
             picker.popover.popdown();
@@ -222,15 +248,15 @@ impl Tab {
                 }
             }
         );
-        let popover = gtk::Popover::builder().has_arrow(false).position(gtk::PositionType::Bottom).halign(gtk::Align::Start).build();
+        // The keyboard stays with the field: without it, WebKit takes the field for left and ends this.
+        // It ends it too when the user clicks elsewhere in the page.
+        let popover = gtk::Popover::builder().has_arrow(false).autohide(false).can_focus(false).position(gtk::PositionType::Bottom).halign(gtk::Align::Start).build();
         let mut list = None;
         match request.kind.as_str() {
             "date" if ["date", "datetime-local"].contains(&request.of.as_str()) => popover.set_child(Some(&calendar(&request, answer.clone()))),
             "color" => popover.set_child(Some(&colours(&request, answer.clone()))),
             "list" => {
-                // The keyboard stays with the field, which says which keys are meant for the list.
-                popover.set_autohide(false);
-                popover.set_can_focus(false);
+                // The field says which keys are meant for the list.
                 let rows = suggestions(&request, answer.clone());
                 popover.add_css_class("suggestions");
                 popover.set_child(Some(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(260).width_request(request.width.max(160)).child(&rows).build()));

@@ -201,8 +201,8 @@ pub struct Browser {
     /// What is told about a site when its lock is clicked.
     about_site: glib::WeakRef<gtk::Popover>,
     find: gtk::SearchBar,
-    find_entry: gtk::SearchEntry,
-    find_count: gtk::Label,
+    pub find_entry: gtk::SearchEntry,
+    pub find_count: gtk::Label,
     note: adw::Banner,
     /// What the note's button does: shows a download in its folder, or asks about a crash.
     noted: RefCell<Option<Noted>>,
@@ -539,7 +539,13 @@ impl Browser {
         click.connect_pressed(clone!(
             #[weak(rename_to = this)]
             self,
-            move |_, _, _, _| this.take_keyboard()
+            move |gesture, _, _, _| {
+                // But for what is shown for a field of the page, which would close.
+                let surface = gesture.current_event().and_then(|event| event.surface());
+                if !surface.is_some_and(|surface| this.current().is_some_and(|tab| tab.picks_in(&surface))) {
+                    this.take_keyboard();
+                }
+            }
         ));
         self.window.add_controller(click);
         // The side buttons of a mouse, over the bars. GTK has numbered them in two ways.
@@ -787,6 +793,7 @@ impl Browser {
             .gesture-ink { color: var(--ink-800); }
             popover.page-panel-window > contents { padding: 0; border: none; background: none; box-shadow: none; }
             popover.page-panel-window .page-panel { margin: 0; }
+            popover.link-address > contents { padding: 3px 10px; border-radius: 6px; }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
         crate::page_menu::dress(manager.is_dark());
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::layout::css() + &crate::containers::css()));
@@ -1216,6 +1223,9 @@ impl Browser {
     /// login field, or Esc to end full screen. Returns whether it was.
     pub fn page_key(self: &Rc<Self>, key: u16) -> bool {
         if self.current().is_some_and(|tab| self.list_key(&tab, key)) {
+            return true;
+        }
+        if key == VK_ESCAPE && self.current().is_some_and(|tab| tab.escape_picker()) {
             return true;
         }
         let full = key == VK_ESCAPE && self.full_screen.borrow().is_some();

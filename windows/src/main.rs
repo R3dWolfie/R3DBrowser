@@ -50,6 +50,8 @@ mod pip;
 mod print;
 mod privacy;
 mod reader;
+#[cfg(test)]
+mod request_tests;
 mod requests;
 mod saving;
 mod selection;

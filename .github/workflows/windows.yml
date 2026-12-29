@@ -273,6 +273,15 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_chosen_file_is_read
+      - name: Test clicks on links, questions of pages, downloads and private windows
+        working-directory: windows
+        timeout-minutes: 12
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          foreach ($test in "links_open_as_they_are_clicked", "pages_ask_the_user", "downloads_are_kept_and_tried_again", "private_windows_know_nothing_of_each_other") {
+            cargo test --locked -- --ignored --nocapture $test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Test copying, pasting and dropping
         working-directory: windows
         timeout-minutes: 8
