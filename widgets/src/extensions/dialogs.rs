@@ -9,8 +9,19 @@ use r3dbrowser_core::extensions::store::{self, Origin};
 use r3dbrowser_core::extensions::{self, search};
 use std::rc::Rc;
 
-/// Shows a dialog and waits for the answer.
+/// Shows a dialog and waits for the answer. A window of its own belongs to the browser's window used
+/// last: it opens over that one, and cannot get lost behind it.
 async fn answer(dialog: adw::AlertDialog, over: &Place) -> gtk::glib::GString {
+    if over.is_none() {
+        dialog.connect_root_notify(|dialog| {
+            let app = gio::Application::default().and_downcast::<gtk::Application>();
+            let window = dialog.root().and_downcast::<gtk::Window>();
+            if let (Some(window), Some(browser)) = (window, app.and_then(|app| app.active_window())) {
+                window.set_transient_for(Some(&browser));
+                window.set_modal(true);
+            }
+        });
+    }
     dialog.choose_future(over.as_ref()).await
 }
 
@@ -176,7 +187,10 @@ mod tests {
     #[test]
     #[ignore]
     fn a_question_without_a_window_gets_its_own() {
-        adw::init().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = adw::ApplicationWindow::builder().application(&app).default_width(600).default_height(400).build();
+        browser.present();
         glib::MainContext::default().block_on(async {
             for response in ["allow", "deny"] {
                 let done = Rc::new(Cell::new(None));
@@ -193,6 +207,8 @@ mod tests {
                     }
                 }
                 let dialog = dialog.expect("the question is shown");
+                let window = dialog.root().and_downcast::<gtk::Window>().unwrap();
+                assert!(window.transient_for().as_ref() == Some(browser.upcast_ref()) && window.is_modal(), "it can get lost");
                 assert!(dialog.body().contains("Probe wants to do the following.") && done.get().is_none());
                 dialog.set_close_response(response);
                 dialog.close();

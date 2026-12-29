@@ -394,6 +394,8 @@ async fn answer(response: &'static str) {
     })
     .await;
     let dialog = found.take().unwrap();
+    let over = dialog.root().and_downcast::<gtk::Window>().unwrap().transient_for();
+    assert!(over.is_some_and(|window| window.is::<adw::ApplicationWindow>()), "it can get lost behind the browser");
     assert!(dialog.has_response(response));
     pause(300).await;
     dialog.set_close_response(response);
