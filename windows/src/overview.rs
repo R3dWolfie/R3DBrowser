@@ -153,9 +153,72 @@ fn card(browser: &Rc<Browser>, tab: &Rc<Tab>) -> gtk::Widget {
         open.add_css_class(&group.class());
         open.set_tooltip_text(Some(&format!("{} ({})", page.title(), group.label())));
     }
+    // What the strip shows beside a title too: that it makes sound or is muted, and that it is pinned.
+    let marks = gtk::Box::builder().spacing(4).halign(gtk::Align::Start).valign(gtk::Align::Start).margin_top(6).margin_start(6).build();
+    if page.is_pinned() {
+        marks.append(&gtk::Image::builder().icon_name("view-pin-symbolic").tooltip_text("Pinned").build());
+    }
+    if tab.is_muted() || tab.view().is_some_and(|view| view.plays_sound()) {
+        let sound = gtk::Button::builder().icon_name(if tab.is_muted() { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" }).css_classes(["flat", "circular"]).build();
+        sound.set_tooltip_text(Some(if tab.is_muted() { "Unmute" } else { "Mute" }));
+        sound.connect_clicked(clone!(
+            #[weak]
+            browser,
+            #[weak]
+            tab,
+            move |_| {
+                tab.set_muted(!tab.is_muted());
+                browser.overview().refresh(&browser);
+            }
+        ));
+        marks.append(&sound);
+    }
     let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close tab").halign(gtk::Align::End).valign(gtk::Align::Start).css_classes(["flat", "circular", "tab-close"]).build();
     let over = gtk::Overlay::builder().child(&open).build();
     over.add_overlay(&close);
+    over.add_overlay(&marks);
+    let menu = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+    menu.connect_pressed(clone!(
+        #[weak]
+        browser,
+        #[weak]
+        tab,
+        #[weak]
+        over,
+        move |gesture, _, x, y| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            browser.show_card_menu(&tab, over.upcast_ref(), x, y);
+        }
+    ));
+    over.add_controller(menu);
+    // Dragged onto another card, it goes to that one's place.
+    let drag = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    drag.connect_prepare(clone!(
+        #[strong]
+        page,
+        move |_, _, _| Some(gdk::ContentProvider::for_value(&page.to_value()))
+    ));
+    over.add_controller(drag);
+    let drop = gtk::DropTarget::new(adw::TabPage::static_type(), gdk::DragAction::MOVE);
+    drop.connect_drop(clone!(
+        #[weak]
+        browser,
+        #[strong]
+        page,
+        #[upgrade_or]
+        false,
+        move |_, dragged, _, _| {
+            let Ok(dragged) = dragged.get::<adw::TabPage>() else { return false };
+            let ours = browser.tab_of(&dragged).is_some_and(|tab| browser.in_view(&tab));
+            if !ours || dragged == page || dragged.is_pinned() != page.is_pinned() {
+                return false;
+            }
+            browser.tabs.reorder_page(&dragged, browser.tabs.page_position(&page));
+            glib::idle_add_local_once(move || browser.overview().refresh(&browser));
+            true
+        }
+    ));
+    over.add_controller(drop);
     open.connect_clicked(clone!(
         #[weak]
         browser,

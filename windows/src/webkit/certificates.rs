@@ -18,11 +18,11 @@ impl Engine {
     }
 
     /// Takes a certificate, in DER, for that of a host from now on; none takes it away again. For
-    /// the ordinary tabs and those of containers, or for the private ones alone, which forget it
-    /// with all else when the last private window has closed.
+    /// the ordinary tabs and those of containers, or for those of private windows alone, which
+    /// forget it with all else when they close.
     pub fn accept_certificate(&self, private: bool, host: &str, certificate: Option<&[u8]>) {
         if private {
-            if let Some(configuration) = &*self.private.borrow() {
+            for configuration in self.private.borrow().values() {
                 tell(wk!(WKPageConfigurationGetWebsiteDataStore(configuration.0)), host, certificate);
             }
             return;

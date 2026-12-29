@@ -119,6 +119,7 @@ impl Popup {
                 true
             }),
             Rc::new(|| {}),
+            Rc::new(|_| {}),
         );
         popup.view.replace(Some(view));
         popup.area.connect_resize(clone!(

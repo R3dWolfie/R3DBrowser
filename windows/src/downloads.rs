@@ -200,7 +200,7 @@ impl Events for Asked {
         match self.0.upgrade().and_then(|fetch| fetch.browser.upgrade()) {
             Some(browser) => {
                 let site = site.to_string();
-                glib::idle_add_local_once(move || crate::dialogs::ask(browser.window(), &site, question, answer));
+                glib::idle_add_local_once(move || crate::dialogs::question(browser.window(), &site, question, answer).present());
             }
             None => answer(None),
         }
@@ -240,7 +240,7 @@ impl Host for Browser {
 
     fn fetch(self: &Rc<Self>, uri: &str) {
         let fetch = Rc::new(Fetch { browser: Rc::downgrade(self), downloads: self.downloads.clone(), item: self.downloads.add(self, uri), view: OnceCell::new() });
-        let view = View::new(self.engine(), self.private, self.hwnd(), Rc::new(Asked(Rc::downgrade(&fetch))));
+        let view = View::new(self.engine(), self.private_number(), self.hwnd(), Rc::new(Asked(Rc::downgrade(&fetch))));
         view.load(uri);
         let _ = fetch.view.set(view);
         let (weak, downloads, item) = (Rc::downgrade(&fetch), self.downloads.clone(), fetch.item.clone());

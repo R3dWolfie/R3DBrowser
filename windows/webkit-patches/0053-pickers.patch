@@ -131,7 +131,7 @@ index dd6e484..3cddb94 100644
      void exitAcceleratedCompositingMode() override;
 diff --git a/Source/WebKit/UIProcess/win/WebPickersWin.cpp b/Source/WebKit/UIProcess/win/WebPickersWin.cpp
 new file mode 100644
-index 0000000..43b2c93
+index 0000000..5e20db3
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/win/WebPickersWin.cpp
 @@ -0,0 +1,240 @@
@@ -222,8 +222,8 @@ index 0000000..43b2c93
 +        return;
 +
 +    Ref object = request("date"_s, parameters.anchorRectInMainFrameView);
-+    object->setString("type"_s, parameters.type);
-+    object->setString("value"_s, parameters.currentValue);
++    object->setString("type"_s, parameters.type.impl());
++    object->setString("value"_s, parameters.currentValue.impl());
 +    object->setDouble("minimum"_s, parameters.minimum);
 +    object->setDouble("maximum"_s, parameters.maximum);
 +    object->setBoolean("seconds"_s, parameters.hasSecondField);
@@ -340,8 +340,8 @@ index 0000000..43b2c93
 +    Ref suggestions = JSON::Array::create();
 +    for (auto& suggestion : information.suggestions) {
 +        Ref entry = JSON::Object::create();
-+        entry->setString("value"_s, suggestion.value);
-+        entry->setString("label"_s, suggestion.label);
++        entry->setString("value"_s, suggestion.value.impl());
++        entry->setString("label"_s, suggestion.label.impl());
 +        suggestions->pushObject(WTF::move(entry));
 +    }
 +    Ref object = request("list"_s, information.elementRect);
@@ -363,7 +363,7 @@ index 0000000..43b2c93
 +        return;
 +    Ref object = JSON::Object::create();
 +    object->setString("kind"_s, "key"_s);
-+    object->setString("key"_s, key);
++    object->setString("key"_s, key.impl());
 +    view->tellPicker(object->toJSONString());
 +}
 +

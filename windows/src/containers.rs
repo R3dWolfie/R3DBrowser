@@ -176,7 +176,7 @@ impl Browser {
         });
         match folder {
             Some((id, folder)) => View::in_container(self.engine(), id, &folder, self.hwnd(), events),
-            None => View::new(self.engine(), self.private, self.hwnd(), events),
+            None => View::new(self.engine(), self.private_number(), self.hwnd(), events),
         }
     }
 
@@ -197,9 +197,8 @@ impl Browser {
         if self.containers().get(container).is_none() {
             return; // Deleted while the menu that offered it was open.
         }
-        let tab = self.add_tab("", None);
-        self.set_container(&tab, Some(container));
-        self.tabs.set_selected_page(tab.page());
+        let homepage = Some(self.settings.borrow()).filter(|settings| settings.new_tab_is_homepage).map(|settings| settings.homepage.clone());
+        self.open_in(Some(container), &homepage.unwrap_or_default(), true);
     }
 
     /// Loads a tab's page again in another container, or in none. Its history comes along; what
@@ -443,8 +442,9 @@ impl Browser {
                 }
             }
         ));
-        // Right-click on the button for a new tab lists the containers.
-        let buttons = all_under(self.tab_bar()).into_iter().filter(|widget| widget.has_css_class("new-tab-button"));
+        // Right-click, or a long press, on either button for a new tab lists the containers.
+        let sidebar = self.sidebar().map(|sidebar| all_under(sidebar.root.upcast_ref())).unwrap_or_default();
+        let buttons = all_under(self.tab_bar()).into_iter().chain(sidebar).filter(|widget| widget.has_css_class("new-tab-button") || widget.has_css_class("sidebar-new-tab"));
         for button in buttons {
             let right = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
             right.connect_pressed(clone!(
@@ -458,6 +458,19 @@ impl Browser {
                 }
             ));
             button.add_controller(right);
+            let long = gtk::GestureLongPress::new();
+            long.connect_pressed(clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[weak]
+                button,
+                move |gesture, _, _| {
+                    // Or letting go would open a plain tab as well.
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                    this.show_new_tab_menu(&button);
+                }
+            ));
+            button.add_controller(long);
         }
     }
 

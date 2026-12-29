@@ -74,6 +74,7 @@ api! {
     WKWebsiteDataStoreRemoveAllServiceWorkerRegistrations(Ref, *mut c_void, extern "C" fn(*mut c_void));
     WKWebsiteDataStoreRemoveAllFetchCaches(Ref, *mut c_void, extern "C" fn(*mut c_void));
     WKWebsiteDataStoreRemoveNetworkCache(Ref, *mut c_void, extern "C" fn(*mut c_void));
+    WKWebsiteDataStoreRemoveDataModifiedSince(Ref, bool, bool, f64, *mut c_void, extern "C" fn(*mut c_void));
     WKWebsiteDataStoreRemoveMemoryCaches(Ref, *mut c_void, extern "C" fn(*mut c_void));
     WKPageSandboxSetAppContainer(Ref) -> bool;
     WKPageSandboxCountLeftOut() -> u32;
@@ -181,6 +182,25 @@ api! {
     WKHitTestResultCopyLinkLabel(Ref) -> Ref;
     WKHitTestResultCopyLinkTitle(Ref) -> Ref;
     WKPageExecuteCommand(Ref, Ref);
+    WKPageSetPageFindClient(Ref, *const FindClient);
+    WKPageRunBeforeUnloadConfirmPanelResultListenerCall(Ref, bool);
+    WKNavigationActionGetNavigationType(Ref) -> u32;
+    WKNavigationActionGetMouseButton(Ref) -> i32;
+    WKNavigationActionGetModifiers(Ref) -> u32;
+    WKPreferencesSetBoolValueForKeyForTesting(Ref, bool, Ref);
+    WKCredentialCreate(Ref, Ref, u32) -> Ref;
+    WKAuthenticationChallengeGetPreviousFailureCount(Ref) -> c_int;
+    WKAuthenticationDecisionListenerUseCredential(Ref, Ref);
+    WKProtectionSpaceCopyRealm(Ref) -> Ref;
+    WKProtectionSpaceGetPort(Ref) -> c_int;
+    WKProtectionSpaceGetIsProxy(Ref) -> bool;
+    WKProtectionSpaceGetReceivesCredentialSecurely(Ref) -> bool;
+    WKOpenPanelParametersGetAllowsMultipleFiles(Ref) -> bool;
+    WKOpenPanelParametersCopyAcceptedMIMETypes(Ref) -> Ref;
+    WKOpenPanelParametersCopyAcceptedFileExtensions(Ref) -> Ref;
+    WKOpenPanelResultListenerCancel(Ref);
+    WKViewSetPickerCallback(Ref, extern "C" fn(Ref, Ref, *const c_void), *const c_void);
+    WKViewAnswerPicker(Ref, Ref);
     WKPageStopLoading(Ref);
     WKPageTerminate(Ref);
     WKPageReload(Ref);
@@ -392,7 +412,7 @@ struct NavigationClient {
     did_crash: extern "C" fn(Ref, Info),
     copy_crypto_key: Unused,
     gestures: [Unused; 4],
-    did_terminate: Unused,
+    did_terminate: extern "C" fn(Ref, u32, Info),
     content_rule_list: Unused,
     copy_signed_key: Unused,
     action_became_download: extern "C" fn(Ref, Ref, Ref, Info),
@@ -412,19 +432,32 @@ struct UiClient {
     v0_after_key: [Unused; 9],
     window_frame: extern "C" fn(Ref, Info) -> Rect,
     v0_after_frame: [Unused; 5],
-    /// Without one WebKit asks the user itself.
-    choose_files: Option<extern "C" fn(Ref, Ref, Ref, Ref, Info)>,
+    choose_files: extern "C" fn(Ref, Ref, Ref, Ref, Info),
     v0_after_files: [Unused; 5],
     print_frame: extern "C" fn(Ref, Ref, Info),
     v0_after_print: [Unused; 3],
-    v1_to_v5: [Unused; 12],
+    v1_before_over: [Unused; 2],
+    mouse_over: extern "C" fn(Ref, Ref, u32, Ref, Info),
+    v1_after_over: [Unused; 9],
     playing_audio_changed: extern "C" fn(Ref, Info),
     v5_after_audio: [Unused; 6],
     create_new_page: extern "C" fn(Ref, Ref, Ref, Ref, Info) -> Ref,
     run_alert: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
     run_confirm: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
     run_prompt: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Ref, Info),
-    v6_to_v13: [Unused; 11],
+    v6_after_prompt: Unused,
+    before_unload: extern "C" fn(Ref, Ref, Ref, Ref, Info),
+    v7_to_v13: [Unused; 9],
+}
+
+/// `WKPageFindClientV0`.
+#[repr(C)]
+struct FindClient {
+    version: c_int,
+    info: Info,
+    found: extern "C" fn(Ref, Ref, u32, Info),
+    not_found: extern "C" fn(Ref, Ref, Info),
+    counted: extern "C" fn(Ref, Ref, u32, Info),
 }
 
 /// Pairs of "will change" and "did change".
@@ -441,7 +474,7 @@ struct DownloadClient {
     version: c_int,
     info: Info,
     will_redirect: Unused,
-    did_receive_challenge: Unused,
+    did_receive_challenge: extern "C" fn(Ref, Ref, Info),
     decide_destination: extern "C" fn(Ref, Ref, Ref, Info) -> Ref,
     did_write: extern "C" fn(Ref, c_longlong, c_longlong, c_longlong, Info),
     did_finish: extern "C" fn(Ref, Info),
@@ -500,6 +533,8 @@ pub trait Events {
     fn finished(&self) {}
     /// It went to another address without loading.
     fn moved(&self) {}
+    /// The connection broke after the page had begun to arrive. What came stays on screen.
+    fn broke_off(&self) {}
     /// The page at the address did not load.
     fn failed(&self, uri: &str, code: i32, why: &str);
     /// A site showed a certificate that was not accepted. What was asked of it fails after this.
@@ -521,6 +556,26 @@ pub trait Events {
         false
     }
     fn crashed(&self);
+    /// Its process was ended by the browser itself, as the task manager does.
+    fn ended(&self) {
+        self.crashed();
+    }
+    /// The mouse is over a link now, or no longer over one.
+    fn over_link(&self, _link: Option<&str>) {}
+    /// So many times is the text in the page that `View::find` looks for.
+    fn found(&self, _count: u32) {}
+    /// The page would lose something that was typed. `answer` says whether it is left all the same.
+    fn may_leave(&self, answer: Box<dyn FnOnce(bool)>) {
+        answer(true);
+    }
+    /// A site, or a proxy, wants a name and a password. Without an answer it gets none.
+    fn sign_in(&self, _to: SignIn) {}
+    /// A field for files was clicked.
+    fn choose_files(&self, _wanted: FilesWanted, answer: Box<dyn FnOnce(Vec<PathBuf>)>) {
+        answer(vec![]);
+    }
+    /// What a field is filled in with is to be shown, or no longer. `View::answer_picker` answers.
+    fn picker(&self, _request: &str) {}
     /// The page wants a window of its own: build it with `View::for_page`.
     fn new_page(&self, configuration: Ref, opening: &Opening) -> Option<Rc<View>>;
     fn close(&self);
@@ -559,6 +614,23 @@ pub trait Events {
     fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)>;
 }
 
+/// By their names in `UnifiedWebPreferences.yaml`.
+const ON: [&str; 13] = [
+    "TabsToLinks", // The Tab key goes to links too.
+    "ShouldPrintBackgrounds",
+    "InputTypeDateEnabled",
+    "InputTypeDateTimeLocalEnabled",
+    "InputTypeTimeEnabled",
+    "InputTypeMonthEnabled",
+    "InputTypeWeekEnabled",
+    "InputTypeColorEnabled",
+    "DataListElementEnabled",
+    "FileSystemEnabled",
+    "StorageAPIEnabled",
+    "StorageAPIEstimateEnabled",
+    "NavigationAPIEnabled",
+];
+
 /// An address a page is about to go to.
 pub struct Going<'a> {
     pub uri: &'a str,
@@ -568,7 +640,76 @@ pub struct Going<'a> {
     pub redirect: bool,
     /// The user clicked or pressed something for it.
     pub clicked: bool,
+    /// It is a link that was clicked, with a button of the mouse and with keys held.
+    pub click: Option<Click>,
     request: Ref,
+}
+
+/// Where a link opens, by how it was clicked. As everywhere: the middle button or Ctrl for a tab behind
+/// this one, with Shift to go there, and Shift alone for a window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Click {
+    Here,
+    Behind,
+    InFront,
+    Window,
+}
+
+impl Click {
+    fn of(button: i32, held: u32) -> Self {
+        const MIDDLE: i32 = 1; // kWKEventMouseButtonMiddleButton
+        const SHIFT: u32 = 1 << 0; // kWKEventModifiersShiftKey, -ControlKey
+        const CONTROL: u32 = 1 << 1;
+        match (button == MIDDLE || held & CONTROL != 0, held & SHIFT != 0) {
+            (true, true) => Self::InFront,
+            (true, false) => Self::Behind,
+            (false, true) => Self::Window,
+            (false, false) => Self::Here,
+        }
+    }
+}
+
+/// A name and a password that a site wants. Dropped without an answer, the site gets none, and shows
+/// what it has for that.
+pub struct SignIn {
+    pub host: String,
+    pub port: i32,
+    /// What the site calls the part that is locked.
+    pub realm: String,
+    /// It is not the site that asks but the way to it.
+    pub proxy: bool,
+    /// Nobody on the way can read them.
+    pub secure: bool,
+    /// How many were wrong before.
+    pub failures: i32,
+    listener: Option<Owned>,
+}
+
+impl SignIn {
+    pub fn answer(mut self, user: &str, password: &str) {
+        const FOR_SESSION: u32 = 1; // kWKCredentialPersistenceForSession
+        let credential = Owned(wk!(WKCredentialCreate(string(user).0, string(password).0, FOR_SESSION)));
+        if let Some(listener) = self.listener.take() {
+            wk!(WKAuthenticationDecisionListenerUseCredential(listener.0, credential.0));
+        }
+    }
+}
+
+impl Drop for SignIn {
+    fn drop(&mut self) {
+        if let Some(listener) = self.listener.take() {
+            wk!(WKAuthenticationDecisionListenerUseCredential(listener.0, null()));
+        }
+    }
+}
+
+/// What a page takes into a field for files.
+pub struct FilesWanted {
+    pub several: bool,
+    /// Such as "image/*" and "application/pdf".
+    pub types: Vec<String>,
+    /// Such as "docx", without a dot.
+    pub extensions: Vec<String>,
 }
 
 impl Going<'_> {
@@ -641,6 +782,8 @@ thread_local! {
     static VIEWS: RefCell<HashMap<usize, Weak<View>>> = RefCell::default();
     static NEXT: Cell<usize> = const { Cell::new(1) };
     static DOWNLOADS: RefCell<HashMap<Ref, Rc<dyn Progress>>> = RefCell::default();
+    /// The page and the link the mouse was over last.
+    static OVER: RefCell<(usize, Option<String>)> = RefCell::default();
 }
 
 fn tab(info: Info) -> Option<Rc<dyn Events>> {
@@ -726,6 +869,95 @@ extern "C" fn did_fail(_: Ref, _: Ref, error: Ref, _: Ref, info: Info) {
     }
 }
 
+/// After the page has begun to arrive.
+extern "C" fn did_break_off(_: Ref, _: Ref, _: Ref, _: Ref, info: Info) {
+    set_loading(info, false);
+    if let Some(tab) = tab(info) {
+        tab.broke_off();
+    }
+}
+
+extern "C" fn did_terminate(page: Ref, reason: u32, info: Info) {
+    const BY_US: u32 = 2; // kWKProcessTerminationReasonRequestedByClient
+    if reason != BY_US {
+        return did_crash(page, info);
+    }
+    set_loading(info, false);
+    if let Some(tab) = tab(info) {
+        tab.ended();
+    }
+}
+
+extern "C" fn mouse_over(_: Ref, hit: Ref, _: u32, _: Ref, info: Info) {
+    let link = Some(url_text(Owned(wk!(WKHitTestResultCopyAbsoluteLinkURL(hit))).0)).filter(|link| !link.is_empty());
+    let changed = OVER.with_borrow_mut(|over| {
+        let changed = *over != (info.addr(), link.clone());
+        *over = (info.addr(), link.clone());
+        changed
+    });
+    if changed && let Some(tab) = tab(info) {
+        tab.over_link(link.as_deref());
+    }
+}
+
+extern "C" fn matches(_: Ref, _: Ref, count: u32, info: Info) {
+    if let Some(tab) = tab(info) {
+        tab.found(count);
+    }
+}
+
+extern "C" fn no_match(_: Ref, _: Ref, info: Info) {
+    if let Some(tab) = tab(info) {
+        tab.found(0);
+    }
+}
+
+extern "C" fn before_unload(_: Ref, _: Ref, _: Ref, listener: Ref, info: Info) {
+    let listener = Owned::also(listener);
+    let answer = Box::new(move |leave: bool| wk!(WKPageRunBeforeUnloadConfirmPanelResultListenerCall(listener.0, leave)));
+    match tab(info) {
+        Some(tab) => tab.may_leave(answer),
+        None => answer(true),
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+extern "C" fn choose_files(_: Ref, _: Ref, parameters: Ref, listener: Ref, info: Info) {
+    let texts = |list: Ref| {
+        let list = Owned(list);
+        let count = if list.0.is_null() { 0 } else { wk!(WKArrayGetSize(list.0)) };
+        (0..count).map(|at| text_of(wk!(WKArrayGetItemAtIndex(list.0, at)))).collect::<Vec<_>>()
+    };
+    let wanted = FilesWanted {
+        several: wk!(WKOpenPanelParametersGetAllowsMultipleFiles(parameters)),
+        types: texts(wk!(WKOpenPanelParametersCopyAcceptedMIMETypes(parameters))),
+        extensions: texts(wk!(WKOpenPanelParametersCopyAcceptedFileExtensions(parameters))).into_iter().map(|end| end.trim_start_matches('.').to_string()).collect(),
+    };
+    let listener = Owned::also(listener);
+    let answer = Box::new(move |paths: Vec<PathBuf>| {
+        if paths.is_empty() {
+            return wk!(WKOpenPanelResultListenerCancel(listener.0));
+        }
+        let (files, types) = (Owned(wk!(WKMutableArrayCreate())), Owned(wk!(WKMutableArrayCreate())));
+        for path in paths {
+            let address = gtk::prelude::FileExt::uri(&gtk::gio::File::for_path(path));
+            let file = Owned(wk!(WKURLCreateWithUTF8CString(c_text(&address).as_ptr())));
+            wk!(WKArrayAppendItem(files.0, file.0));
+        }
+        wk!(WKOpenPanelResultListenerChooseFiles(listener.0, files.0, types.0));
+    });
+    match tab(info) {
+        Some(tab) => tab.choose_files(wanted, answer),
+        None => answer(vec![]),
+    }
+}
+
+extern "C" fn picker(_: Ref, request: Ref, info: Info) {
+    if let Some(tab) = tab(info) {
+        tab.picker(&text_of(request));
+    }
+}
+
 extern "C" fn did_crash(_: Ref, info: Info) {
     set_loading(info, false);
     if let Some(tab) = tab(info) {
@@ -742,6 +974,8 @@ extern "C" fn decide_action(_: Ref, action: Ref, listener: Ref, _: Ref, info: In
         whole_page: !frame.0.is_null() && wk!(WKFrameInfoGetIsMainFrame(frame.0)),
         redirect: wk!(WKNavigationActionIsRedirect(action)),
         clicked: wk!(WKNavigationActionHasUnconsumedUserGesture(action)),
+        // kWKFrameNavigationTypeLinkClicked
+        click: (wk!(WKNavigationActionGetNavigationType(action)) == 0).then(|| Click::of(wk!(WKNavigationActionGetMouseButton(action)), wk!(WKNavigationActionGetModifiers(action)))),
         request: request.0,
     };
     if tab(info).is_some_and(|tab| !tab.may_go(&to)) {
@@ -784,12 +1018,24 @@ pub struct Unverified {
     pub fault: i32,
 }
 
-/// Sign-in prompts and untrusted certificates both arrive here, and both are refused: there is no
-/// interface for the first, and WebKit would go on with the second by trying again without looking
-/// at the certificate at all, whoever shows which one then. The tab hears what was wrong, to say so.
+/// Sign-in prompts and untrusted certificates both arrive here. The tab is asked about the first. The
+/// second are refused: WebKit would go on by trying again without looking at the certificate at all,
+/// whoever shows which one then. The tab hears what was wrong, to say so.
 extern "C" fn did_receive_challenge(_: Ref, challenge: Ref, info: Info) {
     const SERVER_TRUST: u32 = 8; // kWKProtectionSpaceAuthenticationSchemeServerTrustEvaluationRequested
+    const WITH_PASSWORD: [u32; 5] = [1, 2, 3, 5, 6]; // -Default, -HTTPBasic, -HTTPDigest, -NTLM and -Negotiate.
     let space = wk!(WKAuthenticationChallengeGetProtectionSpace(challenge));
+    if !space.is_null() && WITH_PASSWORD.contains(&wk!(WKProtectionSpaceGetAuthenticationScheme(space))) && let Some(tab) = tab(info) {
+        return tab.sign_in(SignIn {
+            host: text_of(Owned(wk!(WKProtectionSpaceCopyHost(space))).0),
+            port: wk!(WKProtectionSpaceGetPort(space)),
+            realm: text_of(Owned(wk!(WKProtectionSpaceCopyRealm(space))).0),
+            proxy: wk!(WKProtectionSpaceGetIsProxy(space)),
+            secure: wk!(WKProtectionSpaceGetReceivesCredentialSecurely(space)),
+            failures: wk!(WKAuthenticationChallengeGetPreviousFailureCount(challenge)),
+            listener: Some(Owned::also(wk!(WKAuthenticationChallengeGetDecisionListener(challenge)))),
+        });
+    }
     if !space.is_null() && wk!(WKProtectionSpaceGetAuthenticationScheme(space)) == SERVER_TRUST && let Some(tab) = tab(info) {
         let chain = Owned(wk!(WKProtectionSpaceCopyCertificateChain(space)));
         let pem = |at: usize| {
@@ -819,7 +1065,7 @@ fn start_download(download: Ref, info: Info) {
         version: 0,
         info,
         will_redirect: null(),
-        did_receive_challenge: null(),
+        did_receive_challenge,
         decide_destination,
         did_write,
         did_finish: download_finished,
@@ -1066,6 +1312,8 @@ pub struct Scripts<'a> {
     pub protection: Option<std::borrow::Cow<'a, str>>,
     /// The same with a key of its own, for private pages.
     pub private_protection: Option<std::borrow::Cow<'a, str>>,
+    /// The same as `dark`, for private pages: what is remembered for sites does not hold there.
+    pub private_dark: Option<String>,
     /// Take YouTube's ads out of what its player is given: they come from where its videos do.
     pub block_ads: bool,
     pub reject_cookies: bool,
@@ -1084,9 +1332,11 @@ struct Contents {
     agent: RefCell<Option<Owned>>,
     /// The browser's own scripts and style sheets, for both.
     ours: RefCell<Vec<extension::Piece>>,
-    /// What keeps sites from recognising this computer: for ordinary pages, and for private ones,
-    /// which are somebody else as far as a site can tell.
-    seeds: RefCell<(Option<extension::Piece>, Option<extension::Piece>)>,
+    /// What keeps sites from recognising this computer, and what darkens them: for ordinary pages,
+    /// and for private ones, which are somebody else as far as a site can tell.
+    seeds: RefCell<(Vec<extension::Piece>, Vec<extension::Piece>)>,
+    /// What hides the ads that a site serves itself, by site: for those visited in this run.
+    hiding: RefCell<HashMap<String, (String, extension::Piece)>>,
     /// What shows a button on the pages of the extension stores, for both.
     store_button: RefCell<Option<extension::Piece>>,
     /// The rule lists of the ad blocker, for both, and those of extensions.
@@ -1124,10 +1374,31 @@ impl Contents {
         });
     }
 
-    fn set_seeds(&self, ordinary: Option<extension::Piece>, private: Option<extension::Piece>) {
+    /// Hides on a site what these rules name, or nothing any more. For the pages that are open too.
+    fn hide_on(&self, host: &str, css: &str) {
+        if self.hiding.borrow().get(host).map_or("", |hidden| hidden.0.as_str()) == css {
+            return;
+        }
+        if let Some((_, piece)) = self.hiding.borrow_mut().remove(host) {
+            self.each(|content, _| piece.remove(content));
+        }
+        if !css.is_empty() {
+            let piece = extension::Piece::sheet_for(css, host);
+            self.each(|content, _| piece.add(content));
+            self.hiding.borrow_mut().insert(host.into(), (css.into(), piece));
+        }
+    }
+
+    /// What a page of a new kind gets that all have.
+    fn add_shared(&self, content: Ref) {
+        self.ours.borrow().iter().for_each(|piece| piece.add(content));
+        self.hiding.borrow().values().for_each(|(_, piece)| piece.add(content));
+    }
+
+    fn set_seeds(&self, ordinary: Vec<extension::Piece>, private: Vec<extension::Piece>) {
         let before = self.seeds.replace((ordinary, private));
         let now = self.seeds.borrow();
-        let swap = |content: Ref, before: &Option<extension::Piece>, now: &Option<extension::Piece>| {
+        let swap = |content: Ref, before: &[extension::Piece], now: &[extension::Piece]| {
             before.iter().for_each(|piece| piece.remove(content));
             now.iter().for_each(|piece| piece.add(content));
         };
@@ -1155,7 +1426,7 @@ impl Contents {
         if let Some(button) = &*self.store_button.borrow() {
             extension::add_store_button(content.0, button);
         }
-        self.ours.borrow().iter().for_each(|piece| piece.add(content.0));
+        self.add_shared(content.0);
         self.seeds.borrow().1.iter().for_each(|piece| piece.add(content.0));
         let page = content.0;
         self.private.replace(Some(content));
@@ -1171,8 +1442,9 @@ pub struct Engine {
     store: Owned,
     context: Owned,
     preferences: Owned,
-    /// The same with cookies and site data that are only ever in memory, while there is a private window.
-    private: RefCell<Option<Owned>>,
+    /// The same with cookies and site data that are only ever in memory: for each private window that
+    /// is open, by its number.
+    private: RefCell<HashMap<u32, Owned>>,
     /// The same with cookies and site data of their own, for the tabs of containers.
     containers: containers::Stores,
     /// What the tabs load with that an agent drives.
@@ -1212,6 +1484,10 @@ impl Engine {
         let preferences = Owned(wk!(WKPreferencesCreate()));
         wk!(WKPreferencesSetMediaCapabilitiesEnabled(preferences.0, false)); // As WebKit's own sample does.
         wk!(WKPreferencesSetDeveloperExtrasEnabled(preferences.0, true));
+        // What WebKitGTK switches on and the Windows port does not, though the code is there.
+        for feature in ON {
+            wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, true, string(feature).0));
+        }
         // Every window a page wants comes to `Events::new_page`, which holds back those nobody asked
         // for and says so. Off, WebKit would drop them without a word.
         wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, true));
@@ -1228,6 +1504,7 @@ impl Engine {
             agent: RefCell::default(),
             ours: RefCell::default(),
             seeds: RefCell::default(),
+            hiding: RefCell::default(),
             store_button: RefCell::default(),
             lists: RefCell::default(),
             extensions: RefCell::default(),
@@ -1251,12 +1528,11 @@ impl Engine {
         store
     }
 
-    fn configuration(&self, private: bool) -> Ref {
-        if !private {
-            return self.configuration.0;
-        }
-        self.private.borrow_mut().get_or_insert_with(|| {
-            let content = self.contents.add_private();
+    fn configuration(&self, private: Option<u32>) -> Ref {
+        let Some(window) = private else { return self.configuration.0 };
+        self.private.borrow_mut().entry(window).or_insert_with(|| {
+            let content = self.contents.private.borrow().as_ref().map(|content| content.0);
+            let content = content.unwrap_or_else(|| self.contents.add_private());
             Self::configure(&Self::passing_store(), &self.context, &self.preferences, content)
         }).0
     }
@@ -1272,8 +1548,9 @@ impl Engine {
     /// across the web.
     pub fn refuse_cookies_of_others(&self, refuse: bool) {
         self.own_cookies_only.set(refuse);
-        self.tell_about_cookies(false);
-        self.tell_about_cookies(true);
+        self.tell_about_cookies(None);
+        let private: Vec<Ref> = self.private.borrow().values().map(|configuration| wk!(WKPageConfigurationGetWebsiteDataStore(configuration.0))).collect();
+        private.into_iter().for_each(|store| self.tell_store_about_cookies(store));
         self.tell_containers_about_cookies();
     }
 
@@ -1288,18 +1565,16 @@ impl Engine {
 
     /// Tells the part of WebKit that keeps the cookies which ones to take. It forgets what it was
     /// told before it knew of the pages' store, so this is said again with every new page.
-    fn tell_about_cookies(&self, private: bool) {
+    fn tell_about_cookies(&self, private: Option<u32>) {
         if let Some(store) = self.data_store(private) {
             self.tell_store_about_cookies(store);
         }
     }
 
-    /// Where the cookies and site data of ordinary pages are, or of private ones if there are any.
-    fn data_store(&self, private: bool) -> Option<Ref> {
-        if !private {
-            return Some(self.store.0);
-        }
-        self.private.borrow().as_ref().map(|configuration| wk!(WKPageConfigurationGetWebsiteDataStore(configuration.0)))
+    /// Where the cookies and site data of ordinary pages are, or of a private window's if it has any.
+    fn data_store(&self, private: Option<u32>) -> Option<Ref> {
+        let Some(window) = private else { return Some(self.store.0) };
+        self.private.borrow().get(&window).map(|configuration| wk!(WKPageConfigurationGetWebsiteDataStore(configuration.0)))
     }
 
     /// Forgets every cookie, and what sites keep in the browser beside them.
@@ -1333,9 +1608,12 @@ impl Engine {
     }
 
     /// Forgets the cookies and site data of private windows. For when the last one has closed.
-    pub fn forget_private(&self) {
-        self.private.take();
-        self.contents.private.take();
+    pub fn forget_private(&self, window: u32) {
+        let gone = self.private.borrow_mut().remove(&window);
+        if self.private.borrow().is_empty() {
+            self.contents.private.take();
+        }
+        drop(gone);
     }
 
     /// Gives the documents that are made from now on our scripts. Not a page that is there already.
@@ -1365,14 +1643,28 @@ impl Engine {
             let source = format!("if (/^https?:$/.test(location.protocol)) {}", consent::script());
             ours.push(Piece::script(&source, AT_DOCUMENT_START, false, Some(consent::WORLD)));
         }
-        let seeds = |script: Option<std::borrow::Cow<str>>| script.map(|script| Piece::script(&script, AT_DOCUMENT_START, false, None));
-        self.contents.set_seeds(seeds(scripts.protection), seeds(scripts.private_protection));
-        if let Some(dark) = scripts.dark {
-            // Every frame, and before the page's first script: it is looked at before it is drawn.
-            ours.push(Piece::script(&dark, AT_DOCUMENT_START, false, Some(WORLD)));
+        // Every frame, and before the page's first script: it is looked at before it is drawn.
+        let seeds = |script: Option<std::borrow::Cow<str>>, dark: &Option<String>| {
+            let protection = script.map(|script| Piece::script(&script, AT_DOCUMENT_START, false, None));
+            let dark = dark.as_ref().map(|dark| Piece::script(dark, AT_DOCUMENT_START, false, Some(WORLD)));
+            protection.into_iter().chain(dark).collect::<Vec<_>>()
+        };
+        self.contents.set_seeds(seeds(scripts.protection, &scripts.dark), seeds(scripts.private_protection, &scripts.private_dark));
+        if scripts.dark.is_some() || scripts.private_dark.is_some() {
             ours.push(Piece::sheet(r3dbrowser_core::dark::STYLE));
         }
         self.contents.set_ours(ours);
+    }
+
+    /// Hides on a site the ads that it serves itself, by these rules; with none it shows them.
+    pub fn hide_on(&self, host: &str, css: &str) {
+        self.contents.hide_on(host, css);
+    }
+
+    /// Forgets what sites have kept since then, in seconds since 1970, or the files kept so that
+    /// pages load faster. Cookies stay.
+    pub fn clear_since(&self, store: Option<Ref>, site_data: bool, cache: bool, since: i64) {
+        wk!(WKWebsiteDataStoreRemoveDataModifiedSince(store.unwrap_or(self.store.0), site_data, cache, since as f64, std::ptr::null_mut(), done));
     }
 
     /// The rule lists compiled into `folder`, to put to work in every page. Nothing with a build
@@ -1460,7 +1752,7 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(engine: &Engine, private: bool, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
+    pub fn new(engine: &Engine, private: Option<u32>, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
         let view = Self::for_page(engine.configuration(private), parent, events);
         engine.tell_about_cookies(private);
         view
@@ -1485,7 +1777,7 @@ impl View {
             did_fail_provisional: did_fail,
             did_commit,
             did_finish,
-            did_fail,
+            did_fail: did_break_off,
             did_fail_in_subframe: null(),
             did_finish_document: null(),
             did_same_document,
@@ -1495,7 +1787,7 @@ impl View {
             did_crash,
             copy_crypto_key: null(),
             gestures: [null(); 4],
-            did_terminate: null(),
+            did_terminate,
             content_rule_list: null(),
             copy_signed_key: null(),
             action_became_download: became_download,
@@ -1515,22 +1807,27 @@ impl View {
             window_frame,
             v0_after_frame: [null(); 5],
             #[cfg(not(test))]
-            choose_files: None,
+            choose_files,
             #[cfg(test)]
-            choose_files: Some(chosen::choose),
+            choose_files: chosen::choose,
             v0_after_files: [null(); 5],
             print_frame,
             v0_after_print: [null(); 3],
-            v1_to_v5: [null(); 12],
+            v1_before_over: [null(); 2],
+            mouse_over,
+            v1_after_over: [null(); 9],
             playing_audio_changed,
             v5_after_audio: [null(); 6],
             create_new_page,
             run_alert,
             run_confirm,
             run_prompt,
-            v6_to_v13: [null(); 11],
+            v6_after_prompt: null(),
+            before_unload,
+            v7_to_v13: [null(); 9],
         };
         wk!(WKPageSetPageUIClient(page, &ui));
+        wk!(WKPageSetPageFindClient(page, &FindClient { version: 0, info, found: matches, not_found: no_match, counted: matches }));
         let mut changes = [None; 20];
         for did in [1, 3, 5, 9, 11, 13] {
             changes[did] = Some(changed as extern "C" fn(Info)); // Loading, title, address, progress, back, forward.
@@ -1547,6 +1844,7 @@ impl View {
         wk!(WKPageSetFullScreenClientForTesting(page, &full_screen));
         wk!(WKViewSetIsInWindow(view.0, true));
         wk!(WKViewSetDragCallback(view.0, dragged, null()));
+        wk!(WKViewSetPickerCallback(view.0, picker, info));
         let this = Rc::new(Self { view, page, id, loading: Cell::default() });
         VIEWS.with_borrow_mut(|views| views.insert(id, Rc::downgrade(&this)));
         this
@@ -1808,6 +2106,14 @@ impl View {
         wk!(WKPageFindString(self.page, string(text).0, options, 1000));
     }
 
+    /// Fills in the field that `Events::picker` was asked about. `None` closes what is shown for it.
+    pub fn answer_picker(&self, value: Option<&str>) {
+        match value {
+            Some(value) => wk!(WKViewAnswerPicker(self.view.0, string(value).0)),
+            None => wk!(WKViewAnswerPicker(self.view.0, null())),
+        }
+    }
+
     pub fn end_find(&self) {
         wk!(WKPageHideFindUI(self.page));
     }
@@ -1891,6 +2197,7 @@ mod tests {
         assert_eq!(offset_of!(UiClient, playing_audio_changed), (1 + 51) * word);
         assert_eq!(offset_of!(UiClient, create_new_page), (1 + 58) * word);
         assert_eq!(offset_of!(UiClient, run_prompt), (1 + 61) * word);
+        assert_eq!((offset_of!(UiClient, mouse_over), offset_of!(UiClient, before_unload)), ((1 + 41) * word, (1 + 63) * word));
         assert_eq!(size_of::<UiClient>(), (1 + 73) * word); // Version 13 ends with slot 72.
         assert_eq!(offset_of!(NavigationClient, did_receive_challenge), (2 + 14) * word);
         assert_eq!(size_of::<NavigationClient>(), (2 + 27) * word);

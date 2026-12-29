@@ -4,14 +4,14 @@
 //! takes milliseconds. Nothing waits for a download or for compiling: those lists go to work
 //! when they are there.
 //!
-//! Hiding rules for particular sites are left out. On Linux they are a style sheet added to the
-//! page, and WebKit's C interface has none to add.
+//! Hiding rules for particular sites are a style sheet, given to pages when such a site is first
+//! visited in a run (`Browser::hide_ads_on`).
 use crate::net;
 use crate::webkit::{Engine, RuleList, Rules};
 use anyhow::{Context, Result, anyhow};
 use futures_channel::oneshot;
 use gtk::{gio, glib};
-use r3dbrowser_core::filters::{HTTPS_ONLY, Kept, Lists, MAX_LIST, VERSION, convert};
+use r3dbrowser_core::filters::{HTTPS_ONLY, Kept, Lists, MAX_LIST, SiteHiding, VERSION, convert, hiding_css};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,6 +24,8 @@ pub struct Blocker {
     kept: Kept,
     /// The compiled lists, at work in every page while `on`.
     lists: RefCell<Vec<RuleList>>,
+    /// What to hide on particular sites.
+    hiding: RefCell<SiteHiding>,
     on: Cell<bool>,
     /// The list that loads addresses over HTTPS, once that was asked for, and whether it is now.
     https: RefCell<Option<RuleList>>,
@@ -55,6 +57,7 @@ impl Blocker {
             folder,
             kept,
             lists: RefCell::default(),
+            hiding: RefCell::default(),
             on: Cell::new(on),
             https: RefCell::default(),
             https_only: Cell::default(),
@@ -108,10 +111,13 @@ impl Blocker {
             async move {
                 let folder = this.folder.clone();
                 let none = known.is_empty();
+                let kept = Kept::new(&folder);
                 let swept = gio::spawn_blocking(move || {
                     let _ = std::fs::create_dir_all(&folder);
                     sweep(&folder, &known);
                 });
+                // Read beside it: a file of a megabyte. The pages that load first may be without.
+                this.hiding.replace(gio::spawn_blocking(move || kept.hiding()).await.unwrap_or_default());
                 // WebKit always answers, but should it ever not, pages must still load: without
                 // the lists rather than never. They are then compiled again below.
                 if !none && glib::future_with_timeout(Duration::from_secs(2), answered).await.is_err() {
@@ -120,7 +126,8 @@ impl Blocker {
                 this.ready();
                 // Before anything is compiled: a new list must not be taken for one out of use.
                 let _ = swept.await;
-                if !this.kept.is_stale(&lists, this.lists.borrow().is_empty()) {
+                // Before 0.4.0 the rules for particular sites were not kept.
+                if !this.kept.is_stale(&lists, this.lists.borrow().is_empty() || !this.folder.join("hiding.json").exists()) {
                     return;
                 }
                 let first = this.kept.updated().is_none();
@@ -133,6 +140,11 @@ impl Blocker {
             }
         ));
         Some(this)
+    }
+
+    /// The style sheet that hides a site's own ads. Often empty.
+    pub fn hiding_css(&self, host: &str) -> String {
+        hiding_css(&self.hiding.borrow(), host)
     }
 
     /// Lets the pages load that waited.
@@ -215,7 +227,7 @@ impl Blocker {
     async fn install(&self, texts: Vec<String>) -> Result<()> {
         #[cfg(test)]
         let start = std::time::Instant::now();
-        let (converted, _) = gio::spawn_blocking(move || convert(texts)).await.map_err(|_| anyhow!("the lists could not be read"))??;
+        let (converted, hiding) = gio::spawn_blocking(move || convert(texts)).await.map_err(|_| anyhow!("the lists could not be read"))??;
         #[cfg(test)]
         println!("lists converted after {:?}", start.elapsed());
         // New names every time, and the old lists deleted at the next start: Windows lets no file
@@ -231,7 +243,9 @@ impl Blocker {
         }
         #[cfg(test)]
         println!("and compiled after {:?}", start.elapsed());
+        self.kept.set_hiding(&hiding)?;
         self.kept.set_installed(&names)?;
+        self.hiding.replace(hiding);
         self.lists.replace(lists);
         self.apply();
         #[cfg(test)]

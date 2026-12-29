@@ -18,8 +18,7 @@ pub struct Clear {
 /// Removes browsing data of ordinary windows. Private windows keep nothing to begin with.
 ///
 /// For a time range, the cookies of the sites visited in it go, as on Linux: WebKit cannot remove
-/// cookies by age. What else those sites keep in the browser stays: WebKit's interface here
-/// removes it for all sites or for none. Cached files go as a whole, whatever the range.
+/// cookies by age. What sites keep beside them, and cached files, go if they are of that time.
 pub fn clear(browser: &Rc<Browser>, what: Clear) -> Result<()> {
     let since = what.seconds.map_or(0, |seconds| history::now() - seconds);
     // The history says which sites were visited, so this comes before clearing it.
@@ -33,6 +32,7 @@ pub fn clear(browser: &Rc<Browser>, what: Clear) -> Result<()> {
         _ if !what.cookies => {}
         None => engine.clear_site_data(),
         Some(_) => {
+            engine.clear_since(None, true, false, since);
             let (this, hosts) = (Rc::downgrade(browser), hosts.clone());
             engine.cookies(move |cookies| {
                 let Some(browser) = this.upgrade() else { return };
@@ -43,7 +43,10 @@ pub fn clear(browser: &Rc<Browser>, what: Clear) -> Result<()> {
         }
     }
     if what.cache {
-        engine.clear_cache();
+        match what.seconds {
+            None => engine.clear_cache(),
+            Some(_) => engine.clear_since(None, false, true, since),
+        }
     }
     // The containers that keep anything, likewise: each has cookies and a cache of its own.
     for container in browser.containers().all() {
@@ -59,6 +62,7 @@ pub fn clear(browser: &Rc<Browser>, what: Clear) -> Result<()> {
             _ if !what.cookies => {}
             None => engine.clear_site_data_of(store),
             Some(_) => {
+                engine.clear_since(Some(store), true, false, since);
                 let (this, hosts, id) = (Rc::downgrade(browser), hosts.clone(), container.id);
                 engine.cookies_of(store, move |cookies| {
                     let Some(browser) = this.upgrade() else { return };
@@ -72,7 +76,10 @@ pub fn clear(browser: &Rc<Browser>, what: Clear) -> Result<()> {
             }
         }
         if what.cache {
-            engine.clear_cache_of(store);
+            match what.seconds {
+                None => engine.clear_cache_of(store),
+                Some(_) => engine.clear_since(Some(store), false, true, since),
+            }
         }
     }
     if what.history {

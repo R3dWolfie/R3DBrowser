@@ -12,7 +12,7 @@ pub struct Plain {
 }
 
 impl Engine {
-    pub fn plain(&self, private: bool) -> Plain {
+    pub fn plain(&self, private: Option<u32>) -> Plain {
         let store = wk!(WKPageConfigurationGetWebsiteDataStore(self.configuration(private)));
         let preferences = Owned(wk!(WKPreferencesCreate()));
         wk!(WKPreferencesSetJavaScriptMarkupEnabled(preferences.0, false));

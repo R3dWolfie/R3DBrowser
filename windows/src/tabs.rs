@@ -18,6 +18,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SWP_NOACTIVATE, 
 
 /// How often the browser looks for tabs that may sleep.
 const LOOK: u32 = 15;
+/// What the browser should take at most, a few busy moments aside: room for one heavy page and a few
+/// light ones. Beyond it, background tabs sleep early: not in the first seconds after they were left,
+/// and the one left last not within a minute.
+const BUDGET: u64 = 600 << 20;
+const LEAST_AWAKE: Duration = Duration::from_secs(15);
+const BACK_AND_FORTH: Duration = Duration::from_secs(60);
 /// The tab used last stays awake this many times as long as the others: long enough to go back and forth.
 const LAST_USED: u32 = 5;
 
@@ -39,7 +45,6 @@ impl TabMenu {
     }
 }
 
-/// The entries of the main menu that are about tabs.
 /// The menu that is open under one of these widgets.
 pub fn open_popover(widget: &gtk::Widget) -> Option<gtk::Popover> {
     if let Some(popover) = widget.downcast_ref::<gtk::Popover>().filter(|popover| popover.is_mapped()) {
@@ -87,6 +92,16 @@ impl Browser {
                     return; // It was in this window all along, in another workspace.
                 }
                 let arrived = this.moving.borrow().iter().position(|tab| tab.page() == page);
+                // Its page belongs to the other kind of window: it goes back.
+                let from = arrived.and_then(|at| this.moving.borrow()[at].browser()).filter(|from| from.private != this.private);
+                if let Some(from) = from {
+                    let (this, page) = (this.clone(), page.clone());
+                    glib::idle_add_local_once(move || {
+                        this.tabs.transfer_page(&page, &from.tabs, from.tabs.n_pages());
+                        this.notify("Tabs cannot move between private and normal windows", None);
+                    });
+                    return;
+                }
                 if let Some(at) = arrived {
                     let tab = this.moving.borrow_mut().remove(at);
                     this.all.borrow_mut().push(tab.clone());
@@ -152,6 +167,10 @@ impl Browser {
                 let after = Duration::from_secs(60 * u64::from(this.settings.borrow().sleep_minutes));
                 if !after.is_zero() {
                     this.sleep_idle_tabs(after * LAST_USED, after);
+                }
+                // Once for the whole browser.
+                if !after.is_zero() && this.windows.borrow().first().is_some_and(|first| Rc::ptr_eq(first, &this)) {
+                    glib::spawn_future_local(this.shared().keep_to_budget());
                 }
                 glib::ControlFlow::Continue
             }
@@ -586,7 +605,8 @@ impl Browser {
             async move {
                 let icon = icons.fetch(page.clone(), addresses, private).await;
                 if address::host(&page) == address::host(&tab.uri()) {
-                    tab.page().set_icon(icon.as_ref());
+                    let letter = || tab.browser()?.letter_icon(&page, 32.0);
+                    tab.page().set_icon(icon.or_else(letter).as_ref());
                 }
             }
         ));
@@ -642,6 +662,10 @@ impl Browser {
         tabs
     }
 
+    fn shared(&self) -> Rc<Shared> {
+        Rc::clone(self)
+    }
+
     pub fn sleep_idle_tabs(&self, last_used_after: Duration, after: Duration) {
         for (i, tab) in self.sleepy_tabs().iter().enumerate() {
             if tab.last_used.get().elapsed() >= if i == 0 { last_used_after } else { after } {
@@ -650,3 +674,35 @@ impl Browser {
         }
     }
 }
+/// How many tabs to put to sleep so that the browser takes `budget` again, as each of `tabs` takes its share.
+fn too_many(used: u64, budget: u64, tabs: u64) -> usize {
+    used.saturating_sub(budget).div_ceil((used / tabs).max(1)) as usize
+}
+
+impl Shared {
+    /// Puts the background tabs used longest ago to sleep early while the whole browser takes more
+    /// memory than it should.
+    async fn keep_to_budget(self: Rc<Self>) {
+        let candidates = || {
+            let windows = self.windows.borrow().clone();
+            let mut tabs: Vec<Rc<Tab>> = windows.iter().flat_map(|window| window.sleepy_tabs()).collect();
+            tabs.sort_by_key(|tab| tab.last_used.get());
+            // The one that was just left is often gone back to.
+            let last = tabs.pop().filter(|tab| tab.last_used.get().elapsed() >= BACK_AND_FORTH);
+            tabs.retain(|tab| tab.last_used.get().elapsed() >= LEAST_AWAKE);
+            tabs.extend(last);
+            tabs
+        };
+        if candidates().is_empty() {
+            return; // Nothing to gain, so nothing to measure.
+        }
+        let used = gio::spawn_blocking(|| crate::tasks::snapshot(std::process::id()).iter().map(|process| process.memory).sum::<u64>());
+        let Ok(used) = used.await else { return };
+        let tabs = candidates();
+        for tab in tabs.iter().take(too_many(used, BUDGET, tabs.len() as u64 + 2)) {
+            tab.sleep();
+        }
+    }
+}
+
+

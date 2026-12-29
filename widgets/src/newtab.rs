@@ -33,6 +33,35 @@ pub trait Host: 'static {
     }
 }
 
+/// What someone coming from another browser wants first: the chips below the shortcuts. Without
+/// `make_default` this copy cannot be made the default browser.
+pub fn welcome(vertical: bool, set_vertical: impl Fn(bool) + 'static, make_default: Option<impl Fn(&gtk::Button) + 'static>, put_away: impl Fn() + 'static) -> gtk::Widget {
+    let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).css_classes(["welcome"]).build();
+    let chip = |label: &str| gtk::Button::builder().label(label).css_classes(["offer"]).build();
+    let import = chip("Import from Another Browser");
+    import.set_action_name(Some("win.import"));
+    row.append(&import);
+    let sideways = gtk::ToggleButton::builder().label("Vertical Tabs").active(vertical).css_classes(["offer"]).build();
+    sideways.connect_toggled(move |sideways| set_vertical(sideways.is_active()));
+    row.append(&sideways);
+    if let Some(make_default) = make_default {
+        let default = chip("Make Default Browser");
+        default.connect_clicked(make_default);
+        row.append(&default);
+    }
+    let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Do not show again").css_classes(["flat", "circular"]).build();
+    close.connect_clicked(clone!(
+        #[weak]
+        row,
+        move |_| {
+            row.set_visible(false);
+            put_away();
+        }
+    ));
+    row.append(&close);
+    row.upcast()
+}
+
 struct Page<H: Host> {
     app: Rc<H>,
     tiles: gtk::FlowBox,

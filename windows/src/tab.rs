@@ -1,9 +1,9 @@
 //! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
 use crate::browser::Browser;
-use crate::webkit::{Answer, Cancel, Events, Frame, Progress, Question, Ref, Session, SiteRules, View};
+use crate::webkit::{Answer, Cancel, Events, FilesWanted, Frame, Progress, Question, Ref, Session, SignIn, SiteRules, View};
 use crate::webkit::extension;
 use crate::webkit::Going;
-use crate::{address, autofill, backdrop, dialogs, extensions};
+use crate::{address, autofill, backdrop, extensions};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
@@ -75,6 +75,8 @@ pub struct Tab {
     pub told_again: Cell<bool>,
     /// What is shown over a corner of its page, by kind.
     pub panels: RefCell<Vec<(&'static str, gtk::Popover)>>,
+    /// What its page asks the user for.
+    pub requests: crate::requests::Requests,
     pub translate: crate::translate::State,
     /// The service whose pages were last offered to be opened in another browser, once for each.
     pub offered_elsewhere: Cell<&'static str>,
@@ -123,6 +125,7 @@ impl Tab {
             refused: RefCell::default(),
             guessed: RefCell::default(),
             told_again: Cell::default(),
+            requests: Default::default(),
             panels: RefCell::default(),
             translate: Default::default(),
             offered_elsewhere: Cell::default(),
@@ -336,13 +339,18 @@ impl Tab {
                 page.redraw();
             }
         });
-        let (keys, focused) = (Rc::downgrade(self), Rc::downgrade(self));
+        let (keys, focused, side) = (Rc::downgrade(self), Rc::downgrade(self), Rc::downgrade(self));
         crate::wheel::hook(
             view.window(),
             Rc::new(move |key| keys.upgrade().and_then(|tab| tab.browser()).is_some_and(|browser| browser.page_key(key))),
             Rc::new(move || {
                 if let Some(browser) = focused.upgrade().and_then(|tab| tab.browser()) {
                     browser.page_has_keyboard();
+                }
+            }),
+            Rc::new(move |forward| {
+                if let Some(browser) = side.upgrade().and_then(|tab| tab.browser()) {
+                    browser.side_button(forward);
                 }
             }),
         );
@@ -593,7 +601,8 @@ impl Events for Link {
             tab.edited.set(false);
             // Until the new page has said which icon is its own.
             let uri = tab.view().map(|view| view.uri()).unwrap_or_default();
-            tab.page().set_icon(browser.icons.of(&uri).as_ref());
+            tab.page().set_icon(browser.icon_for(&uri).as_ref());
+            tab.forms.login.set(false);
         });
     }
 
@@ -615,12 +624,56 @@ impl Events for Link {
         });
     }
 
+    fn broke_off(&self) {
+        self.with(|tab, browser| extensions::load_ended(&browser, &tab));
+        self.changed();
+    }
+
+    fn over_link(&self, link: Option<&str>) {
+        self.with(|tab, browser| {
+            let link = link.map(String::from);
+            let shown = browser.on_screen(&tab);
+            // Later: this opens a window while WebKit is still calling.
+            glib::idle_add_local_once(move || tab.show_link(link.as_deref().filter(|_| shown)));
+        });
+    }
+
+    fn found(&self, count: u32) {
+        self.with(|tab, browser| browser.show_find_count(&tab, count));
+    }
+
+    fn may_leave(&self, answer: Box<dyn FnOnce(bool)>) {
+        let (Some(tab), Some(browser)) = (self.0.upgrade(), self.0.upgrade().and_then(|tab| tab.browser())) else { return answer(true) };
+        glib::idle_add_local_once(move || browser.may_leave(&tab, answer));
+    }
+
+    fn sign_in(&self, to: SignIn) {
+        self.with(|tab, browser| {
+            glib::idle_add_local_once(move || browser.sign_in(&tab, to));
+        });
+    }
+
+    fn choose_files(&self, wanted: FilesWanted, answer: Box<dyn FnOnce(Vec<PathBuf>)>) {
+        let Some(browser) = self.0.upgrade().and_then(|tab| tab.browser()) else { return answer(vec![]) };
+        glib::idle_add_local_once(move || browser.choose_files(wanted, answer));
+    }
+
+    fn picker(&self, request: &str) {
+        self.with(|tab, _| {
+            let request = request.to_string();
+            glib::idle_add_local_once(move || tab.pick(&request));
+        });
+    }
+
     fn may_go(&self, to: &Going) -> bool {
         let mut may = true;
         self.with(|tab, browser| {
+            if to.whole_page {
+                browser.hide_ads_on(to.uri);
+            }
             may = match tab.extension() {
                 Some(id) => to.whole_page && Own::allows(&id, to.uri),
-                None => !browser.leaves_app(&tab, to) && extensions::may_go(&browser, &tab, to),
+                None => !browser.hands_over(to) && !browser.leaves_app(&tab, to) && !browser.opens_apart(&tab, to) && !browser.insists_on_https(&tab, to) && extensions::may_go(&browser, &tab, to),
             }
         });
         may
@@ -675,7 +728,11 @@ impl Events for Link {
         // A page that became a download, was stopped, or gave way to another one has not failed.
         const CANCELLED: i32 = -999;
         const BECAME_DOWNLOAD: i32 = 102;
+        const PLAYS_BY_ITSELF: i32 = 204; // A film or a sound, which WebKit shows in place of a page.
         self.with(|tab, browser| extensions::load_ended(&browser, &tab));
+        if code == PLAYS_BY_ITSELF {
+            return self.changed();
+        }
         if code == BECAME_DOWNLOAD {
             return self.changed(); // A tab opened for it goes once `download` was asked: without a tab, there is none.
         }
@@ -693,6 +750,10 @@ impl Events for Link {
 
     fn unverified(&self, found: crate::webkit::Unverified) {
         self.with(|tab, _| drop(tab.refused.replace(Some(found))));
+    }
+
+    fn ended(&self) {
+        self.with(|tab, _| tab.show_error("This Page Was Ended", "It was ended in the task manager."));
     }
 
     fn crashed(&self) {
@@ -744,7 +805,11 @@ impl Events for Link {
             // Later: a window made while WebKit is still calling freezes the program.
             Some(browser) => {
                 let site = site.to_string();
-                glib::idle_add_local_once(move || dialogs::ask(browser.window(), &site, question, answer));
+                let tab = self.0.upgrade();
+                glib::idle_add_local_once(move || match tab {
+                    Some(tab) => browser.page_asks(&tab, &site, question, answer),
+                    None => answer(None),
+                });
             }
             None => answer(None),
         }

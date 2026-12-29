@@ -52,24 +52,10 @@ impl r3dbrowser_widgets::newtab::Host for App {
 
 /// Offered once, until put away: what someone coming from another browser wants first.
 fn welcome(app: &Rc<App>) -> gtk::Widget {
-    let row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).css_classes(["welcome"]).build();
-    let chip = |label: &str| gtk::Button::builder().label(label).css_classes(["offer"]).build();
-    let import = chip("Import from Another Browser");
-    import.set_action_name(Some("win.import"));
-    row.append(&import);
-    let vertical = gtk::ToggleButton::builder().label("Vertical Tabs").css_classes(["offer"]).build();
-    vertical.set_active(app.settings.borrow().vertical_tabs);
-    vertical.connect_toggled(clone!(
+    let make_default = clone!(
         #[weak]
         app,
-        move |vertical| app.change(|s| s.vertical_tabs = vertical.is_active())
-    ));
-    row.append(&vertical);
-    let default = chip("Make Default Browser");
-    default.connect_clicked(clone!(
-        #[weak]
-        app,
-        move |default| {
+        move |default: &gtk::Button| {
             default.set_sensitive(false);
             glib::spawn_future_local(async move {
                 let (data, system) = (glib::user_data_dir(), glib::system_data_dirs());
@@ -80,21 +66,18 @@ fn welcome(app: &Rc<App>) -> gtk::Widget {
                 }
             });
         }
-    ));
-    row.append(&default);
-    let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Do not show again").css_classes(["flat", "circular"]).build();
-    close.connect_clicked(clone!(
+    );
+    let vertical = clone!(
         #[weak]
         app,
+        move |on| app.change(|s| s.vertical_tabs = on)
+    );
+    let put_away = clone!(
         #[weak]
-        row,
-        move |_| {
-            row.set_visible(false);
-            app.change(|s| s.welcomed = true);
-        }
-    ));
-    row.append(&close);
-    row.upcast()
+        app,
+        move || app.change(|s| s.welcomed = true)
+    );
+    r3dbrowser_widgets::newtab::welcome(app.settings.borrow().vertical_tabs, vertical, Some(make_default), put_away)
 }
 
 #[cfg(test)]

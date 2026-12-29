@@ -6,7 +6,8 @@
 //! no page can hold on to it, and those that move in the list under a login field.
 //! WebKit would end full screen on Esc by itself, but looks for a kind of key press that its
 //! Windows port never sends. And it notes what else is held with a key, see keys.rs, and tells
-//! when the page got the keyboard.
+//! when the page got the keyboard. The side buttons of a mouse, and the keys for back and forward
+//! that some keyboards have, are the browser's as well.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -14,7 +15,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_CHAR, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
-    WM_SETFOCUS, WM_SYSKEYDOWN, WM_TIMER, WNDPROC,
+    WM_APPCOMMAND, WM_SETFOCUS, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDPROC,
 };
 
 /// Any number WebKit does not use for timers of its own.
@@ -29,6 +30,8 @@ struct State {
     /// The browser took the last key: the character that Windows makes of it is not for the page.
     took: bool,
     focused: Rc<dyn Fn()>,
+    /// Goes back, or forward if it gets `true`.
+    side: Rc<dyn Fn(bool)>,
     /// What is still to be scrolled, in wheel units.
     left: i32,
     /// The keys held and the position of the last notch, passed on with each part.
@@ -48,13 +51,13 @@ fn part(left: i32) -> i32 {
 
 /// Makes the wheel glide over the window of a page. Asks `key` first when Esc, Enter, Up or Down is
 /// pressed there alone: if it says yes, the page does not hear of it. Calls `focused` when the page
-/// gets the keyboard.
-pub fn hook(window: HWND, key: Rc<dyn Fn(u16) -> bool>, focused: Rc<dyn Fn()>) {
+/// gets the keyboard, and `side` for the side buttons of a mouse: `true` is for forward.
+pub fn hook(window: HWND, key: Rc<dyn Fn(u16) -> bool>, focused: Rc<dyn Fn()>, side: Rc<dyn Fn(bool)>) {
     // SAFETY: the window was just made, on this thread.
     let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     // SAFETY: what Windows gave as the window procedure is one.
     let webkit = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
-    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, key, took: false, focused, left: 0, keys: 0, at: 0 }));
+    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, key, took: false, focused, side, left: 0, keys: 0, at: 0 }));
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -87,6 +90,21 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
                 focused();
             }
             pass(message, wparam, lparam)
+        }
+        // The first side button is back, the second forward. As before the page sees them on Linux.
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
+            if let Some(side) = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.side.clone())) {
+                side((wparam >> 16) & 0xffff == 2);
+            }
+            1
+        }
+        WM_XBUTTONUP => 1,
+        WM_APPCOMMAND if [1, 2].contains(&((lparam >> 16) & 0xfff)) => {
+            // APPCOMMAND_BROWSER_BACKWARD and -FORWARD, from a key.
+            if let Some(side) = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.side.clone())) {
+                side((lparam >> 16) & 0xfff == 2);
+            }
+            1
         }
         WM_MOUSEWHEEL => {
             let delta = i32::from((wparam >> 16) as i16);

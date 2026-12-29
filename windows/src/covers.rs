@@ -77,13 +77,18 @@ pub fn dress(browser: &Rc<Browser>, view: &Rc<View>) {
             page.redraw();
         }
     });
-    let (keys, focused) = (Rc::downgrade(browser), Rc::downgrade(browser));
+    let (keys, focused, side) = (Rc::downgrade(browser), Rc::downgrade(browser), Rc::downgrade(browser));
     crate::wheel::hook(
         view.window(),
         Rc::new(move |key| keys.upgrade().is_some_and(|browser| browser.page_key(key))),
         Rc::new(move || {
             if let Some(browser) = focused.upgrade() {
                 browser.page_has_keyboard();
+            }
+        }),
+        Rc::new(move |forward| {
+            if let Some(browser) = side.upgrade() {
+                browser.side_button(forward);
             }
         }),
     );
@@ -94,6 +99,9 @@ pub fn dress(browser: &Rc<Browser>, view: &Rc<View>) {
 pub struct Tools {
     pub bar: gtk::Box,
     reader: gtk::Button,
+    pub shield: gtk::Button,
+    /// Shown on a page with a login form.
+    pub key: gtk::Button,
     /// Show nothing: they are asked what colour the theme gives a gesture's trail, what is under
     /// its name, and the name itself.
     colours: [gtk::Label; 3],
@@ -103,10 +111,14 @@ impl Tools {
     pub fn new() -> Self {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let reader = r3dbrowser_widgets::icons::reader_button();
-        bar.append(&reader);
+        let key = gtk::Button::builder().icon_name("dialog-password-symbolic").tooltip_text("Fill in a saved password").css_classes(["flat"]).visible(false).build();
+        let shield = gtk::Button::builder().css_classes(["flat"]).build();
+        for button in [&reader, &key, &shield] {
+            bar.append(button);
+        }
         let colours = ["gesture-trail", "page-area", "gesture-ink"].map(|class| gtk::Label::builder().css_classes([class]).can_target(false).build());
         colours.iter().for_each(|label| bar.append(label));
-        Self { bar, reader, colours }
+        Self { bar, reader, shield, key, colours }
     }
 
     /// The colours of a gesture's trail, of what is under its name, and of the name.
@@ -123,6 +135,15 @@ impl Tools {
         self.reader.set_visible(open || tab.readerable.get() == Some(true));
         self.reader.set_css_classes(if open { &["flat", "accent"] } else { &["flat"] });
         self.reader.set_tooltip_text(Some(if open { "Close reader view" } else { "Reader view" }));
+        if let Some(browser) = tab.browser() {
+            let host = r3dbrowser_core::address::host(&tab.uri());
+            let blocking = browser.settings.borrow().block_ads && !browser.ads_allowed(&host);
+            self.shield.set_sensitive(!host.is_empty() && browser.settings.borrow().block_ads);
+            self.shield.set_css_classes(if blocking { &["flat", "accent"] } else { &["flat"] });
+            self.shield.set_icon_name(if blocking { "security-high-symbolic" } else { "security-low-symbolic" });
+            self.shield.set_tooltip_text(Some(if blocking { "Blocking ads. Click to allow them on this site" } else { "Ads are allowed on this site. Click to block them" }));
+            self.key.set_visible(tab.forms.login.get() && !tab.accounts.agent.controlled());
+        }
         // Only where Kagi could read the page: not for one on this computer or the local network.
         if let Some(browser) = tab.browser()
             && let Some(summarize) = browser.window().lookup_action("summarize-kagi").and_downcast::<gtk::gio::SimpleAction>()
@@ -139,6 +160,7 @@ impl Tab {
         self.end_pip();
         self.close_reader();
         self.close_panels();
+        self.end_requests();
     }
 }
 

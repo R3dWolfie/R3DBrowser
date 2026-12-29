@@ -43,6 +43,8 @@ pub struct State {
     offer: RefCell<Option<gtk::Popover>>,
     /// Goes up with every list opened or closed.
     request: Cell<u32>,
+    /// The page has a form to sign in with.
+    pub login: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -215,7 +217,13 @@ impl Browser {
         let text = |key: &str| message[key].as_str().unwrap_or_default().to_string();
         let state = &tab.forms;
         match message["type"].as_str() {
-            Some("login-form") if message["fill"] == true => self.fill_login(tab, &origin, &message),
+            Some("login-form") => {
+                state.login.set(true);
+                self.tools.show(tab);
+                if message["fill"] == true {
+                    self.fill_login(tab, &origin, &message);
+                }
+            }
             Some("login-typed") => drop(state.typed.replace(Some(Login { origin, username: text("username"), password: text("password") }))),
             Some("login-sent") => {
                 if let Some(login) = state.typed.take() {
@@ -311,6 +319,61 @@ impl Browser {
         let [entry] = &entries[..] else { return };
         if let Ok(Some(password)) = vault.secret(entry) {
             self.fill(tab, origin, "login-auto", &json!({ "username": entry.username, "password": password }), |_| {});
+        }
+    }
+
+    /// Fills in the saved login of the site in front, or lets the user pick one of several: the key
+    /// in the toolbar.
+    pub fn fill_password(self: &Rc<Self>) {
+        let Some(tab) = self.current().filter(|tab| !tab.accounts.agent.controlled()) else { return };
+        let Some(origin) = tab.view().and_then(|view| passwords::origin(&view.shown())) else { return };
+        let entries = match self.vault().and_then(|vault| vault.at(&origin)) {
+            Ok(entries) => entries,
+            Err(why) => return self.notify(&format!("Could not use the saved passwords: {why:#}"), None),
+        };
+        match &entries[..] {
+            [] => self.notify(&format!("No saved passwords for {}", passwords::site(&origin)), None),
+            [entry] => self.fill_entry(&tab, &origin, entry),
+            _ => {
+                let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+                for entry in &entries {
+                    let name = if entry.username.is_empty() { "No username" } else { &entry.username };
+                    list.append(&gtk::Label::builder().label(name).xalign(0.0).build());
+                }
+                let popover = gtk::Popover::builder().child(&list).build();
+                popover.set_parent(&self.tools.key);
+                popover.connect_closed(clone!(
+                    #[weak(rename_to = this)]
+                    self,
+                    move |popover| {
+                        let popover = popover.clone();
+                        glib::idle_add_local_once(move || popover.unparent());
+                        this.settle_keyboard();
+                    }
+                ));
+                list.connect_row_activated(clone!(
+                    #[weak(rename_to = this)]
+                    self,
+                    #[weak]
+                    tab,
+                    #[weak]
+                    popover,
+                    move |_, row| {
+                        if let Some(entry) = entries.get(row.index() as usize) {
+                            this.fill_entry(&tab, &origin, entry);
+                        }
+                        popover.popdown();
+                    }
+                ));
+                self.take_keyboard();
+                popover.popup();
+            }
+        }
+    }
+
+    fn fill_entry(&self, tab: &Tab, origin: &str, entry: &Entry) {
+        if let Ok(Some(password)) = self.vault().and_then(|vault| vault.secret(entry)) {
+            self.fill(tab, origin, "login", &json!({ "username": entry.username, "password": password }), |_| {});
         }
     }
 

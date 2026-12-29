@@ -253,6 +253,7 @@ impl Window {
             if browser.private {
                 about.push("private".into());
             }
+            about.extend(tab.accounts.container.get().and_then(|id| browser.containers().get(id)).map(|container| container.label().to_string()));
             about.retain(|part| !part.is_empty());
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&page.title()))

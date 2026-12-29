@@ -20,7 +20,7 @@ impl Contents {
         let content = Self::new_controller();
         extension::Piece::script(GUARD, AT_DOCUMENT_START, false, Some(DRIVER)).add(content.0);
         extension::Piece::script(CONSOLE, AT_DOCUMENT_START, true, None).add(content.0);
-        self.ours.borrow().iter().for_each(|piece| piece.add(content.0));
+        self.add_shared(content.0);
         self.seeds.borrow().0.iter().for_each(|piece| piece.add(content.0));
         let page = content.0;
         self.agent.replace(Some(content));
@@ -58,7 +58,7 @@ impl View {
         let view = Self::for_page(engine.agent(store).0, parent, events);
         match container {
             Some((id, _)) => engine.tell_container_about_cookies(id),
-            None => engine.tell_about_cookies(false),
+            None => engine.tell_about_cookies(None),
         }
         view
     }

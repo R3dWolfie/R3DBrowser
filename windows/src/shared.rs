@@ -171,12 +171,13 @@ impl Shared {
         if self.windows.borrow().is_empty() {
             self.extensions.end();
         }
-        if window.private
-            && !self.windows.borrow().iter().any(|other| other.private)
-            && let Some(engine) = self.engine.get()
-        {
-            engine.forget_private();
-            self.certificates.forget_private();
+        if window.private {
+            if let Some(engine) = self.engine.get() {
+                engine.forget_private(window.id);
+            }
+            if !self.windows.borrow().iter().any(|other| other.private) {
+                self.certificates.forget_private();
+            }
         }
     }
 
@@ -191,6 +192,9 @@ impl Shared {
     pub fn save_settings(&self) {
         if let Err(why) = self.settings.borrow().save(&self.data.join("settings.json")) {
             eprintln!("could not save the settings: {why}");
+            if let Some(window) = self.front() {
+                window.notify(&format!("Could not save the settings: {why}"), None);
+            }
         }
     }
 

@@ -26,7 +26,7 @@ use windows_sys::core::GUID;
 pub const SCHEME: &str = "r3dbrowser-app:";
 /// The commands an app's window has. It has no tabs, address bar or bookmarks to act on.
 const ACTIONS: &[&str] = &[
-    "back", "forward", "reload", "reload-all", "reload-or-stop", "find", "print", "zoom-in", "zoom-out", "zoom-reset", "fullscreen", "inspect",
+    "back", "forward", "reload", "reload-all", "reload-or-stop", "find", "print", "save-page", "screenshot", "zoom-in", "zoom-out", "zoom-reset", "fullscreen", "inspect",
     "close-tab", "close-window",
 ];
 /// A manifest is a few lines of text; an icon is a picture of at most 1024 pixels a side.
@@ -413,6 +413,7 @@ impl Browser {
     fn dress_as_app(self: &Rc<Self>, app: Installed) {
         let window = self.window();
         window.set_default_size(1100, 760);
+        window.unmaximize(); // It is not the browser, whose last size is its own.
         window.set_title(Some(&app.name));
         // The bar with the tabs shows only while a page has opened another.
         if let Some(bar) = self.tab_bar().downcast_ref::<adw::TabBar>() {
@@ -431,6 +432,7 @@ impl Browser {
         last.append(Some("Uninstall App…"), Some("win.app-uninstall"));
         menu.append_section(None, &last);
         if let Some(button) = under.iter().filter_map(|widget| widget.downcast_ref::<gtk::MenuButton>()).find(|button| button.is_primary()) {
+            button.unset_create_popup_func();
             button.set_menu_model(Some(&menu));
         }
         // The commands that are a plain order, without anything chosen: those of a window with tabs go.
@@ -523,7 +525,7 @@ impl Browser {
 
     /// The first letter of a page's site on a colour of its own, as a picture: for the launcher of
     /// a site that has no icon. Drawn as the window draws, so the window has to be there.
-    fn letter_icon(&self, uri: &str, size: f32) -> Option<gdk::Texture> {
+    pub fn letter_icon(&self, uri: &str, size: f32) -> Option<gdk::Texture> {
         use gtk::{graphene, gsk};
         /// The colours of `label.letter` in style.css.
         const COLORS: [u32; 8] = [0xbc4945, 0xa46400, 0x478638, 0x008883, 0x007cb8, 0x6e64c8, 0x9f51a4, 0x596475];

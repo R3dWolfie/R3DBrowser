@@ -35,21 +35,12 @@ pub fn fatal(why: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
 }
 
-/// A page's alert, confirm or prompt. The heading names the site, so a page cannot pose as the browser.
-pub fn ask(parent: &impl IsA<gtk::Window>, site: &str, question: Question, answer: Answer) {
-    let (message, default, cancels) = match question {
-        Question::Alert(message) => (message, None, false),
-        Question::Confirm(message) => (message, None, true),
-        Question::Prompt(message, default) => (message, Some(default), true),
-    };
-    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-    column.set_margin_top(18);
-    column.set_margin_bottom(18);
-    column.set_margin_start(18);
-    column.set_margin_end(18);
-    let site = if site.is_empty() { "This page" } else { site };
-    column.append(&gtk::Label::builder().label(format!("{site} says")).wrap(true).xalign(0.0).css_classes(["heading"]).build());
-    let text = gtk::Label::builder().label(message).wrap(true).xalign(0.0).yalign(0.0).selectable(true).can_focus(false).build();
+/// A window with a heading, a text, room for more, and two buttons. The second closes it, as Escape
+/// does. It does not lock the browser behind it: it may belong to one page of many.
+pub fn plain(parent: &impl IsA<gtk::Window>, heading: &str, text: &str, yes: &str, no: &str) -> (gtk::Box, gtk::Button, adw::Window) {
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
+    column.append(&gtk::Label::builder().label(heading).wrap(true).xalign(0.0).css_classes(["heading"]).build());
+    let text = gtk::Label::builder().label(text).wrap(true).xalign(0.0).yalign(0.0).selectable(true).can_focus(false).build();
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
@@ -58,41 +49,24 @@ pub fn ask(parent: &impl IsA<gtk::Window>, site: &str, question: Question, answe
         .child(&text)
         .build();
     column.append(&scroll);
-    let entry = default.map(|default| gtk::Entry::builder().text(default).activates_default(true).build());
-    if let Some(entry) = &entry {
-        column.append(entry);
-    }
+    let more = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    column.append(&more);
     let buttons = gtk::Box::builder().spacing(8).halign(gtk::Align::End).build();
-    let ok = gtk::Button::builder().label("OK").css_classes(["suggested-action"]).build();
-    let cancel = gtk::Button::with_label("Cancel");
-    if cancels {
-        buttons.append(&cancel);
-    }
+    let ok = gtk::Button::builder().label(yes).css_classes(["suggested-action"]).build();
+    let cancel = gtk::Button::builder().label(no).visible(!no.is_empty()).build();
+    buttons.append(&cancel);
     buttons.append(&ok);
     column.append(&buttons);
 
     let window = adw::Window::builder()
         .transient_for(parent)
-        .modal(true)
+        .destroy_with_parent(true)
         .title("R3DBrowser")
         .default_width(420)
         .resizable(false)
         .content(&column)
         .default_widget(&ok)
         .build();
-    let answer = Rc::new(RefCell::new(Some(answer)));
-    ok.connect_clicked(clone!(
-        #[weak]
-        window,
-        #[strong]
-        answer,
-        move |_| {
-            if let Some(answer) = answer.take() {
-                answer(Some(entry.as_ref().map(|e| e.text().to_string()).unwrap_or_default()));
-            }
-            window.close();
-        }
-    ));
     cancel.connect_clicked(clone!(
         #[weak]
         window,
@@ -112,13 +86,42 @@ pub fn ask(parent: &impl IsA<gtk::Window>, site: &str, question: Question, answe
         }
     ));
     window.add_controller(escape);
+    (more, ok, window)
+}
+
+/// A page's alert, confirm or prompt. The heading names the site, so a page cannot pose as the browser.
+pub fn question(parent: &impl IsA<gtk::Window>, site: &str, question: Question, answer: Answer) -> adw::Window {
+    let (message, default, cancels) = match question {
+        Question::Alert(message) => (message, None, false),
+        Question::Confirm(message) => (message, None, true),
+        Question::Prompt(message, default) => (message, Some(default), true),
+    };
+    let site = if site.is_empty() { "This page" } else { site };
+    let (more, ok, window) = plain(parent, &format!("{site} says"), &message, "OK", if cancels { "Cancel" } else { "" });
+    let entry = default.map(|default| gtk::Entry::builder().text(default).activates_default(true).build());
+    if let Some(entry) = &entry {
+        more.append(entry);
+    }
+    let answer = Rc::new(RefCell::new(Some(answer)));
+    ok.connect_clicked(clone!(
+        #[weak]
+        window,
+        #[strong]
+        answer,
+        move |_| {
+            if let Some(answer) = answer.take() {
+                answer(Some(entry.as_ref().map(|e| e.text().to_string()).unwrap_or_default()));
+            }
+            window.close();
+        }
+    ));
     window.connect_close_request(move |_| {
         if let Some(answer) = answer.take() {
             answer(None);
         }
         glib::Propagation::Proceed
     });
-    window.present();
+    window
 }
 
 /// What to do with crash reports.
@@ -221,8 +224,8 @@ pub fn about(parent: &impl IsA<gtk::Window>, logo: &gtk::gdk::Texture) {
         .transient_for(parent)
         .modal(true)
         .program_name("R3DBrowser")
-        .version(format!("{} preview for Windows", env!("CARGO_PKG_VERSION")))
-        .comments("Pages are not sandboxed in this preview. Do not use it for sites you do not trust.")
+        .version(env!("CARGO_PKG_VERSION"))
+        .comments("A fast, light web browser in R3D colours.\nRust, GTK and WebKit. Never Chromium.")
         .website("https://github.com/R3dWolfie/R3DBrowser")
         .logo(logo)
         .build()

@@ -5,6 +5,7 @@ use crate::net;
 use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf, PixbufLoader};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use r3dbrowser_widgets::icons::visible;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -43,7 +44,7 @@ impl Icons {
         if let Some(known) = self.known.borrow().get(site) {
             return known.clone();
         }
-        let kept = std::fs::read(self.file(site)).ok().and_then(|png| gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok());
+        let kept = std::fs::read(self.file(site)).ok().and_then(|png| gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok()).map(|icon| visible(&icon));
         self.known.borrow_mut().insert(site.into(), kept.clone());
         kept
     }
@@ -61,7 +62,7 @@ impl Icons {
             return self.of(&uri);
         }
         let png = gio::spawn_blocking(move || addresses.iter().find_map(|address| small(&load(address)?))).await.ok()??;
-        let icon = gdk::Texture::from_bytes(&glib::Bytes::from(&png)).ok()?;
+        let icon = visible(&gdk::Texture::from_bytes(&glib::Bytes::from(&png)).ok()?);
         if !private {
             let written = std::fs::create_dir_all(&self.folder).and_then(|()| std::fs::write(self.file(&site), &png));
             if let Err(why) = written {

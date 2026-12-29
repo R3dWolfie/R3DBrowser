@@ -7,8 +7,9 @@ use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::passwords::Vault;
 use crate::tabs::{TabMenu, open_popover};
+use crate::webkit::Going;
 use crate::webkit::{Engine, Ref, Scripts, View};
-use crate::{address, crash, default_browser, dialogs, extensions, fingerprint, keys, password_page, settings_window, spelling, update};
+use crate::{address, crash, dialogs, extensions, fingerprint, keys, password_page, settings_window, spelling, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -157,8 +158,6 @@ enum Noted {
     /// A new version is ready: the button closes the browser for it, and opens it again.
     Update,
     Crashes(crash::Found),
-    /// Windows is to open links with this browser.
-    Default,
     /// Tabs were closed together: the button brings them back.
     Undo,
     /// A crash report was sent without asking: the button stops that.
@@ -203,6 +202,7 @@ pub struct Browser {
     about_site: glib::WeakRef<gtk::Popover>,
     find: gtk::SearchBar,
     find_entry: gtk::SearchEntry,
+    find_count: gtk::Label,
     note: adw::Banner,
     /// What the note's button does: shows a download in its folder, or asks about a crash.
     noted: RefCell<Option<Noted>>,
@@ -294,6 +294,7 @@ impl Browser {
     fn build(app: &adw::Application, shared: Rc<Shared>, private: bool) -> Rc<Self> {
         let settings = shared.settings.borrow().clone();
         let tabs = adw::TabView::new();
+        tabs.set_shortcuts(adw::TabViewShortcuts::empty()); // Every shortcut is a command, which the user can change.
         let back = button("go-previous-symbolic", "Back", "back");
         let forward = button("go-next-symbolic", "Forward", "forward");
         let reload = button("view-refresh-symbolic", "Reload", "reload-or-stop");
@@ -343,6 +344,8 @@ impl Browser {
             ));
             find_row.append(&step);
         }
+        let find_count = gtk::Label::builder().width_chars(11).xalign(0.0).css_classes(["dim-label", "numeric"]).build();
+        find_row.append(&find_count);
         let find = gtk::SearchBar::builder().child(&find_row).show_close_button(true).build();
         find.connect_entry(&find_entry);
 
@@ -395,6 +398,7 @@ impl Browser {
             about_site: glib::WeakRef::new(),
             find,
             find_entry,
+            find_count,
             note,
             noted: RefCell::default(),
             notes: Cell::default(),
@@ -519,6 +523,16 @@ impl Browser {
         ));
 
         self.bar.connect(self);
+        self.tools.key.connect_clicked(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.fill_password()
+        ));
+        self.tools.shield.connect_clicked(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_| this.toggle_blocking()
+        ));
 
         // A click on the toolbar does not take the keyboard from WebKit's window by itself.
         let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -528,6 +542,21 @@ impl Browser {
             move |_, _, _, _| this.take_keyboard()
         ));
         self.window.add_controller(click);
+        // The side buttons of a mouse, over the bars. GTK has numbered them in two ways.
+        let side = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        side.connect_pressed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |gesture, _, _, _| {
+                match gesture.current_button() {
+                    4 | 8 => this.side_button(false),
+                    5 | 9 => this.side_button(true),
+                    _ => return,
+                }
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            }
+        ));
+        self.window.add_controller(side);
         // Afterwards the page has it again. Not from the gesture: a button that is clicked ends it.
         let release = gtk::EventControllerLegacy::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         release.connect_event(clone!(
@@ -580,6 +609,7 @@ impl Browser {
                     // the way: one would take the tab for something dropped on it.
                     this.pages_reachable(false);
                     gone.iter().for_each(|tab| tab.close_panels());
+                    gone.iter().for_each(|tab| tab.end_requests());
                     gone.iter().for_each(|tab| tab.leave());
                     this.moving.borrow_mut().extend(gone);
                     return; // A window it leaves empty closes once it has arrived.
@@ -638,7 +668,6 @@ impl Browser {
                     }
                     Some(Noted::Crashes(found)) => this.ask_about_crashes(found),
                     Some(Noted::Extension { token, .. }) => r3dbrowser_core::extensions::api::notice_clicked::<Shared>(&this, &token),
-                    Some(Noted::Default) => default_browser::choose(),
                     Some(Noted::Undo) => this.reopen_closed(),
                     Some(Noted::Update) => {
                         // The tabs come back after it, whatever the settings say a start opens.
@@ -674,10 +703,13 @@ impl Browser {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |window| {
-                if !window.is_maximized() && !window.is_fullscreen() {
-                    this.settings.borrow_mut().window_size = window.default_size();
+                // An app's window has a size of its own, and a private one leaves nothing behind.
+                if this.normal() && !window.is_fullscreen() {
+                    if !window.is_maximized() {
+                        this.settings.borrow_mut().window_size = window.default_size();
+                    }
+                    this.settings.borrow_mut().maximized = window.is_maximized();
                 }
-                this.settings.borrow_mut().maximized = window.is_maximized();
                 this.end_all_pip();
                 this.save_settings();
                 this.extensions.close_popup();
@@ -838,19 +870,17 @@ impl Browser {
 
     /// The same for private windows, with a key of their own that lasts while one of them is open.
     fn private_protection(&self) -> Option<std::borrow::Cow<'_, str>> {
-        if !self.protects() {
-            return None;
-        }
-        let script = self.accounts_of_all().private_seeds.borrow_mut().get_or_insert_with(fingerprint::script).clone();
-        let exempt = fingerprint::exempt(&self.settings.borrow());
-        Some(if exempt.is_empty() { script.into() } else { fingerprint::except(&script, &exempt).into() })
+        // Always: neither the setting nor what is remembered for sites holds there.
+        Some(self.accounts_of_all().private_seeds.borrow_mut().get_or_insert_with(fingerprint::script).clone().into())
     }
 
     pub fn scripts(&self) -> Scripts<'_> {
         let settings = self.settings.borrow();
-        let dark = r3dbrowser_core::dark::shared_script(&settings, adw::StyleManager::default().is_dark());
+        let dark_theme = adw::StyleManager::default().is_dark();
+        let dark = r3dbrowser_core::dark::shared_script(&settings, dark_theme);
+        let private_dark = r3dbrowser_core::dark::shared_script(&Settings { permissions: Default::default(), ..settings.clone() }, dark_theme);
         let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
-        Scripts { protection: self.protection(), private_protection: self.private_protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark, passkeys }
+        Scripts { protection: self.protection(), private_protection: self.private_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded
@@ -868,7 +898,7 @@ impl Browser {
         for tab in self.windows.borrow().iter().flat_map(|window| window.all.borrow().clone()) {
             let Some(view) = tab.view() else { continue };
             view.set_dark(dark);
-            if r3dbrowser_core::dark::wanted(&self.settings.borrow(), &tab.uri(), dark, false) {
+            if r3dbrowser_core::dark::wanted(&self.settings.borrow(), &tab.uri(), dark, tab.browser().is_some_and(|browser| browser.private)) {
                 view.call(&format!("{}\nr3dDark.start()", r3dbrowser_core::dark::source()), &[], |_| {});
             } else {
                 view.call("globalThis.r3dDark?.stop()", &[], |_| {});
@@ -892,6 +922,39 @@ impl Browser {
             Some(blocker) => blocker.once_read(act),
             None => act(),
         });
+    }
+
+    /// Its number if it is a private window, which keeps cookies of its own.
+    pub fn private_number(&self) -> Option<u32> {
+        self.private.then_some(self.id)
+    }
+
+    /// With HTTPS everywhere, a page whose site may show ads has no rule list that would see to it: it
+    /// is asked for again. Returns whether it was. Not for names of the local network, as in the list.
+    pub fn insists_on_https(self: &Rc<Self>, tab: &Rc<Tab>, to: &Going) -> bool {
+        let host = address::host(to.uri);
+        let public = host.rsplit_once('.').is_some_and(|(_, last)| last.starts_with(|c: char| c.is_ascii_alphabetic()) && !["local", "localhost", "lan", "internal", "arpa"].contains(&last));
+        let Some(rest) = to.uri.strip_prefix("http://").filter(|_| to.whole_page && public && to.method() == "GET") else { return false };
+        // Not a port of its own, where there is no HTTPS.
+        if rest.split('/').next().is_some_and(|name| name.contains(':')) || !self.settings.borrow().https_only || !self.ads_allowed(&host) {
+            return false;
+        }
+        let (tab, uri) = (tab.clone(), format!("https://{rest}"));
+        glib::idle_add_local_once(move || tab.load(&uri));
+        true
+    }
+
+    /// A page is about to go to this address: the ads that its site serves itself are to be hidden,
+    /// unless the user lets it show them.
+    pub fn hide_ads_on(&self, uri: &str) {
+        let host = address::host(uri);
+        if host.is_empty() {
+            return;
+        }
+        if let (Some(engine), Some(blocker)) = (self.engine.get(), self.blocker.get()) {
+            let hides = self.settings.borrow().block_ads && !self.ads_allowed(&host);
+            engine.hide_on(&host, &if hides { blocker.hiding_css(&host) } else { String::new() });
+        }
     }
 
     pub fn tab_of(&self, page: &adw::TabPage) -> Option<Rc<Tab>> {
@@ -934,7 +997,19 @@ impl Browser {
         } else if !self.flipped.borrow_mut().remove(&host) {
             self.flipped.borrow_mut().insert(host.to_string());
         }
+        // The script against its ads is given to all pages, and looks only which site it is on.
+        if host.ends_with("youtube.com")
+            && let Some(engine) = self.engine.get()
+        {
+            engine.set_scripts(self.scripts());
+        }
         self.with_view(|view| view.reload(false));
+    }
+
+    /// A side button of the mouse, or a key for it. Later: WebKit may still be calling.
+    pub fn side_button(self: &Rc<Self>, forward: bool) {
+        let this = self.clone();
+        glib::idle_add_local_once(move || if forward { this.with_view(|view| view.forward()) } else { this.go_back() });
     }
 
     fn with_view(&self, act: impl FnOnce(&View)) {
@@ -943,13 +1018,22 @@ impl Browser {
         }
     }
 
+    /// What stands in front of a tab's title: the icon of its site, or the first letter of that, or
+    /// our own for a blank tab.
+    pub fn icon_for(&self, uri: &str) -> Option<gdk::Texture> {
+        if uri.is_empty() {
+            return Some(self.logo.clone());
+        }
+        self.icons.of(uri).or_else(|| self.letter_icon(uri, 32.0))
+    }
+
     pub fn add_tab(self: &Rc<Self>, uri: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let tab = Tab::new(self, uri);
         // Beside the tab it comes from, unless that one is in a workspace that is not on screen.
         let beside = parent.filter(|parent| self.tab_of(parent).is_some_and(|opener| self.in_view(&opener)));
         let page = self.tabs.add_page(&tab.slot, beside);
         page.set_title(if uri.is_empty() { "New Tab" } else { uri });
-        page.set_icon(self.icons.of(uri).as_ref());
+        page.set_icon(self.icon_for(uri).as_ref());
         tab.set_page(page);
         self.all.borrow_mut().push(tab.clone());
         self.born(&tab, parent);
@@ -969,10 +1053,14 @@ impl Browser {
 
     /// The same, in a container if one is given.
     pub fn open_in(self: &Rc<Self>, container: Option<u32>, uri: &str, select: bool) {
-        let tab = self.add_tab(uri, None);
+        // Beside the tab in front, in its group, and back to that one when it is closed.
+        let parent = self.tabs.selected_page().filter(|_| !uri.is_empty());
+        let tab = self.add_tab(uri, parent.as_ref());
         self.set_container(&tab, container);
         if select {
             self.tabs.set_selected_page(tab.page());
+        } else {
+            tab.wake();
         }
     }
 
@@ -1029,6 +1117,7 @@ impl Browser {
             left.take_picture(|| {});
         }
         self.tab_left(left, &tab);
+        self.show_requests();
         self.note_front(&tab);
         for other in self.all.borrow().iter() {
             other.forms.in_front(Rc::ptr_eq(other, &tab));
@@ -1061,7 +1150,7 @@ impl Browser {
         self.tools.show(tab);
         crate::agent::show(self, tab);
         let (view, uri) = (tab.view(), tab.uri());
-        self.back.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_back()));
+        self.back.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_back()) || tab.reader().is_some());
         self.forward.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_forward()));
         self.reload.set_sensitive(view.is_some());
         let progress = view.map_or(1.0, |v| v.progress());
@@ -1133,6 +1222,9 @@ impl Browser {
         if full {
             let this = self.clone();
             glib::idle_add_local_once(move || this.end_full_screen());
+        }
+        if key == VK_ESCAPE && !full {
+            self.clear_selection(); // The page gets the key all the same.
         }
         full
     }
@@ -1274,6 +1366,23 @@ impl Browser {
         }
     }
 
+    /// How many times the text in the find bar is in the page.
+    pub fn show_find_count(&self, tab: &Rc<Tab>, count: u32) {
+        if self.current().is_none_or(|current| !Rc::ptr_eq(&current, tab)) || self.find_entry.text().is_empty() {
+            return;
+        }
+        self.find_count.set_text(&match count {
+            0 => "No matches".to_string(),
+            1 => "1 match".to_string(),
+            n => format!("{n} matches"),
+        });
+        if count == 0 {
+            self.find_entry.add_css_class("error");
+        } else {
+            self.find_entry.remove_css_class("error");
+        }
+    }
+
     fn show_find(&self) {
         self.take_keyboard();
         self.find.set_search_mode(true);
@@ -1281,6 +1390,10 @@ impl Browser {
     }
 
     fn find_next(&self, text: &str, backwards: bool) {
+        if text.is_empty() {
+            self.find_count.set_text("");
+            self.find_entry.remove_css_class("error");
+        }
         self.with_view(|view| if text.is_empty() { view.end_find() } else { view.find(text, backwards) });
     }
 
@@ -1350,7 +1463,7 @@ impl Browser {
         }
         let number = self.notes.get() + 1;
         self.notes.set(number);
-        let seconds = if matches!(*self.noted.borrow(), Some(Noted::Update | Noted::Default)) { 30 } else { 10 };
+        let seconds = if matches!(*self.noted.borrow(), Some(Noted::Update)) { 30 } else { 10 };
         glib::timeout_add_local_once(
             std::time::Duration::from_secs(seconds),
             clone!(
@@ -1363,25 +1476,6 @@ impl Browser {
                 }
             ),
         );
-    }
-
-    /// Asks once, a while after the first start, whether links should open here.
-    pub fn offer_to_be_default(self: &Rc<Self>) {
-        if self.settings.borrow().welcomed || !default_browser::can_be() || default_browser::is() {
-            return;
-        }
-        glib::timeout_add_local_once(std::time::Duration::from_secs(15), clone!(
-            #[weak(rename_to = this)]
-            self,
-            move || {
-                // Another note can wait less than this one; it is offered again at the next start.
-                if !this.note.is_revealed() {
-                    this.settings.borrow_mut().welcomed = true;
-                    this.save_settings();
-                    this.note_with("Open links from other programs with R3DBrowser?", "Choose…", Some(Noted::Default));
-                }
-            }
-        ));
     }
 
     /// Looks for a new version shortly after the start and then once a day, for as long as the
@@ -1635,8 +1729,11 @@ impl Host for Browser {
         self.private
     }
 
+    /// The tabs of every window of this kind.
     fn open_pages(&self) -> Vec<(String, String)> {
-        self.all.borrow().iter().map(|tab| (tab.uri(), tab.page().title().into())).collect()
+        let windows = self.windows.borrow();
+        let tabs = windows.iter().filter(|window| window.private == self.private && !window.is_app()).flat_map(|window| window.all.borrow().clone());
+        tabs.map(|tab| (tab.uri(), tab.page().title().into())).collect()
     }
 
     fn icon(&self, url: &str, size: i32) -> gtk::Widget {
@@ -1656,12 +1753,19 @@ impl Host for Browser {
 
     fn switch_to(self: &Rc<Self>, url: &str) -> bool {
         let wanted = history::key(url);
-        let found = self.all.borrow().iter().find(|tab| !tab.is_blank() && history::key(&tab.uri()) == wanted).cloned();
-        let Some(found) = found else { return false };
+        let windows = self.windows.borrow().clone();
+        let found = windows.iter().filter(|window| window.private == self.private && !window.is_app()).find_map(|window| {
+            let tab = window.all.borrow().iter().find(|tab| !tab.is_blank() && history::key(&tab.uri()) == wanted).cloned();
+            tab.map(|tab| (window.clone(), tab))
+        });
+        let Some((window, found)) = found else { return false };
         self.bar.reset();
         // The blank tab the user typed in has served its purpose.
         let blank = self.current().filter(|tab| tab.is_blank() && self.tabs.n_pages() > 1);
-        self.show_tab(&found);
+        window.show_tab(&found);
+        if !Rc::ptr_eq(&window, self) {
+            window.present();
+        }
         if let Some(blank) = blank {
             self.close_page(blank.page());
         }

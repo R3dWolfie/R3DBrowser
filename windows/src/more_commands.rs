@@ -10,12 +10,16 @@ use std::rc::Rc;
 impl Browser {
     /// Darkens the site in front, or leaves it as it is: the other of what holds now.
     pub fn toggle_dark_site(self: &Rc<Self>) {
-        let Some(uri) = self.current().map(|tab| tab.uri()).filter(|uri| uri.starts_with("http")) else { return };
+        if self.private {
+            return self.notify("Private windows follow the setting for dark pages", None);
+        }
+        let Some(uri) = self.current().map(|tab| tab.uri()).filter(|uri| uri.starts_with("http")) else { return self.notify("No site to remember this for", None) };
         let dark_theme = adw::StyleManager::default().is_dark();
         let now = r3dbrowser_core::dark::wanted(&self.settings.borrow(), &uri, dark_theme, false);
         r3dbrowser_core::dark::set_site(&mut self.settings.borrow_mut(), &uri, !now, dark_theme);
         self.save_settings();
         self.apply_dark_pages();
+        self.notify(if now { "Dark pages off for this site" } else { "Dark pages on for this site" }, None);
     }
 
     pub fn sync_now(self: &Rc<Self>) {

@@ -3,6 +3,7 @@
 use crate::history::site;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib, pango};
+pub use r3dbrowser_widgets::icons::visible;
 use r3dbrowser_widgets::icons::{letter, letter_of};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -106,53 +107,6 @@ async fn look_up(database: &FaviconDatabase, url: &str, site: &str) -> Option<gd
     }
     let front = format!("{}/", &url[..url.find(site)? + site.len()]);
     if front == url { None } else { database.favicon_future(&front).await.ok().map(|icon| visible(&icon)) }
-}
-
-/// An icon that can be seen on a dark background. One drawn in black or nearly so on nothing,
-/// as GitHub's is, comes back on a light plate; any other comes back as it is.
-pub fn visible(icon: &gdk::Texture) -> gdk::Texture {
-    let (width, height) = (icon.width() as usize, icon.height() as usize);
-    if width == 0 || height == 0 || width > 256 || height > 256 {
-        return icon.clone();
-    }
-    // Blue, green, red, alpha, with the colours already multiplied by the alpha.
-    let mut pixels = vec![0u8; width * height * 4];
-    icon.download(&mut pixels, width * 4);
-    let (mut covered, mut light) = (0.0, 0.0);
-    for pixel in pixels.chunks_exact(4) {
-        let alpha = pixel[3] as f64 / 255.0;
-        covered += alpha;
-        light += (0.114 * pixel[0] as f64 + 0.587 * pixel[1] as f64 + 0.299 * pixel[2] as f64) / 255.0;
-    }
-    let area = (width * height) as f64;
-    // Mostly see-through or filling its square: a filled square shows whatever its colour.
-    if covered < area * 0.03 || covered > area * 0.85 || light / covered > 0.22 {
-        return icon.clone();
-    }
-    // The plate is a third larger than the icon, which keeps its own pixels in the middle.
-    let size = width.max(height) * 4 / 3;
-    let (left, top) = ((size - width) / 2, (size - height) / 2);
-    let radius = size as f64 * 0.22;
-    let mut plated = vec![0u8; size * size * 4];
-    for (i, out) in plated.chunks_exact_mut(4).enumerate() {
-        let (x, y) = (i % size, i / size);
-        // How far into a rounded corner the pixel is.
-        let inset = |v: usize| (radius - v.min(size - 1 - v) as f64 - 0.5).max(0.0);
-        let plate = (radius - (inset(x).powi(2) + inset(y).powi(2)).sqrt() + 0.5).clamp(0.0, 1.0) * 0.92;
-        let inside = (left..left + width).contains(&x) && (top..top + height).contains(&y);
-        let over: [u8; 4] = if inside {
-            let at = ((y - top) * width + (x - left)) * 4;
-            [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
-        } else {
-            [0; 4]
-        };
-        let under = plate * (1.0 - over[3] as f64 / 255.0) * 255.0;
-        for channel in 0..4 {
-            out[channel] = (over[channel] as f64 + under).min(255.0) as u8;
-        }
-    }
-    let bytes = glib::Bytes::from_owned(plated);
-    gdk::MemoryTexture::new(size as i32, size as i32, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, size * 4).upcast()
 }
 
 fn show(stack: &gtk::Stack, icon: &gdk::Texture) {

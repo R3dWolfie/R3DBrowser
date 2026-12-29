@@ -202,7 +202,7 @@ impl Browser {
             };
         }
         // The bar lays its tabs out when it first appears, and then shows the newest ones.
-        ui.tab_bar.connect_map(on!(|this, _| this.reveal_selected_tab()));
+        ui.tab_bar.connect_map(on!(|this, _| r3dbrowser_widgets::tabbar::reveal_selected(&this.ui.tab_bar)));
         // A page in full screen hides the bars; the sidebar goes with them.
         ui.toolbar.connect_reveal_top_bars_notify(on!(|this, _| this.apply_tab_layout()));
 
@@ -319,38 +319,6 @@ impl Browser {
         if let Some(button) = button {
             button.set_visible(!vertical && !self.private && self.app.workspaces.all().len() > 1);
         }
-    }
-
-    /// Scrolls the tab bar to the tab in front. The bar does that itself when the user changes
-    /// tabs, but not after a session is restored or when it comes back from vertical tabs, and it
-    /// has no call for it; so this moves its scroll bar.
-    fn reveal_selected_tab(&self) {
-        glib::timeout_add_local_once(std::time::Duration::from_millis(300), clone!(
-            #[weak(rename_to = view)]
-            self.tab_view(),
-            #[weak(rename_to = bar)]
-            self.ui.tab_bar,
-            move || {
-                let Some(selected) = view.selected_page().filter(|p| !p.is_pinned()) else { return };
-                let mut scrolled = vec![];
-                let mut stack = vec![bar.upcast::<gtk::Widget>()];
-                while let Some(widget) = stack.pop() {
-                    match widget.downcast::<gtk::ScrolledWindow>() {
-                        Ok(found) => scrolled.push(found),
-                        Err(widget) => stack.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling())),
-                    }
-                }
-                let Some(tabs) = scrolled.iter().find(|s| !s.has_css_class("pinned")) else { return };
-                let (pinned, all) = (view.n_pinned_pages(), view.n_pages());
-                let adjustment = tabs.hadjustment();
-                let width = adjustment.upper() / (all - pinned).max(1) as f64;
-                let start = (view.page_position(&selected) - pinned) as f64 * width;
-                let (from, to) = (adjustment.value(), adjustment.value() + adjustment.page_size());
-                if start < from || start + width > to {
-                    adjustment.set_value(start + width / 2.0 - adjustment.page_size() / 2.0);
-                }
-            }
-        ));
     }
 
     pub(crate) fn sidebar(&self) -> Option<Rc<Sidebar>> {
@@ -1148,7 +1116,7 @@ impl Browser {
             self.select(tab);
         }
         self.tidy_groups();
-        self.reveal_selected_tab();
+        r3dbrowser_widgets::tabbar::reveal_selected(&self.ui.tab_bar);
     }
 }
 

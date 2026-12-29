@@ -132,8 +132,18 @@ impl Browser {
         let (after, count) = self.layout.closed_together.take();
         let length = self.closed.borrow().len();
         let together = if count < 2 || length != after { 1 } else { count };
+        if together == 1 {
+            return self.reopen(0);
+        }
         let closed = self.closed.borrow_mut().split_off(length.saturating_sub(together));
-        let tabs: Vec<_> = closed.iter().map(|(uri, ..)| self.add_tab(uri, None)).collect();
+        // Only the last one loads now; the others do when they are opened.
+        let tabs: Vec<_> = closed.iter().map(|(uri, title, _)| {
+            let tab = self.add_tab(uri, None);
+            if !title.is_empty() {
+                tab.page().set_title(title);
+            }
+            tab
+        }).collect();
         tabs.iter().zip(&closed).for_each(|(tab, closed)| self.set_container(tab, closed.2));
         if let Some(last) = tabs.last() {
             self.select(last);

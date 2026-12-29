@@ -49,6 +49,7 @@ mod pip;
 mod print;
 mod privacy;
 mod reader;
+mod requests;
 mod saving;
 mod selection;
 mod settings_pages;
@@ -178,7 +179,6 @@ fn main() -> glib::ExitCode {
                 });
             });
             browser.keep_updated();
-            browser.offer_to_be_default();
             sync::start::<Shared>(&browser);
             agent::sync(first);
             Rc::clone(&browser)

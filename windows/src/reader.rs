@@ -7,7 +7,7 @@
 use crate::browser::Browser;
 use crate::tab::Tab;
 use crate::webkit::plain::Plain;
-use crate::webkit::{Answer, Cancel, Events, Going, Progress, Question, Ref, View};
+use crate::webkit::{Answer, Cancel, Click, Events, Going, Progress, Question, Ref, View};
 use crate::{backdrop, covers};
 use adw::prelude::*;
 use gtk::glib;
@@ -16,7 +16,6 @@ use r3dbrowser_core::reader::{Article, SIZES, STEP, WORLD, article_script, docum
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
 /// The name of the article in a tab's stack.
@@ -53,7 +52,7 @@ impl Link {
     }
 
     /// A link of the article was clicked. Only that leads anywhere: an article cannot send its reader away.
-    fn follow(tab: &Rc<Tab>, target: &str) {
+    fn follow(tab: &Rc<Tab>, target: &str, click: Click) {
         let (Some(browser), Some(reader)) = (tab.browser(), tab.reader()) else { return };
         if target.split('#').next() == reader.shown().split('#').next() {
             // A footnote or a heading of this article.
@@ -62,14 +61,8 @@ impl Link {
             }
             return;
         }
-        // SAFETY: plain calls.
-        let held = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
-        if held(VK_CONTROL) {
-            browser.open(target, held(VK_SHIFT));
-        } else {
-            // Opens as a link of the page would, which closes reader view.
-            tab.load(target);
-        }
+        // Here, it opens as a link of the page would, which closes reader view.
+        browser.open_apart(tab, target, click);
     }
 }
 
@@ -91,9 +84,9 @@ impl Events for Link {
             return to.whole_page && !self.loaded.replace(true);
         }
         if let Some(tab) = self.tab.upgrade() {
-            let target = to.uri.to_string();
+            let (target, click) = (to.uri.to_string(), to.click.unwrap_or(Click::Here));
             // Later: WebKit is still calling.
-            glib::idle_add_local_once(move || Self::follow(&tab, &target));
+            glib::idle_add_local_once(move || Self::follow(&tab, &target, click));
         }
         false
     }
@@ -111,6 +104,13 @@ impl Events for Link {
     }
 
     fn close(&self) {}
+
+    fn over_link(&self, link: Option<&str>) {
+        if let Some(tab) = self.tab.upgrade() {
+            let link = link.map(String::from);
+            glib::idle_add_local_once(move || tab.show_link(link.as_deref()));
+        }
+    }
 
     fn key(&self, message: &MSG) {
         if let Some(browser) = self.browser() {
@@ -232,7 +232,7 @@ impl Browser {
     fn show_article(self: &Rc<Self>, tab: &Rc<Tab>, uri: &str, article: &Article) {
         tab.end_pip();
         // In the page's session: a private window's article leaves as little behind as its page.
-        let plain = self.engine().plain(self.private);
+        let plain = self.engine().plain(self.private_number());
         restyle(self, &plain);
         let reader = View::for_page(plain.configuration(), self.hwnd(), Rc::new(Link { tab: Rc::downgrade(tab), loaded: Cell::default() }));
         reader.set_dark(adw::StyleManager::default().is_dark());

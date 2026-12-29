@@ -103,6 +103,7 @@ impl Browser {
             return view;
         }
         let view = adw::TabView::new();
+        view.set_shortcuts(adw::TabViewShortcuts::empty()); // Every shortcut is a command, which the user can change.
         // A tab that closes there is one that closed, as in the view on screen.
         view.connect_close_page(clone!(
             #[weak(rename_to = this)]
@@ -194,7 +195,7 @@ impl Browser {
                 if this.all.borrow().is_empty() {
                     this.window().close();
                 } else if this.tabs.n_pages() == 0 {
-                    this.open("", true);
+                    this.new_tab();
                 }
                 glib::ControlFlow::Break
             }
@@ -252,7 +253,7 @@ impl Browser {
         self.clear_selection();
         self.set_workspace(workspace);
         if self.tabs.n_pages() == 0 {
-            self.open("", true);
+            self.new_tab();
         }
         self.tidy_groups();
         self.show_workspaces();
@@ -386,7 +387,7 @@ impl Browser {
         self.layout.spaces.waiting.borrow_mut().retain(|(id, _)| *id != workspace);
         self.layout.spaces.fronts.borrow_mut().retain(|(id, _)| *id != workspace);
         if self.tabs.n_pages() == 0 {
-            self.open("", true);
+            self.new_tab();
         }
         self.tidy_groups();
         self.show_workspaces();

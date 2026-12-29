@@ -66,7 +66,7 @@ fn main() {
         let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN;
         CreateWindowExW(0, name.as_ptr(), name.as_ptr(), style, 80, 80, 1100, 800, null_mut(), null_mut(), null_mut(), null())
     };
-    let view = View::new(&engine, false, hwnd, Rc::new(Log));
+    let view = View::new(&engine, None, hwnd, Rc::new(Log));
     view.place(0, 0, 1084, 761);
     view.set_visible(true);
     view.load(&address);

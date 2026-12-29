@@ -4,6 +4,7 @@
 use crate::browser::Browser;
 use crate::settings::Elsewhere;
 use crate::tab::Tab;
+use crate::webkit::{Click, Going};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
@@ -12,6 +13,8 @@ use r3dbrowser_core::sync::devices::sendable;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::rc::Rc;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows_sys::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 
 const PANEL: &str = "elsewhere";
@@ -39,7 +42,53 @@ fn other_browser() -> Option<(PathBuf, &'static str)> {
     WITH_KEY.iter().find_map(|(file, name)| Some((program(file)?, *name)))
 }
 
+/// Opens an address with the program Windows has for it.
+fn launch(uri: &str) {
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (open, uri) = (wide("open"), wide(uri));
+    // SAFETY: texts that end in a zero. Windows looks up the program for the address and starts it.
+    unsafe { ShellExecuteW(null_mut(), open.as_ptr(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+}
+
 impl Browser {
+    /// A click on a link for another program: one for mail, calls or torrents. Returns whether it was.
+    pub fn hands_over(&self, to: &Going) -> bool {
+        let scheme = to.uri.split(':').next().unwrap_or_default().to_lowercase();
+        let ours = to.clicked && ["mailto", "tel", "magnet"].contains(&scheme.as_str());
+        if ours {
+            let uri = to.uri.to_string();
+            // Later: this may ask the user something while WebKit is still calling.
+            glib::idle_add_local_once(move || launch(&uri));
+        }
+        ours
+    }
+
+    /// Whether a link was clicked in a way that opens it apart from this page: the middle button or
+    /// Ctrl for a tab behind it, with Shift to go there, Shift alone for a window.
+    pub fn opens_apart(self: &Rc<Self>, tab: &Rc<Tab>, to: &Going) -> bool {
+        let Some(click) = to.click.filter(|click| *click != Click::Here && to.clicked) else { return false };
+        let (this, tab, uri) = (self.clone(), tab.clone(), to.uri.to_string());
+        glib::idle_add_local_once(move || this.open_apart(&tab, &uri, click));
+        true
+    }
+
+    /// Opens an address of a page in that way.
+    pub fn open_apart(self: &Rc<Self>, tab: &Rc<Tab>, uri: &str, click: Click) {
+        if self.is_app() {
+            return self.open_in_browser(uri); // An app has no tabs to open one behind.
+        }
+        let container = tab.accounts.container.get();
+        match click {
+            Click::Behind | Click::InFront => self.open_in(container, uri, click == Click::InFront),
+            Click::Window => {
+                let window = self.open_window(self.private);
+                window.open_in(container, uri, true);
+                window.present();
+            }
+            Click::Here => tab.load(uri),
+        }
+    }
+
     /// A page has arrived in a tab. A private window hands nothing to another program.
     pub fn locked_page_arrived(self: &Rc<Self>, tab: &Rc<Tab>) {
         tab.close_panel(PANEL);

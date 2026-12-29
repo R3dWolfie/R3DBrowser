@@ -49,6 +49,12 @@ impl Piece {
         Self::new(wk!(WKUserStyleSheetCreateForPages(string(source).0, false, false, string("").0, pages.0, none.0)), true)
     }
 
+    /// The same for one site, and there not for what its pages embed.
+    pub(super) fn sheet_for(source: &str, host: &str) -> Self {
+        let (pages, none) = (array(&[format!("http://{host}/*"), format!("https://{host}/*")]), array::<&str>(&[]));
+        Self::new(wk!(WKUserStyleSheetCreateForPages(string(source).0, false, true, string("").0, pages.0, none.0)), true)
+    }
+
     /// One of an extension's.
     pub fn of(script: &Script) -> Self {
         let (source, world) = (string(script.source), string(script.world.unwrap_or_default()));

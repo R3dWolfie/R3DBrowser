@@ -290,8 +290,8 @@ impl Browser {
     /// Opens what was dropped on the tabs, if it is an address.
     fn drop_link(self: &Rc<Self>, text: &str) {
         let first = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'));
-        let Some(uri) = first.filter(|line| line.starts_with("http://") || line.starts_with("https://")) else { return };
-        self.open(uri, true);
+        let Some(uri) = first.and_then(r3dbrowser_core::address::address) else { return };
+        self.open(&uri, true);
     }
 
     /// Shows the tab bar or the sidebar, as the settings say.
@@ -316,6 +316,7 @@ impl Browser {
             strip.set_view(bar_view);
         }
         strip.set_visible(!vertical && !full);
+        r3dbrowser_widgets::tabbar::reveal_selected(&strip);
         parts.sidebar.set_narrow(narrow);
         parts.sidebar.set_width(if narrow { sidebar::NARROW } else { sidebar_width(width) });
         parts.sidebar.root.set_visible(vertical && !full);
@@ -404,6 +405,30 @@ impl Browser {
         parts.menu.set_pointing_to(Some(&gdk::Rectangle::new(point.x() as i32, point.y() as i32, 1, 1)));
         parts.menu.popup();
         self.settle_keyboard();
+    }
+
+    /// The same menu for a card of the overview.
+    pub fn show_card_menu(self: &Rc<Self>, tab: &Rc<Tab>, card: &gtk::Widget, x: f64, y: f64) {
+        self.tab_menu.set_tab(Some(tab));
+        self.fill_tab_menu(tab);
+        self.add_container_menu(tab, self.tab_menu.model());
+        let popover = gtk::PopoverMenu::from_model(Some(self.tab_menu.model()));
+        popover.set_parent(card);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.connect_closed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |popover| {
+                let popover = popover.clone();
+                // After the chosen entry has run.
+                glib::idle_add_local_once(move || {
+                    popover.unparent();
+                    this.tab_menu.set_tab(None);
+                    this.overview().refresh(&this);
+                });
+            }
+        ));
+        popover.popup();
     }
 
     /// What the sidebar lists: the tabs of the workspace on screen, and their groups.

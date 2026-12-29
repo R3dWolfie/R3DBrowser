@@ -25,6 +25,35 @@ pub fn bar_tabs(bar: &adw::TabBar) -> Vec<(gtk::Widget, adw::TabPage)> {
     found
 }
 
+/// Scrolls the tab bar to the tab in front. The bar does that itself when the user changes tabs, but
+/// not after a session is restored or when it comes back from vertical tabs, and it has no call for
+/// it; so this moves its scroll bar.
+pub fn reveal_selected(bar: &adw::TabBar) {
+    let bar = bar.downgrade();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+        let Some(bar) = bar.upgrade() else { return };
+        let Some(view) = bar.view() else { return };
+        let Some(selected) = view.selected_page().filter(|p| !p.is_pinned()) else { return };
+        let mut scrolled = vec![];
+        let mut stack = vec![bar.upcast::<gtk::Widget>()];
+        while let Some(widget) = stack.pop() {
+            match widget.downcast::<gtk::ScrolledWindow>() {
+                Ok(found) => scrolled.push(found),
+                Err(widget) => stack.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling())),
+            }
+        }
+        let Some(tabs) = scrolled.iter().find(|s| !s.has_css_class("pinned")) else { return };
+        let (pinned, all) = (view.n_pinned_pages(), view.n_pages());
+        let adjustment = tabs.hadjustment();
+        let width = adjustment.upper() / (all - pinned).max(1) as f64;
+        let start = (view.page_position(&selected) - pinned) as f64 * width;
+        let (from, to) = (adjustment.value(), adjustment.value() + adjustment.page_size());
+        if start < from || start + width > to {
+            adjustment.set_value(start + width / 2.0 - adjustment.page_size() / 2.0);
+        }
+    });
+}
+
 /// The tab that a widget of the tab bar is.
 pub fn page_of(widget: &gtk::Widget) -> Option<adw::TabPage> {
     if widget.css_name() != "tab" || widget.find_property("page").is_none() {

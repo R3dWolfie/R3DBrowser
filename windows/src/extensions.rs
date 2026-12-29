@@ -416,7 +416,7 @@ impl Events for Alone {
         match (app.and_then(|app| app.front()), rt) {
             // Later: a window made while WebKit is still calling freezes the program.
             (Some(window), Some(rt)) => {
-                glib::idle_add_local_once(move || dialogs::ask(window.window(), &rt.name, question, answer));
+                glib::idle_add_local_once(move || dialogs::question(window.window(), &rt.name, question, answer).present());
             }
             _ => answer(None), // Nobody would know what a background page is asking about.
         }
