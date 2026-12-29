@@ -245,6 +245,18 @@ pub fn load_failed(browser: &Browser, tab: &Tab, uri: &str) {
     each(browser, tab, |app, rt, _| rt.load_failed(app, tab.id, uri));
 }
 
+/// A page did not get to its end: it failed, was stopped, or became a download. Later, as another
+/// one may be on its way instead, which WebKit only knows after this call.
+pub fn load_ended(browser: &Rc<Browser>, tab: &Rc<Tab>) {
+    let (browser, tab) = (Rc::downgrade(browser), Rc::downgrade(tab));
+    glib::idle_add_local_once(move || {
+        let (Some(browser), Some(tab)) = (browser.upgrade(), tab.upgrade()) else { return };
+        if !tab.view().is_some_and(|view| view.is_loading()) {
+            each(&browser, &tab, |app, rt, _| rt.tell_status(app, tab.id, "complete"));
+        }
+    });
+}
+
 pub fn loads(browser: &Browser, tab: &Tab, load: &Load) {
     each(browser, tab, |app, rt, view| {
         if rt.follows(app, view, tab.id, &load.request) {

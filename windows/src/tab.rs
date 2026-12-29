@@ -563,6 +563,7 @@ impl Events for Link {
         // A page that became a download, was stopped, or gave way to another one has not failed.
         const CANCELLED: i32 = -999;
         const BECAME_DOWNLOAD: i32 = 102;
+        self.with(|tab, browser| extensions::load_ended(&browser, &tab));
         if code == BECAME_DOWNLOAD {
             return self.changed(); // A tab opened for it goes once `download` was asked: without a tab, there is none.
         }

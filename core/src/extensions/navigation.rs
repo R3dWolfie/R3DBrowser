@@ -60,13 +60,18 @@ impl<H: Host> Runtime<H> {
             }
             return;
         }
+        self.tell_status(app, tab, if load == Load::Finished { "complete" } else { "loading" });
+    }
+
+    /// The page of a tab began to load, or is done with it: also when it was stopped, or failed.
+    pub fn tell_status(self: &Rc<Self>, app: &Rc<H>, tab: u32, status: &str) {
         if !self.interested("tabs.onUpdated") {
             return;
         }
         if let Some((window, shown)) = tabs::find(&**app, tab) {
             let mut info = self.tab_info(&window, &shown);
             // WebKit for Windows still calls a page loading in the moment it says that it is not.
-            info["status"] = json!(if load == Load::Finished { "complete" } else { "loading" });
+            info["status"] = json!(status);
             let mut change = json!({"status":info["status"]});
             if let Some(url) = info.get("url") {
                 change["url"] = url.clone();
