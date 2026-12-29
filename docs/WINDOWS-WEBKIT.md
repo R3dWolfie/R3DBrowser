@@ -855,6 +855,21 @@ the Windows port alone ignored them; the patch has it keep them, as the GTK port
 called when WebKit ends full screen by itself too. `windows/src/webkit.rs` switches the setting on.
 With a WebKit without this patch a page is offered full screen and then refused it.
 
+### What the port never had
+
+Four patches add what other ports of WebKit have, or mend what is broken in this one:
+
+- `0046`: the clipboard goes by the browser's process. With it pages take pictures and files from the clipboard, get
+  formatted text cleaned, and give a picture both as PNG and as a bitmap.
+- `0047`: drag and drop. Each view is a drop target, and a page can start a drag (`WebViewDrag.cpp`). Windows runs a message
+  loop of its own meanwhile, so the browser keeps GLib's going with a timer (`WKViewSetDragCallback`). Of files a page
+  learns the names while they are held over it and the paths when they are dropped, and a drag that a page starts
+  never holds files. GTK's own `DropTarget` finds no text on Windows, so `windows/src/drops.rs` reads it for the tabs and
+  the address bar.
+- `0048`: WebM films with `loop` go round. GStreamer refuses the kind of seek that repeats a film without a gap when the
+  file comes over the network bit by bit, and WebKit waited for ever.
+- `0049`: docked developer tools stay within the page's part of the window, and go and come with its tab.
+
 ### The other way: cross-compiled on Linux
 
 Not used. Upstream supports it since March 2026 (bug 282276, 309008@main), with `clang-cl` and
@@ -879,7 +894,8 @@ then our build had video play from bytes that WebKit fetches, and drew in the gr
   process has no right to open any other.
 - `0027` starts the page's process in the container the browser names (`WKPageSandboxSetAppContainer`), and names pipes as
   containers need it. What a page's process asked Windows for by itself and may not have now, the browser answers:
-  so far that is the time of a file the user has chosen.
+  the time of a file the user has chosen and, since `0046`, the clipboard. That was found late, by hand: nothing could be
+  copied from a page or pasted into one, and no test had ever tried. `pages_copy_and_paste` does now.
 - `windows/src/webkit/sandbox.rs` makes the container, `R3DBrowser.Page`, one for all pages of the user, and lets it read the
   program's own folder. That takes a seventh of a second once per installation. The uninstaller deletes it.
 - In it a page's process can read and write no files of the user, reach no network, and not open the browser's
@@ -938,7 +954,9 @@ Checked in `Source/WebKit/UIProcess/API/C` and `Source/WebKit/WebProcess/Injecte
 All four are missing at this commit. Our patches have closed all but the snapshots since: the last one
 came with `0016` (December 2026), which saved passwords needed, the first two with `0024`, for
 extensions, which also has scripts, style sheets and message handlers by page and world, what a page
-loads, and headers of a request. What extensions still miss is under "On Windows" in
+loads, and headers of a request. `0045` lets the browser accept one certificate for one site, and no other
+(`WKWebsiteDataStoreAcceptCertificateForHost`): each data store has its own, so an exception made in an ordinary window
+does not count in a private one. What extensions still miss is under "On Windows" in
 `docs/EXTENSIONS.md`. An injected bundle is a DLL of ours that WebKit loads into each page process; the
 browser does not have one yet.
 
