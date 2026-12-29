@@ -918,7 +918,7 @@ extern "C" fn no_match(_: Ref, _: Ref, info: Info) {
 
 extern "C" fn before_unload(_: Ref, _: Ref, _: Ref, listener: Ref, info: Info) {
     let listener = Owned::also(listener);
-    let answer = Box::new(move |leave: bool| wk!(WKPageRunBeforeUnloadConfirmPanelResultListenerCall(listener.0, leave)));
+    let answer = Box::new(move |leave: bool| wk!(WKPageRunBeforeUnloadConfirmPanelResultListenerCall(listener.get(), leave)));
     match tab(info) {
         Some(tab) => tab.may_leave(answer),
         None => answer(true),
@@ -940,7 +940,7 @@ extern "C" fn choose_files(_: Ref, _: Ref, parameters: Ref, listener: Ref, info:
     let listener = Owned::also(listener);
     let answer = Box::new(move |paths: Vec<PathBuf>| {
         if paths.is_empty() {
-            return wk!(WKOpenPanelResultListenerCancel(listener.0));
+            return wk!(WKOpenPanelResultListenerCancel(listener.get()));
         }
         let (files, types) = (Owned(wk!(WKMutableArrayCreate())), Owned(wk!(WKMutableArrayCreate())));
         for path in paths {
@@ -948,7 +948,7 @@ extern "C" fn choose_files(_: Ref, _: Ref, parameters: Ref, listener: Ref, info:
             let file = Owned(wk!(WKURLCreateWithUTF8CString(c_text(&address).as_ptr())));
             wk!(WKArrayAppendItem(files.0, file.0));
         }
-        wk!(WKOpenPanelResultListenerChooseFiles(listener.0, files.0, types.0));
+        wk!(WKOpenPanelResultListenerChooseFiles(listener.get(), files.0, types.0));
     });
     match tab(info) {
         Some(tab) => tab.choose_files(wanted, answer),
