@@ -1,7 +1,7 @@
-﻿Esta es una versión preliminar de R3DBrowser para Windows.
+﻿R3DBrowser para Windows tiene lo mismo que la versión para Linux. Todavía es joven, así que puede quedar algún detalle por pulir.
 
-Las páginas web no se ejecutan en un entorno aislado (sandbox). Si una página aprovecha un fallo del motor del navegador, puede hacer en este equipo todo lo que puedes hacer tú. No la uses en sitios en los que no confíes ni como navegador habitual.
+Las páginas web se ejecutan en un entorno aislado (sandbox). Aunque una página aproveche un fallo del motor del navegador, no puede llegar desde ahí a tus archivos, a la red ni al propio navegador.
 
 Se actualiza sola: cada versión nueva se descarga en segundo plano y se instala al cerrar el navegador. Puedes desactivarlo en los ajustes.
 
-Todavía no funcionan: las extensiones, la sincronización y las videollamadas.
+Todavía no funcionan: las videollamadas, ni la cámara, el micrófono, la ubicación y las notificaciones para los sitios. Netflix y otros con protección contra copia se abren en otro navegador.

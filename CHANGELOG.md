@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
-## Unreleased
+## 0.4.0 (30 December 2026)
 
 Windows and Linux match with this version. What the Linux version had and the Windows version did not:
 
