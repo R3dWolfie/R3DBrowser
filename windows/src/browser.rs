@@ -2891,6 +2891,15 @@ mod tests {
             drop((other, moved));
             glib::timeout_future(Duration::from_millis(500)).await; // For what a closed window may have left to do.
             assert!(browser.window.is_visible());
+
+            // The last ordinary window closes while a private one stays: its tabs still come back.
+            let private = browser.open_window(true);
+            browser.window.close();
+            until("only the private window is left", || private.windows.borrow().len() == 1).await;
+            private.save_tabs();
+            private.window.close();
+            until("and then none", || private.windows.borrow().is_empty()).await;
+            assert!(private.saved_tabs().iter().any(|(tabs, _)| tabs.iter().any(|tab| tab.uri.ends_with("/again"))));
         });
         println!("private_windows_forget passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.

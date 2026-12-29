@@ -267,7 +267,9 @@ The server requires user verification and accepts ES256 with no attestation.
 - `base` is the `modified` the browser last saw for that record, or 0 for one it believes is new.
   If the server's differs, the record is not written and its id comes back in `conflicts`: the
   browser fetches, merges and sends again.
-- A deletion is a record with `deleted` set (a tombstone), so other devices learn of it.
+- A deletion is a record with `deleted` set (a tombstone), so other devices learn of it. When all
+  logins or passkeys of a device are gone at once, and there were more than three, that is a lost
+  file or keyring and no wish: the device forgets its mirror of them and fetches them again.
 - `ttl` is in seconds: the server drops the record that long after. History uses it (90 days after
   the last visit), and so do a device's list of tabs and a sent tab (30 days).
 - `wait` is how a device hears at once that something is there to fetch, without asking over and

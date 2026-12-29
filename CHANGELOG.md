@@ -12,6 +12,9 @@ release whose number is higher than its own.
 - Windows: what you type is checked for spelling by Windows itself, in the languages of your list there. A
   right click on a marked word offers corrections, and "Learn Spelling" adds it to your own words.
 - Spell checking can be switched off in the settings.
+- Windows: the tabs of the last ordinary window come back too if a private one was closed after it.
+- Sync: if the file or keyring with the saved logins is lost, they come back from the server. They
+  were taken for deleted, and deleted on the other devices.
 - Windows: sync, as on Linux and with the same account. In Settings > Sync you make an account or sign in,
   and bookmarks, history, passwords and open tabs are the same on all your computers, encrypted
   before they leave this one. The recovery key, resetting the password, the list of your devices and

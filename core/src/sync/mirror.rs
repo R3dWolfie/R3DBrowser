@@ -96,6 +96,12 @@ impl Mirror {
         Ok(tx.commit()?)
     }
 
+    /// How many of the collection's records exist, as both sides knew it.
+    pub fn count(&self, collection: &str) -> Result<usize> {
+        let count = self.db.query_row("SELECT count(*) FROM mirror WHERE collection=?1 AND length(hash) > 0", [collection], |r| r.get::<_, i64>(0))?;
+        Ok(count as usize)
+    }
+
     /// Forgets the collection, as before its first sync.
     pub fn forget(&self, collection: &str) -> Result<()> {
         for table in ["mirror", "pending", "cursors"] {

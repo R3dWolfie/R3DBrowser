@@ -17,6 +17,9 @@ use std::rc::Rc;
 /// rounds the rest waits for the next sync.
 const ROUNDS: usize = 3;
 const PAGE: usize = 1000;
+/// Nobody deletes more logins or passkeys than this at once. If all of them are gone, what they
+/// were kept in was lost, and they are fetched again instead of deleted on every other device.
+const MOST_DELETED: usize = 3;
 /// Records in one request, and their size together: well under the server's 2 MiB.
 const BATCH: usize = 200;
 const BATCH_BYTES: usize = 1 << 20;
@@ -200,6 +203,20 @@ pub async fn sync<H: Host>(app: &Rc<H>, api: &Api<H::Client>, secrets: &Secrets,
         }
         let time = now();
         let read = collections::read(kind, app, &device, time).await?;
+        if matches!(kind, Kind::Logins | Kind::Passkeys) && read.items.is_empty() && read.locked.is_empty() {
+            let path = path.clone();
+            let lost = blocking(move || {
+                let mirror = Mirror::open(&path)?;
+                let lost = mirror.count(name)? > MOST_DELETED;
+                if lost {
+                    mirror.forget(name)?;
+                }
+                Ok(lost)
+            });
+            if lost.await? {
+                continue; // As if this device had just signed in.
+            }
+        }
         let prepared = blocking({
             let path = path.clone();
             move || prepare(kind, &key, &path, read, first, fetched, time)

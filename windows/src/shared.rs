@@ -164,6 +164,9 @@ impl Shared {
     pub fn save_tabs(&self) {
         self.saving.set(false);
         let windows: Vec<KeptWindow> = self.windows.borrow().iter().filter(|window| !window.private).map(|window| window.to_keep()).collect();
+        if windows.is_empty() {
+            return; // Private windows are left. What the last ordinary one had is what the next start opens.
+        }
         let (path, new) = (self.data.join("tabs.json"), self.data.join("tabs.new"));
         let saved = std::fs::write(&new, written(&windows)).and_then(|()| std::fs::rename(new, path));
         if let Err(why) = saved {

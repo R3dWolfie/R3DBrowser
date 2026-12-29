@@ -184,6 +184,27 @@ fn two_devices() {
         assert_eq!(password("wolf (other password)").await.as_deref(), Some("changed-on-second"));
         sync(&app).await;
 
+        // Five logins that are all gone at once were lost and not deleted: they come back. One that
+        // is deleted stays deleted.
+        let entry = |n: usize| Entry { origin: SITE.into(), username: format!("many{n}") };
+        for n in 0..3 {
+            passwords::save(&Login { origin: SITE.into(), username: format!("many{n}"), password: format!("secret{n}") }).await.unwrap();
+        }
+        sync(&app).await;
+        let others = ["wolf", "wolf (other password)"].map(|username| Entry { origin: SITE.into(), username: username.into() });
+        for entry in others.iter().cloned().chain((0..3).map(entry)) {
+            passwords::delete(&entry).await.unwrap();
+        }
+        assert_eq!(password("many1").await, None);
+        sync(&app).await;
+        assert_eq!((password("many1").await.as_deref(), password("wolf").await.as_deref()), (Some("secret1"), Some("changed-on-first")));
+        for n in 0..3 {
+            passwords::delete(&entry(n)).await.unwrap();
+            sync(&app).await;
+            assert_eq!(password(&format!("many{n}")).await, None);
+        }
+        assert_eq!(password("wolf (other password)").await.as_deref(), Some("changed-on-second"));
+
         // No passkey for the account yet: the browser says so, and nobody is signed in by it.
         let window: gtk::Window = app.front().window.clone().upcast();
         let none = futures_util::join!(account::sign_in_with_passkey(&app, &window), answer(&app, "No passkey for sync.r3dwolfie.com", "cancel")).0;
