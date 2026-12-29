@@ -3,6 +3,7 @@
 pub mod address;
 pub mod autoplay;
 pub mod calls;
+pub mod commands;
 pub mod consent;
 pub mod crash;
 pub mod dark;
@@ -13,7 +14,9 @@ pub mod filters;
 pub mod firefox;
 pub mod history;
 pub mod logins;
+pub mod permissions;
 pub mod settings;
+pub mod shortcuts;
 pub mod store;
 pub mod sync;
 pub mod update;

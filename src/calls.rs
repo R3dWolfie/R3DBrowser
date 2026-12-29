@@ -7,7 +7,7 @@ use crate::{extensions, passwords};
 use crate::settings::Calls;
 use gtk::glib::{self, clone};
 use gtk::prelude::*;
-pub use r3dbrowser_core::calls::{CHOICES, KIND, allowed, set_site};
+pub use r3dbrowser_core::calls::{CHOICES, allowed, set_site};
 use std::rc::Rc;
 use webkit6::prelude::*;
 use webkit6::{ResponsePolicyDecision, UserContentInjectedFrames, UserScript, UserScriptInjectionTime, WebView};

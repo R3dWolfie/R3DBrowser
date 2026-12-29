@@ -72,6 +72,32 @@ pub fn free_path(folder: &Path, name: &str) -> PathBuf {
         .expect("infinite iterator")
 }
 
+/// The host in what someone typed: `https://Mail.Example.com/inbox` or `mail.example.com`.
+pub fn host_of(text: &str) -> Option<String> {
+    let text = text.trim().to_lowercase();
+    let rest = text.split_once("://").map_or(text.as_str(), |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
+    let valid = host.contains('.') || host == "localhost";
+    let valid = valid && host.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '-'));
+    valid.then(|| host.to_string())
+}
+
+/// A homepage as typed: empty for the new tab page, or an address, with `https://` if it has none.
+pub fn homepage_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    let lower = text.to_lowercase();
+    if text.is_empty() || ["http://", "https://", "file://", "about:"].iter().any(|s| lower.starts_with(s)) {
+        return (!text.contains(char::is_whitespace)).then(|| text.to_string());
+    }
+    host_of(text).map(|_| format!("https://{text}"))
+}
+
+/// Whether a cookie for `domain` (as cookies write it: `.example.com`) belongs to one of the hosts.
+pub fn cookie_of(domain: &str, hosts: &std::collections::BTreeSet<String>) -> bool {
+    let domain = domain.trim_start_matches('.');
+    hosts.iter().any(|host| host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +134,30 @@ mod tests {
         assert_eq!(safe_name("a\u{2066}b\u{2069}\u{200f}\n\t.txt\u{0}"), "ab.txt");
         assert_eq!(safe_name("\u{202e}\u{200b}"), "download");
         assert_eq!(safe_name("Größe 日本.pdf"), "Größe 日本.pdf");
+    }
+
+    #[test]
+    fn typed_sites_and_homepages() {
+        for (typed, host) in [
+            ("mail.example.com", Some("mail.example.com")),
+            (" https://Mail.Example.com:8443/inbox?x=1 ", Some("mail.example.com")),
+            ("localhost:3000", Some("localhost")),
+            ("exam ple.com", None),
+            ("example", None),
+            (".example.com", None),
+            ("", None),
+        ] {
+            assert_eq!(host_of(typed).as_deref(), host, "{typed}");
+        }
+        for (typed, address) in [
+            ("", Some("")),
+            ("example.com/start", Some("https://example.com/start")),
+            ("http://localhost:3000/", Some("http://localhost:3000/")),
+            ("about:blank", Some("about:blank")),
+            ("two words", None),
+            ("https://a.test/two words", None),
+        ] {
+            assert_eq!(homepage_address(typed).as_deref(), address, "{typed}");
+        }
     }
 }

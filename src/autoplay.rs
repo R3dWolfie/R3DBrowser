@@ -9,7 +9,9 @@ use std::rc::Rc;
 use webkit6::prelude::*;
 use webkit6::{AutoplayPolicy, NavigationPolicyDecision, PolicyDecision, PolicyDecisionType, WebsitePolicies};
 
-pub use r3dbrowser_core::autoplay::{KIND, policy, set_site};
+#[cfg(test)]
+pub use r3dbrowser_core::autoplay::KIND;
+pub use r3dbrowser_core::autoplay::{policy, set_site};
 
 pub const CHOICES: &[(&str, Autoplay)] = &[("Allow all", Autoplay::Allow), ("Block audio", Autoplay::BlockAudio), ("Block all", Autoplay::BlockAll)];
 

@@ -32,6 +32,11 @@ pub struct Blocker {
     read: Cell<bool>,
     /// What waits for that.
     waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
+    /// Lists of the user's own that could not be used when they were last fetched, each with the reason.
+    pub failed: RefCell<Vec<(String, String)>>,
+    /// The lists are being fetched and compiled, and which ones are wanted after that, if others.
+    renewing: Cell<bool>,
+    wanted: RefCell<Option<Lists>>,
 }
 
 impl Blocker {
@@ -56,6 +61,9 @@ impl Blocker {
             // With no lists to find, or none to use, pages have nothing to wait for.
             read: Cell::new(!on || known.is_empty()),
             waiting: RefCell::default(),
+            failed: RefCell::default(),
+            renewing: Cell::default(),
+            wanted: RefCell::default(),
         });
         // Asked now, so that WebKit reads them while the window is being built, and put to work
         // where it answers: a task of the main loop's would hear of it only after the window
@@ -172,10 +180,36 @@ impl Blocker {
             let url = url.to_string();
             gio::spawn_blocking(move || net::get(&url, MAX_LIST)).await.map_err(|_| anyhow!("the download stopped"))?
         };
-        // Lists of the user's own that could not be used are left out; nothing here can add any yet.
-        lists.update(fetch, async |texts| self.install(texts).await).await?;
+        // Lists of the user's own that could not be used are left out, and named in the settings.
+        let failed = lists.update(fetch, async |texts| self.install(texts).await).await?;
+        self.failed.replace(failed);
         self.kept.set_chosen(lists)?;
         Ok(())
+    }
+
+    /// Downloads and compiles these lists now: the user asked, or chose other lists. One at a
+    /// time, as compiling takes much memory; what is asked for meanwhile comes after, and its `done`
+    /// is never called. The first one's hears how it all went.
+    pub fn renew(self: &Rc<Self>, lists: Lists, done: impl FnOnce(Result<(), String>) + 'static) {
+        if self.renewing.replace(true) {
+            self.wanted.replace(Some(lists));
+            return;
+        }
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let mut went = this.update(&lists).await;
+            loop {
+                let Some(next) = this.wanted.take() else { break };
+                went = this.update(&next).await;
+            }
+            this.renewing.set(false);
+            done(went.map_err(|why| format!("{why:#}")));
+        });
+    }
+
+    /// When the lists were last fetched.
+    pub fn updated(&self) -> Option<SystemTime> {
+        self.kept.updated()
     }
 
     async fn install(&self, texts: Vec<String>) -> Result<()> {

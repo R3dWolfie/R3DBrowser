@@ -64,6 +64,15 @@ api! {
     WKHTTPCookieStoreGetCookies(Ref, Ref, *mut c_void, extern "C" fn(*const extension::RawCookie, usize, *mut c_void));
     WKHTTPCookieStoreSetCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
     WKHTTPCookieStoreDeleteCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
+    WKHTTPCookieStoreSetHTTPCookieAcceptPolicy(Ref, u32, *mut c_void, extern "C" fn(*mut c_void));
+    WKHTTPCookieStoreDeleteAllCookies(Ref, *mut c_void, extern "C" fn(*mut c_void));
+    WKPageConfigurationGetWebsiteDataStore(Ref) -> Ref;
+    WKWebsiteDataStoreRemoveLocalStorage(Ref, *mut c_void, extern "C" fn(*mut c_void));
+    WKWebsiteDataStoreRemoveAllIndexedDatabases(Ref, *mut c_void, extern "C" fn(*mut c_void));
+    WKWebsiteDataStoreRemoveAllServiceWorkerRegistrations(Ref, *mut c_void, extern "C" fn(*mut c_void));
+    WKWebsiteDataStoreRemoveAllFetchCaches(Ref, *mut c_void, extern "C" fn(*mut c_void));
+    WKWebsiteDataStoreRemoveNetworkCache(Ref, *mut c_void, extern "C" fn(*mut c_void));
+    WKWebsiteDataStoreRemoveMemoryCaches(Ref, *mut c_void, extern "C" fn(*mut c_void));
     WKPageSandboxSetAppContainer(Ref) -> bool;
     WKPageSandboxCountLeftOut() -> u32;
     WKPageGetProcessIdentifier(Ref) -> u32;
@@ -77,6 +86,8 @@ api! {
     WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(Ref, bool);
     WKPreferencesSetFullScreenEnabled(Ref, bool);
     WKPreferencesSetAsynchronousSpellCheckingEnabled(Ref, bool);
+    WKPreferencesSetDefaultFontSize(Ref, u32);
+    WKPreferencesSetMinimumFontSize(Ref, u32);
     WKTextCheckerSetSpellCheckingLanguages(Ref);
     WKPageConfigurationCreate() -> Ref;
     WKPageConfigurationSetWebsiteDataStore(Ref, Ref);
@@ -1005,7 +1016,12 @@ pub struct Engine {
     private: RefCell<Option<Owned>>,
     /// A page that another one opens gets the same as that one.
     contents: Rc<Contents>,
+    /// Cookies of other sites than the one a page is of are refused.
+    own_cookies_only: Cell<bool>,
 }
+
+/// WebKit has done what it was asked, which nothing here waits for.
+extern "C" fn done(_: *mut c_void) {}
 
 impl Engine {
     /// Cookies and site data are kept in `data`.
@@ -1047,7 +1063,7 @@ impl Engine {
             lists: RefCell::default(),
             extensions: RefCell::default(),
         };
-        Self { configuration, store, context, preferences, private: RefCell::default(), contents: Rc::new(contents) }
+        Self { configuration, store, context, preferences, private: RefCell::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
     }
 
     fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: Ref) -> Owned {
@@ -1074,6 +1090,57 @@ impl Engine {
             let content = self.contents.add_private();
             Self::configure(&Self::passing_store(), &self.context, &self.preferences, content)
         }).0
+    }
+
+    /// The size of text on pages that choose none, in pixels, and the smallest any page may show:
+    /// 0 for no limit. Pages that are open follow.
+    pub fn set_font_sizes(&self, size: u32, smallest: u32) {
+        wk!(WKPreferencesSetDefaultFontSize(self.preferences.0, size));
+        wk!(WKPreferencesSetMinimumFontSize(self.preferences.0, smallest));
+    }
+
+    /// Whether cookies of other sites than the one a page is of are refused: those follow people
+    /// across the web.
+    pub fn refuse_cookies_of_others(&self, refuse: bool) {
+        self.own_cookies_only.set(refuse);
+        self.tell_about_cookies(false);
+        self.tell_about_cookies(true);
+    }
+
+    /// Tells the part of WebKit that keeps the cookies which ones to take. It forgets what it was
+    /// told before it knew of the pages' store, so this is said again with every new page.
+    fn tell_about_cookies(&self, private: bool) {
+        const ALWAYS: u32 = 0;
+        const ONLY_FROM_MAIN_DOCUMENT_DOMAIN: u32 = 2;
+        let policy = if self.own_cookies_only.get() { ONLY_FROM_MAIN_DOCUMENT_DOMAIN } else { ALWAYS };
+        let Some(store) = self.data_store(private) else { return };
+        let cookies = wk!(WKWebsiteDataStoreGetHTTPCookieStore(store));
+        wk!(WKHTTPCookieStoreSetHTTPCookieAcceptPolicy(cookies, policy, std::ptr::null_mut(), done));
+    }
+
+    /// Where the cookies and site data of ordinary pages are, or of private ones if there are any.
+    fn data_store(&self, private: bool) -> Option<Ref> {
+        if !private {
+            return Some(self.store.0);
+        }
+        self.private.borrow().as_ref().map(|configuration| wk!(WKPageConfigurationGetWebsiteDataStore(configuration.0)))
+    }
+
+    /// Forgets every cookie, and what sites keep in the browser beside them.
+    pub fn clear_site_data(&self) {
+        let store = self.store.0;
+        let cookies = wk!(WKWebsiteDataStoreGetHTTPCookieStore(store));
+        wk!(WKHTTPCookieStoreDeleteAllCookies(cookies, std::ptr::null_mut(), done));
+        wk!(WKWebsiteDataStoreRemoveLocalStorage(store, std::ptr::null_mut(), done));
+        wk!(WKWebsiteDataStoreRemoveAllIndexedDatabases(store, std::ptr::null_mut(), done));
+        wk!(WKWebsiteDataStoreRemoveAllServiceWorkerRegistrations(store, std::ptr::null_mut(), done));
+        wk!(WKWebsiteDataStoreRemoveAllFetchCaches(store, std::ptr::null_mut(), done));
+    }
+
+    /// Forgets the files kept so that pages load faster the next time.
+    pub fn clear_cache(&self) {
+        wk!(WKWebsiteDataStoreRemoveNetworkCache(self.store.0, std::ptr::null_mut(), done));
+        wk!(WKWebsiteDataStoreRemoveMemoryCaches(self.store.0, std::ptr::null_mut(), done));
     }
 
     /// Checks what is typed in these languages, like "en-US,de-DE", or not at all.
@@ -1204,7 +1271,9 @@ pub struct View {
 
 impl View {
     pub fn new(engine: &Engine, private: bool, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
-        Self::for_page(engine.configuration(private), parent, events)
+        let view = Self::for_page(engine.configuration(private), parent, events);
+        engine.tell_about_cookies(private);
+        view
     }
 
     pub fn for_page(configuration: Ref, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {

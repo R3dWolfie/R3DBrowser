@@ -18,7 +18,12 @@ pub enum State {
 }
 
 pub struct Item {
+    /// Where it is written.
     pub path: PathBuf,
+    /// Where the user wants it, if they were asked and said so. It moves there once it is whole.
+    place: RefCell<Option<PathBuf>>,
+    /// The user is being asked where it should go.
+    asking: Cell<bool>,
     /// Where it came from. Empty if that is nobody's business, as in a private window.
     from: String,
     received: Cell<i64>,
@@ -30,8 +35,50 @@ pub struct Item {
 }
 
 impl Item {
+    /// Where it is, or will be, in the end.
+    fn file(&self) -> PathBuf {
+        self.place.borrow().clone().unwrap_or_else(|| self.path.clone())
+    }
+
     fn name(&self) -> String {
-        self.path.file_name().unwrap_or_default().to_string_lossy().into()
+        self.file().file_name().unwrap_or_default().to_string_lossy().into()
+    }
+
+    /// It is whole and its place is known: it moves there, and the user hears of it.
+    fn arrived(&self) {
+        let moved = self.place.borrow().as_ref().map_or(Ok(()), |place| move_file(&self.path, place));
+        if let Err(why) = &moved {
+            self.place.take(); // It stays where it was written.
+            eprintln!("could not move a download to its place: {why}");
+        }
+        from_the_internet(&self.file(), &self.from);
+        if let Some(browser) = self.browser.upgrade() {
+            match moved {
+                Ok(()) => browser.notify(&format!("Downloaded {}", self.name()), Some(&self.file())),
+                Err(why) => browser.notify(&format!("Downloaded {}, which could not be moved: {why}", self.name()), Some(&self.file())),
+            }
+        }
+    }
+
+    /// The user said where it should go, or with `None` that it should not be kept at all.
+    fn placed(&self, place: Option<PathBuf>) {
+        self.asking.set(false);
+        let done = *self.state.borrow() == State::Done;
+        match place {
+            Some(place) => {
+                self.place.replace(Some(place).filter(|place| *place != self.path));
+                if done {
+                    self.arrived();
+                }
+            }
+            None => {
+                if *self.state.borrow() == State::Loading {
+                    self.cancel.now();
+                }
+                self.state.replace(State::Cancelled);
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
     }
 
     pub fn says(&self) -> String {
@@ -56,16 +103,22 @@ impl Progress for Item {
             return;
         }
         self.state.replace(why.map_or(State::Done, |why| State::Failed(why.into())));
-        if why.is_none() {
-            from_the_internet(&self.path, &self.from);
-        }
-        if let Some(browser) = self.browser.upgrade() {
-            match why {
-                None => browser.notify(&format!("Downloaded {}", self.name()), Some(&self.path)),
-                Some(why) => browser.notify(&format!("Download failed: {why}"), None),
+        match why {
+            // While the user is still asked where it should go, it waits for the answer.
+            None if self.asking.get() => {}
+            None => self.arrived(),
+            Some(why) => {
+                if let Some(browser) = self.browser.upgrade() {
+                    browser.notify(&format!("Download failed: {why}"), None);
+                }
             }
         }
     }
+}
+
+/// Moves a file, to another disk too, in place of what is there: the dialog has asked already.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to).or_else(|_| std::fs::copy(from, to).and_then(|_| std::fs::remove_file(from)))
 }
 
 /// Marks a file as coming from the internet, as every browser does: Windows then warns before it
@@ -83,8 +136,11 @@ impl Browser {
     /// Notes a download that starts, and shows the button for the list.
     pub fn download(self: &Rc<Self>, path: PathBuf, from: String, total: i64, cancel: Cancel) -> Rc<Item> {
         let from = if self.private { String::new() } else { from };
+        let asking = self.settings.borrow().ask_where_to_save;
         let item = Rc::new(Item {
             path,
+            place: RefCell::default(),
+            asking: Cell::new(asking),
             from,
             received: Cell::default(),
             total,
@@ -96,7 +152,27 @@ impl Browser {
         for window in self.windows.borrow().iter() {
             window.downloads_button.set_visible(true);
         }
+        if asking {
+            // Later: a window made while WebKit is still calling freezes the program.
+            glib::idle_add_local_once(clone!(
+                #[weak(rename_to = this)]
+                self,
+                #[strong]
+                item,
+                move || this.ask_where(&item)
+            ));
+        }
         item
+    }
+
+    /// Asks where a download should go. It loads meanwhile, into the folder for downloads, and
+    /// moves once it is whole. Closing the dialog cancels it, as on Linux.
+    fn ask_where(self: &Rc<Self>, item: &Rc<Item>) {
+        let folder = item.path.parent().map(gio::File::for_path);
+        let dialog = gtk::FileDialog::builder().title("Save File").initial_name(item.name()).build();
+        dialog.set_initial_folder(folder.as_ref());
+        let item = item.clone();
+        dialog.save(Some(self.window()), gio::Cancellable::NONE, move |chosen| item.placed(chosen.ok().and_then(|file| file.path())));
     }
 
     /// The button for the toolbar, and its list, which is made anew each time it opens.
@@ -210,11 +286,11 @@ impl Browser {
         } else if *item.state.borrow() == State::Done {
             button("document-open-symbolic", "Open", Box::new(|this, item| {
                 this.downloads_button.popdown();
-                gtk::FileLauncher::new(Some(&gio::File::for_path(&item.path))).launch(Some(this.window()), gio::Cancellable::NONE, |_| {});
+                gtk::FileLauncher::new(Some(&gio::File::for_path(item.file()))).launch(Some(this.window()), gio::Cancellable::NONE, |_| {});
             }));
             button("folder-symbolic", "Show in Folder", Box::new(|this, item| {
                 this.downloads_button.popdown();
-                gtk::FileLauncher::new(Some(&gio::File::for_path(&item.path))).open_containing_folder(Some(this.window()), gio::Cancellable::NONE, |_| {});
+                gtk::FileLauncher::new(Some(&gio::File::for_path(item.file()))).open_containing_folder(Some(this.window()), gio::Cancellable::NONE, |_| {});
             }));
         }
         gtk::ListBoxRow::builder().child(&line).activatable(false).build()
