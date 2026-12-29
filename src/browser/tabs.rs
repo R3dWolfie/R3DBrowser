@@ -6,10 +6,11 @@ use crate::sidebar::{self, Item, Sidebar, Target};
 use crate::workspaces::HOME;
 use crate::{downloads, menu};
 use adw::prelude::*;
+use r3dbrowser_widgets::tabbar::dot;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use webkit6::prelude::*;
@@ -52,26 +53,6 @@ pub(super) enum Indicator {
     Sound,
     Muted,
     Group(usize),
-}
-
-/// A round dot in a group's colour, for the horizontal tab bar.
-fn dot(color: usize) -> gdk::Texture {
-    thread_local!(static DOTS: RefCell<HashMap<usize, gdk::Texture>> = RefCell::default());
-    DOTS.with_borrow_mut(|dots| {
-        let make = || {
-            const SIZE: usize = 32;
-            let [r, g, b] = groups::COLORS[color % groups::COLORS.len()].1;
-            let mut pixels = Vec::with_capacity(SIZE * SIZE * 4);
-            for i in 0..SIZE * SIZE {
-                let (x, y) = ((i % SIZE) as f64 - 15.5, (i / SIZE) as f64 - 15.5);
-                let cover = (10.0 - (x * x + y * y).sqrt()).clamp(0.0, 1.0);
-                pixels.extend([r, g, b, (cover * 255.0) as u8]);
-            }
-            let bytes = glib::Bytes::from_owned(pixels);
-            gdk::MemoryTexture::new(SIZE as i32, SIZE as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, SIZE * 4).upcast()
-        };
-        dots.entry(color).or_insert_with(make).clone()
-    })
 }
 
 impl Browser {
@@ -897,57 +878,15 @@ impl Browser {
     /// The window for naming, colouring and dissolving a group.
     pub(crate) fn edit_group(self: &Rc<Self>, id: u32) {
         let Some((group, _)) = self.group(id) else { return };
-        let name = adw::EntryRow::builder().title("Name").text(&group.name).build();
-        let fields = adw::PreferencesGroup::new();
-        fields.add(&name);
-        let colors = gtk::Box::builder().spacing(6).halign(gtk::Align::Center).build();
-        let mut first: Option<gtk::ToggleButton> = None;
-        for (i, (label, _)) in groups::COLORS.iter().enumerate() {
-            let swatch = gtk::ToggleButton::builder()
-                .tooltip_text(*label)
-                .active(i == group.color)
-                .css_classes(["group-swatch".to_string(), format!("group-{i}")])
-                .build();
-            match &first {
-                Some(first) => swatch.set_group(Some(first)),
-                None => first = Some(swatch.clone()),
+        let this = Rc::downgrade(self);
+        let editor = r3dbrowser_widgets::editors::group(&group, move |edit| {
+            if let Some(this) = this.upgrade() {
+                this.change_group(id, |group| edit(group));
             }
-            swatch.connect_toggled(clone!(
-                #[weak(rename_to = this)]
-                self,
-                move |swatch| {
-                    if swatch.is_active() {
-                        this.change_group(id, |g| g.color = i);
-                    }
-                }
-            ));
-            colors.append(&swatch);
-        }
-        let ungroup = gtk::Button::builder().label("Ungroup").hexpand(true).build();
-        let close = gtk::Button::builder().label("Close Group").hexpand(true).css_classes(["destructive-action"]).build();
-        let buttons = gtk::Box::builder().spacing(8).homogeneous(true).build();
-        buttons.append(&ungroup);
-        buttons.append(&close);
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(6)
-            .margin_bottom(18)
-            .margin_start(18)
-            .margin_end(18)
-            .build();
-        content.append(&fields);
-        content.append(&colors);
-        content.append(&buttons);
-        let toolbar = adw::ToolbarView::builder().content(&content).build();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        let dialog = adw::Dialog::builder().title("Tab Group").content_width(380).child(&toolbar).build();
+        });
+        let (name, ungroup, close) = (editor.name, editor.ungroup, editor.close);
+        let dialog = adw::Dialog::builder().title("Tab Group").content_width(380).child(&editor.root).build();
 
-        name.connect_changed(clone!(
-            #[weak(rename_to = this)]
-            self,
-            move |name| this.change_group(id, |g| g.name = name.text().into())
-        ));
         name.connect_entry_activated(clone!(
             #[weak]
             dialog,
@@ -1234,6 +1173,7 @@ impl Browser {
 mod tests {
     use super::*;
     use crate::testing::{self, js, page, pause, serve, until};
+    use std::cell::RefCell;
     use webkit6::WebView;
 
     fn titles(browser: &Browser) -> String {

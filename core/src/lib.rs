@@ -11,12 +11,16 @@ pub mod extensions;
 #[cfg(feature = "filters")]
 pub mod filters;
 pub mod firefox;
+pub mod groups;
 pub mod history;
 pub mod logins;
 pub mod settings;
+pub mod split;
 pub mod store;
 pub mod sync;
+pub mod tidy;
 pub mod update;
+pub mod workspaces;
 
 /// A folder for one test. Written here, not taken from a crate: a shell that is a project of its
 /// own (windows/) runs these tests too, and cargo gives it only the crates the code itself needs.

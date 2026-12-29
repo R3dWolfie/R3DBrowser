@@ -148,6 +148,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture tabs_sleep_and_come_back
+      - name: Test vertical tabs, groups, split view and workspaces
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture tabs_are_laid_out_grouped_and_kept
       - name: Test that light pages are darkened
         working-directory: windows
         timeout-minutes: 5

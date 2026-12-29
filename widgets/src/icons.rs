@@ -1,5 +1,7 @@
 //! What stands in for the icon of a site that has none: its first letter on a colour of its own.
+//! And the shapes that containers and workspaces have for pictures.
 use gtk::prelude::*;
+use gtk::{gdk, graphene, gsk};
 use r3dbrowser_core::history::site;
 
 /// The letter of a site, and which of the eight colours of `label.letter` in style.css it gets.
@@ -31,4 +33,13 @@ pub fn placeholder(url: &str, size: i32) -> gtk::Widget {
             letter.upcast()
         }
     }
+}
+
+/// A shape given as an SVG path in a square of 16, filled.
+pub fn shape(shape: &str, color: &gdk::RGBA) -> gdk::Paintable {
+    let snapshot = gtk::Snapshot::new();
+    if let Ok(path) = gsk::Path::parse(shape) {
+        snapshot.append_fill(&path, gsk::FillRule::EvenOdd, color);
+    }
+    snapshot.to_paintable(Some(&graphene::Size::new(16.0, 16.0))).unwrap_or_else(|| gdk::Paintable::new_empty(16, 16))
 }

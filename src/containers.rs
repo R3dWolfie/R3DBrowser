@@ -7,7 +7,7 @@ use crate::groups::COLORS;
 use crate::preferences::Prefs;
 use adw::prelude::*;
 use gtk::glib::clone;
-use gtk::{gdk, gio, glib, graphene, gsk};
+use gtk::{gdk, gio, glib};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -15,28 +15,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use webkit6::{CookiePersistentStorage, NetworkSession, WebsiteDataTypes};
 
-/// The pictures a container can have: the name in the file, the one people see, and the shape as
-/// an SVG path in a square of 16.
-pub const ICONS: &[(&str, &str, &str)] = &[
-    ("person", "Person", "M8 2a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M2.5 14.5c0-3.2 2.4-5.3 5.5-5.3s5.5 2.1 5.5 5.3z"),
-    (
-        "briefcase",
-        "Briefcase",
-        "M2.5 5h11a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z \
-         M5.3 5V3.5a1.2 1.2 0 0 1 1.2-1.2h3a1.2 1.2 0 0 1 1.2 1.2V5H9.3V3.7H6.7V5z M7 8.2h2v1.6H7z",
-    ),
-    ("bank", "Bank", "M8 1.5L14.5 5.3v1.2h-13V5.3z M3 7.5h2V12H3z M7 7.5h2V12H7z M11 7.5h2V12h-2z M1.5 13h13v1.5h-13z"),
-    (
-        "cart",
-        "Cart",
-        "M1 2h2.2l.5 2H14.5L13 9.5H5.2l.4 1.5H13v1.5H4.3L2 3.5H1z \
-         M5.5 13a1.2 1.2 0 1 0 0 2.4a1.2 1.2 0 1 0 0-2.4z M11.5 13a1.2 1.2 0 1 0 0 2.4a1.2 1.2 0 1 0 0-2.4z",
-    ),
-    ("house", "House", "M8 1.8L14.8 8H13v6H9.5v-4h-3v4H3V8H1.2z"),
-    ("heart", "Heart", "M8 14S1.5 9.8 1.5 5.6A3.4 3.4 0 0 1 8 4.2a3.4 3.4 0 0 1 6.5 1.4C14.5 9.8 8 14 8 14z"),
-    ("star", "Star", "M8 2L9.59 6.32L14.18 6.49L10.57 9.33L11.82 13.76L8 11.2L4.18 13.76L5.43 9.33L1.82 6.49L6.41 6.32z"),
-    ("circle", "Circle", "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z"),
-];
+/// The pictures a container can have. Workspaces have them too, so they are listed with those.
+pub use crate::workspaces::SHAPES as ICONS;
 
 /// How long after a container is deleted its directory is removed once more, in seconds.
 const AFTER_LAST_WRITE: u32 = 3;
@@ -81,14 +61,7 @@ impl Container {
     }
 }
 
-/// A shape of `ICONS`, filled.
-pub(crate) fn picture(shape: &str, color: &gdk::RGBA) -> gdk::Paintable {
-    let snapshot = gtk::Snapshot::new();
-    if let Ok(path) = gsk::Path::parse(shape) {
-        snapshot.append_fill(&path, gsk::FillRule::EvenOdd, color);
-    }
-    snapshot.to_paintable(Some(&graphene::Size::new(16.0, 16.0))).unwrap_or_else(|| gdk::Paintable::new_empty(16, 16))
-}
+pub(crate) use r3dbrowser_widgets::icons::shape as picture;
 
 /// One class per colour, each setting `--container`.
 pub fn css() -> String {

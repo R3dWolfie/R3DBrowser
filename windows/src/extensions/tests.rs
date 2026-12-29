@@ -293,7 +293,7 @@ fn extensions_run() {
         assert_eq!(options.extension().as_ref(), Some(&id));
         until("the options are there", || options.view().is_some_and(|view| !view.is_loading() && view.title() == "Answer 42")).await;
         assert_eq!(call(&options.view().unwrap(), "return (await browser.tabs.getCurrent()).id").await, options.id.to_string());
-        assert!(window.to_keep().0.iter().all(|tab| !tab.uri.starts_with("r3dext:")));
+        assert!(window.to_keep().tabs.iter().all(|tab| !tab.uri.starts_with("r3dext:")));
         options.load(&format!("{site}/frame"));
         until("it is an ordinary tab again", || options.view().is_some_and(|view| view.shown().ends_with("/frame"))).await;
         assert_eq!(js(&options.view().unwrap(), "typeof browser").await, "undefined");

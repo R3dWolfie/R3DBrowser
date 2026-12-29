@@ -13,6 +13,9 @@ use crate::tab::Tab;
 use crate::webkit::Engine;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
+use r3dbrowser_core::groups::Group;
+use r3dbrowser_core::tidy::Clock;
+use r3dbrowser_core::workspaces::{HOME, Workspaces};
 use serde_json::{Value, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -47,20 +50,42 @@ pub struct Shared {
     pub downloads: RefCell<Vec<Rc<Item>>>,
     /// Tabs on their way from one window to another.
     pub moving: RefCell<Vec<Rc<Tab>>>,
+    /// The workspaces there are, in the same file as on Linux.
+    pub workspaces: Workspaces,
+    /// The time that tabs age by, for the archive.
+    pub clock: Cell<Clock>,
+    /// Since when the browser has run without a break: since it started, or the computer woke.
+    pub awake_since: Cell<std::time::Instant>,
     saving: Cell<bool>,
     /// The whole browser is closing: what is saved of its tabs stays as it is.
     ending: Cell<bool>,
 }
 
 /// A tab as it is kept between starts.
+#[derive(Default)]
 pub struct Kept {
     pub uri: String,
     pub title: String,
     pub pinned: bool,
+    pub group: Option<u32>,
+    pub workspace: u32,
+    /// When it was last in front, on the archive's clock.
+    pub used: Option<u64>,
+    /// It is the tab in front of a workspace that is not on screen.
+    pub front: bool,
+    /// The split view it is in, and for the left tab of one its share of the width.
+    pub split: Option<(u64, Option<f64>)>,
 }
 
-/// A window as it is kept: its tabs, and which one was in front.
-pub type KeptWindow = (Vec<Kept>, i32);
+/// A window as it is kept: its tabs of all workspaces, which one was in front of the workspace
+/// on screen, and the groups its tabs are in.
+#[derive(Default)]
+pub struct KeptWindow {
+    pub tabs: Vec<Kept>,
+    pub front: i32,
+    pub groups: Vec<Group>,
+    pub workspace: u32,
+}
 
 impl Shared {
     pub fn open(data: &Path) -> Rc<Self> {
@@ -94,6 +119,9 @@ impl Shared {
             icons: Rc::new(Icons::new(data.join("icons"))),
             downloads: RefCell::default(),
             moving: RefCell::default(),
+            workspaces: Workspaces::load(data),
+            clock: Cell::default(),
+            awake_since: Cell::new(std::time::Instant::now()),
             saving: Cell::default(),
             ending: Cell::default(),
         })
@@ -175,50 +203,128 @@ impl Shared {
             return; // Private windows are left. What the last ordinary one had is what the next start opens.
         }
         let (path, new) = (self.data.join("tabs.json"), self.data.join("tabs.new"));
-        let saved = std::fs::write(&new, written(&windows)).and_then(|()| std::fs::rename(new, path));
+        let saved = std::fs::write(&new, written(&windows, self.clock.get())).and_then(|()| std::fs::rename(new, path));
         if let Err(why) = saved {
             eprintln!("could not save the open tabs: {why}");
         }
     }
 
+    /// The windows as they were, and with them the clock of the archive.
     pub fn saved_tabs(&self) -> Vec<KeptWindow> {
-        std::fs::read_to_string(self.data.join("tabs.json")).map(|text| read(&text)).unwrap_or_default()
+        let (windows, clock) = std::fs::read_to_string(self.data.join("tabs.json")).map(|text| read(&text)).unwrap_or_default();
+        self.clock.set(clock);
+        windows
     }
 }
 
-fn written(windows: &[KeptWindow]) -> String {
-    let tab = |tab: &Kept| json!([tab.uri, tab.title, tab.pinned]);
-    let window = |(tabs, front): &KeptWindow| json!([tabs.iter().map(tab).collect::<Vec<_>>(), front]);
-    json!({"windows": windows.iter().map(window).collect::<Vec<_>>()}).to_string()
+/// What is kept of a tab beyond its address, title and pin: only what it has.
+fn more(tab: &Kept) -> Value {
+    let mut more = serde_json::Map::new();
+    let mut note = |name: &str, value: Option<Value>| value.into_iter().for_each(|value| drop(more.insert(name.into(), value)));
+    note("group", tab.group.map(|group| json!(group)));
+    note("workspace", (tab.workspace != HOME).then(|| json!(tab.workspace)));
+    note("used", tab.used.map(|used| json!(used)));
+    note("front", tab.front.then(|| json!(true)));
+    note("split", tab.split.map(|(pair, _)| json!(pair)));
+    note("split_share", tab.split.and_then(|(_, share)| share).map(|share| json!(share)));
+    Value::Object(more)
 }
 
-/// Also what version 0.2.0 wrote, which had one window and no pinned tabs.
-fn read(text: &str) -> Vec<KeptWindow> {
+/// A tab is its address, title and pin, as since 0.3.0, and then what `more` holds. A window is
+/// its tabs and the one in front, and then its groups and workspace. Older versions read the
+/// first parts and leave the rest.
+fn written(windows: &[KeptWindow], clock: Clock) -> String {
+    let tab = |tab: &Kept| match more(tab) {
+        Value::Object(more) if more.is_empty() => json!([tab.uri, tab.title, tab.pinned]),
+        more => json!([tab.uri, tab.title, tab.pinned, more]),
+    };
+    let window = |window: &KeptWindow| {
+        let tabs: Vec<_> = window.tabs.iter().map(tab).collect();
+        if window.groups.is_empty() && window.workspace == HOME {
+            return json!([tabs, window.front]);
+        }
+        json!([tabs, window.front, { "groups": window.groups, "workspace": window.workspace }])
+    };
+    json!({"windows": windows.iter().map(window).collect::<Vec<_>>(), "clock": clock}).to_string()
+}
+
+/// Also what version 0.2.0 wrote, which had one window and no pinned tabs, and what 0.3.0 did,
+/// which knew no groups, workspaces or split views.
+fn read(text: &str) -> (Vec<KeptWindow>, Clock) {
     let saved: Value = serde_json::from_str(text).unwrap_or_default();
+    let clock = serde_json::from_value(saved["clock"].clone()).unwrap_or_default();
     let windows = saved["windows"].as_array().cloned().unwrap_or_else(|| vec![saved]);
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    let tab = |tab: &Value| Kept { uri: text(&tab[0]), title: text(&tab[1]), pinned: tab[2] == true };
+    let number = |value: &Value| value.as_u64().and_then(|number| u32::try_from(number).ok());
+    let tab = |tab: &Value| {
+        let more = &tab[3];
+        Kept {
+            uri: text(&tab[0]),
+            title: text(&tab[1]),
+            pinned: tab[2] == true,
+            group: number(&more["group"]),
+            workspace: number(&more["workspace"]).unwrap_or(HOME),
+            used: more["used"].as_u64(),
+            front: more["front"] == true,
+            split: more["split"].as_u64().map(|pair| (pair, more["split_share"].as_f64())),
+        }
+    };
     let window = |window: &Value| {
         let tabs: Vec<Kept> = window[0].as_array().into_iter().flatten().map(tab).filter(|tab| !tab.uri.is_empty()).collect();
-        (tabs, window[1].as_i64().unwrap_or(0) as i32)
+        let groups = serde_json::from_value(window[2]["groups"].clone()).unwrap_or_default();
+        KeptWindow { tabs, front: window[1].as_i64().unwrap_or(0) as i32, groups, workspace: number(&window[2]["workspace"]).unwrap_or(HOME) }
     };
-    windows.iter().map(window).filter(|(tabs, _)| !tabs.is_empty()).collect()
+    (windows.iter().map(window).filter(|window| !window.tabs.is_empty()).collect(), clock)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn kept(uri: &str, pinned: bool) -> Kept {
+        Kept { uri: uri.into(), title: "T".into(), pinned, workspace: HOME, ..Kept::default() }
+    }
+
     #[test]
     fn windows_are_kept_and_old_files_understood() {
-        let old = read(r#"[[["https://a.test/","A"],["https://b.test/","B"]],1]"#);
-        assert_eq!((old.len(), old[0].1, old[0].0[1].title.as_str(), old[0].0[1].pinned), (1, 1, "B", false));
-        let kept = |uri: &str, pinned| Kept { uri: uri.into(), title: "T".into(), pinned };
-        let two = read(&written(&[(vec![kept("https://a.test/", true)], 0), (vec![kept("https://b.test/", false), kept("https://c.test/", false)], 1)]));
-        assert_eq!(two.iter().map(|(tabs, front)| (tabs.len(), *front)).collect::<Vec<_>>(), [(1, 0), (2, 1)]);
-        assert!(two[0].0[0].pinned && !two[1].0[0].pinned);
+        let old = read(r#"[[["https://a.test/","A"],["https://b.test/","B"]],1]"#).0;
+        assert_eq!((old.len(), old[0].front, old[0].tabs[1].title.as_str(), old[0].tabs[1].pinned), (1, 1, "B", false));
+        assert_eq!((old[0].workspace, old[0].tabs[0].workspace, old[0].tabs[0].group), (HOME, HOME, None));
+        let windows = [
+            KeptWindow { tabs: vec![kept("https://a.test/", true)], workspace: HOME, ..KeptWindow::default() },
+            KeptWindow { tabs: vec![kept("https://b.test/", false), kept("https://c.test/", false)], front: 1, workspace: HOME, ..KeptWindow::default() },
+        ];
+        let text = written(&windows, Clock::default());
+        // What 0.3.0 wrote, and reads: nothing more for tabs that have nothing more.
+        assert!(text.contains(r#"[[["https://a.test/","T",true]],0]"#), "{text}");
+        let two = read(&text).0;
+        assert_eq!(two.iter().map(|window| (window.tabs.len(), window.front)).collect::<Vec<_>>(), [(1, 0), (2, 1)]);
+        assert!(two[0].tabs[0].pinned && !two[1].tabs[0].pinned);
         for broken in ["", "{}", "null", "[]", "[[],0]", r#"{"windows":[]}"#, r#"{"windows":[[[],0]]}"#, "[[[1,2]],\"x\"]"] {
-            assert!(read(broken).is_empty(), "{broken}");
+            assert!(read(broken).0.is_empty(), "{broken}");
         }
+    }
+
+    #[test]
+    fn groups_workspaces_and_split_views_are_kept() {
+        let group = Group { id: 3, name: "Work".into(), color: 2, collapsed: true };
+        let tabs = vec![
+            Kept { group: Some(3), used: Some(40), split: Some((0, Some(0.3))), ..kept("https://a.test/", false) },
+            Kept { group: Some(3), split: Some((0, None)), ..kept("https://b.test/", false) },
+            Kept { workspace: 4, front: true, ..kept("https://c.test/", false) },
+        ];
+        let window = KeptWindow { tabs, front: 1, groups: vec![group.clone()], workspace: HOME };
+        let (windows, clock) = read(&written(&[window], Clock { wall: 7, age: 50 }));
+        assert_eq!(clock, Clock { wall: 7, age: 50 });
+        let (window, tabs) = (&windows[0], &windows[0].tabs);
+        assert_eq!((window.front, window.workspace, &window.groups), (1, HOME, &vec![group]));
+        assert_eq!((tabs[0].group, tabs[0].used, tabs[0].split), (Some(3), Some(40), Some((0, Some(0.3)))));
+        assert_eq!((tabs[1].split, tabs[1].used, tabs[1].front), (Some((0, None)), None, false));
+        assert_eq!((tabs[2].workspace, tabs[2].front, tabs[2].group), (4, true, None));
+        // A window that is in another workspace says so, and what cannot be right is left out.
+        let other = KeptWindow { tabs: vec![kept("https://d.test/", false)], workspace: 4, ..KeptWindow::default() };
+        assert_eq!(read(&written(&[other], Clock::default())).0[0].workspace, 4);
+        let odd = read(r#"{"windows":[[[["https://a.test/","A",false,{"group":-1,"workspace":"x","used":"y"}]],0,{"groups":7}]],"clock":3}"#);
+        assert_eq!((odd.0[0].tabs[0].group, odd.0[0].tabs[0].workspace, odd.0[0].groups.len(), odd.1), (None, HOME, 0, Clock::default()));
     }
 }
