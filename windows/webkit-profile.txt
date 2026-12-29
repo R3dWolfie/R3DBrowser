@@ -1,0 +1,7 @@
+What our build of WebKit for Windows is compiled by: how often each function and block of it ran while a build
+with counters in it ran two benchmarks and showed ten well-known sites. docs/WINDOWS-WEBKIT.md, section 3, "The
+profile", says how it is made anew; windows/build-webkit.py downloads and uses it. Without this file WebKit is
+built without a profile.
+
+profile   https://github.com/R3dWolfie/R3DBrowser/releases/download/webkit-profile-331445-1/webkit-331445-windows.profdata
+sha256    9e4d6afe1e20803a1a5ab302072b8329dfb42e63f2175bf20b09758e911cf4f3
