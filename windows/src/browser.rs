@@ -99,6 +99,10 @@ const ACTIONS: &[Action] = &[
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
     action("install-app", &[], |b| b.install_app()),
+    action("dark-site", &["<Ctrl><Alt>d"], |b| b.toggle_dark_site()),
+    action("sync-now", &[], |b| b.sync_now()),
+    action("update-filters", &[], |b| b.update_filters()),
+    action("import", &[], |b| b.import()),
     action("reader-view", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
     action("translate-page", &[], |b| b.translate_page()),
     action("summarize-kagi", &["<Ctrl><Alt>k"], |b| b.summarize_page()),
@@ -882,7 +886,7 @@ impl Browser {
     /// The theme or a setting has changed: every page that is open follows, without being loaded
     /// again. A script from here reaches a page and not its frames: those that were loaded without
     /// the look for light pages follow when they are next loaded.
-    fn apply_dark_pages(&self) {
+    pub fn apply_dark_pages(&self) {
         let Some(engine) = self.engine.get() else { return };
         let dark = adw::StyleManager::default().is_dark();
         let now = Some((dark, self.scripts().dark));

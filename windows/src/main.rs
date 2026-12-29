@@ -28,6 +28,7 @@ mod import;
 mod archive;
 mod keys;
 mod layout;
+mod more_commands;
 mod net;
 mod newtab;
 mod overview;
