@@ -83,13 +83,18 @@ impl Accepted {
     pub fn forget_private(&self) {
         self.private.take();
     }
+
+    /// Those that count in a window. A private one knows nothing of what was accepted in the others,
+    /// and asks for itself.
+    fn of(&self, private: bool) -> &RefCell<HashMap<String, Vec<u8>>> {
+        if private { &self.private } else { &self.kept }
+    }
 }
 
 impl Browser {
     /// The certificate this window takes for a host's, if the user said so.
     fn accepted_certificate(&self, host: &str) -> Option<Vec<u8>> {
-        let private = self.certificates.private.borrow().get(host).cloned().filter(|_| self.private);
-        private.or_else(|| self.certificates.kept.borrow().get(host).cloned())
+        self.certificates.of(self.private).borrow().get(host).cloned()
     }
 
     /// Whether the user continued to this site although nobody vouches for its certificate.
@@ -125,23 +130,24 @@ impl Browser {
     /// The site shows another certificate than the one that was accepted for it, which is worth
     /// nothing any more: the new one is looked at like that of any site.
     fn forget_outdated(self: &Rc<Self>, host: &str) {
-        if self.certificates.private.borrow_mut().remove(host).is_some() {
-            self.engine().accept_certificate(true, host, None);
+        if self.certificates.of(self.private).borrow_mut().remove(host).is_none() {
+            return;
         }
-        if self.certificates.kept.borrow_mut().remove(host).is_some() {
-            self.engine().accept_certificate(false, host, None);
-            if let Err(why) = self.store.set_certificate(host, None) {
-                eprintln!("could not forget the certificate of {host}: {why:#}");
-            }
+        self.engine().accept_certificate(self.private, host, None);
+        if !self.private
+            && let Err(why) = self.store.set_certificate(host, None)
+        {
+            eprintln!("could not forget the certificate of {host}: {why:#}");
         }
     }
 
     /// Takes back what `trust_certificate` did for a site, at once: its certificate is questioned
     /// again, here and in the other windows.
     pub fn distrust_certificate(self: &Rc<Self>, host: &str) {
-        self.engine().accept_certificate(false, host, None);
-        self.certificates.kept.borrow_mut().remove(host);
-        match self.store.set_certificate(host, None) {
+        self.engine().accept_certificate(self.private, host, None);
+        self.certificates.of(self.private).borrow_mut().remove(host);
+        let forgotten = if self.private { Ok(()) } else { self.store.set_certificate(host, None) };
+        match forgotten {
             Ok(()) => self.notify("The certificate will be questioned again", None),
             Err(why) => self.notify(&format!("Could not forget the certificate: {why:#}"), None),
         }
@@ -276,6 +282,18 @@ fn certificate(browser: &Rc<Browser>, tab: &Rc<Tab>, site: &str, host: &str, fou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What was accepted in one kind of window says nothing in the other.
+    #[test]
+    fn private_windows_ask_for_themselves() {
+        let accepted = Accepted::default();
+        accepted.of(false).borrow_mut().insert("router.test".into(), vec![1]);
+        assert!(accepted.of(true).borrow().get("router.test").is_none());
+        accepted.of(true).borrow_mut().insert("printer.test".into(), vec![2]);
+        assert!(accepted.of(false).borrow().get("printer.test").is_none());
+        accepted.forget_private();
+        assert!(accepted.of(true).borrow().is_empty() && accepted.of(false).borrow().len() == 1);
+    }
 
     #[test]
     fn only_an_address_made_by_guessing_is_one() {
