@@ -219,7 +219,8 @@ mod tests {
         let at = |x: usize, y: usize| &pixels[(y * 32 + x) * 4..][..4];
         assert_eq!(at(0, 0)[3], 0, "the corners are round");
         assert_eq!(at(16, 1)[3], 255);
-        assert!(pixels.chunks(4).any(|p| p == [255; 4]), "no letter was drawn");
+        // Thin fallback fonts can anti-alias every stroke pixel slightly below pure white.
+        assert!(pixels.chunks(4).any(|p| p.iter().all(|&c| c > 220)), "no letter was drawn");
         assert!(letter_icon("about:blank").is_none());
     }
 
