@@ -675,6 +675,14 @@ impl Browser {
             &[],
         ));
         content.add_script(&UserScript::for_world(
+            include_str!("loop.js"),
+            UserContentInjectedFrames::AllFrames,
+            UserScriptInjectionTime::Start,
+            WORLD,
+            &[],
+            &[],
+        ));
+        content.add_script(&UserScript::for_world(
             include_str!("feed.js"),
             UserContentInjectedFrames::TopFrame,
             UserScriptInjectionTime::End,

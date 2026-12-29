@@ -691,6 +691,52 @@ mod pages {
         });
     }
 
+    /// Short films, which is what most moving pictures are, go round: see src/loop.js. If this still
+    /// passes without that script, WebKit has mended it and the script can go.
+    #[gtk::test]
+    #[ignore]
+    fn short_films_go_round() {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("short.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=20:duration=1", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+            .arg(&file)
+            .status();
+        assert!(made.is_ok_and(|m| m.success()), "ffmpeg is needed to make the video");
+        let film = std::fs::read(&file).unwrap();
+        // One server sends parts of a file, as they do. The other one does not know how.
+        let (_server, base, asked) = serve(move |path, message| match path {
+            "/short.mp4" => message.set_response(Some("video/mp4"), soup::MemoryUse::Copy, &film),
+            "/whole.mp4" => {
+                message.request_headers().unwrap().remove("Range");
+                message.set_response(Some("video/mp4"), soup::MemoryUse::Copy, &film);
+            }
+            _ => page(message, "<!doctype html><title>round</title><script>
+                const seen = {}, rounds = {};
+                for (const name of ['short', 'whole']) {
+                    const film = Object.assign(document.createElement('video'), { src: name + '.mp4', muted: true, autoplay: true, loop: true });
+                    let last = 0; rounds[name] = 0; seen[name] = 0;
+                    film.ontimeupdate = () => { if (film.currentTime < last - 0.3) rounds[name]++; last = film.currentTime; seen[name] = Math.max(seen[name], last); };
+                    document.documentElement.append(film);
+                }
+            </script>"),
+        });
+        glib::MainContext::default().block_on(async {
+            let app = testing::app(data.path()).await;
+            let browser = app.front();
+            browser.navigate(&base);
+            let view = browser.current_view().unwrap();
+            until("the page", || !view.is_loading() && view.title().is_some_and(|t| t == "round")).await;
+            pause(6000).await;
+            let rounds: u32 = js(&view, "rounds.short").await.parse().unwrap();
+            assert!((3..=7).contains(&rounds), "a film of one second went round {rounds} times in six");
+            let times = asked.borrow().iter().filter(|path| *path == "/short.mp4").count();
+            assert!(times < 30, "and was asked for {times} times");
+            let seen: f64 = js(&view, "seen.whole").await.parse().unwrap();
+            assert!(seen > 0.7, "one that cannot be sent in parts plays to its end, not to {seen}");
+        });
+    }
+
     /// KDE keeps the small window above the others and in its corner. Only KWin can tell, so this
     /// runs under one of its own: `scripts/headless.sh 120 scripts/kwin.sh cargo test -- --ignored
     /// --exact browser::pip::pages::kwin_keeps_the_window_on_top_and_in_its_corner`.
