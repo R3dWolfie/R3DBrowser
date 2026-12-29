@@ -494,6 +494,17 @@ fn append(menu: &Owned, lines: Vec<Line>) {
     }
 }
 
+thread_local! {
+    /// The menu that WebKit shows next is not wanted.
+    static TURNED_DOWN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the menu that begins now was turned down by `Events::turns_down_menu`. WebKit has no way
+/// to be told so: it shows whatever it is handed, so the menu has to be ended as it begins.
+pub fn menu_turned_down() -> bool {
+    TURNED_DOWN.take()
+}
+
 extern "C" fn get_menu(_: Ref, proposed: Ref, new: *mut Ref, hit: Ref, _: Ref, info: Info) {
     const COPY: u32 = 8; // kWKContextMenuItemTagCopy
     let menu = Owned(wk!(WKMutableArrayCreate()));
@@ -512,6 +523,7 @@ extern "C" fn get_menu(_: Ref, proposed: Ref, new: *mut Ref, hit: Ref, _: Ref, i
         // The C interface does not say. WebKit offers to copy only what is selected.
         selection: copies,
     };
+    TURNED_DOWN.set(tab(info).is_some_and(|tab| tab.turns_down_menu(&hit)));
     let lines = tab(info).map(|tab| tab.menu(&hit)).unwrap_or_default();
     if !lines.is_empty() {
         append(&menu, vec![Line::Separator]);

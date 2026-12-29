@@ -1,5 +1,5 @@
 //! Mouse gestures: which shape was drawn with the right button held, and what each shape does.
-//! No GTK widgets here; `browser/gestures.rs` follows the mouse.
+//! No GTK widgets here; each version follows the mouse in its own way.
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Direction {
@@ -189,13 +189,9 @@ mod tests {
     }
 
     #[test]
-    fn every_gesture_runs_a_command_that_exists() {
+    fn every_gesture_has_a_shape_of_its_own() {
         for (shape, gesture) in GESTURES {
             assert!(!shape.is_empty() && !gesture.label().is_empty());
-            if let Some(name) = gesture.action() {
-                let action = crate::actions::ACTIONS.iter().find(|a| a.name == name);
-                assert_eq!(action.map(|a| a.label), Some(gesture.label()), "{name}");
-            }
             assert_eq!(GESTURES.iter().filter(|(other, _)| other == shape).count(), 1, "{shape:?} is listed twice");
         }
         assert_eq!(arrows(&[Down, Right]), "↓→");

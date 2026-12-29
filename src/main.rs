@@ -16,7 +16,6 @@ mod extensions;
 mod favicons;
 mod fingerprint;
 mod footprint;
-mod gestures;
 mod groups;
 mod import;
 mod menu;
@@ -47,7 +46,7 @@ use adw::prelude::*;
 use app::App;
 use gtk::{gio, glib};
 // What this version shares with the Windows one, under the names it always had here.
-use r3dbrowser_core::{address, history, settings, store};
+use r3dbrowser_core::{address, gestures, history, settings, store};
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 

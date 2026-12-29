@@ -12,6 +12,7 @@ pub mod failures;
 #[cfg(feature = "filters")]
 pub mod filters;
 pub mod firefox;
+pub mod gestures;
 pub mod history;
 pub mod logins;
 pub mod pip;

@@ -476,6 +476,10 @@ pub trait Events {
     }
     /// One of those was chosen, by its number.
     fn menu_chosen(&self, _number: usize) {}
+    /// Whether the menu that is about to open on the page is to be ended as it begins.
+    fn turns_down_menu(&self, _hit: &extension::Hit) -> bool {
+        false
+    }
     fn crashed(&self);
     /// The page wants a window of its own: build it with `View::for_page`.
     fn new_page(&self, configuration: Ref) -> Option<Rc<View>>;

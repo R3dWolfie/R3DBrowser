@@ -157,4 +157,14 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn every_gesture_runs_a_command_that_exists() {
+        for (_, gesture) in crate::gestures::GESTURES {
+            if let Some(name) = gesture.action() {
+                let action = ACTIONS.iter().find(|a| a.name == name);
+                assert_eq!(action.map(|a| a.label), Some(gesture.label()), "{name}");
+            }
+        }
+    }
 }

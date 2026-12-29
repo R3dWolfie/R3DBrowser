@@ -199,6 +199,12 @@ fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tip).action_name(format!("win.{action}")).build()
 }
 
+/// The names of all commands this version has.
+#[cfg(test)]
+pub fn commands() -> impl Iterator<Item = &'static str> {
+    ACTIONS.iter().map(|action| action.name)
+}
+
 /// The keys of a command.
 pub fn keys_of(name: &str) -> &'static [&'static str] {
     ACTIONS.iter().find(|action| action.name == name).map_or(&[], |action| action.keys)
@@ -722,6 +728,7 @@ impl Browser {
         // in a page's area: its colour is what the window over it asks for before there is a page.
         const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
             .page-area { color: var(--window-bg-color); }
+            .gesture-ink { color: var(--ink-800); }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
         self.apply_dark_pages();

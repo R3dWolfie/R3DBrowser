@@ -304,6 +304,7 @@ impl Tab {
                 }
             }),
         );
+        crate::gestures::watch(self, &view);
         view.set_visible(self.area.is_mapped());
         view.set_muted(self.muted.get());
         self.view.replace(Some(view));
@@ -579,6 +580,12 @@ impl Events for Link {
         let mut lines = vec![];
         self.with(|tab, browser| lines = extensions::menu(&browser, &tab, hit));
         lines
+    }
+
+    fn turns_down_menu(&self, hit: &extension::Hit) -> bool {
+        let mut turned_down = false;
+        self.with(|tab, browser| turned_down = crate::gestures::menu(&browser, &tab, hit.link.clone()));
+        turned_down
     }
 
     fn menu_chosen(&self, number: usize) {

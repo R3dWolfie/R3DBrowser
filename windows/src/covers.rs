@@ -78,6 +78,9 @@ pub fn dress(browser: &Rc<Browser>, view: &Rc<View>) {
 pub struct Tools {
     pub bar: gtk::Box,
     reader: gtk::Button,
+    /// Show nothing: they are asked what colour the theme gives a gesture's trail, what is under
+    /// its name, and the name itself.
+    colours: [gtk::Label; 3],
 }
 
 impl Tools {
@@ -85,7 +88,14 @@ impl Tools {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let reader = r3dbrowser_widgets::icons::reader_button();
         bar.append(&reader);
-        Self { bar, reader }
+        let colours = ["gesture-trail", "page-area", "gesture-ink"].map(|class| gtk::Label::builder().css_classes([class]).can_target(false).build());
+        colours.iter().for_each(|label| bar.append(label));
+        Self { bar, reader, colours }
+    }
+
+    /// The colours of a gesture's trail, of what is under its name, and of the name.
+    pub fn gesture_colours(&self) -> (gtk::gdk::RGBA, gtk::gdk::RGBA, gtk::gdk::RGBA) {
+        (self.colours[0].color(), self.colours[1].color(), self.colours[2].color())
     }
 
     /// Brings them in line with a tab, if it is the one in front.

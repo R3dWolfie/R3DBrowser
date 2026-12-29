@@ -56,4 +56,29 @@ pub fn add(browser: &Rc<Browser>, page: &adw::PreferencesPage) {
         |s| s.pip_auto,
         |s, on| s.pip_auto = on,
     ));
+
+    let group = group(
+        page,
+        "Mouse Gestures",
+        "Hold the right mouse button over a page and draw a shape. A right click without moving opens the menu as ever.",
+    );
+    let gestures = adw::ExpanderRow::builder().title("Mouse gestures").show_enable_switch(true).expanded(true).build();
+    gestures.set_enable_expansion(browser.settings.borrow().mouse_gestures);
+    gestures.connect_enable_expansion_notify(clone!(
+        #[weak]
+        browser,
+        move |row| {
+            browser.settings.borrow_mut().mouse_gestures = row.enables_expansion();
+            browser.save_settings();
+        }
+    ));
+    for (shape, gesture) in r3dbrowser_core::gestures::GESTURES {
+        let row = adw::ActionRow::builder().title(gesture.label()).build();
+        if gesture.action().is_none() {
+            row.set_subtitle("Start on a link");
+        }
+        row.add_suffix(&gtk::Label::builder().label(r3dbrowser_core::gestures::arrows(shape)).css_classes(["keycap"]).build());
+        gestures.add_row(&row);
+    }
+    group.add(&gestures);
 }

@@ -14,6 +14,7 @@ mod errors;
 mod extensions;
 mod fingerprint;
 mod freeze;
+mod gestures;
 mod icons;
 mod import;
 mod keys;

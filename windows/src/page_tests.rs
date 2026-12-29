@@ -417,3 +417,94 @@ mod saving {
         passed("the_whole_page_is_in_the_picture_and_the_page_is_saved");
     }
 }
+
+mod gestures {
+    use super::*;
+    use crate::gestures::following;
+    use r3dbrowser_core::gestures::Direction;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EndMenu, KillTimer, PostMessageW, SetTimer, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP};
+
+    const RIGHT_HELD: usize = 2; // MK_RBUTTON
+
+    fn at(x: i32, y: i32) -> LPARAM {
+        (y << 16 | x) as LPARAM
+    }
+
+    /// The right button goes down at 600, 300 and the pointer goes this far, in steps.
+    async fn draw(window: HWND, legs: &[(i32, i32)]) {
+        unsafe { PostMessageW(window, WM_RBUTTONDOWN, RIGHT_HELD, at(600, 300)) };
+        // Only once the page has left the click to the browser is what follows a gesture.
+        until("the page leaves the right click to the browser", || following().is_some()).await;
+        let (mut x, mut y) = (600, 300);
+        for (dx, dy) in legs {
+            for _ in 0..10 {
+                (x, y) = (x + dx / 10, y + dy / 10);
+                unsafe { PostMessageW(window, WM_MOUSEMOVE, RIGHT_HELD, at(x, y)) };
+                pause(10).await;
+            }
+        }
+    }
+
+    /// Ends a menu that is open, as a click beside it would: the test could not go on under one.
+    unsafe extern "system" fn end_menu(_: HWND, _: u32, _: usize, _: u32) {
+        unsafe { EndMenu() };
+    }
+
+    /// A shape drawn with the right button runs its command, a click still opens the menu, and a
+    /// page that keeps the right button to itself keeps it.
+    #[test]
+    #[ignore]
+    fn shapes_drawn_with_the_right_button_run_commands() {
+        let (_data, app, browser) = start();
+        let site = serve(|path| {
+            let game = if path == "/game" { "addEventListener('contextmenu', (e) => e.preventDefault());" } else { "" };
+            html(&format!("<!doctype html><title>{path}</title><body style='margin:0;height:100vh'>
+                <script>downs = []; menus = 0; addEventListener('mousedown', (e) => downs.push(e.button)); addEventListener('contextmenu', () => menus++); {game}</script>"))
+        });
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/first"), "/first").await;
+            go(&browser, &format!("{site}/second"), "/second").await;
+            let tab = browser.current().unwrap();
+            let window = tab.view().unwrap().window();
+            assert!(browser.settings.borrow().mouse_gestures, "gestures are on unless switched off");
+
+            // To the left: back.
+            draw(window, &[(-200, 0)]).await;
+            until("the trail knows the stroke", || following() == Some(vec![Direction::Left])).await;
+            unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(400, 300)) };
+            until("a stroke to the left goes back", || title(&browser) == "/first").await;
+            pause(300).await;
+            assert_eq!(ask(&browser, "return String(menus)").await, "0", "the page before is as it was");
+
+            // Up, then down: reload. The page is new, and counts from nothing again.
+            ask(&browser, "downs.push(7); return ''").await;
+            draw(window, &[(0, -150), (0, 150)]).await;
+            unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(600, 300)) };
+            until_says(&browser, "return downs.join()", "").await;
+
+            // A click that does not move is handed to the page once more, and its menu opens.
+            let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 400, Some(end_menu)) };
+            draw(window, &[]).await;
+            unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(600, 300)) };
+            until_says(&browser, "return downs.join() + ' ' + menus", "2,2 2").await;
+            assert_eq!(title(&browser), "/first");
+
+            // A page that keeps the right button never asks for a menu, so nothing is a gesture there.
+            go(&browser, &format!("{site}/game"), "/game").await;
+            let window = tab.view().unwrap().window();
+            unsafe { PostMessageW(window, WM_RBUTTONDOWN, RIGHT_HELD, at(600, 300)) };
+            for x in (400..600).rev().step_by(20) {
+                unsafe { PostMessageW(window, WM_MOUSEMOVE, RIGHT_HELD, at(x, 300)) };
+                pause(10).await;
+            }
+            unsafe { PostMessageW(window, WM_RBUTTONUP, 0, at(400, 300)) };
+            until_says(&browser, "return downs.join() + ' ' + menus", "2 1").await;
+            pause(500).await;
+            assert_eq!((title(&browser), following()), ("/game".into(), None), "the game kept its button");
+            unsafe { KillTimer(std::ptr::null_mut(), timer) };
+            app.quit();
+        });
+        passed("shapes_drawn_with_the_right_button_run_commands");
+    }
+}
