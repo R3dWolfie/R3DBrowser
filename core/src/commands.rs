@@ -76,7 +76,7 @@ pub const COMMANDS: &[Command] = &[
     command("bookmarks", "Bookmarks", &["<Ctrl><Shift>o"]),
     command("history", "History", &["<Ctrl>h"]),
     command("clear-history", "Clear Recent History", &["<Ctrl><Shift>Delete"]),
-    command("downloads", "Downloads", &["<Ctrl>j", "<Ctrl><Shift>y"]),
+    command("downloads", "Downloads", &["<Ctrl><Shift>y", "<Ctrl>j"]),
     command("task-manager", "Task Manager", &["<Shift>Escape"]),
     command("shortcuts", "Keyboard Shortcuts", &["<Ctrl>question"]),
     command("about", "About R3DBrowser", &[]),

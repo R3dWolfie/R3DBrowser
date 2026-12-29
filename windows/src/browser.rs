@@ -56,7 +56,7 @@ const ACTIONS: &[Action] = &[
     action("move-tab-to-window", &[], |b| b.move_tab_to_new_window()),
     action("history", &["<Ctrl>h"], history_view::show),
     action("clear-history", &["<Ctrl><Shift>Delete"], |b| history_view::clear(b, || {})),
-    action("downloads", &["<Ctrl>j", "<Ctrl><Shift>y"], |b| b.show_downloads()),
+    action("downloads", &["<Ctrl><Shift>y", "<Ctrl>j"], |b| b.show_downloads()),
     action("sleep-tab", &[], |b| b.sleep_tab()),
     action("new-window", &["<Ctrl>n"], |b| drop(b.open_window(false))),
     action("new-private-window", &["<Ctrl><Shift>p"], |b| drop(b.open_window(true))),
