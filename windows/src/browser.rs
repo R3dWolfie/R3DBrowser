@@ -3393,20 +3393,21 @@ mod tests {
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.
     }
 
-    /// Crashes the page processes this test started, and no others. Returns how many.
-    fn crash_page_processes() -> usize {
+    /// Crashes the page processes this test started, and no others, with a function that does so.
+    /// Returns how many.
+    fn crash_page_processes(library: &str, function: &std::ffi::CStr) -> usize {
         use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
         use windows_sys::Win32::System::Threading::{CreateRemoteThread, OpenProcess, PROCESS_ALL_ACCESS};
         let filter = format!("ParentProcessId={} AND Name='WebKitWebProcess.exe'", std::process::id());
         let ask = format!("(Get-CimInstance Win32_Process -Filter \"{filter}\").ProcessId");
         let listed = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &ask]).output().unwrap();
         let ids = String::from_utf8_lossy(&listed.stdout).lines().filter_map(|line| line.trim().parse::<u32>().ok()).collect::<Vec<_>>();
-        // A thread of theirs runs into a breakpoint, which without a debugger is a crash like any
-        // other. Windows has its own libraries at the same place in every process.
+        // A thread of theirs calls it. A breakpoint, without a debugger, is a crash like any other.
+        // Windows has a library at the same place in every process.
         // SAFETY: the name ends in a zero, and the function takes nothing and returns nothing.
         let start = unsafe {
-            let kernel: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
-            let found = GetProcAddress(GetModuleHandleW(kernel.as_ptr()), c"DebugBreak".as_ptr().cast()).expect("DebugBreak");
+            let library: Vec<u16> = library.encode_utf16().chain([0]).collect();
+            let found = GetProcAddress(GetModuleHandleW(library.as_ptr()), function.as_ptr().cast()).expect("the function is there");
             std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(*mut std::ffi::c_void) -> u32>(found)
         };
         let crash = |id| unsafe {
@@ -3485,7 +3486,7 @@ mod tests {
         glib::MainContext::default().block_on(async {
             browser.open_or_fill(&format!("{site}/two"));
             until("the page loads", || title(&browser) == "Two").await;
-            println!("crashed {} page processes", crash_page_processes());
+            println!("crashed {} page processes", crash_page_processes("kernel32.dll", c"DebugBreak"));
             until("the browser says that the page crashed", || browser.current().unwrap().failed()).await;
             until_within(60, "it found Windows' record, and asks", || browser.note.is_revealed()).await;
             browser.note.emit_by_name::<()>("button-clicked", &[]);
@@ -3507,6 +3508,22 @@ mod tests {
             until("that was all", || !browser.crashes.get()).await;
             let again = crash::found(data.path(), &ours);
             assert!(again.reports.is_empty(), "asked about again: {:?}", again.reports);
+
+            // WebKit gives up by itself when one of its checks fails. The report says who asked
+            // for it, here Windows' start of a thread, and not the function that ends it all.
+            browser.open(&format!("{site}/"), true);
+            until("another page loads", || title(&browser) == "Shop").await;
+            assert!(crash_page_processes("JavaScriptCore.dll", c"WTFCrash") > 0);
+            let given_up = RefCell::new(vec![]);
+            until_within(60, "Windows has recorded that too", || {
+                given_up.replace(crash::found(data.path(), &ours).reports);
+                !given_up.borrow().is_empty()
+            })
+            .await;
+            let report = serde_json::to_value(&given_up.borrow()[0]).unwrap();
+            println!("{report}");
+            assert_eq!((report["process"].as_str(), report["code"].as_str()), (Some("WebKitWebProcess.exe"), Some("0xc0000420")));
+            assert!(!report["module"].as_str().unwrap().eq_ignore_ascii_case("JavaScriptCore.dll"), "{report}");
         });
         println!("a_crashed_page_is_reported passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.

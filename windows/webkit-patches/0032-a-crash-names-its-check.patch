@@ -1,0 +1,117 @@
+A report of a crash that WebKit wanted says which check failed.
+
+WebKit ends its process itself when one of its checks fails, and on Windows all of them did that in one function.
+Windows writes down one address for a crash, so each of these reports named that function, and none of them the
+check. Now Windows is told the address of the check. For that the checks no longer go through a copy of
+WTFCrashWithInfo() that is kept out of line for debuggers, which made the libraries 3.6 MB larger too.
+
+diff --git a/Source/WTF/wtf/Assertions.cpp b/Source/WTF/wtf/Assertions.cpp
+index b8f63c6..c2f9939 100644
+--- a/Source/WTF/wtf/Assertions.cpp
++++ b/Source/WTF/wtf/Assertions.cpp
+@@ -393,11 +393,30 @@ void WTFPrintBacktrace(std::span<void* const> stack)
+     WTFPrintBacktraceWithPrefixAndPrintStream(out, stack, "");
+ }
+ 
++#if OS(WINDOWS)
++// What Windows writes down about a crash, and so what a report can say, is one address. It is the
++// caller's: every check that fails ends in this file.
++[[noreturn]] static void crashFor(void* caller)
++{
++    EXCEPTION_RECORD record { };
++    record.ExceptionCode = 0xC0000420; // STATUS_ASSERTION_FAILURE
++    record.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
++    record.ExceptionAddress = static_cast<char*>(caller) - 1; // The call, and not what comes after it.
++    RaiseFailFastException(&record, nullptr, 0);
++    __builtin_trap();
++}
++#endif
++
+ #if !defined(NDEBUG) || !(OS(DARWIN) || PLATFORM(PLAYSTATION))
++#if OS(WINDOWS)
++NEVER_INLINE
++#endif
+ void WTFCrash()
+ {
+ #if ASAN_ENABLED
+     __builtin_trap();
++#elif OS(WINDOWS)
++    crashFor(__builtin_return_address(0));
+ #elif OS(DARWIN) && CPU(ARM64)
+     WTFBreakpointTrap();
+     __builtin_trap(); // Suppress NO_RETURN_DUE_TO_CRASH warning.
+@@ -430,9 +449,16 @@ void WTFCrashDueToConjectureAssert(const char* file, int line, const char* funct
+ }
+ #endif
+ 
++#if OS(WINDOWS)
++NEVER_INLINE
++#endif
+ void WTFCrashWithSecurityImplication()
+ {
++#if OS(WINDOWS)
++    crashFor(__builtin_return_address(0));
++#else
+     CRASH();
++#endif
+ }
+ 
+ bool WTFIsDebuggerAttached()
+@@ -778,13 +804,21 @@ void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister reason)
+ 
+ #else
+ 
+-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH(); }
+-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH(); }
+-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH(); }
+-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH(); }
+-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister) { CRASH(); }
+-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister) { CRASH(); }
+-void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister) { CRASH(); }
++#if OS(WINDOWS)
++#define CRASH_FOR_CALLER() crashFor(__builtin_return_address(0))
++#define NOT_INSIDE_CALLER NEVER_INLINE
++#else
++#define CRASH_FOR_CALLER() CRASH()
++#define NOT_INSIDE_CALLER
++#endif
++
++NOT_INSIDE_CALLER void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH_FOR_CALLER(); }
++NOT_INSIDE_CALLER void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH_FOR_CALLER(); }
++NOT_INSIDE_CALLER void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH_FOR_CALLER(); }
++NOT_INSIDE_CALLER void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister, UCPURegister) { CRASH_FOR_CALLER(); }
++NOT_INSIDE_CALLER void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister, UCPURegister) { CRASH_FOR_CALLER(); }
++NOT_INSIDE_CALLER void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister, UCPURegister) { CRASH_FOR_CALLER(); }
++NOT_INSIDE_CALLER void WTFCrashWithInfoImpl(int, const char*, const char*, UCPURegister) { CRASH_FOR_CALLER(); }
+ 
+ #endif // (OS(DARWIN) || PLATFORM(PLAYSTATION)) && (CPU(X64_64) || CPU(ARM64))
+ 
+diff --git a/Source/WTF/wtf/Assertions.h b/Source/WTF/wtf/Assertions.h
+index 6a13f10..b9c9d88 100644
+--- a/Source/WTF/wtf/Assertions.h
++++ b/Source/WTF/wtf/Assertions.h
+@@ -1076,6 +1076,8 @@ WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoI
+ WTF_EXPORT_PRIVATE NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfoImpl(int line, const char* file, const char* function, UCPURegister reason);
+ #if !ASAN_ENABLED && !defined(__clang_analyzer__) && (OS(DARWIN) || PLATFORM(PLAYSTATION)) && (CPU(X86_64) || CPU(ARM64))
+ NO_RETURN_DUE_TO_CRASH ALWAYS_INLINE void WTFCrashWithInfo(int line, const char* file, const char* function);
++#elif OS(WINDOWS)
++NO_RETURN_DUE_TO_CRASH ALWAYS_INLINE void WTFCrashWithInfo(int line, const char* file, const char* function);
+ #else
+ NO_RETURN_DUE_TO_CRASH NOT_TAIL_CALLED void WTFCrashWithInfo(int line, const char* file, const char* function);
+ #endif
+@@ -1144,9 +1146,14 @@ NO_RETURN_DUE_TO_CRASH ALWAYS_INLINE void WTFCrashWithInfo(int line, const char*
+ 
+ #else
+ 
++#if OS(WINDOWS)
++// WTFCrash() tells Windows who called it, and that is to be the check that failed.
++ALWAYS_INLINE void WTFCrashWithInfo(int, const char*, const char*)
++#else
+ inline void WTFCrashWithInfo(int, const char*, const char*)
++#endif
+ // optnone prevents inlining so a breakpoint here sees the crash site in its arguments; it costs ~3.6 MB, so GTK/WPE production builds skip it.
+-#if COMPILER(CLANG) && (ENABLE(DEVELOPER_MODE) || !(PLATFORM(GTK) || PLATFORM(WPE)))
++#if COMPILER(CLANG) && !OS(WINDOWS) && (ENABLE(DEVELOPER_MODE) || !(PLATFORM(GTK) || PLATFORM(WPE)))
+     __attribute__((optnone))
+ #endif
+ {

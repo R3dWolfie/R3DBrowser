@@ -13,6 +13,7 @@ release whose number is higher than its own.
 - Dark pages cost less: they no longer look into every style that a page's script sets.
 - Windows: the browser asks once, at its first start, whether it may send crash reports by itself. When its
   window freezes, it notes where it was stuck, and offers to send that like a crash.
+- Windows: a crash report says which of WebKit's own checks failed, not only that one did.
 - Windows: dark pages, as on Linux. Light sites are shown dark with a dark theme, always or never; the
   settings choose, and the lock in the address bar has a switch for one site.
 - A page shown dark is printed on white paper.
