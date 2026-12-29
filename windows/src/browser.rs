@@ -96,6 +96,7 @@ const ACTIONS: &[Action] = &[
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
+    action("install-app", &[], |b| b.install_app()),
     action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
     action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
@@ -153,6 +154,8 @@ pub struct Browser {
     pub layout: crate::layout::Layout,
     /// Nothing done in this window is remembered.
     pub private: bool,
+    /// What shows containers, and what else accounts.rs keeps for a window.
+    pub accounts: crate::accounts::OfWindow,
     shared: Rc<Shared>,
     bar: Rc<UrlBar<Browser>>,
     /// The bookmarks as the menu lists them, and what is open on the account's other devices.
@@ -217,7 +220,9 @@ impl Browser {
         for kept in &saved {
             let window = Self::build(app, shared.clone(), false);
             window.restore(kept);
-            if let Some(before) = last.replace(window) {
+            if let Some(before) = last.replace(window)
+                && !crate::apps::unshown()
+            {
                 Self::present(&before);
             }
         }
@@ -334,6 +339,7 @@ impl Browser {
             tab_menu: TabMenu::default(),
             layout: Default::default(),
             private,
+            accounts: Default::default(),
             shared,
             bar,
             bookmarks,
@@ -361,6 +367,7 @@ impl Browser {
         browser.connect(app);
         browser.connect_tabs();
         browser.connect_layout();
+        browser.connect_containers();
         browser.connect_downloads();
         extensions::show_buttons(&browser);
         extensions::window_event(&browser, "windows.onCreated");
@@ -715,7 +722,7 @@ impl Browser {
         const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
             .page-area { color: var(--window-bg-color); }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
-        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::layout::css()));
+        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::layout::css() + &crate::containers::css()));
         self.apply_dark_pages();
     }
 
@@ -788,7 +795,8 @@ impl Browser {
     fn scripts(&self) -> Scripts<'_> {
         let settings = self.settings.borrow();
         let dark = r3dbrowser_core::dark::shared_script(&settings, adw::StyleManager::default().is_dark());
-        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark }
+        let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
+        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark, passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded
@@ -926,6 +934,7 @@ impl Browser {
     /// A tab for a page that another page opened.
     pub fn adopt_page(self: &Rc<Self>, configuration: Ref, parent: &adw::TabPage) -> Rc<View> {
         let tab = self.add_tab("", Some(parent));
+        tab.accounts.container.set(self.tab_of(parent).and_then(|opener| opener.accounts.container.get()));
         let view = View::for_page(configuration, self.hwnd(), Rc::new(Link(Rc::downgrade(&tab))));
         tab.adopt(view.clone());
         self.tabs.set_selected_page(tab.page());
@@ -1006,6 +1015,9 @@ impl Browser {
             _ => Security::Local,
         };
         self.bar.show(&uri, security, !uri.is_empty() && self.store.is_bookmarked(&uri));
+        if self.is_app() {
+            return self.show_app_title(tab);
+        }
         self.window.set_title(Some(&format!("{} - R3DBrowser{}", tab.page().title(), if self.private { " (Private)" } else { "" })));
     }
 
@@ -1236,7 +1248,7 @@ impl Browser {
         let key = WidgetExt::display(&self.window).translate_key(message.wParam as u32, gdk::ModifierType::empty(), 0);
         let Some((key, ..)) = key else { return };
         let (this, held) = (self.clone(), keys::held(message.lParam));
-        if let Some(action) = command(key, held) {
+        if let Some(action) = command(key, held).filter(|action| self.has_command(action.name)) {
             glib::idle_add_local_once(move || (action.run)(&this));
         } else if !held.is_empty() && !self.private && !self.extensions.registry.active.borrow().is_empty() {
             glib::idle_add_local_once(move || {
@@ -1535,6 +1547,7 @@ impl Browser {
         for kept in &window.tabs {
             // It loads once it is looked at; until then the title is all there is to show.
             let tab = self.add_tab(&kept.uri, None);
+            self.set_container(&tab, kept.container);
             tab.page().set_title(&kept.title);
             self.tabs.set_page_pinned(tab.page(), kept.pinned);
             tabs.push(tab);
@@ -1549,7 +1562,7 @@ impl Browser {
     pub fn to_keep(&self) -> KeptWindow {
         let tabs: Vec<_> = self.all_pages().into_iter().filter(|tab| !tab.is_blank() && tab.extension().is_none()).collect();
         let front = self.current().and_then(|now| tabs.iter().position(|tab| Rc::ptr_eq(tab, &now))).unwrap_or(0);
-        let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned(), ..self.kept_more(tab) };
+        let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned(), container: tab.accounts.container.get(), ..self.kept_more(tab) };
         KeptWindow { tabs: tabs.iter().map(keep).collect(), front: front as i32, groups: self.kept_groups(&tabs), workspace: self.workspace() }
     }
 
@@ -1695,7 +1708,7 @@ fn main_menu() -> gio::Menu {
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &crate::tabs::menu());
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Install as App…", "install-app"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu

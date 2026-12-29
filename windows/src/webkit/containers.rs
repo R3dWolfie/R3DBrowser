@@ -1,0 +1,54 @@
+//! Containers: cookies and site data of their own for some tabs, beside those of the ordinary ones.
+//! Everything else is shared with them: the processes, the settings, and what is added to every
+//! page, so an extension works in a container's tabs as in any other.
+use super::*;
+
+/// What the pages of containers load with, by the container's number. Made when a container is
+/// first used in a run.
+#[derive(Default)]
+pub(super) struct Stores(RefCell<HashMap<u32, (Owned, Owned)>>);
+
+impl Engine {
+    /// What a page of this container is made with. Its cookies and site data are kept in `data`,
+    /// laid out as the profile is for ordinary tabs (see `Engine::new`).
+    fn container(&self, id: u32, data: &Path) -> Ref {
+        let mut stores = self.containers.0.borrow_mut();
+        let made = stores.entry(id).or_insert_with(|| {
+            let store = Owned(wk!(WKWebsiteDataStoreConfigurationCreate()));
+            let place = |name: &str| string(&data.join(name).to_string_lossy());
+            wk!(WKWebsiteDataStoreConfigurationSetNetworkCacheDirectory(store.0, place("cache").0));
+            wk!(WKWebsiteDataStoreConfigurationSetCacheStorageDirectory(store.0, place("cache-storage").0));
+            wk!(WKWebsiteDataStoreConfigurationSetIndexedDBDatabaseDirectory(store.0, place("indexed-db").0));
+            wk!(WKWebsiteDataStoreConfigurationSetLocalStorageDirectory(store.0, place("local-storage").0));
+            wk!(WKWebsiteDataStoreConfigurationSetGeneralStorageDirectory(store.0, place("storage").0));
+            wk!(WKWebsiteDataStoreConfigurationSetResourceLoadStatisticsDirectory(store.0, place("statistics").0));
+            wk!(WKWebsiteDataStoreConfigurationSetServiceWorkerRegistrationDirectory(store.0, place("service-workers").0));
+            wk!(WKWebsiteDataStoreConfigurationSetCookieStorageFile(store.0, place("cookies.db").0));
+            let store = Owned(wk!(WKWebsiteDataStoreCreateWithConfiguration(store.0)));
+            wk!(WKWebsiteDataStoreEnableDefaultNetworkProxySettings(store.0));
+            let configuration = Self::configure(&store, &self.context, &self.preferences, self.contents.ordinary.0);
+            extension::serve_files(&configuration);
+            (store, configuration)
+        });
+        made.1.0
+    }
+
+    /// Lets go of a container's cookies and site data: for when it is deleted, once its pages are
+    /// closed. What is on disk is the caller's to remove.
+    pub fn forget_container(&self, id: u32) {
+        self.containers.0.borrow_mut().remove(&id);
+    }
+
+    /// How many containers were used in this run.
+    #[cfg(test)]
+    pub fn containers_used(&self) -> usize {
+        self.containers.0.borrow().len()
+    }
+}
+
+impl View {
+    /// A page in a container, which keeps what sites store in `data`.
+    pub fn in_container(engine: &Engine, id: u32, data: &Path, parent: HWND, events: Rc<dyn Events>) -> Rc<Self> {
+        Self::for_page(engine.container(id, data), parent, events)
+    }
+}

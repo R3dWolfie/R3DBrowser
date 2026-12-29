@@ -27,6 +27,8 @@ pub struct Shared {
     pub store: Store,
     pub places: Rc<Places>,
     pub vault: OnceCell<Vault>,
+    /// The containers, and what else accounts.rs keeps for the whole browser.
+    pub accounts: crate::accounts::OfBrowser,
     /// Empty while no account is signed in.
     pub sync: crate::sync::Sync,
     pub engine: OnceCell<Engine>,
@@ -75,6 +77,8 @@ pub struct Kept {
     pub front: bool,
     /// The split view it is in, and for the left tab of one its share of the width.
     pub split: Option<(u64, Option<f64>)>,
+    /// The number of its container, if it is in one.
+    pub container: Option<u32>,
 }
 
 /// A window as it is kept: its tabs of all workspaces, which one was in front of the workspace
@@ -104,6 +108,7 @@ impl Shared {
             store,
             places,
             vault: OnceCell::new(),
+            accounts: Default::default(),
             sync: Default::default(),
             engine: OnceCell::new(),
             extensions: Default::default(),
@@ -129,7 +134,7 @@ impl Shared {
 
     /// The window used last, for links from other programs: never a private one.
     pub fn front(&self) -> Option<Rc<Browser>> {
-        self.windows.borrow().iter().rev().find(|window| !window.private).cloned()
+        self.windows.borrow().iter().rev().find(|window| window.normal()).cloned()
     }
 
     /// The other windows, for a setting changed in `this` one.
@@ -149,8 +154,8 @@ impl Shared {
 
     /// Forgets a window that closes, and all that the private ones know once the last of them does.
     pub fn closed(&self, window: &Rc<Browser>) {
-        let last = !self.windows.borrow().iter().any(|other| !other.private && !Rc::ptr_eq(other, window));
-        if !window.private && !last {
+        let last = !self.windows.borrow().iter().any(|other| other.normal() && !Rc::ptr_eq(other, window));
+        if !window.normal() || !last {
             self.windows.borrow_mut().retain(|other| !Rc::ptr_eq(other, window));
         }
         // With the last ordinary window its tabs are what the next start brings back.
@@ -198,7 +203,7 @@ impl Shared {
 
     pub fn save_tabs(&self) {
         self.saving.set(false);
-        let windows: Vec<KeptWindow> = self.windows.borrow().iter().filter(|window| !window.private).map(|window| window.to_keep()).collect();
+        let windows: Vec<KeptWindow> = self.windows.borrow().iter().filter(|window| window.normal()).map(|window| window.to_keep()).collect();
         if windows.is_empty() {
             return; // Private windows are left. What the last ordinary one had is what the next start opens.
         }
@@ -227,6 +232,7 @@ fn more(tab: &Kept) -> Value {
     note("front", tab.front.then(|| json!(true)));
     note("split", tab.split.map(|(pair, _)| json!(pair)));
     note("split_share", tab.split.and_then(|(_, share)| share).map(|share| json!(share)));
+    note("container", tab.container.map(|container| json!(container)));
     Value::Object(more)
 }
 
@@ -266,6 +272,7 @@ fn read(text: &str) -> (Vec<KeptWindow>, Clock) {
             workspace: number(&more["workspace"]).unwrap_or(HOME),
             used: more["used"].as_u64(),
             front: more["front"] == true,
+            container: number(&more["container"]),
             split: more["split"].as_u64().map(|pair| (pair, more["split_share"].as_f64())),
         }
     };
@@ -311,7 +318,7 @@ mod tests {
         let tabs = vec![
             Kept { group: Some(3), used: Some(40), split: Some((0, Some(0.3))), ..kept("https://a.test/", false) },
             Kept { group: Some(3), split: Some((0, None)), ..kept("https://b.test/", false) },
-            Kept { workspace: 4, front: true, ..kept("https://c.test/", false) },
+            Kept { workspace: 4, front: true, container: Some(3), ..kept("https://c.test/", false) },
         ];
         let window = KeptWindow { tabs, front: 1, groups: vec![group.clone()], workspace: HOME };
         let (windows, clock) = read(&written(&[window], Clock { wall: 7, age: 50 }));
@@ -320,7 +327,7 @@ mod tests {
         assert_eq!((window.front, window.workspace, &window.groups), (1, HOME, &vec![group]));
         assert_eq!((tabs[0].group, tabs[0].used, tabs[0].split), (Some(3), Some(40), Some((0, Some(0.3)))));
         assert_eq!((tabs[1].split, tabs[1].used, tabs[1].front), (Some((0, None)), None, false));
-        assert_eq!((tabs[2].workspace, tabs[2].front, tabs[2].group), (4, true, None));
+        assert_eq!((tabs[2].workspace, tabs[2].front, tabs[2].group, tabs[2].container, tabs[1].container), (4, true, None, Some(3), None));
         // A window that is in another workspace says so, and what cannot be right is left out.
         let other = KeptWindow { tabs: vec![kept("https://d.test/", false)], workspace: 4, ..KeptWindow::default() };
         assert_eq!(read(&written(&[other], Clock::default())).0[0].workspace, 4);

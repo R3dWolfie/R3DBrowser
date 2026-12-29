@@ -1,9 +1,11 @@
 //! What every version of R3DBrowser shares below its interface. Nothing here knows GTK or WebKit,
 //! and nothing decides where the profile is: each shell hands its data directory in.
 pub mod address;
+pub mod apps;
 pub mod autoplay;
 pub mod calls;
 pub mod consent;
+pub mod containers;
 pub mod crash;
 pub mod dark;
 pub mod elsewhere;
@@ -14,12 +16,14 @@ pub mod firefox;
 pub mod groups;
 pub mod history;
 pub mod logins;
+pub mod passkeys;
 pub mod settings;
 pub mod split;
 pub mod store;
 pub mod sync;
 pub mod tidy;
 pub mod update;
+pub mod wallet;
 pub mod workspaces;
 
 /// A folder for one test. Written here, not taken from a crate: a shell that is a project of its

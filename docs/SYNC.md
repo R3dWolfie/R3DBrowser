@@ -247,8 +247,8 @@ relying party is `sync.r3dwolfie.com`, origin `https://sync.r3dwolfie.com`, and 
 discoverable, so signing in needs no email address. After a passkey sign-in, the device asks once
 for the password or the recovery key, and unwraps the sync key from `/v1/account/keys`.
 
-WebKitGTK has no WebAuthn, so the browser makes and uses these passkeys itself (`src/passkeys.rs`). The
-Windows version cannot, and offers no sign-in with one; it lists the account's passkeys and can remove them.
+Neither WebKitGTK nor WebKit for Windows has WebAuthn, so the browser makes and uses these passkeys itself
+(`core/src/passkeys.rs`, asked about by `widgets/src/passkeys.rs`), in both versions.
 The server requires user verification and accepts ES256 with no attestation.
 
 ## Records
@@ -363,14 +363,15 @@ secrets are in it.
    - History merges instead of choosing: the larger visit count and the later visit.
 3. Send what the device changed, with `base`. Conflicts go round again, up to three times.
 
-**What a version of the browser does not have, it does not sync.** The Windows version has no cards,
-addresses or passkeys. It neither fetches nor sends those collections (`Host::KINDS` in
+**What a version of the browser does not have, it does not sync.** A version without cards,
+addresses or passkeys neither fetches nor sends those collections (`Host::KINDS` in
 `core/src/sync/mod.rs`): read as empty, they would look as if everything in them had been deleted, and
-step 3 would delete it for every other device.
+step 3 would delete it for every other device. The Linux and the Windows version both have all of them.
 
 **What is on a device but does not open is not deleted either.** A password that Windows no longer
 unlocks is left out of the comparison: nothing is sent for it, and the server's copy, when it
-comes by, takes its place.
+comes by, takes its place. A card, an address or a passkey that Windows no longer unlocks stops the
+sync of its collection on that device instead, as what it was filed under is locked with it.
 
 It runs 30 seconds after the browser starts, every 15 minutes, and a minute after a bookmark, login,
 card or address was changed. History and tabs change with every page, so they wait for the next

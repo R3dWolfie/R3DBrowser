@@ -129,6 +129,30 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture logins_are_saved_and_filled
+      - name: Test that cards and addresses are saved and filled in
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture cards_and_addresses_are_saved_and_filled
+      - name: Test that containers keep their cookies apart
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture containers_keep_their_cookies_apart
+      - name: Test that a site is installed as an app
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_site_is_installed_and_runs_in_a_window_of_its_own
+      - name: Test that pages register and sign in with passkeys
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture pages_register_and_sign_in_with_passkeys
       - name: Build the sync server
         # As it is on Linux, for the next test alone. Nothing of it gets into the installer.
         working-directory: server

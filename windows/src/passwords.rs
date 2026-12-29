@@ -60,7 +60,13 @@ impl Vault {
             "PRAGMA secure_delete=ON;
              CREATE TABLE IF NOT EXISTS logins(origin TEXT NOT NULL, username TEXT NOT NULL, password BLOB NOT NULL, PRIMARY KEY(origin, username)) WITHOUT ROWID;",
         )?;
+        db.execute_batch(crate::wallet::TABLE)?;
         Ok(Self(db))
+    }
+
+    /// For what else is kept in this file: cards and addresses (wallet.rs).
+    pub fn db(&self) -> &Connection {
+        &self.0
     }
 
     /// Keeps a login, in place of the one with the same name there.

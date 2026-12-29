@@ -1568,6 +1568,8 @@ dependencies = [
  "hmac",
  "libloading",
  "minisign-verify",
+ "p256",
+ "psl",
  "regex",
  "rusqlite",
  "serde",

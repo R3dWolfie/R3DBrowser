@@ -30,6 +30,8 @@ pub struct Tab {
     window: RefCell<Weak<Browser>>,
     /// What it remembers for filling in logins. Before `stack`, which its lists hang on.
     pub forms: autofill::State,
+    /// Its container, and what else accounts.rs keeps for a tab.
+    pub accounts: crate::accounts::OfTab,
     page: OnceCell<adw::TabPage>,
     /// What the tab view shows for it: its `stack`, but for a split view, which takes that out.
     pub slot: adw::Bin,
@@ -75,6 +77,7 @@ impl Tab {
             here: RefCell::default(),
             window: RefCell::new(Rc::downgrade(browser)),
             forms: autofill::State::default(),
+            accounts: Default::default(),
             page: OnceCell::new(),
             slot: adw::Bin::builder().child(&stack).build(),
             stack,
@@ -250,7 +253,7 @@ impl Tab {
         self.failed.set(false);
         let Some(browser) = self.browser() else { return };
         let view = self.view().unwrap_or_else(|| {
-            let view = View::new(browser.engine(), browser.private, browser.hwnd(), Rc::new(Link(Rc::downgrade(self))));
+            let view = browser.view_for(self, Rc::new(Link(Rc::downgrade(self))));
             self.put(view.clone(), true);
             extensions::observe(&browser, self, &view);
             view
@@ -317,6 +320,7 @@ impl Tab {
     pub fn sleep(&self) {
         let Some(view) = self.view.take() else { return };
         self.close_list();
+        self.forget_passkeys();
         if !self.failed.take() && self.owner.borrow().is_none() {
             self.session.replace(Some(view.session()));
         }
@@ -487,6 +491,7 @@ impl Events for Link {
             }
             extensions::loaded(&browser, &tab, Load::Committed);
             tab.close_list(); // It was for a field of the page before.
+            tab.forget_passkeys();
             tab.edited.set(false);
             // Until the new page has said which icon is its own.
             let uri = tab.view().map(|view| view.uri()).unwrap_or_default();
@@ -513,7 +518,7 @@ impl Events for Link {
         self.with(|tab, browser| {
             may = match tab.extension() {
                 Some(id) => to.whole_page && Own::allows(&id, to.uri),
-                None => extensions::may_go(&browser, &tab, to),
+                None => !browser.leaves_app(&tab, to) && extensions::may_go(&browser, &tab, to),
             }
         });
         may

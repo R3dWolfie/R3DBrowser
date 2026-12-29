@@ -33,8 +33,8 @@ pub const KINDS: &[(Kind, &str, &str, &str)] = &[
 ];
 
 impl Kind {
-    /// The kinds that every version of the browser has. Cards, addresses and passkeys are only in
-    /// the Linux version.
+    /// The kinds that a version of the browser has at the least. The Linux and the Windows
+    /// version have cards, addresses and passkeys besides.
     pub const EVERYWHERE: &[Kind] = &[Kind::Bookmarks, Kind::History, Kind::Logins, Kind::Tabs];
 
     pub fn name(self) -> &'static str {

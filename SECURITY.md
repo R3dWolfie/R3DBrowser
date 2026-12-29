@@ -153,3 +153,20 @@ What this does not cover:
 - Passkeys are marked as backed up, because they are meant to sync. Sites that only accept keys
   bound to one device will refuse them. There is no attestation: a site cannot prove which
   program made a key.
+
+The Windows version is the authenticator in the same way (`windows/src/passkeys.rs`, with the
+same `src/passkeys.js` for the page), and what is said above holds there, read like this:
+
+- The keys are in `passwords.db` of the profile, each locked by Windows (DPAPI) to your account
+  on that computer together with its credential ID. Where the above says keyring, that is what
+  keeps them: a program running as you can have Windows unlock them, as it can saved passwords.
+  They are not in Windows Hello, and no PIN or fingerprint is asked for.
+- The isolated script there cannot be answered directly. It makes a word for each document, sends
+  it along, and takes an answer only with that word; the browser hands the answer to the top
+  document's isolated world, in a way that never counts as a click. A document that came after
+  has another word, so the answer reaches the document that asked or nobody.
+- Which site is asking is what WebKit says of the top document that sent the message, and it
+  must be the site the tab shows.
+- The dialog is a window of its own, as nothing can be drawn over a page there.
+- Saved cards and addresses are kept the same way, each locked whole, and are offered only on
+  pages loaded over HTTPS, after you pick one from the list under a field.

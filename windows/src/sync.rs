@@ -1,6 +1,6 @@
 //! R3D accounts and sync as this version has them: requests through Windows' own HTTP client, the
-//! session and the sync key in a file locked by Windows (DPAPI), and no passkeys, cards or
-//! addresses. What sync does is in `core/src/sync/`, its page and dialogs are in `widgets/src/sync/`.
+//! session and the sync key in a file locked by Windows (DPAPI), cards, addresses and passkeys in the file
+//! of the logins. What sync does is in `core/src/sync/`, its page and dialogs are in `widgets/src/sync/`.
 use crate::net::Session;
 use crate::passwords::{Entry, Vault, copy_secret, lock, unlock};
 use crate::history::Places;
@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use gtk::gio;
 use r3dbrowser_core::sync::Host;
 use r3dbrowser_core::sync::api::{Answer, Client, Request};
-use r3dbrowser_core::sync::collections::{Logins, blocking};
+use r3dbrowser_core::sync::collections::{Item, Logins, blocking};
 use r3dbrowser_core::sync::devices::SentTab;
 use r3dbrowser_core::sync::merge::Kind;
 use r3dbrowser_core::sync::secrets::Secrets;
@@ -78,7 +78,7 @@ fn clear(path: &Path) -> Result<()> {
 
 impl Host for Shared {
     type Client = Http;
-    const KINDS: &'static [Kind] = Kind::EVERYWHERE;
+    const KINDS: &'static [Kind] = &[Kind::Bookmarks, Kind::History, Kind::Logins, Kind::Passkeys, Kind::Cards, Kind::Addresses, Kind::Tabs];
 
     fn sync(&self) -> &Sync {
         &self.sync
@@ -137,6 +137,16 @@ impl Host for Shared {
         blocking(move || Vault::open(&path)?.change(changes)).await
     }
 
+    async fn read(&self, kind: Kind) -> Result<Vec<Item>> {
+        let path = self.data.join("passwords.db");
+        blocking(move || crate::wallet::read(&path, kind)).await
+    }
+
+    async fn apply(&self, kind: Kind, changes: Vec<(String, Option<serde_json::Value>)>) -> Result<()> {
+        let path = self.data.join("passwords.db");
+        blocking(move || crate::wallet::apply(&path, kind, changes)).await
+    }
+
     fn open_tabs(&self) -> Vec<(String, String)> {
         self.windows.borrow().iter().filter(|window| !window.private).flat_map(|window| urlbar::Host::open_pages(&**window)).collect()
     }
@@ -153,12 +163,20 @@ impl Host for Shared {
 }
 
 impl r3dbrowser_widgets::sync::Host for Shared {
-    const WHAT: &'static str = "bookmarks, history, passwords and tabs";
+    const WHAT: &'static str = "bookmarks, history, passwords, cards, addresses and tabs";
 
     fn copy_secret(&self, _button: &gtk::Button, secret: &str) -> bool {
         // For the window that is there longest, as it has to clear the clipboard again.
         let window = self.windows.borrow().last().cloned();
         window.is_some_and(|window| copy_secret(window.hwnd(), secret))
+    }
+
+    async fn sign_in_with_passkey(self: &Rc<Self>, over: &gtk::Window) -> Result<bool> {
+        r3dbrowser_widgets::passkeys::sign_in_account(self, &crate::passkeys::Kept::of(self), Some(gtk::prelude::Cast::upcast_ref(over))).await
+    }
+
+    async fn add_passkey(self: &Rc<Self>, over: &gtk::Window, password: &str) -> Result<()> {
+        r3dbrowser_widgets::passkeys::add_to_account(self, &crate::passkeys::Kept::of(self), Some(gtk::prelude::Cast::upcast_ref(over)), password).await
     }
 }
 
@@ -210,13 +228,11 @@ mod tests {
         assert_eq!(unlock(&lock(b"", b"x").unwrap(), b"x"), Some(vec![]));
     }
 
-    /// Cards, addresses and passkeys have no place here yet. If that changes, they need `read`
-    /// and `apply` first: a kind that reads as empty is deleted on every other device.
+    /// Every kind has a place here, with `read` and `apply`: a kind that reads as empty is
+    /// deleted on every other device.
     #[test]
-    fn what_is_missing_here_does_not_sync() {
-        for missing in [Kind::Cards, Kind::Addresses, Kind::Passkeys] {
-            assert!(!Shared::KINDS.contains(&missing), "{}", missing.name());
-        }
+    fn everything_syncs_here() {
+        assert!(r3dbrowser_core::sync::merge::KINDS.iter().all(|kind| Shared::KINDS.contains(&kind.0)));
     }
 
     async fn until(what: &str, done: impl Fn() -> bool) {
@@ -294,7 +310,7 @@ mod tests {
             // A card, as a computer with Linux sends it.
             let keys = Collection::new(&key, "cards");
             let id = keys.id("4111111111111111");
-            let sealed = keys.seal(&id, json!({ "id": "4111111111111111", "t": 1, "v": { "number": "4111111111111111" } }).to_string().as_bytes());
+            let sealed = keys.seal(&id, json!({ "id": "4111111111111111", "t": 1, "v": { "name": "Red Wolf", "number": "4111111111111111", "month": 4, "year": 2031 } }).to_string().as_bytes());
             let card = json!({ "id": id, "base": 0, "deleted": false, "payload": b64(&sealed) });
             api.post("/v1/sync/cards", Some(&secrets.token), json!({ "records": [card] })).await.unwrap();
             let on_server = async |name: &str, token: &str| api.get(&format!("/v1/sync/{name}"), Some(token)).await.unwrap()["records"].clone();
@@ -316,13 +332,21 @@ mod tests {
             assert!(second.store.is_bookmarked("https://first.test/"));
             assert!(second.store.visited_since(0).unwrap().contains(&"https://first.test/visited".to_string()));
             assert_eq!(two.vault().unwrap().secret(&login()).unwrap().as_deref(), Some("hunter2"));
+            let ends = |browser: &Rc<Browser>| browser.vault().unwrap().cards().unwrap().iter().map(|card| format!("{} {} {}/{}", card.name, card.last4, card.month, card.year)).collect::<Vec<_>>();
+            assert_eq!(ends(&two), ["Red Wolf 1111 4/2031"], "the card of the computer with Linux");
+            two.vault().unwrap().save_address(&crate::wallet::Address { name: "Red Wolf".into(), street: "1 Den Road".into(), city: "Cork".into(), country: "IE".into(), ..Default::default() }).unwrap();
             two.vault().unwrap().delete(&login()).unwrap();
             second.store.toggle_bookmark("https://second.test/", "Second").unwrap();
             sync(&second).await;
             sync(&first).await;
             assert!(first.store.is_bookmarked("https://second.test/"));
             assert_eq!(one.vault().unwrap().secret(&login()).unwrap(), None);
-            assert!(on_server("cards", &secrets.token).await == cards, "a card was touched by a version without cards");
+            assert_eq!(ends(&one), ["Red Wolf 1111 4/2031"]);
+            assert_eq!(one.vault().unwrap().addresses().unwrap().iter().map(|address| address.street.clone()).collect::<Vec<_>>(), ["1 Den Road"]);
+            assert!(on_server("cards", &secrets.token).await == cards, "a card that is the same here was sent again");
+            let addresses = on_server("addresses", &secrets.token).await;
+            let sealed = String::from_utf8_lossy(&un64(addresses[0]["payload"].as_str().unwrap()).unwrap()).into_owned();
+            assert!(addresses.as_array().map(Vec::len) == Some(1) && !sealed.contains("Den Road"), "the server can read addresses");
             println!("ok: both have the same");
 
             // A tab for the second one: it arrives by itself, asleep, with a word about it.
@@ -342,15 +366,15 @@ mod tests {
             let settings = gtk::Window::list_toplevels().into_iter().filter_map(|window| window.downcast::<adw::Window>().ok()).find(|window| window.title().as_deref() == Some("Settings")).unwrap();
             until("the settings show the account", || texts(settings.upcast_ref()).iter().any(|text| text == EMAIL)).await;
             let shown = texts(settings.upcast_ref());
-            assert!(["Bookmarks", "Passwords", "Open tabs", "Sync Now", "Show Recovery Key"].iter().all(|wanted| shown.iter().any(|text| text == wanted)), "{shown:?}");
-            assert!(!shown.iter().any(|text| text == "Payment cards" || text == "Add a Passkey"), "{shown:?}");
+            assert!(["Bookmarks", "Passwords", "Payment cards", "Addresses", "Open tabs", "Sync Now", "Show Recovery Key"].iter().all(|wanted| shown.iter().any(|text| text == wanted)), "{shown:?}");
+            assert!(shown.iter().any(|text| text == "Passkeys"), "{shown:?}");
 
             // Its key does not open any more: signed out here, and nothing is deleted there.
             let bookmarks = on_server("bookmarks", &secrets.token).await;
             std::fs::write(second.data.join(FILE), b"not a key").unwrap();
             assert!(run(&second).await.is_err() && !signed_in(&second));
             assert!(!there(&second, FILE) && second.settings.borrow().sync_session.is_empty());
-            assert!(second.store.is_bookmarked("https://second.test/"), "what was synced stays");
+            assert!(second.store.is_bookmarked("https://second.test/") && ends(&two).len() == 1, "what was synced stays");
             assert!(on_server("bookmarks", &secrets.token).await == bookmarks && on_server("cards", &secrets.token).await == cards);
             until("the settings offer to sign in", || texts(settings.upcast_ref()).iter().any(|text| text == "Create Account")).await;
             settings.close();
