@@ -4,3 +4,4 @@ pub mod history_view;
 pub mod icons;
 pub mod sync;
 pub mod urlbar;
+pub mod wallet;

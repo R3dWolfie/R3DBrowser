@@ -5,6 +5,7 @@
 use super::{Browser, Tab, WORLD, agent};
 use crate::passwords::{self, Entry, Login};
 use crate::wallet::{self, Address, Card, CardEntry};
+use r3dbrowser_core::wallet::{address_from, card_from, card_title, one_line, same_address};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, glib, graphene, pango};
@@ -140,79 +141,6 @@ fn row(item: &Item) -> gtk::ListBoxRow {
         row.add_css_class("section");
     }
     row
-}
-
-fn card_title(brand: &str, last4: &str, month: u8, year: u16) -> String {
-    format!("{brand} •••• {last4}, {month:02}/{:02}", year % 100)
-}
-
-/// Reads what a form holds: "04/30", "4 / 2030", "0430", "2030-04", or a month and a year apart.
-fn expiry(values: &Value) -> Option<(u8, u16)> {
-    let text = |key: &str| values[key].as_str().unwrap_or_default();
-    let numbers = |text: &str| text.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(Into::into).collect::<Vec<String>>();
-    let mut parts = numbers(text("cc-exp"));
-    if parts.is_empty() {
-        parts = [numbers(text("cc-exp-month")), numbers(text("cc-exp-year"))].into_iter().filter_map(|n| n.into_iter().next()).collect();
-    }
-    if let [both] = &parts[..] && [4, 6].contains(&both.len()) {
-        parts = vec![both[..2].to_string(), both[2..].to_string()];
-    }
-    let [a, b] = &parts[..] else { return None };
-    let (month, year) = if a.len() == 4 { (b, a) } else { (a, b) };
-    let (month, year) = (month.parse::<u8>().ok()?, year.parse::<u16>().ok()?);
-    let year = if year < 100 { year + 2000 } else { year };
-    ((1..=12).contains(&month) && (2000..2100).contains(&year)).then_some((month, year))
-}
-
-fn full_name(values: &Value, whole: &str, given: &str, family: &str) -> String {
-    let text = |key: &str| values[key].as_str().unwrap_or_default().trim();
-    match text(whole) {
-        "" => format!("{} {}", text(given), text(family)).trim().into(),
-        name => name.into(),
-    }
-}
-
-/// The card typed into a form, if it is one that can be saved.
-fn card_from(values: &Value) -> Option<Card> {
-    let number = values["cc-number"].as_str().filter(|n| wallet::valid_number(n))?;
-    let (month, year) = expiry(values)?;
-    let name = full_name(values, "cc-name", "cc-given-name", "cc-family-name");
-    Some(Card { id: String::new(), name, number: number.chars().filter(char::is_ascii_digit).collect(), month, year })
-}
-
-/// The address typed into a form, if there is enough of it to be worth saving.
-fn address_from(values: &Value) -> Option<Address> {
-    let text = |key: &str| values[key].as_str().unwrap_or_default().trim().to_string();
-    let either = |a: &str, b: &str| Some(text(a)).filter(|t| !t.is_empty()).unwrap_or_else(|| text(b));
-    let lines = ["address-line1", "address-line2", "address-line3"].map(text);
-    let lines: Vec<&str> = lines.iter().map(String::as_str).filter(|l| !l.is_empty()).collect();
-    let street = text("street-address").replace("\r\n", "\n");
-    let address = Address {
-        id: String::new(),
-        name: full_name(values, "name", "given-name", "family-name"),
-        organization: text("organization"),
-        street: if street.is_empty() { lines.join("\n") } else { street },
-        city: text("address-level2"),
-        region: text("address-level1"),
-        postcode: text("postal-code"),
-        country: either("country", "country-name"),
-        phone: either("tel", "tel-national"),
-        email: text("email"),
-    };
-    let enough = !address.name.is_empty() && !address.street.is_empty() && !(address.city.is_empty() && address.postcode.is_empty());
-    enough.then_some(address)
-}
-
-/// Whether two addresses are the same place and person, however they are written.
-fn same_address(a: &Address, b: &Address) -> bool {
-    let key = |a: &Address| -> String {
-        [&a.name, &a.street, &a.postcode].map(|t| t.to_lowercase()).concat().chars().filter(|c| c.is_alphanumeric()).collect()
-    };
-    key(a) == key(b)
-}
-
-fn one_line(address: &Address) -> String {
-    [&address.street.replace('\n', ", "), &address.city].into_iter().filter(|t| !t.is_empty()).map(String::as_str).collect::<Vec<_>>().join(", ")
 }
 
 /// Runs `fill.js` in the view's document, which refuses if that is not of `origin`.
@@ -626,34 +554,6 @@ mod tests {
     use super::*;
     use crate::testing::{self, button, js, page, pause, serve, until};
     use std::ffi::{c_int, c_uint, c_ulong, c_void};
-
-    #[test]
-    fn cards_and_addresses_are_read_from_forms() {
-        for (values, wanted) in [
-            (json!({ "cc-exp": "04/30" }), Some((4, 2030))),
-            (json!({ "cc-exp": "4 / 2030" }), Some((4, 2030))),
-            (json!({ "cc-exp": "0430" }), Some((4, 2030))),
-            (json!({ "cc-exp": "2030-04" }), Some((4, 2030))),
-            (json!({ "cc-exp-month": "04 - April", "cc-exp-year": "2030" }), Some((4, 2030))),
-            (json!({ "cc-exp": "14/30" }), None),
-            (json!({ "cc-exp": "04" }), None),
-            (json!({}), None),
-        ] {
-            assert_eq!(expiry(&values), wanted, "{values}");
-        }
-        let card = card_from(&json!({ "cc-number": "4111 1111 1111 1111", "cc-exp": "04/30", "cc-given-name": "R3d", "cc-family-name": "Wolfie" })).unwrap();
-        assert!(card.number == "4111111111111111" && card.name == "R3d Wolfie");
-        assert!(card_from(&json!({ "cc-number": "4111 1111 1111 1112", "cc-exp": "04/30" })).is_none());
-
-        assert_eq!(card_title("Visa", "1234", 4, 2030), "Visa •••• 1234, 04/30");
-
-        let form = json!({ "given-name": "R3d", "family-name": "Wolfie", "address-line1": "1 Road", "address-line2": "Flat 2", "address-level2": "Cork", "country": "IE" });
-        let address = address_from(&form).unwrap();
-        assert_eq!((address.name.as_str(), address.street.as_str(), address.country.as_str()), ("R3d Wolfie", "1 Road\nFlat 2", "IE"));
-        assert!(same_address(&address, &Address { street: "1 road, flat 2".into(), ..address.clone() }));
-        assert!(!same_address(&address, &Address { street: "2 Road".into(), ..address.clone() }));
-        assert_eq!(address_from(&json!({ "name": "R3d", "email": "r@a.test" })), None);
-    }
 
     /// Real clicks and key presses on the virtual display. A page, and `page.js`, can tell them
     /// from what a script makes up.

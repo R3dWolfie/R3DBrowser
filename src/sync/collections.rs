@@ -9,20 +9,12 @@
 //! differently, and the newest wins as for any record.
 use crate::passkeys;
 use crate::passwords::{self, Entry, Login};
-use crate::wallet::{self, Address, Card};
+use crate::wallet;
+use r3dbrowser_core::wallet::{address_value, card_of, card_value};
 use anyhow::{Context, Result, anyhow, bail};
 use r3dbrowser_core::sync::collections::{Item, Logins, item};
 use r3dbrowser_core::sync::merge::{Kind, canonical};
-use serde_json::{Value, json};
-
-/// An address without the id it has on this device: the same address is the same record everywhere.
-fn address_value(address: &Address) -> Value {
-    let mut value = serde_json::to_value(address).unwrap_or_default();
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("id");
-    }
-    value
-}
+use serde_json::Value;
 
 pub async fn logins() -> Result<Logins> {
     Ok(Logins { open: passwords::all().await?, locked: vec![] })
@@ -51,8 +43,7 @@ pub async fn read(kind: Kind) -> Result<Vec<Item>> {
         }
         Kind::Cards => {
             let cards = wallet::full_cards().await?;
-            let value = |c: &Card| json!({ "name": c.name, "number": c.number, "month": c.month, "year": c.year });
-            cards.iter().filter(|c| !c.number.is_empty()).map(|c| item(c.number.clone(), value(c))).collect()
+            cards.iter().filter(|c| !c.number.is_empty()).map(|c| item(c.number.clone(), card_value(c))).collect()
         }
         Kind::Addresses => {
             let addresses = wallet::addresses().await?;
@@ -82,11 +73,7 @@ pub async fn apply(kind: Kind, changes: Vec<(String, Option<Value>)>) -> Result<
             for (number, value) in changes {
                 match value {
                     // Without an id, it replaces the card with this number or is added.
-                    Some(value) => {
-                        let (month, year) = (value["month"].as_u64().unwrap_or(0) as u8, value["year"].as_u64().unwrap_or(0) as u16);
-                        let name = value["name"].as_str().unwrap_or_default().to_string();
-                        wallet::save_card(&Card { id: String::new(), name, number, month, year }).await?
-                    }
+                    Some(value) => wallet::save_card(&card_of(number, &value)).await?,
                     None => {
                         for card in wallet::full_cards().await?.iter().filter(|c| c.number == number) {
                             wallet::delete_card(&card.id).await?;

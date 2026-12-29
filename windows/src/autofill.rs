@@ -1,5 +1,5 @@
-//! Filling in logins: by themselves as a page opens, from a list under the field, and the offer to
-//! keep one. The scripts are those of the Linux version (src/page.js and src/fill.js), in a world
+//! Filling in forms: logins by themselves as a page opens, a list under a field to pick a login, a
+//! card or an address from, and the offer to keep what was typed. The scripts are those of the Linux version (src/page.js and src/fill.js), in a world
 //! the page cannot reach. A password stays here until the user picks it; the only exception is the
 //! one login of a site, which may be filled in unasked.
 //!
@@ -8,9 +8,11 @@ use crate::browser::Browser;
 use crate::password_window;
 use crate::passwords::{self, Entry, Login, fills_unasked, generate, site};
 use crate::tab::Tab;
+use crate::wallet::{Address, Card, CardEntry};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, glib, pango};
+use r3dbrowser_core::wallet::{self, address_from, card_from, card_title, one_line, same_address};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -33,6 +35,8 @@ pub struct State {
     picked: RefCell<Option<Entry>>,
     /// Typed into the page and not sent yet.
     typed: RefCell<Option<Login>>,
+    typed_card: RefCell<Option<Card>>,
+    typed_address: RefCell<Option<Address>>,
     /// When something was picked last.
     chosen: Cell<Option<Instant>>,
     /// The offer to keep a login. It waits for an answer.
@@ -45,12 +49,16 @@ pub struct State {
 enum Pick {
     Login(Entry),
     New(String),
+    /// By its id: the number is read when the card is picked.
+    Card(String),
+    Address(Address),
     Manage,
 }
 
 struct Item {
     title: String,
     subtitle: String,
+    icon: &'static str,
     pick: Pick,
 }
 
@@ -68,6 +76,16 @@ struct List {
     pointer: gtk::EventControllerMotion,
 }
 
+/// Whether cards and addresses are offered and kept here: only over an encrypted connection. The
+/// test has no certificate to serve its pages with, and names its site instead.
+fn secure(origin: &str) -> bool {
+    #[cfg(test)]
+    if tests::AS_SECURE.with_borrow(|site| site == origin) {
+        return true;
+    }
+    origin.starts_with("https://")
+}
+
 /// Takes a popover off the page. Not all at once: this may run inside one of its own signals.
 fn put_away(popover: &gtk::Popover) {
     popover.popdown();
@@ -80,7 +98,14 @@ impl List {
         let wanted = filter.trim().to_lowercase();
         // What is in the field already may be one of these: that is no reason to hide the others.
         let all = wanted.is_empty() || (self.shown.borrow().is_empty() && self.items.iter().any(|i| i.title.to_lowercase() == wanted));
-        let fits = |item: &Item| all || !matches!(item.pick, Pick::Login(_)) || item.title.to_lowercase().contains(&wanted);
+        let has = |text: &str| text.to_lowercase().contains(&wanted);
+        let fits = |item: &Item| match item.pick {
+            _ if all => true,
+            Pick::Manage | Pick::New(_) => true,
+            Pick::Login(_) => has(&item.title),
+            Pick::Card(_) => has(&item.subtitle), // Whoever types a number wants another card.
+            Pick::Address(_) => has(&item.title) || has(&item.subtitle),
+        };
         let shown: Vec<usize> = (0..self.items.len()).filter(|i| fits(&self.items[*i])).collect();
         if shown != *self.shown.borrow() {
             self.rows.remove_all();
@@ -109,8 +134,10 @@ impl List {
 }
 
 fn row(item: &Item) -> gtk::ListBoxRow {
-    let icon = if matches!(item.pick, Pick::Manage) { "preferences-system-symbolic" } else { "dialog-password-symbolic" };
     let line = gtk::Box::builder().spacing(10).margin_top(5).margin_bottom(5).build();
+    // Not every set of icons has one for a card.
+    let known = gdk::Display::default().is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon(item.icon));
+    let icon = if known { item.icon } else { "dialog-password-symbolic" };
     line.append(&gtk::Image::builder().icon_name(icon).css_classes(["symbol"]).build());
     let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).hexpand(true).build();
     let label = |text: &str, classes: &[&str]| gtk::Label::builder().label(text).xalign(0.0).ellipsize(pango::EllipsizeMode::End).css_classes(classes.to_vec()).build();
@@ -222,6 +249,19 @@ impl Browser {
                 ));
             }
             Some("field-gone") => tab.close_list(),
+            Some("wallet-typed") => {
+                let safe = secure(&origin);
+                let values = &message["values"];
+                if message["group"] == "card" {
+                    state.typed_card.replace(card_from(values).filter(|_| safe));
+                } else {
+                    state.typed_address.replace(address_from(values).filter(|_| safe));
+                }
+            }
+            Some("wallet-sent") => {
+                let typed = (state.typed_card.take(), state.typed_address.take());
+                self.offer_wallet(tab, typed.0, typed.1);
+            }
             _ => {}
         }
     }
@@ -265,13 +305,17 @@ impl Browser {
 
     /// What can be filled into a field, with the way to all passwords at the end; or nothing.
     fn items(&self, field: &Value, origin: &str) -> Vec<Item> {
+        let (cards, addresses) = (self.settings.borrow().fill_cards, self.settings.borrow().fill_addresses);
+        let secure = secure(origin);
         let mut items = Vec::new();
+        let mut manage = "Manage Passwords";
         match field["group"].as_str() {
             Some("login") if field["secret"] == false || field["empty"] == true => {
                 for entry in self.vault().and_then(|vault| vault.at(origin)).unwrap_or_default() {
                     items.push(Item {
                         title: if entry.username.is_empty() { "No username".into() } else { entry.username.clone() },
                         subtitle: format!("{}  ••••••••", site(origin)),
+                        icon: "dialog-password-symbolic",
                         pick: Pick::Login(entry),
                     });
                 }
@@ -280,12 +324,26 @@ impl Browser {
             // Nor where it cannot be a long one.
             Some("new-password") if self.offers_for(origin) && field["empty"] == true && !(0..12).contains(&field["most"].as_i64().unwrap_or(-1)) => {
                 let password = generate(field["most"].as_u64().unwrap_or(20).min(20) as usize);
-                items.push(Item { title: "Use a Strong Password".into(), subtitle: password.clone(), pick: Pick::New(password) });
+                items.push(Item { title: "Use a Strong Password".into(), subtitle: password.clone(), icon: "dialog-password-symbolic", pick: Pick::New(password) });
+            }
+            Some("card") if cards && secure => {
+                manage = "Manage Cards";
+                for CardEntry { id, name, brand, last4, month, year } in self.vault().and_then(|vault| vault.cards()).unwrap_or_default() {
+                    items.push(Item { title: card_title(brand, &last4, month, year), subtitle: name, icon: "payment-card-symbolic", pick: Pick::Card(id) });
+                }
+            }
+            Some("address") if addresses && secure => {
+                manage = "Manage Addresses";
+                for address in self.vault().and_then(|vault| vault.addresses()).unwrap_or_default() {
+                    let names = [&address.name, &address.organization, &address.email, &address.phone];
+                    let title = names.into_iter().find(|n| !n.is_empty()).cloned().unwrap_or_default();
+                    items.push(Item { title, subtitle: one_line(&address), icon: "mark-location-symbolic", pick: Pick::Address(address) });
+                }
             }
             _ => {}
         }
         if !items.is_empty() {
-            items.push(Item { title: "Manage Passwords".into(), subtitle: String::new(), pick: Pick::Manage });
+            items.push(Item { title: manage.into(), subtitle: String::new(), icon: "preferences-system-symbolic", pick: Pick::Manage });
         }
         items
     }
@@ -393,6 +451,12 @@ impl Browser {
                 Ok(None) => self.notify("Windows does not open this password for you. Was the password of your Windows account reset?", None),
                 Err(why) => self.notify(&format!("Could not read the passwords: {why:#}"), None),
             },
+            Pick::Card(id) => match self.vault().and_then(|vault| vault.card(&id)) {
+                Ok(Some(card)) => self.fill(&tab, &origin, "card", &json!({ "name": card.name, "number": card.number, "month": card.month, "year": card.year }), |_| {}),
+                Ok(None) => {}
+                Err(why) => self.notify(&format!("Could not read the cards: {why:#}"), None),
+            },
+            Pick::Address(address) => self.fill(&tab, &origin, "address", &json!(address), |_| {}),
             Pick::New(password) => {
                 let data = json!({ "password": password });
                 self.fill(&tab.clone(), &origin.clone(), "new-password", &data, move |said| {
@@ -434,6 +498,54 @@ impl Browser {
             this.save_settings();
         };
         self.show_offer(tab, heading, &text, vec![(yes, Box::new(save)), ("Not Now", Box::new(|_| {})), ("Never Here", Box::new(never))]);
+    }
+
+    /// Offers to keep a card or an address that was just sent, unless it is known already. The
+    /// address is asked about after the card.
+    fn offer_wallet(self: &Rc<Self>, tab: &Rc<Tab>, card: Option<Card>, address: Option<Address>) {
+        if self.private {
+            return;
+        }
+        let (cards, addresses) = (self.settings.borrow().fill_cards, self.settings.borrow().fill_addresses);
+        let Ok(vault) = self.vault() else { return };
+        let address = address.filter(|address| addresses && !vault.addresses().unwrap_or_default().iter().any(|known| same_address(known, address)));
+        let then = {
+            let tab = Rc::downgrade(tab);
+            move |this: &Rc<Browser>| {
+                if let (Some(tab), Some(address)) = (tab.upgrade(), address.clone()) {
+                    this.offer_address(&tab, address);
+                }
+            }
+        };
+        let Some(mut card) = card.filter(|_| cards) else { return then(self) };
+        let known = vault.full_cards().unwrap_or_default().into_iter().find(|known| known.number == card.number);
+        if known.as_ref().is_some_and(|known| (known.month, known.year) == (card.month, card.year)) {
+            return then(self);
+        }
+        let heading = if known.is_some() { "Update Card?" } else { "Save Card?" };
+        if let Some(known) = known.filter(|_| card.name.is_empty()) {
+            card.name = known.name;
+        }
+        let title = card_title(wallet::brand(&card.number), &wallet::last4(&card.number), card.month, card.year);
+        let text = format!("{title}. Windows locks it to your account on this computer, without the security code.");
+        let (after, later) = (then.clone(), then);
+        let save = move |this: &Rc<Browser>| {
+            if let Err(why) = this.vault().and_then(|vault| vault.save_card(&card)) {
+                this.notify(&format!("Could not save the card: {why:#}"), None);
+            }
+            after(this);
+        };
+        self.show_offer(tab, heading, &text, vec![("Save", Box::new(save)), ("Not Now", Box::new(later))]);
+    }
+
+    fn offer_address(self: &Rc<Self>, tab: &Rc<Tab>, address: Address) {
+        let text = format!("{}, {}", address.name, one_line(&address));
+        let save = move |this: &Rc<Browser>| {
+            if let Err(why) = this.vault().and_then(|vault| vault.save_address(&address)) {
+                this.notify(&format!("Could not save the address: {why:#}"), None);
+            }
+        };
+        self.show_offer(tab, "Save Address?", &text, vec![("Save", Box::new(save)), ("Not Now", Box::new(|_| {}))]);
     }
 
     /// A small window in the page's top right corner that stays until it is answered. Each button
@@ -501,5 +613,141 @@ impl Browser {
     pub fn listed(&self, tab: &Tab) -> Vec<String> {
         let list = tab.forms.list.borrow().clone().filter(|list| list.popover.is_visible());
         list.map(|list| list.shown.borrow().iter().map(|i| list.items[*i].title.clone()).collect()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts_tests::{click_at, field, go, passed, pause, press, serve, start, title, type_in, until};
+
+    thread_local! {
+        /// The test's own site, which stands in for one with HTTPS.
+        pub static AS_SECURE: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    /// A form to pay with and one for an address. The title says what the fields hold, and whether
+    /// the page can see anything of ours.
+    fn serve_forms() -> String {
+        serve(|path, _| {
+            let (name, query) = path.split_once('?').unwrap_or((path, ""));
+            let say = |ids: &str| {
+                format!("<button form='f' style='position:absolute;left:0;top:450px'>Go</button><script>setInterval(() => document.title = `Form ${{[{ids}].map((e) => e.value).join('|')}} ${{window.r3dforms}} ?{query}`, 50)</script>")
+            };
+            let body = match name {
+                "/pay" => format!(
+                    "<title>Loading</title><form id='f' action='/done'>{}{}{}</form>{}",
+                    field("number", 0, "autocomplete=cc-number"),
+                    field("expires", 150, "autocomplete=cc-exp placeholder=MM/YY"),
+                    field("holder", 300, "autocomplete=cc-name"),
+                    say("number, expires, holder")
+                ),
+                "/ship" => format!(
+                    "<title>Loading</title><form id='f' action='/done'>{}{}{}</form>{}",
+                    field("who", 0, "autocomplete=name"),
+                    field("street", 150, "autocomplete=address-line1"),
+                    field("code", 300, "autocomplete=postal-code"),
+                    say("who, street, code")
+                ),
+                _ => format!("<title>Done ?{query}</title>"),
+            };
+            (String::new(), body)
+        })
+    }
+
+    /// usage: cargo test -- --ignored --nocapture cards_and_addresses_are_saved_and_filled
+    #[test]
+    #[ignore]
+    fn cards_and_addresses_are_saved_and_filled() {
+        let (_data, _app, browser) = start();
+        let site = serve_forms();
+        AS_SECURE.set(site.clone());
+        glib::MainContext::default().block_on(async {
+            let vault = browser.vault().unwrap();
+            vault.save_card(&Card { name: "R3d Wolfie".into(), number: "4111111111111111".into(), month: 4, year: 2030, ..Card::default() }).unwrap();
+            vault.save_address(&Address { name: "R3d Wolfie".into(), street: "1 Den Road".into(), postcode: "T12".into(), city: "Cork".into(), country: "IE".into(), ..Address::default() }).unwrap();
+            browser.open("", true);
+            let listed = || browser.listed(&browser.current().unwrap());
+            let offer = || browser.offered(&browser.current().unwrap());
+
+            go(&browser, &format!("{site}/pay?1")).await;
+            pause(1000).await;
+            assert!(title(&browser).starts_with("Form || "), "no card is filled in unasked: {}", title(&browser));
+            click_at(&browser, 50).await;
+            until("a click on the number lists the card", || listed() == ["Visa •••• 1111, 04/30", "Manage Cards"]).await;
+            pause(600).await; // It takes nothing at once, see `GUARD`.
+            press(&browser, VK_DOWN).await;
+            press(&browser, VK_RETURN).await;
+            until("the card is filled in", || title(&browser).starts_with("Form 4111111111111111|04/30|R3d Wolfie ")).await;
+            assert!(title(&browser).contains(" undefined "), "the page sees nothing of ours: {}", title(&browser));
+
+            go(&browser, &format!("{site}/ship?2")).await;
+            click_at(&browser, 50).await;
+            until("a click on the name lists the address", || listed() == ["R3d Wolfie", "Manage Addresses"]).await;
+            pause(600).await;
+            press(&browser, VK_DOWN).await;
+            press(&browser, VK_RETURN).await;
+            until("the address is filled in", || title(&browser).starts_with("Form R3d Wolfie|1 Den Road|T12 ")).await;
+
+            // Another card, typed and sent: keeping it is offered, and nothing is kept before the answer.
+            go(&browser, &format!("{site}/pay?3")).await;
+            click_at(&browser, 50).await;
+            type_in(&browser, "5555555555554444").await;
+            until("a number being typed is no reason for the list", || listed().is_empty()).await;
+            click_at(&browser, 200).await;
+            type_in(&browser, "01/32").await;
+            press(&browser, VK_RETURN).await;
+            until("the form is sent", || title(&browser) == "Done ?").await;
+            until("keeping the card is offered", || offer().is_some_and(|(heading, _)| heading == "Save Card?")).await;
+            assert_eq!(vault.cards().unwrap().len(), 1, "nothing is kept before the answer");
+            offer().unwrap().1[0].emit_clicked();
+            until("the offer goes", || offer().is_none()).await;
+            let cards: Vec<String> = vault.cards().unwrap().iter().map(|card| format!("{} {} {}/{}", card.brand, card.last4, card.month, card.year)).collect();
+            assert_eq!(cards, ["Mastercard 4444 1/2032", "Visa 1111 4/2030"]);
+
+            // A new address likewise. One that is known is not offered again.
+            go(&browser, &format!("{site}/ship?4")).await;
+            for (top, text) in [(50, "Grey Wolf"), (200, "2 Hill Lane"), (350, "D02")] {
+                click_at(&browser, top).await;
+                press(&browser, VK_ESCAPE).await;
+                type_in(&browser, text).await;
+            }
+            press(&browser, VK_RETURN).await;
+            until("the form is sent", || title(&browser) == "Done ?").await;
+            until("keeping the address is offered", || offer().is_some_and(|(heading, _)| heading == "Save Address?")).await;
+            offer().unwrap().1[0].emit_clicked();
+            until("it is kept", || vault.addresses().unwrap().len() == 2).await;
+
+            // Switched off, nothing is listed. Nor on a site without encryption.
+            browser.settings.borrow_mut().fill_cards = false;
+            go(&browser, &format!("{site}/pay?5")).await;
+            click_at(&browser, 50).await;
+            pause(1000).await;
+            assert!(listed().is_empty(), "cards are offered though they are switched off");
+            browser.settings.borrow_mut().fill_cards = true;
+            AS_SECURE.take();
+            go(&browser, &format!("{site}/pay?6")).await;
+            click_at(&browser, 50).await;
+            pause(1000).await;
+            assert!(listed().is_empty(), "cards are offered where anyone on the way can read them");
+
+            // The window with all of them shows both.
+            WidgetExt::activate_action(browser.window(), "win.passwords", None).unwrap();
+            let window = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().as_deref() == Some("Passwords"));
+            until("the window with the passwords opens", || window().is_some_and(|w| w.is_mapped())).await;
+            fn texts(under: &gtk::Widget) -> Vec<String> {
+                let mut found: Vec<String> = under.downcast_ref::<gtk::Label>().map(|label| label.label().into()).into_iter().collect();
+                found.extend(std::iter::successors(under.first_child(), |child| child.next_sibling()).flat_map(|child| texts(&child)));
+                found
+            }
+            until("it lists the cards and the addresses", || {
+                let shown = texts(window().unwrap().upcast_ref());
+                ["Payment Cards", "Visa •••• 1111", "Mastercard •••• 4444", "Addresses", "Grey Wolf"].iter().all(|wanted| shown.iter().any(|text| text == wanted))
+            })
+            .await;
+            window().unwrap().close();
+            until("and closes", || window().is_none()).await;
+        });
+        passed("cards_and_addresses_are_saved_and_filled");
     }
 }

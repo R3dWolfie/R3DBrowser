@@ -1,12 +1,16 @@
 //! The window with the saved passwords: finding, showing, changing, importing and exporting them.
-//! It holds none: each is unlocked when it is shown, copied or exported.
+//! It holds none: each is unlocked when it is shown, copied or exported. The cards and addresses
+//! are here too, on the page the Linux version has for them (widgets/src/wallet.rs).
 use crate::browser::Browser;
 use crate::import::{self, Kind, Private, Profile};
 use crate::passwords::{self, Entry, Login, copy_secret, site};
+use crate::wallet::{Address, Card, CardEntry};
 use adw::prelude::*;
+use anyhow::Context;
 use gtk::glib::clone;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use r3dbrowser_widgets::wallet::{self as wallet_page, Wallet};
+use std::cell::{OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
@@ -29,6 +33,55 @@ pub struct Manager {
     /// The sites where nothing is offered.
     never: adw::PreferencesGroup,
     never_rows: RefCell<Vec<adw::ActionRow>>,
+    wallet: OnceCell<Rc<Wallet<Manager>>>,
+}
+
+impl wallet_page::Host for Manager {
+    const KEPT: &'static str = "Locked by Windows to your account on this computer";
+    const CANNOT_READ: &'static str = "Could not read what is saved";
+    const CARD_GONE: &'static str = "This card is no longer saved";
+
+    fn toast(&self, text: &str) {
+        Manager::toast(self, text);
+    }
+
+    fn toast_with(&self, text: &str, button: &str, clicked: impl Fn() + 'static) {
+        let toast = adw::Toast::builder().title(text).use_markup(false).button_label(button).timeout(8).build();
+        toast.connect_button_clicked(move |_| clicked());
+        self.toasts.add_toast(toast);
+    }
+
+    fn window(&self) -> gtk::Widget {
+        self.window.clone().into()
+    }
+
+    async fn cards(&self) -> anyhow::Result<Vec<CardEntry>> {
+        self.wallet_file(|vault| vault.cards())
+    }
+
+    async fn card(&self, id: &str) -> anyhow::Result<Option<Card>> {
+        self.wallet_file(|vault| vault.card(id))
+    }
+
+    async fn save_card(&self, card: &Card) -> anyhow::Result<()> {
+        self.wallet_file(|vault| vault.save_card(card))
+    }
+
+    async fn delete_card(&self, id: &str) -> anyhow::Result<()> {
+        self.wallet_file(|vault| vault.delete_card(id))
+    }
+
+    async fn addresses(&self) -> anyhow::Result<Vec<Address>> {
+        self.wallet_file(|vault| vault.addresses())
+    }
+
+    async fn save_address(&self, address: &Address) -> anyhow::Result<()> {
+        self.wallet_file(|vault| vault.save_address(address))
+    }
+
+    async fn delete_address(&self, id: &str) -> anyhow::Result<()> {
+        self.wallet_file(|vault| vault.delete_address(id))
+    }
 }
 
 fn icon_button(icon: &str, tip: &str) -> gtk::Button {
@@ -102,6 +155,7 @@ impl Manager {
             list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(12).build(),
             never: adw::PreferencesGroup::builder().title("Never Offered On").build(),
             never_rows: RefCell::default(),
+            wallet: OnceCell::new(),
             window,
         });
 
@@ -119,10 +173,16 @@ impl Manager {
             ));
             group.add(&row);
         };
-        let (offer, fill) = (browser.settings.borrow().offer_passwords, browser.settings.borrow().fill_logins);
+        let (offer, fill, cards, addresses) = {
+            let settings = browser.settings.borrow();
+            (settings.offer_passwords, settings.fill_logins, settings.fill_cards, settings.fill_addresses)
+        };
         switch("Offer to save passwords", "When you sign in somewhere. Windows locks them to your account on this computer", offer, |s, on| s.offer_passwords = on);
         switch("Fill in passwords", "As a page opens, if you have one login for the site. With more, you choose", fill, |s, on| s.fill_logins = on);
+        switch("Fill in payment cards", "Offers your cards when you pay, and to save new ones", cards, |s, on| s.fill_cards = on);
+        switch("Fill in addresses", "Offers your addresses in forms, and to save new ones", addresses, |s, on| s.fill_addresses = on);
         page.add(&group);
+        let _ = this.wallet.set(Wallet::new(&this, &page));
 
         let group = adw::PreferencesGroup::builder().title("Saved Logins").build();
         let menu = gio::Menu::new();
@@ -181,9 +241,18 @@ impl Manager {
         browser.vault().and_then(act).map_err(|why| self.toast(&format!("Could not use the saved passwords: {why:#}"))).ok()
     }
 
+    /// Runs something with the file of the logins, which has the cards and addresses too.
+    fn wallet_file<T>(&self, act: impl FnOnce(&passwords::Vault) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let browser = self.browser.upgrade().context("the browser's window was closed")?;
+        browser.vault().and_then(act)
+    }
+
     /// Shows everything anew.
     pub fn refresh(self: &Rc<Self>) {
         self.render();
+        if let Some(wallet) = self.wallet.get().cloned() {
+            glib::spawn_future_local(async move { wallet.reload().await });
+        }
         let Some(browser) = self.browser.upgrade() else { return };
         for row in self.never_rows.take() {
             self.never.remove(&row);
