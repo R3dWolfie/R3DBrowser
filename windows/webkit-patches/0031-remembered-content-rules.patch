@@ -1,0 +1,54 @@
+A picture that a page asks for again is not looked up in the ad blocker's rules again.
+
+Every request goes through the rules, and that includes a picture which WebKit has in memory and puts into a page
+for the hundredth time. In Speedometer 3.1 the ad blocker took a twelfth of the time that way. What the rules
+say about an address and a kind of request depends on nothing else, so each list remembers the last 256.
+
+diff --git a/Source/WebCore/contentextensions/ContentExtension.cpp b/Source/WebCore/contentextensions/ContentExtension.cpp
+index 369fb6f..145b39c 100644
+--- a/Source/WebCore/contentextensions/ContentExtension.cpp
++++ b/Source/WebCore/contentextensions/ContentExtension.cpp
+@@ -59,7 +59,18 @@ ContentExtension::ContentExtension(const String& identifier, Ref<CompiledContent
+ 
+ DFABytecodeInterpreter::Actions ContentExtension::interpretURLFilters(const String& url, ResourceFlags flags) const
+ {
+-    return m_urlFiltersInterpreter.interpret(url, flags);
++    // Pages ask for the same few pictures over and over, and the rules stay as they are.
++    constexpr size_t maximumRemembered = 256;
++    constexpr unsigned maximumLength = 1024;
++    if (url.length() > maximumLength)
++        return m_urlFiltersInterpreter.interpret(url, flags);
++    if (auto found = m_rememberedActions.find({ url, flags }); found != m_rememberedActions.end())
++        return found->value;
++    auto actions = m_urlFiltersInterpreter.interpret(url, flags);
++    if (m_rememberedActions.size() >= maximumRemembered)
++        m_rememberedActions.clear();
++    m_rememberedActions.add({ url, flags }, actions);
++    return actions;
+ }
+ 
+ uint32_t ContentExtension::findFirstIgnoreRule() const
+diff --git a/Source/WebCore/contentextensions/ContentExtension.h b/Source/WebCore/contentextensions/ContentExtension.h
+index 0a6e5a6..5eab595 100644
+--- a/Source/WebCore/contentextensions/ContentExtension.h
++++ b/Source/WebCore/contentextensions/ContentExtension.h
+@@ -29,9 +29,11 @@
+ 
+ #include <WebCore/DFABytecodeInterpreter.h>
+ #include <WebCore/StyleSheetContents.h>
++#include <wtf/HashMap.h>
+ #include <wtf/Ref.h>
+ #include <wtf/RefCounted.h>
+ #include <wtf/RefPtr.h>
++#include <wtf/text/StringHash.h>
+ 
+ namespace WebCore::ContentExtensions {
+ 
+@@ -72,6 +74,7 @@ private:
+ 
+     Vector<uint64_t> m_universalActions;
+     mutable DFABytecodeInterpreter m_urlFiltersInterpreter;
++    mutable HashMap<std::pair<String, ResourceFlags>, DFABytecodeInterpreter::Actions> m_rememberedActions;
+ };
+ 
+ } // namespace WebCore::ContentExtensions

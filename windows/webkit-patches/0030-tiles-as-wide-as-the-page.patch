@@ -1,12 +1,12 @@
-On Windows a change of a page is painted in two or three pieces, not in six to nine, or fifteen on a wide screen.
+On Windows a change of a page is painted in one to three pieces, not in six to nine, or fifteen on a wide screen.
 
 What is seen of a page is cut into tiles of 512 x 512. The page was painted once for each that had changed, and
 each time WebKit went through all of its layers again, and had a new bitmap made in another process: half of the
 time of an update went there in Speedometer 3.1 (sampled with 331445-11 and 0025). The tiles are now as wide as
-the page and 512 high.
+the page and 512 high, and a layer that is no higher than a window, as a frame or a menu, is a single one.
 
 diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp b/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp
-index f4df3ed..0f9212d 100644
+index f4df3ed..5ebff3a 100644
 --- a/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp
 @@ -28,6 +28,7 @@
@@ -17,15 +17,18 @@ index f4df3ed..0f9212d 100644
  #include <wtf/TZoneMallocInlines.h>
  
  namespace WebKit {
-@@ -88,7 +89,10 @@ WebCore::IntSize WCTileGrid::tileSizeFromPixelSize(const WebCore::IntSize& size)
+@@ -88,7 +89,13 @@ WebCore::IntSize WCTileGrid::tileSizeFromPixelSize(const WebCore::IntSize& size)
  
  WebCore::IntSize WCTileGrid::tilePixelSize() const
  {
 -    return { 512, 512 };
 +    // The page is painted once for each tile, all of its layers over again. So they are as wide as
-+    // what they are for, and few, and scrolling adds one at a time.
++    // what they are for, and few, and scrolling adds one at a time. What is no higher than a window,
++    // as a frame or a menu, is one tile.
 +    constexpr int maximumTileWidth = 4096;
-+    return { std::clamp(m_size.width(), 512, maximumTileWidth), 512 };
++    constexpr int maximumHeightInOneTile = 1440;
++    int height = m_size.height() <= maximumHeightInOneTile ? std::max(m_size.height(), 512) : 512;
++    return { std::clamp(m_size.width(), 512, maximumTileWidth), height };
  }
  
  void WCTileGrid::addDirtyRect(const WebCore::IntRect& dirtyRect)
