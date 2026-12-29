@@ -2,7 +2,7 @@
 //! WebKit. Each shell downloads the lists its own way, compiles what `convert` returns into its
 //! WebKit's store, and keeps beside them what `Kept` holds.
 use crate::settings::Settings;
-use adblock::content_blocking::{CbAction, CbRule, CbTrigger, CbType};
+use adblock::content_blocking::{CbAction, CbResourceType, CbRule, CbTrigger, CbType};
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
@@ -157,7 +157,7 @@ pub fn hiding_css(hiding: &SiteHiding, host: &str) -> String {
 
 /// Part of every compiled filter's name. Change it when `convert` changes, so that filters made by
 /// an older version are replaced at the next start.
-pub const VERSION: &str = "v3";
+pub const VERSION: &str = "v4";
 /// WebKit rejects lists with more than 150,000 rules.
 const MAX_RULES: usize = 150_000;
 
@@ -236,13 +236,19 @@ fn hiding_rules(lists: &[String]) -> (Vec<CbRule>, SiteHiding) {
             domains.extend(except.iter().map(|d| d.to_string()));
             domains.iter_mut().for_each(|d| *d = with_subdomains(d));
             rule.trigger.unless_domain = Some(domains).filter(|d| !d.is_empty());
+            // WebKit makes one style sheet of those for every site, once. The others it looks up at
+            // every request, hundreds of them for each picture, if they are not for pages only.
+            if rule.trigger.unless_domain.is_some() {
+                rule.trigger.resource_type = Some([CbResourceType::Document].into());
+            }
             generic.push(rule);
         }
     }
     by_site.retain(|domain, _| !no_hiding.contains(domain));
     no_generic.extend(no_hiding);
     if !no_generic.is_empty() {
-        // Must come last: it cancels everything before it on these sites.
+        // Must come last: it cancels everything before it on these sites. And for every request: at
+        // each that it does not cancel, WebKit adds the style sheet for every site to the page.
         generic.push(CbRule {
             action: CbAction { typ: CbType::IgnorePreviousRules, selector: None },
             trigger: CbTrigger {
@@ -276,14 +282,14 @@ mod tests {
         let lists = vec!["||ads.test^\n@@||ads.test/ok.js\n".to_string(), "###banner\n".to_string()];
         let (out, by_site) = convert(lists).unwrap();
         assert!(by_site.is_empty());
-        assert_eq!(out.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["v3-network-0", "v3-hiding"]);
+        assert_eq!(out.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["v4-network-0", "v4-hiding"]);
         assert!(out[0].1.contains("ignore-previous-rules") && !out[0].1.contains("css-display-none"));
         assert!(out[1].1.contains("#banner") && !out[1].1.contains("ignore-previous-rules"));
     }
 
     #[test]
     fn exceptions_never_hide_anything() {
-        let list = "a.test#@#body\n##.ad\na.test,b.test#@#.ad\nb.test,c.test##.promo\nb.test#@#.promo\n\
+        let list = "a.test#@#body\n##.plain\n##.ad\na.test,b.test#@#.ad\nb.test,c.test##.promo\nb.test#@#.promo\n\
                     ##.gone\n#@#.gone\n##.entity\ngoogle.*#@#.entity\nd.test##.x\nd.test#@#.x\n\
                     @@||quiet.test^$generichide\n@@||off.test^$elemhide\n@@*$ghide,domain=e.test|f.test\n";
         let (rules, by_site) = hiding_rules(&[list.into()]);
@@ -292,12 +298,14 @@ mod tests {
             .map(|r| {
                 let list = |d: &Option<Vec<String>>| d.clone().unwrap_or_default().join(" ");
                 let what = r.action.selector.as_deref().unwrap_or("IGNORE");
-                format!("{what} if[{}] unless[{}]", list(&r.trigger.if_domain), list(&r.trigger.unless_domain))
+                let at = if r.trigger.resource_type.is_some() { "pages" } else { "every request" };
+                format!("{what} if[{}] unless[{}] {at}", list(&r.trigger.if_domain), list(&r.trigger.unless_domain))
             })
             .collect();
         assert_eq!(shown, [
-            ".ad if[] unless[*a.test *b.test]",
-            "IGNORE if[*quiet.test *e.test *f.test *off.test] unless[]",
+            ".plain if[] unless[] every request",
+            ".ad if[] unless[*a.test *b.test] pages",
+            "IGNORE if[*quiet.test *e.test *f.test *off.test] unless[] every request",
         ]);
         assert_eq!(by_site, HashMap::from([("c.test".to_string(), vec![".promo".to_string()])]));
 

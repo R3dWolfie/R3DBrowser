@@ -1814,7 +1814,9 @@ mod tests {
         glib::MainContext::default().block_on(async {
             let dir = data.path().to_path_buf();
             let blocker = Blocker::new(dir.join("filters"));
-            blocker.install(vec!["/adbanner/*$image\n###sponsor\nother.test#@#body\n127.0.0.1##.own-ad\n".into()]).await.unwrap();
+            let list = "/adbanner/*$image\n###sponsor\nother.test#@#body\n127.0.0.1##.own-ad\n\
+                        ##.not-there\nother.test#@#.not-there\n##.but-here\n127.0.0.1#@#.but-here\n";
+            blocker.install(vec![list.into()]).await.unwrap();
             let app = App::new(&gtk_app, &dir);
             let browser = app.front();
             browser.window.present();
@@ -1837,6 +1839,10 @@ mod tests {
             assert_eq!(js(&view, "getComputedStyle(sponsor).display").await, "none");
             let own_ad = "getComputedStyle(document.querySelector('.own-ad')).display";
             assert_eq!(js(&view, own_ad).await, "none");
+            // Rules with sites they are not for.
+            let hidden = "document.body.insertAdjacentHTML('beforeend', '<i class=not-there></i><i class=but-here></i>');
+                ['.not-there', '.but-here'].map((name) => getComputedStyle(document.querySelector(name)).display).join()";
+            assert_eq!(js(&view, hidden).await, "none,inline");
             assert_eq!(requests.borrow().iter().find(|r| r.0 == "/one").unwrap().1, "new=v");
 
             // YouTube's ad slots are taken out of its data, and nothing else is.
