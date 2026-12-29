@@ -64,7 +64,9 @@ impl<H: Host> Runtime<H> {
             return;
         }
         if let Some((window, shown)) = tabs::find(&**app, tab) {
-            let info = self.tab_info(&window, &shown);
+            let mut info = self.tab_info(&window, &shown);
+            // WebKit for Windows still calls a page loading in the moment it says that it is not.
+            info["status"] = json!(if load == Load::Finished { "complete" } else { "loading" });
             let mut change = json!({"status":info["status"]});
             if let Some(url) = info.get("url") {
                 change["url"] = url.clone();
