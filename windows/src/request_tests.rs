@@ -100,6 +100,17 @@ fn links_open_as_they_are_clicked() {
         other.window().close();
         until("which closes", || browser.windows.borrow().len() == 1).await;
 
+        // A tab goes with what is open over it.
+        let last = browser.tab_of(&browser.tabs.nth_page(browser.tabs.n_pages() - 1)).unwrap();
+        browser.select(&last);
+        until("another tab is in front", || last.stack.is_mapped()).await;
+        last.show_link(Some("https://wolf.example.test/"));
+        browser.close_page(last.page());
+        drop(last);
+        until("it closes with a link's address on it", || tabs().len() == 3).await;
+        browser.select(&first);
+        until("the first is in front once more", || title(&browser) == "Link").await;
+
         // Where a link leads, and away from it again.
         browser.present();
         pause(300).await;

@@ -174,7 +174,7 @@ impl Browser {
             for (side, tab) in panes.sides.iter().zip(&pair.tabs) {
                 side.set_child(gtk::Widget::NONE);
                 if let Some(tab) = tab.upgrade() {
-                    tab.slot.set_child(Some(&tab.stack));
+                    tab.slot.set_child(Some(&tab.pane));
                 }
             }
             self.over().remove_overlay(&panes.paned);
@@ -258,7 +258,7 @@ impl Browser {
         let side = |tab: &Rc<Tab>| {
             let side = adw::Bin::builder().width_request(NARROWEST).css_classes(["split-side"]).build();
             tab.slot.set_child(gtk::Widget::NONE);
-            side.set_child(Some(&tab.stack));
+            side.set_child(Some(&tab.pane));
             // A click on a side makes its tab the one in front. One on a page does not come by
             // here: the page says that it has the keyboard, and `follow_keyboard` hears it.
             let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();

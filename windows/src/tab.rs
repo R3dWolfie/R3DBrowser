@@ -30,13 +30,17 @@ pub struct Tab {
     here: RefCell<String>,
     /// The window it is in.
     window: RefCell<Weak<Browser>>,
-    /// What it remembers for filling in logins. Before `stack`, which its lists hang on.
+    /// What it remembers for filling in logins. Before `pane`, which its lists hang on.
     pub forms: autofill::State,
     /// Its container, and what else accounts.rs keeps for a tab.
     pub accounts: crate::accounts::OfTab,
     page: OnceCell<adw::TabPage>,
-    /// What the tab view shows for it: its `stack`, but for a split view, which takes that out.
+    /// What the tab view shows for it: its `pane`, but for a split view, which takes that out.
     pub slot: adw::Bin,
+    /// Holds the `stack`, and carries the windows that open over the page. They must not hang on the
+    /// stack itself: GTK takes the children out of a stack that goes until none is left, and one
+    /// that is no page of it stays, so that would never end.
+    pub pane: adw::Bin,
     pub stack: gtk::Stack,
     /// Its group, its workspace and the like.
     pub more: crate::layout::More,
@@ -95,6 +99,7 @@ impl Tab {
         stack.add_named(&error, Some("error"));
         stack.set_visible_child_name(if uri.is_empty() { "blank" } else { "web" });
         thread_local!(static NEXT: Cell<u32> = const { Cell::new(1) });
+        let pane = adw::Bin::builder().child(&stack).build();
         let tab = Rc::new(Self {
             id: NEXT.replace(NEXT.get() + 1),
             owner: RefCell::default(),
@@ -105,7 +110,8 @@ impl Tab {
             forms: autofill::State::default(),
             accounts: Default::default(),
             page: OnceCell::new(),
-            slot: adw::Bin::builder().child(&stack).build(),
+            slot: adw::Bin::builder().child(&pane).build(),
+            pane,
             stack,
             more: Default::default(),
             area,

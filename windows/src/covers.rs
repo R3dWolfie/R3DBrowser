@@ -215,7 +215,7 @@ impl Tab {
         }
         panel.append(&row);
         let window = gtk::Popover::builder().child(&panel).has_arrow(false).autohide(false).position(gtk::PositionType::Bottom).halign(gtk::Align::End).css_classes(["page-panel-window"]).build();
-        window.set_parent(&self.stack);
+        window.set_parent(&self.pane);
         window.set_pointing_to(Some(&gtk::gdk::Rectangle::new((self.stack.width() - 12).max(0), 0, 1, 1)));
         self.panels.borrow_mut().push((kind, window.clone()));
         window.popup();

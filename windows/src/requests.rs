@@ -181,7 +181,7 @@ impl Tab {
         let (popover, label) = shown.get_or_insert_with(|| {
             let label = gtk::Label::builder().ellipsize(pango::EllipsizeMode::Middle).css_classes(["caption"]).build();
             let popover = gtk::Popover::builder().child(&label).has_arrow(false).autohide(false).can_focus(false).can_target(false).position(gtk::PositionType::Top).css_classes(["link-address"]).build();
-            popover.set_parent(&self.stack);
+            popover.set_parent(&self.pane);
             (popover, label)
         });
         label.set_text(link);
@@ -265,7 +265,7 @@ impl Tab {
             // Months, weeks and times are typed, as on Linux.
             _ => return answer(None),
         }
-        popover.set_parent(&self.stack);
+        popover.set_parent(&self.pane);
         popover.set_pointing_to(Some(&gdk::Rectangle::new(request.x, request.y, request.width, request.height)));
         let over = Rc::new(Cell::new(false));
         popover.connect_closed(clone!(

@@ -442,7 +442,7 @@ impl Browser {
 
     fn open_list(self: &Rc<Self>, tab: &Rc<Tab>, origin: String, field: &Value) {
         let items = self.items(tab, field, &origin);
-        let over = &tab.stack;
+        let over = &tab.pane;
         if items.is_empty() || !over.is_mapped() {
             return;
         }
@@ -663,7 +663,7 @@ impl Browser {
             line.append(&button);
         }
         panel.append(&line);
-        let over = &tab.stack;
+        let over = &tab.pane;
         let popover = gtk::Popover::builder()
             .child(&panel)
             .autohide(false)

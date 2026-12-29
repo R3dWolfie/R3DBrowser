@@ -620,6 +620,10 @@ impl Browser {
                     this.moving.borrow_mut().extend(gone);
                     return; // A window it leaves empty closes once it has arrived.
                 }
+                if let Some(tab) = &gone {
+                    tab.close_panels();
+                    tab.end_requests();
+                }
                 drop(gone); // After the borrow, as this closes the web page.
                 this.save_soon();
                 this.emptied();
