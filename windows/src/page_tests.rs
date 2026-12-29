@@ -109,6 +109,27 @@ pub async fn until_says(browser: &Browser, body: &str, wanted: &str) {
     }
 }
 
+/// The button with this label somewhere inside a widget.
+pub fn button(within: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
+    let mut next = within.as_ref().first_child();
+    while let Some(child) = next {
+        if let Some(button) = child.downcast_ref::<gtk::Button>().filter(|button| button.label().as_deref() == Some(label)) {
+            return Some(button.clone());
+        }
+        if let Some(found) = button(&child, label) {
+            return Some(found);
+        }
+        next = child.next_sibling();
+    }
+    None
+}
+
+/// The heading of what a tab shows in place of a page that did not load, if it shows that.
+pub fn failure(tab: &crate::tab::Tab) -> Option<String> {
+    let page = tab.stack.visible_child().filter(|_| tab.failed())?.downcast::<adw::StatusPage>().ok()?;
+    Some(page.title().into())
+}
+
 /// The end of a test that passed. WebKit does not let its thread, here the test's own, come to an end.
 pub fn passed(name: &str) -> ! {
     println!("{name} passed");
@@ -289,5 +310,56 @@ mod reader {
             app.quit();
         });
         passed("reader_view_shows_the_article_and_back_returns_to_the_page");
+    }
+}
+
+mod errors {
+    use super::*;
+
+    /// A dead port and a site that only speaks plain HTTP: each error says what happened and offers what helps.
+    #[test]
+    #[ignore]
+    fn failed_loads_say_why() {
+        let (_data, app, browser) = start();
+        let site = serve(|_| html("<!doctype html><title>Plain</title>plain"));
+        // A port that was free a moment ago: nothing listens there.
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dead = |path: &str| format!("http://127.0.0.1:{dead}/{path}");
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/"), "Plain").await;
+            let tab = browser.current().unwrap();
+
+            // Nothing listens here. The error names the address; the page before it is still there.
+            tab.load(&dead(""));
+            until("the connection error", || tab.failed()).await;
+            assert_eq!(failure(&tab).as_deref(), Some("Connection Refused"));
+            assert_eq!(tab.uri(), dead(""));
+            assert!(button(&tab.stack, "Try Without Encryption").is_none());
+            button(&tab.stack, "Go Back").expect("the page before can be gone back to").emit_clicked();
+            assert!(!tab.failed());
+            assert_eq!(tab.uri(), format!("{site}/"));
+            assert_eq!(tab.stack.visible_child_name().as_deref(), Some("web"));
+
+            // Try Again loads the address that failed, not the page before it.
+            tab.load(&dead("again"));
+            until("the next error", || tab.failed()).await;
+            button(&tab.stack, "Try Again").unwrap().emit_clicked();
+            pause(300).await;
+            until("the retry fails too", || tab.failed() && tab.view().is_some_and(|view| !view.is_loading())).await;
+            assert_eq!(tab.uri(), dead("again"));
+
+            // A typed address that was tried with https first offers plain http. The site answers
+            // the start of an encrypted connection in plain HTTP, as real servers do.
+            let guess = site.replace("http://", "https://") + "/";
+            tab.load(&guess);
+            tab.guessed.replace(guess.clone());
+            until("the handshake error", || tab.failed() && tab.uri().starts_with("https://")).await;
+            assert_eq!(failure(&tab).as_deref(), Some("No Secure Connection"));
+            button(&tab.stack, "Try Without Encryption").expect("plain HTTP is offered").emit_clicked();
+            until("the plain page", || title(&browser) == "Plain" && !tab.failed()).await;
+            assert!(tab.uri().starts_with("http://"));
+            app.quit();
+        });
+        passed("failed_loads_say_why");
     }
 }

@@ -57,6 +57,10 @@ pub struct Tab {
     pub reader: RefCell<Option<crate::reader::Reader>>,
     /// Whether its page looks like an article, once that is known.
     pub readerable: Cell<Option<bool>>,
+    /// The certificate that was last refused for its page, until the page has failed over it.
+    pub refused: RefCell<Option<crate::webkit::Unverified>>,
+    /// The address that was made of what the user typed without saying "https://".
+    pub guessed: RefCell<String>,
 }
 
 impl Tab {
@@ -94,6 +98,8 @@ impl Tab {
             pip: RefCell::default(),
             reader: RefCell::default(),
             readerable: Cell::default(),
+            refused: RefCell::default(),
+            guessed: RefCell::default(),
         });
         tab.area.connect_resize(clone!(
             #[weak]
@@ -402,12 +408,29 @@ impl Tab {
         view.place(x, y, right - x, (bottom - y - by).max(0));
     }
 
-    fn show_error(&self, title: &str, why: &str) {
+    fn show_error(self: &Rc<Self>, title: &str, why: &str) {
+        self.show_failure("dialog-warning-symbolic", title, why, &crate::errors::retry(self));
+    }
+
+    /// Shows why its page did not load in place of the page, with these buttons under it.
+    pub fn show_failure(&self, icon: &str, title: &str, why: &str, buttons: &impl IsA<gtk::Widget>) {
         self.failed.set(true);
+        self.error.set_icon_name(Some(icon));
         self.error.set_title(title);
         self.error.set_description(Some(&glib::markup_escape_text(why)));
+        self.error.set_child(Some(buttons));
         self.stack.set_visible_child_name("error");
         self.changed();
+    }
+
+    /// Leaves the error for the page the tab still holds. Returns whether it holds one.
+    pub fn clear_failure(&self) -> bool {
+        let Some(shown) = self.view().map(|view| view.shown()).filter(|shown| !shown.is_empty()) else { return false };
+        self.failed.set(false);
+        self.uri.replace(shown);
+        self.stack.set_visible_child_name("web");
+        self.changed();
+        true
     }
 
     /// Many of these arrive at once while a page loads, some in the middle of a call to WebKit.
@@ -487,6 +510,7 @@ impl Events for Link {
 
     fn started(&self) {
         self.with(|tab, browser| {
+            tab.refused.take();
             tab.close_reader();
             tab.failed.set(false);
             tab.stack.set_visible_child_name("web");
@@ -598,13 +622,16 @@ impl Events for Link {
         if code == CANCELLED {
             return self.changed();
         }
-        self.with(|tab, _| {
+        self.with(|tab, browser| {
             if !uri.is_empty() {
                 tab.uri.replace(uri.into());
             }
-            let site = Some(address::host(uri)).filter(|h| !h.is_empty()).unwrap_or_else(|| uri.into());
-            tab.show_error("Page Not Loaded", &format!("{site}: {why}"));
+            crate::errors::show(&browser, &tab, uri, code, why);
         });
+    }
+
+    fn unverified(&self, found: crate::webkit::Unverified) {
+        self.with(|tab, _| drop(tab.refused.replace(Some(found))));
     }
 
     fn crashed(&self) {

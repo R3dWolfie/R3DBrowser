@@ -124,6 +124,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture reader_view_shows_the_article_and_back_returns_to_the_page
+      - name: Test that failed loads say why
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture failed_loads_say_why
       - name: Test that a crash is reported
         working-directory: windows
         timeout-minutes: 5

@@ -1140,6 +1140,7 @@ impl Browser {
         if let (Some(uri), Some(tab)) = (uri, self.current()) {
             self.bar.reset();
             tab.load(&uri);
+            tab.guessed.replace(crate::errors::guessed(text, &uri));
             self.focus_page();
         }
     }

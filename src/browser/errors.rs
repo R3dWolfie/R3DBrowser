@@ -4,70 +4,25 @@ use super::{Browser, Tab, host};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib};
-use sha2::{Digest, Sha256};
+use r3dbrowser_core::failures::{self, Problem};
 use std::rc::Rc;
 use webkit6::prelude::*;
 
 /// Why a page did not load, as far as it changes what the user is told.
-#[derive(Debug, PartialEq)]
-pub(super) enum Problem {
-    Offline,
-    UnknownHost,
-    Refused,
-    TimedOut,
-    /// The server answered, but not in a way that makes an encrypted connection.
-    Handshake,
-    Other(String),
-}
-
-impl Problem {
-    pub(super) fn of(error: &glib::Error, online: bool) -> Self {
-        use gio::IOErrorEnum as Io;
-        if error.is::<gio::ResolverError>() {
-            // Without a network no name can be looked up, whatever was typed.
-            return if online { Self::UnknownHost } else { Self::Offline };
-        }
-        if error.is::<gio::TlsError>() {
-            return Self::Handshake;
-        }
-        match error.kind::<Io>() {
-            Some(Io::NetworkUnreachable) if !online => Self::Offline,
-            Some(Io::ConnectionRefused) => Self::Refused,
-            Some(Io::TimedOut | Io::HostUnreachable | Io::NetworkUnreachable) => Self::TimedOut,
-            _ => Self::Other(error.message().into()),
-        }
+pub(super) fn problem_of(error: &glib::Error, online: bool) -> Problem {
+    use gio::IOErrorEnum as Io;
+    if error.is::<gio::ResolverError>() {
+        // Without a network no name can be looked up, whatever was typed.
+        return if online { Problem::UnknownHost } else { Problem::Offline };
     }
-
-    /// Icon, heading and explanation. `site` is the host, or the address where there is none.
-    fn words(&self, site: &str) -> (&'static str, &'static str, String) {
-        match self {
-            Self::Offline => (
-                "network-offline-symbolic",
-                "No Internet Connection",
-                "This computer is not connected to a network. Check the cable or the Wi-Fi, then try again.".into(),
-            ),
-            Self::UnknownHost => (
-                "dialog-question-symbolic",
-                "Site Not Found",
-                format!("There is no site called {site}. Check the address for typing mistakes."),
-            ),
-            Self::Refused => (
-                "network-error-symbolic",
-                "Connection Refused",
-                format!("{site} is reachable, but nothing there answers on this address. The site may be down, or the port may be wrong."),
-            ),
-            Self::TimedOut => (
-                "network-error-symbolic",
-                "No Answer",
-                format!("{site} did not answer. It may be down, switched off, or blocked by a firewall."),
-            ),
-            Self::Handshake => (
-                "channel-insecure-symbolic",
-                "No Secure Connection",
-                format!("{site} did not set up an encrypted connection. It may only work without encryption."),
-            ),
-            Self::Other(message) => ("dialog-warning-symbolic", "Page Not Loaded", format!("{site}: {message}")),
-        }
+    if error.is::<gio::TlsError>() {
+        return Problem::Handshake;
+    }
+    match error.kind::<Io>() {
+        Some(Io::NetworkUnreachable) if !online => Problem::Offline,
+        Some(Io::ConnectionRefused) => Problem::Refused,
+        Some(Io::TimedOut | Io::HostUnreachable | Io::NetworkUnreachable) => Problem::TimedOut,
+        _ => Problem::Other(error.message().into()),
     }
 }
 
@@ -75,24 +30,23 @@ impl Problem {
 pub(super) fn certificate_faults(errors: gio::TlsCertificateFlags) -> Vec<&'static str> {
     use gio::TlsCertificateFlags as Flags;
     let known = [
-        (Flags::REVOKED, "it was revoked by its issuer"),
-        (Flags::BAD_IDENTITY, "it was issued for a different site"),
-        (Flags::EXPIRED, "it has expired"),
-        (Flags::NOT_ACTIVATED, "it is not valid yet"),
-        (Flags::INSECURE, "it uses encryption that is too weak"),
-        (Flags::UNKNOWN_CA, "it is signed by itself or by an authority this computer does not know"),
+        (Flags::REVOKED, failures::REVOKED),
+        (Flags::BAD_IDENTITY, failures::OTHER_SITE),
+        (Flags::EXPIRED, failures::EXPIRED),
+        (Flags::NOT_ACTIVATED, failures::NOT_YET),
+        (Flags::INSECURE, failures::WEAK),
+        (Flags::UNKNOWN_CA, failures::UNKNOWN_ISSUER),
     ];
     let mut faults: Vec<_> = known.iter().filter(|(flag, _)| errors.contains(*flag)).map(|(_, text)| *text).collect();
     if faults.is_empty() {
-        faults.push("it could not be checked");
+        faults.push(failures::UNCHECKED);
     }
     faults
 }
 
 /// `AB:CD:…`, as other browsers and `openssl x509 -fingerprint -sha256` show it.
 pub(super) fn fingerprint(certificate: &gio::TlsCertificate) -> String {
-    let der = certificate.certificate();
-    Sha256::digest(der.as_deref().unwrap_or_default()).iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":")
+    failures::fingerprint(certificate.certificate().as_deref().unwrap_or_default())
 }
 
 fn pill(label: &str, suggested: bool) -> gtk::Button {
@@ -119,7 +73,7 @@ impl Browser {
         if !tab.provisional.get() {
             return true;
         }
-        let problem = Problem::of(error, gio::NetworkMonitor::default().is_network_available());
+        let problem = problem_of(error, gio::NetworkMonitor::default().is_network_available());
         let site = Some(host(uri)).filter(|h| !h.is_empty()).unwrap_or_else(|| uri.into());
         let (icon, title, body) = problem.words(&site);
         let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
@@ -170,11 +124,7 @@ impl Browser {
             return false;
         }
         let site = host(uri);
-        let body = format!(
-            "{site} did not prove who it is: {}.\n\nThat is normal for a router or another device on your own network. \
-             Anywhere else it can mean that someone is listening in, so do not continue if you did not expect this.",
-            certificate_faults(errors).join(", and ")
-        );
+        let body = failures::certificate_warning(&site, &certificate_faults(errors), true);
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).build();
         let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
         buttons.append(&self.back_button(tab, true));
@@ -286,14 +236,14 @@ mod tests {
         use gio::IOErrorEnum as Io;
         let io = |kind: Io| glib::Error::new(kind, "x");
         let unknown = glib::Error::new(gio::ResolverError::NotFound, "x");
-        assert_eq!(Problem::of(&unknown, true), Problem::UnknownHost);
-        assert_eq!(Problem::of(&unknown, false), Problem::Offline, "without a network every name is unknown");
-        assert_eq!(Problem::of(&io(Io::ConnectionRefused), true), Problem::Refused);
-        assert_eq!(Problem::of(&io(Io::TimedOut), true), Problem::TimedOut);
-        assert_eq!(Problem::of(&io(Io::HostUnreachable), true), Problem::TimedOut);
-        assert_eq!(Problem::of(&io(Io::NetworkUnreachable), false), Problem::Offline);
-        assert_eq!(Problem::of(&glib::Error::new(gio::TlsError::Handshake, "x"), true), Problem::Handshake);
-        assert_eq!(Problem::of(&io(Io::NotFound), true), Problem::Other("x".into()));
+        assert_eq!(problem_of(&unknown, true), Problem::UnknownHost);
+        assert_eq!(problem_of(&unknown, false), Problem::Offline, "without a network every name is unknown");
+        assert_eq!(problem_of(&io(Io::ConnectionRefused), true), Problem::Refused);
+        assert_eq!(problem_of(&io(Io::TimedOut), true), Problem::TimedOut);
+        assert_eq!(problem_of(&io(Io::HostUnreachable), true), Problem::TimedOut);
+        assert_eq!(problem_of(&io(Io::NetworkUnreachable), false), Problem::Offline);
+        assert_eq!(problem_of(&glib::Error::new(gio::TlsError::Handshake, "x"), true), Problem::Handshake);
+        assert_eq!(problem_of(&io(Io::NotFound), true), Problem::Other("x".into()));
         assert!(Problem::UnknownHost.words("exmaple.com").2.contains("exmaple.com"));
     }
 

@@ -8,6 +8,7 @@ pub mod crash;
 pub mod dark;
 pub mod elsewhere;
 pub mod extensions;
+pub mod failures;
 #[cfg(feature = "filters")]
 pub mod filters;
 pub mod firefox;

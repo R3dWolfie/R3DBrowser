@@ -216,6 +216,13 @@ api! {
     WKDownloadCopyRequest(Ref) -> Ref;
     WKDownloadCancel(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKAuthenticationChallengeGetDecisionListener(Ref) -> Ref;
+    WKAuthenticationChallengeGetProtectionSpace(Ref) -> Ref;
+    WKProtectionSpaceGetAuthenticationScheme(Ref) -> u32;
+    WKProtectionSpaceCopyHost(Ref) -> Ref;
+    WKProtectionSpaceCopyCertificateChain(Ref) -> Ref;
+    WKProtectionSpaceGetCertificateVerificationError(Ref) -> c_int;
+    WKDataGetBytes(Ref) -> *const u8;
+    WKDataGetSize(Ref) -> usize;
     WKAuthenticationDecisionListenerCancel(Ref);
     WKSecurityOriginCopyToString(Ref) -> Ref;
     WKPageRunJavaScriptAlertResultListenerCall(Ref);
@@ -455,6 +462,8 @@ pub trait Events {
     fn moved(&self) {}
     /// The page at the address did not load.
     fn failed(&self, uri: &str, code: i32, why: &str);
+    /// A site showed a certificate that was not accepted. What was asked of it fails after this.
+    fn unverified(&self, _found: Unverified) {}
     /// Whether the page, or a frame of it, may go to an address, which may also turn out a download.
     fn may_go(&self, _to: &Going) -> bool {
         true
@@ -689,9 +698,34 @@ fn decide(listener: Ref, download: bool) {
     if download { wk!(WKFramePolicyListenerDownload(listener)) } else { wk!(WKFramePolicyListenerUse(listener)) }
 }
 
-/// Sign-in prompts and untrusted certificates both arrive here. Until there is an interface for
-/// them both are refused; accepting a certificate silently would undo HTTPS.
-extern "C" fn did_receive_challenge(_: Ref, challenge: Ref, _: Info) {
+/// A certificate that was not accepted.
+pub struct Unverified {
+    /// The site that showed it.
+    pub host: String,
+    /// The certificate and those it came with, each as PEM.
+    pub chain: Vec<String>,
+    /// What OpenSSL found wrong with it: one of its `X509_V_ERR` numbers.
+    pub fault: i32,
+}
+
+/// Sign-in prompts and untrusted certificates both arrive here, and both are refused: there is no
+/// interface for the first, and WebKit would go on with the second by trying again without looking
+/// at the certificate at all, whoever shows which one then. The tab hears what was wrong, to say so.
+extern "C" fn did_receive_challenge(_: Ref, challenge: Ref, info: Info) {
+    const SERVER_TRUST: u32 = 8; // kWKProtectionSpaceAuthenticationSchemeServerTrustEvaluationRequested
+    let space = wk!(WKAuthenticationChallengeGetProtectionSpace(challenge));
+    if !space.is_null() && wk!(WKProtectionSpaceGetAuthenticationScheme(space)) == SERVER_TRUST && let Some(tab) = tab(info) {
+        let chain = Owned(wk!(WKProtectionSpaceCopyCertificateChain(space)));
+        let pem = |at: usize| {
+            let data = wk!(WKArrayGetItemAtIndex(chain.0, at));
+            let (bytes, size) = (wk!(WKDataGetBytes(data)), wk!(WKDataGetSize(data)));
+            // SAFETY: as many bytes as WebKit says, which the list keeps alive.
+            if bytes.is_null() { String::new() } else { String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes, size) }).into_owned() }
+        };
+        let chain = if chain.0.is_null() { vec![] } else { (0..wk!(WKArrayGetSize(chain.0))).map(pem).collect() };
+        let host = text_of(Owned(wk!(WKProtectionSpaceCopyHost(space))).0);
+        tab.unverified(Unverified { host, chain, fault: wk!(WKProtectionSpaceGetCertificateVerificationError(space)) });
+    }
     let listener = wk!(WKAuthenticationChallengeGetDecisionListener(challenge));
     wk!(WKAuthenticationDecisionListenerCancel(listener));
 }
