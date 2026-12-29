@@ -53,7 +53,6 @@ mod tidy;
 pub use tidy::archived_tabs;
 mod translate;
 mod workspaces;
-pub(crate) use workspaces::icon as workspace_icon;
 pub(crate) use elsewhere::CHOICES as ELSEWHERE;
 pub(crate) use translate::settings as translation_settings;
 mod webapp;

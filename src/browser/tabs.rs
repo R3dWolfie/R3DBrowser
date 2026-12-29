@@ -6,10 +6,11 @@ use crate::sidebar::{self, Item, Sidebar, Target};
 use crate::workspaces::HOME;
 use crate::{downloads, menu};
 use adw::prelude::*;
+use r3dbrowser_widgets::tabbar::dot;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use webkit6::prelude::*;
@@ -52,26 +53,6 @@ pub(super) enum Indicator {
     Sound,
     Muted,
     Group(usize),
-}
-
-/// A round dot in a group's colour, for the horizontal tab bar.
-fn dot(color: usize) -> gdk::Texture {
-    thread_local!(static DOTS: RefCell<HashMap<usize, gdk::Texture>> = RefCell::default());
-    DOTS.with_borrow_mut(|dots| {
-        let make = || {
-            const SIZE: usize = 32;
-            let [r, g, b] = groups::COLORS[color % groups::COLORS.len()].1;
-            let mut pixels = Vec::with_capacity(SIZE * SIZE * 4);
-            for i in 0..SIZE * SIZE {
-                let (x, y) = ((i % SIZE) as f64 - 15.5, (i / SIZE) as f64 - 15.5);
-                let cover = (10.0 - (x * x + y * y).sqrt()).clamp(0.0, 1.0);
-                pixels.extend([r, g, b, (cover * 255.0) as u8]);
-            }
-            let bytes = glib::Bytes::from_owned(pixels);
-            gdk::MemoryTexture::new(SIZE as i32, SIZE as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, SIZE * 4).upcast()
-        };
-        dots.entry(color).or_insert_with(make).clone()
-    })
 }
 
 impl Browser {
@@ -1234,6 +1215,7 @@ impl Browser {
 mod tests {
     use super::*;
     use crate::testing::{self, js, page, pause, serve, until};
+    use std::cell::RefCell;
     use webkit6::WebView;
 
     fn titles(browser: &Browser) -> String {

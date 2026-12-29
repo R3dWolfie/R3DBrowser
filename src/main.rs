@@ -17,7 +17,6 @@ mod favicons;
 mod fingerprint;
 mod footprint;
 mod gestures;
-mod groups;
 mod import;
 mod menu;
 mod newtab;
@@ -36,18 +35,16 @@ mod tasks;
 mod translate;
 #[cfg(test)]
 mod testing;
-mod tidy;
 mod update;
 mod urlbar;
 mod wallet;
 mod wallet_page;
-mod workspaces;
 
 use adw::prelude::*;
 use app::App;
 use gtk::{gio, glib};
 // What this version shares with the Windows one, under the names it always had here.
-use r3dbrowser_core::{address, history, settings, store};
+use r3dbrowser_core::{address, groups, history, settings, split, store, tidy, workspaces};
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 

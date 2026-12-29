@@ -8,31 +8,7 @@ use gtk::{gdk, glib};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Whether a click with these keys held selects instead of opening, and whether it selects a range
-/// and keeps what was selected: `(range, add)`.
-pub(crate) fn picks(keys: gdk::ModifierType) -> Option<(bool, bool)> {
-    let (shift, ctrl) = (keys.contains(gdk::ModifierType::SHIFT_MASK), keys.contains(gdk::ModifierType::CONTROL_MASK));
-    (shift || ctrl).then_some((shift, ctrl))
-}
-
-/// The tab widgets of the tab bar. libadwaita has no call for them, but each has a `page`.
-pub(super) fn bar_tabs(bar: &adw::TabBar) -> Vec<(gtk::Widget, adw::TabPage)> {
-    let (mut found, mut stack) = (vec![], vec![bar.clone().upcast::<gtk::Widget>()]);
-    while let Some(widget) = stack.pop() {
-        match page_of(&widget) {
-            Some(page) => found.push((widget, page)),
-            None => stack.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling())),
-        }
-    }
-    found
-}
-
-fn page_of(widget: &gtk::Widget) -> Option<adw::TabPage> {
-    if widget.css_name() != "tab" || widget.find_property("page").is_none() {
-        return None;
-    }
-    widget.property_value("page").get().ok().flatten()
-}
+pub(crate) use r3dbrowser_widgets::tabbar::{bar_tabs, picks};
 
 impl Browser {
     /// The selected tabs in the order shown, the one in front among them. Empty unless there are
@@ -223,17 +199,7 @@ impl Browser {
         // The tab bar handles clicks itself, so this has to see them first.
         let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         let closing: Rc<RefCell<Option<adw::TabPage>>> = Rc::default();
-        // The tab at a point of the bar, and whether the point is on its close button.
-        let hit = |this: &Browser, x, y| {
-            let widget = this.ui.tab_bar.pick(x, y, gtk::PickFlags::DEFAULT)?;
-            let mut up = std::iter::successors(Some(widget), |w| w.parent());
-            let mut on_close = false;
-            let page = up.find_map(|w| {
-                on_close |= w.has_css_class("tab-close-button");
-                page_of(&w)
-            })?;
-            Some((page, on_close))
-        };
+        let hit = |this: &Browser, x, y| r3dbrowser_widgets::tabbar::hit(&this.ui.tab_bar, x, y);
         click.connect_pressed(clone!(
             #[weak(rename_to = this)]
             self,

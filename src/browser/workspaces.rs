@@ -31,17 +31,7 @@ impl State {
     }
 }
 
-/// A workspace's picture: its shape in its colour, or its emoji.
-pub(crate) fn icon(workspace: &Workspace, size: i32) -> gtk::Widget {
-    let emoji = workspace.icon.trim();
-    if workspace.shape().is_none() && !emoji.is_empty() {
-        return gtk::Label::builder().label(emoji).css_classes(["workspace-emoji"]).build().upcast();
-    }
-    let [r, g, b] = COLORS[workspace.color % COLORS.len()].1;
-    let color = gdk::RGBA::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0);
-    let shape = workspace.shape().unwrap_or("M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z");
-    gtk::Image::builder().paintable(&crate::containers::picture(shape, &color)).pixel_size(size).build().upcast()
-}
+pub(crate) use r3dbrowser_widgets::sidebar::workspace_icon as icon;
 
 /// Where a tab that moves to another tab view goes: after its last tab, or after its last pinned
 /// one if the tab is pinned, which it stays.

@@ -2,5 +2,7 @@
 pub mod extensions;
 pub mod history_view;
 pub mod icons;
+pub mod sidebar;
 pub mod sync;
+pub mod tabbar;
 pub mod urlbar;

@@ -13,6 +13,29 @@ pub const HOME: u32 = 1;
 /// Longer names would not fit the switcher.
 const NAME_LENGTH: usize = 24;
 
+/// The pictures a container can have, which a workspace can have too: the name in the file, the one people see, and the shape as
+/// an SVG path in a square of 16.
+pub const SHAPES: &[(&str, &str, &str)] = &[
+    ("person", "Person", "M8 2a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M2.5 14.5c0-3.2 2.4-5.3 5.5-5.3s5.5 2.1 5.5 5.3z"),
+    (
+        "briefcase",
+        "Briefcase",
+        "M2.5 5h11a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z \
+         M5.3 5V3.5a1.2 1.2 0 0 1 1.2-1.2h3a1.2 1.2 0 0 1 1.2 1.2V5H9.3V3.7H6.7V5z M7 8.2h2v1.6H7z",
+    ),
+    ("bank", "Bank", "M8 1.5L14.5 5.3v1.2h-13V5.3z M3 7.5h2V12H3z M7 7.5h2V12H7z M11 7.5h2V12h-2z M1.5 13h13v1.5h-13z"),
+    (
+        "cart",
+        "Cart",
+        "M1 2h2.2l.5 2H14.5L13 9.5H5.2l.4 1.5H13v1.5H4.3L2 3.5H1z \
+         M5.5 13a1.2 1.2 0 1 0 0 2.4a1.2 1.2 0 1 0 0-2.4z M11.5 13a1.2 1.2 0 1 0 0 2.4a1.2 1.2 0 1 0 0-2.4z",
+    ),
+    ("house", "House", "M8 1.8L14.8 8H13v6H9.5v-4h-3v4H3V8H1.2z"),
+    ("heart", "Heart", "M8 14S1.5 9.8 1.5 5.6A3.4 3.4 0 0 1 8 4.2a3.4 3.4 0 0 1 6.5 1.4C14.5 9.8 8 14 8 14z"),
+    ("star", "Star", "M8 2L9.59 6.32L14.18 6.49L10.57 9.33L11.82 13.76L8 11.2L4.18 13.76L5.43 9.33L1.82 6.49L6.41 6.32z"),
+    ("circle", "Circle", "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z"),
+];
+
 /// The pictures a workspace can have besides an emoji: the name in the file, the one people see,
 /// and the shape as an SVG path in a square of 16. The first eight are those of containers.
 pub fn icons() -> Vec<(&'static str, &'static str, &'static str)> {
@@ -27,10 +50,10 @@ pub fn icons() -> Vec<(&'static str, &'static str, &'static str)> {
         ("music", "Music", "M6 2.5l7.5-1.5v9.3a2.2 2.2 0 1 1-1.5-2.1V4.3L7.5 5.2v6.6a2.2 2.2 0 1 1-1.5-2.1z"),
         ("code", "Code", "M5.6 3.6L1.2 8l4.4 4.4l1.1-1.1L3.4 8l3.3-3.3z M10.4 3.6L14.8 8l-4.4 4.4l-1.1-1.1L12.6 8L9.3 4.7z"),
     ];
-    let shared = crate::containers::ICONS.iter().filter(|i| i.0 != "circle" && i.0 != "house");
+    let shared = SHAPES.iter().filter(|i| i.0 != "circle" && i.0 != "house");
     icons.splice(0..0, shared.copied());
-    icons.insert(0, *crate::containers::ICONS.iter().find(|i| i.0 == "house").expect("containers have a house"));
-    icons.push(*crate::containers::ICONS.iter().find(|i| i.0 == "circle").expect("containers have a circle"));
+    icons.insert(0, *SHAPES.iter().find(|i| i.0 == "house").expect("containers have a house"));
+    icons.push(*SHAPES.iter().find(|i| i.0 == "circle").expect("containers have a circle"));
     icons
 }
 
@@ -171,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_profile_starts_with_home_and_keeps_what_is_made() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let workspaces = Workspaces::load(dir.path());
         assert_eq!(workspaces.all(), [home()]);
         assert!(!workspaces.remove(HOME).unwrap(), "the last workspace cannot go");
