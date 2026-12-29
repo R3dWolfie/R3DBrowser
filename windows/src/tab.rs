@@ -564,14 +564,7 @@ impl Events for Link {
         const CANCELLED: i32 = -999;
         const BECAME_DOWNLOAD: i32 = 102;
         if code == BECAME_DOWNLOAD {
-            // A tab that was opened for it and shows nothing else has served its purpose.
-            return self.with(|tab, browser| {
-                if tab.view().is_some_and(|view| view.shown().is_empty()) {
-                    glib::idle_add_local_once(move || browser.download_only(&tab));
-                } else {
-                    tab.changed();
-                }
-            });
+            return self.changed(); // A tab opened for it goes once `download` was asked: without a tab, there is none.
         }
         self.with(|tab, browser| extensions::load_failed(&browser, &tab, uri));
         if code == CANCELLED {
@@ -663,11 +656,17 @@ impl Events for Link {
     }
 
     fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
-        let browser = self.0.upgrade().filter(|tab| tab.extension().is_none())?.browser()?;
+        let tab = self.0.upgrade().filter(|tab| tab.extension().is_none())?;
+        let browser = tab.browser()?;
         let folder = browser.download_dir();
         std::fs::create_dir_all(&folder).ok()?;
         let path = address::free_path(&folder, &windows_name(suggested));
-        Some((path.clone(), browser.download(path, from.into(), size, cancel)))
+        let progress = browser.download(path.clone(), from.into(), size, cancel);
+        // A tab that was opened for it and shows nothing else has served its purpose.
+        if tab.view().is_some_and(|view| view.shown().is_empty()) {
+            glib::idle_add_local_once(move || browser.download_only(&tab));
+        }
+        Some((path, progress))
     }
 }
 
