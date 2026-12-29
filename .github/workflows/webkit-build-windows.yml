@@ -185,6 +185,19 @@ jobs:
           # A zip already.
           compression-level: 0
           retention-days: 7
+      - name: Collect the linker's maps
+        if: steps.build.outputs.finished
+        run: |
+          $maps = New-Item -ItemType Directory "$env:RUNNER_TEMP\maps"
+          Get-ChildItem "$env:WK\build" -Recurse -Filter *.map | Where-Object { $_.BaseName -in "WebKit2", "JavaScriptCore" } | Copy-Item -Destination $maps
+          Get-ChildItem $maps | Select-Object Name, Length
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outputs.finished
+        with:
+          # What names the places of a crash report from a browser with this engine.
+          name: webkit-maps
+          path: ${{ runner.temp }}\maps\
+          retention-days: 90
 
       # Also after a failure, so that a fix goes on from here. Not before the tree was restored.
       - name: Ready the build tree for keeping

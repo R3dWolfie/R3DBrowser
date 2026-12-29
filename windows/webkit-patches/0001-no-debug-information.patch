@@ -2,6 +2,8 @@ A build without debugging information: no /Zi for the compiler and no /DEBUG for
 when configured with -DNO_DEBUG_INFORMATION=ON. WebKit always makes it, also for release
 builds; it multiplies the size of every object file, and we ship none of it.
 
+The linker writes a map instead: with it the places of a crash report, or of a profile, have names.
+
 diff --git a/Source/cmake/OptionsMSVC.cmake b/Source/cmake/OptionsMSVC.cmake
 index 8de3958c8..5249c7cd5 100644
 --- a/Source/cmake/OptionsMSVC.cmake
@@ -23,7 +25,7 @@ index 8de3958c8..5249c7cd5 100644
  # as it makes it unsafe to pointer-compare functions with identical definitions.
 -add_link_options(/DEBUG /OPT:NOICF /OPT:REF)
 +if (NO_DEBUG_INFORMATION)
-+    add_link_options(/OPT:NOICF /OPT:REF)
++    add_link_options(/OPT:NOICF /OPT:REF /MAP)
 +else ()
 +    add_link_options(/DEBUG /OPT:NOICF /OPT:REF)
 +endif ()
