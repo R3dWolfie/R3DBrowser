@@ -1,16 +1,14 @@
 //! The account's dialogs: creating one, the emailed code, signing in, a forgotten password, the
 //! recovery key. Each is a short form over the window it was asked from.
-use super::account::{self, Ticket, Unlock};
-use super::crypto::Recovery;
-use crate::app::App;
-use crate::password_manager::copy_secret;
+use super::{Host, has_passkeys};
 use adw::prelude::*;
 use anyhow::{Result, bail};
 use gtk::glib::clone;
 use gtk::{gio, glib};
+use r3dbrowser_core::sync::account::{self, Ticket, Unlock};
+use r3dbrowser_core::sync::crypto::Recovery;
+use r3dbrowser_core::sync::notify;
 use std::cell::RefCell;
-use std::future::Future;
-use std::os::unix::fs::OpenOptionsExt;
 use std::rc::Rc;
 
 /// A dialog with a few fields, a line for what went wrong, and one button that does the work.
@@ -103,11 +101,12 @@ impl Form {
     }
 }
 
-const ABOUT: &str = "One account keeps your bookmarks, history, passwords, cards, addresses and tabs the same on all your computers. \
-                     Everything is encrypted with your password before it leaves this one.";
-
-pub fn create_account(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
-    let form = Form::new("Create Account", ABOUT, "Continue");
+pub fn create_account<H: Host>(app: &Rc<H>, over: &gtk::Window) -> Rc<Form> {
+    let about = format!(
+        "One account keeps your {} the same on all your computers. Everything is encrypted with your password before it leaves this one.",
+        H::WHAT
+    );
+    let form = Form::new("Create Account", &about, "Continue");
     let (email, password, again) = (form.entry("Email"), form.password("Password"), form.password("Password again"));
     form.on_go(clone!(
         #[weak]
@@ -120,7 +119,7 @@ pub fn create_account(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
             async move {
                 let address = account::check_email(&email.text())?;
                 account::check_password(&password.text(), &again.text(), &address)?;
-                account::sign_up_start(&address).await?;
+                account::sign_up_start(&app, &address).await?;
                 form.dialog.close();
                 verify(&app, &over, address, password.text().into());
                 Ok(())
@@ -131,15 +130,15 @@ pub fn create_account(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
     form
 }
 
-fn verify(app: &Rc<App>, over: &gtk::Window, email: String, password: String) {
+fn verify<H: Host>(app: &Rc<H>, over: &gtk::Window, email: String, password: String) {
     let form = Form::new("Check Your Email", &format!("We sent a code to {email}. It works for 15 minutes."), "Create Account");
     let code = form.entry("Code");
     form.link("Send a new code", {
-        let (form, email) = (Rc::downgrade(&form), email.clone());
+        let (app, form, email) = (app.clone(), Rc::downgrade(&form), email.clone());
         move || {
-            let (form, email) = (form.clone(), email.clone());
+            let (app, form, email) = (app.clone(), form.clone(), email.clone());
             glib::spawn_future_local(async move {
-                let sent = account::sign_up_start(&email).await;
+                let sent = account::sign_up_start(&app, &email).await;
                 if let Some(form) = form.upgrade() {
                     form.fail(&sent.map_or_else(|e| account::explain(&e), |_| "A new code is on its way. The old one no longer works.".into()));
                 }
@@ -157,7 +156,7 @@ fn verify(app: &Rc<App>, over: &gtk::Window, email: String, password: String) {
             async move {
                 let recovery = account::sign_up_finish(&app, &email, &password, &code.text()).await?;
                 form.dialog.close();
-                show_recovery(&over, &recovery);
+                show_recovery(&app, &over, &recovery);
                 Ok(())
             }
         }
@@ -169,7 +168,7 @@ const KEEP_IT: &str = "If you forget your password, this key is the only way to 
                        Save it somewhere safe, such as a password manager or on paper. Anyone who has it and your email can read your data.";
 
 /// Shows the recovery key, and does not go away until the user says it is saved.
-pub fn show_recovery(over: &gtk::Window, recovery: &Recovery) -> adw::Dialog {
+pub fn show_recovery<H: Host>(app: &Rc<H>, over: &gtk::Window, recovery: &Recovery) -> adw::Dialog {
     let shown = recovery.show();
     // Four groups to a line, so it can be read off and typed in.
     let lines: Vec<String> = shown.split('-').collect::<Vec<_>>().chunks(4).map(|line| line.join("  ")).collect();
@@ -207,11 +206,8 @@ pub fn show_recovery(over: &gtk::Window, recovery: &Recovery) -> adw::Dialog {
         move |_| dialog.force_close()
     ));
     copy.connect_clicked({
-        let shown = shown.clone();
-        move |copy| {
-            copy_secret(&copy.clipboard(), &shown);
-            copy.set_label("Copied");
-        }
+        let (app, shown) = (app.clone(), shown.clone());
+        move |copy| copy.set_label(if app.copy_secret(copy, &shown) { "Copied" } else { "Could Not Copy" })
     });
     save.connect_clicked(clone!(
         #[weak]
@@ -225,9 +221,13 @@ pub fn show_recovery(over: &gtk::Window, recovery: &Recovery) -> adw::Dialog {
                 let text = format!("R3D recovery key\n\n{shown}\n\nWith this key and a code sent to your email, your R3D password can be reset without losing your synced data.\nKeep it secret.\n");
                 let written = gio::spawn_blocking(move || {
                     use std::io::Write;
-                    // Only its owner may read it.
                     let _ = std::fs::remove_file(&path);
-                    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?.write_all(text.as_bytes())
+                    let mut new = std::fs::OpenOptions::new();
+                    new.write(true).create_new(true);
+                    // Only its owner may read it. On Windows the folder it is in sees to that.
+                    #[cfg(unix)]
+                    std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+                    new.open(&path)?.write_all(text.as_bytes())
                 });
                 save.set_label(if matches!(written.await, Ok(Ok(()))) { "Saved" } else { "Could Not Save" });
             });
@@ -239,30 +239,32 @@ pub fn show_recovery(over: &gtk::Window, recovery: &Recovery) -> adw::Dialog {
     dialog
 }
 
-pub fn sign_in(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
+pub fn sign_in<H: Host>(app: &Rc<H>, over: &gtk::Window) -> Rc<Form> {
     let form = Form::new("Sign In", "Sign in to your R3D account to sync this computer.", "Sign In");
     let (email, password) = (form.entry("Email"), form.password("Password"));
-    form.link("Sign in with a passkey", clone!(
-        #[weak]
-        app,
-        #[weak]
-        over,
-        #[weak]
-        form,
-        move || {
-            glib::spawn_future_local(async move {
-                match account::sign_in_with_passkey(&app, &over).await {
-                    Ok(locked) => {
-                        form.dialog.close();
-                        if locked {
-                            unlock(&app, &over);
+    if has_passkeys::<H>() {
+        form.link("Sign in with a passkey", clone!(
+            #[weak]
+            app,
+            #[weak]
+            over,
+            #[weak]
+            form,
+            move || {
+                glib::spawn_future_local(async move {
+                    match app.sign_in_with_passkey(&over).await {
+                        Ok(locked) => {
+                            form.dialog.close();
+                            if locked {
+                                unlock(&app, &over);
+                            }
                         }
+                        Err(e) => form.fail(&account::explain(&e)),
                     }
-                    Err(e) => form.fail(&account::explain(&e)),
-                }
-            });
-        }
-    ));
+                });
+            }
+        ));
+    }
     form.link("Forgot password?", clone!(
         #[weak]
         app,
@@ -298,7 +300,7 @@ pub fn sign_in(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
     form
 }
 
-pub fn forgot(app: &Rc<App>, over: &gtk::Window, email: &str) -> Rc<Form> {
+pub fn forgot<H: Host>(app: &Rc<H>, over: &gtk::Window, email: &str) -> Rc<Form> {
     let form = Form::new("Reset Password", "We email you a code to set a new password.", "Send Code");
     let address = form.entry("Email");
     address.set_text(email);
@@ -312,7 +314,7 @@ pub fn forgot(app: &Rc<App>, over: &gtk::Window, email: &str) -> Rc<Form> {
             let address = address.clone();
             async move {
                 let email = account::check_email(&address.text())?;
-                account::reset_start(&email).await?;
+                account::reset_start(&app, &email).await?;
                 form.dialog.close();
                 reset(&app, &over, email);
                 Ok(())
@@ -327,7 +329,7 @@ const RESET: &str = "With your recovery key, your synced data stays.\n\n\
                      Without it, the synced data on the server is erased. What is on this computer stays, and is uploaded again once you are signed in. \
                      Either way your other devices are signed out.";
 
-pub fn reset(app: &Rc<App>, over: &gtk::Window, email: String) -> Rc<Form> {
+pub fn reset<H: Host>(app: &Rc<H>, over: &gtk::Window, email: String) -> Rc<Form> {
     let form = Form::new("Reset Password", &format!("Enter the code we sent to {email} and choose a new password.\n\n{RESET}"), "Reset Password");
     let (code, password, again) = (form.entry("Code"), form.password("New password"), form.password("New password again"));
     let key = form.entry("Recovery key, if you have it");
@@ -353,7 +355,7 @@ pub fn reset(app: &Rc<App>, over: &gtk::Window, email: String) -> Rc<Form> {
                     },
                 };
                 if ticket.borrow().is_none() {
-                    ticket.replace(Some(account::reset_check(&email, &code.text()).await?));
+                    ticket.replace(Some(account::reset_check(&app, &email, &code.text()).await?));
                 }
                 if let Some(recovery) = &recovery
                     && !ticket.borrow().as_ref().is_some_and(|t| t.opens_with(recovery))
@@ -367,7 +369,7 @@ pub fn reset(app: &Rc<App>, over: &gtk::Window, email: String) -> Rc<Form> {
                 let fresh = account::reset_finish(&app, taken, &password.text(), recovery.as_ref()).await?;
                 form.dialog.close();
                 if let Some(fresh) = fresh {
-                    show_recovery(&over, &fresh);
+                    show_recovery(&app, &over, &fresh);
                 }
                 Ok(())
             }
@@ -388,7 +390,7 @@ async fn confirm_erase(over: &adw::Dialog) -> bool {
     alert.choose_future(Some(over)).await == "erase"
 }
 
-pub fn unlock(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
+pub fn unlock<H: Host>(app: &Rc<H>, over: &gtk::Window) -> Rc<Form> {
     let text = "A passkey signs you in, but your synced data is encrypted with your password. \
                 Enter your password or your recovery key once, and this computer can read it.";
     let form = Form::new("Unlock Your Synced Data", text, "Unlock");
@@ -410,7 +412,7 @@ pub fn unlock(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
                     bail!("Enter your password or your recovery key.");
                 }
                 form.dialog.close();
-                super::notify(&app);
+                notify(&app);
                 Ok(())
             }
         }
@@ -419,7 +421,7 @@ pub fn unlock(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
     form
 }
 
-pub fn change_password(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
+pub fn change_password<H: Host>(app: &Rc<H>, over: &gtk::Window) -> Rc<Form> {
     let form = Form::new("Change Password", "Your other devices are signed out and need the new password. Your recovery key stays the same.", "Change Password");
     let (old, new, again) = (form.password("Current password"), form.password("New password"), form.password("New password again"));
     form.on_go(clone!(
@@ -429,7 +431,7 @@ pub fn change_password(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
         move |form| {
             let (old, new, again) = (old.clone(), new.clone(), again.clone());
             async move {
-                account::check_password(&new.text(), &again.text(), &app.settings.borrow().sync_email.clone())?;
+                account::check_password(&new.text(), &again.text(), &app.settings().sync_email.clone())?;
                 account::change_password(&app, &old.text(), &new.text()).await?;
                 form.dialog.close();
                 app.toast("Password changed");
@@ -441,7 +443,7 @@ pub fn change_password(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
     form
 }
 
-pub fn add_passkey(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
+pub fn add_passkey<H: Host>(app: &Rc<H>, over: &gtk::Window) -> Rc<Form> {
     let text = "A passkey signs you in to your R3D account on this computer without typing your password. \
                 R3DBrowser keeps it in your system keyring. Enter your password to add one.";
     let form = Form::new("Add a Passkey", text, "Continue");
@@ -456,10 +458,10 @@ pub fn add_passkey(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
             let password = password.clone();
             async move {
                 // The dialog that saves the passkey shows over this one, which stays until it is done.
-                account::add_passkey(&over, &password.text()).await?;
+                app.add_passkey(&over, &password.text()).await?;
                 form.dialog.close();
                 app.toast("Passkey added");
-                super::notify(&app);
+                notify(&app);
                 Ok(())
             }
         }
@@ -468,19 +470,21 @@ pub fn add_passkey(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
     form
 }
 
-pub fn recovery_key(over: &gtk::Window) -> Rc<Form> {
+pub fn recovery_key<H: Host>(app: &Rc<H>, over: &gtk::Window) -> Rc<Form> {
     let form = Form::new("Show Recovery Key", "Enter your password to see your recovery key.", "Show");
     let password = form.password("Password");
     form.on_go(clone!(
+        #[weak]
+        app,
         #[weak]
         over,
         #[upgrade_or_panic]
         move |form| {
             let password = password.clone();
             async move {
-                let recovery = account::recovery_key(&password.text()).await?;
+                let recovery = account::recovery_key(&app, &password.text()).await?;
                 form.dialog.close();
-                show_recovery(&over, &recovery);
+                show_recovery(&app, &over, &recovery);
                 Ok(())
             }
         }
@@ -489,7 +493,7 @@ pub fn recovery_key(over: &gtk::Window) -> Rc<Form> {
     form
 }
 
-pub fn delete_account(app: &Rc<App>, over: &gtk::Window) -> Rc<Form> {
+pub fn delete_account<H: Host>(app: &Rc<H>, over: &gtk::Window) -> Rc<Form> {
     let text = "This deletes your account and everything synced to the server, for all your devices. It cannot be undone. \
                 What is on this computer stays.";
     let form = Form::new("Delete Account", text, "Delete Account");

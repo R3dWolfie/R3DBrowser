@@ -3,7 +3,6 @@
 //! after building `server/`. The second browser is this same test program, started again with
 //! its own profile and keyring: two browsers in one process would share a keyring.
 use super::account::{self, Unlock};
-use super::crypto::Recovery;
 use super::{api::Api, devices, keyring, other_devices, run, signed_in};
 use crate::app::App;
 use crate::passwords::{self, Entry, Login};
@@ -11,6 +10,8 @@ use crate::testing;
 use crate::wallet::{self, Address, Card};
 use gtk::glib;
 use gtk::prelude::*;
+use r3dbrowser_core::sync::crypto::{self, Recovery};
+use r3dbrowser_widgets::sync::dialogs;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -127,7 +128,7 @@ async fn on_server() -> (i64, bool) {
     let mut readable = false;
     for name in ["bookmarks", "logins", "history", "cards", "addresses", "tabs"] {
         let records = api.get(&format!("/v1/sync/{name}"), Some(&token)).await.unwrap();
-        let text = records.to_string() + &String::from_utf8_lossy(&super::crypto::un64(records["records"][0]["payload"].as_str().unwrap_or_default()).unwrap());
+        let text = records.to_string() + &String::from_utf8_lossy(&crypto::un64(records["records"][0]["payload"].as_str().unwrap_or_default()).unwrap());
         readable |= ["shop.test", "first.test", "wolf", "hunter", "4111", "Wolf Street", "passkey-private-key"].iter().any(|secret| text.contains(secret));
     }
     (account["records"].as_i64().unwrap() - names, readable)
@@ -173,7 +174,7 @@ fn two_devices() {
         assert!(account::check_password("short", "short", EMAIL).is_err());
         assert!(account::check_password("wolf@example.com1", "wolf@example.com1", EMAIL).is_err());
         account::check_password("moon howl seven pines", "moon howl seven pines", EMAIL).unwrap();
-        account::sign_up_start(EMAIL).await.unwrap();
+        account::sign_up_start(&app, EMAIL).await.unwrap();
         let wrong = account::sign_up_finish(&app, EMAIL, "moon howl seven pines", "00000000").await.unwrap_err();
         assert!(account::explain(&wrong).starts_with("That code is not right"), "{wrong:#}");
         assert!(!signed_in(&app));
@@ -226,14 +227,14 @@ fn two_devices() {
         let none = futures_util::join!(account::sign_in_with_passkey(&app, &window), answer(&app, "No passkey for sync.r3dwolfie.com", "cancel")).0;
         assert_eq!(account::explain(&none.unwrap_err()), "No passkey was used.");
         // Adding one takes the password, then the browser asks before it saves the passkey.
-        let wrong = account::add_passkey(&window, "not the password").await.unwrap_err();
+        let wrong = account::add_passkey(&app, &window, "not the password").await.unwrap_err();
         assert_eq!(account::explain(&wrong), "Wrong password.");
-        let unsaved = futures_util::join!(account::add_passkey(&window, "moon howl seven pines"), answer(&app, "Save a passkey for sync.r3dwolfie.com?", "cancel")).0;
+        let unsaved = futures_util::join!(account::add_passkey(&app, &window, "moon howl seven pines"), answer(&app, "Save a passkey for sync.r3dwolfie.com?", "cancel")).0;
         assert_eq!(account::explain(&unsaved.unwrap_err()), "No passkey was made.");
-        assert!(account::account_passkeys().await.unwrap().is_empty());
-        let added = futures_util::join!(account::add_passkey(&window, "moon howl seven pines"), answer(&app, "Save a passkey for sync.r3dwolfie.com?", "yes")).0;
+        assert!(account::account_passkeys(&app).await.unwrap().is_empty());
+        let added = futures_util::join!(account::add_passkey(&app, &window, "moon howl seven pines"), answer(&app, "Save a passkey for sync.r3dwolfie.com?", "yes")).0;
         added.unwrap();
-        assert_eq!(account::account_passkeys().await.unwrap().len(), 1);
+        assert_eq!(account::account_passkeys(&app).await.unwrap().len(), 1);
         assert_eq!(crate::passkeys::at("sync.r3dwolfie.com").await.unwrap()[0].user_name, EMAIL);
         sync(&app).await;
         let sync_key = keyring::load().await.unwrap().unwrap().sync_key;
@@ -265,17 +266,17 @@ fn two_devices() {
         account::unlock(&app, Unlock::Password("moon howl seven pines")).await.unwrap();
         assert_eq!(keyring::load().await.unwrap().unwrap().sync_key, sync_key);
         sync(&app).await;
-        assert_eq!(account::recovery_key("moon howl seven pines").await.unwrap(), recovery);
-        assert!(account::recovery_key("not the password").await.is_err());
+        assert_eq!(account::recovery_key(&app, "moon howl seven pines").await.unwrap(), recovery);
+        assert!(account::recovery_key(&app, "not the password").await.is_err());
         // Everything is still here and on the server after signing in afresh.
         assert_eq!(password("wolf").await.as_deref(), Some("changed-on-first"));
         assert_eq!(bookmarks(&app), [("https://second.test/".into(), "Second".into())]);
 
         // A forgotten password, with the recovery key: the data stays on the server.
         let (records, _) = on_server().await;
-        account::reset_start(EMAIL).await.unwrap();
-        assert!(account::reset_check(EMAIL, "00000000").await.is_err());
-        let ticket = account::reset_check(EMAIL, &server.code("reset code")).await.unwrap();
+        account::reset_start(&app, EMAIL).await.unwrap();
+        assert!(account::reset_check(&app, EMAIL, "00000000").await.is_err());
+        let ticket = account::reset_check(&app, EMAIL, &server.code("reset code")).await.unwrap();
         assert!(ticket.opens_with(&recovery) && !ticket.opens_with(&Recovery::new()));
         assert_eq!(account::reset_finish(&app, ticket, "river stone nine owls", Some(&recovery)).await.unwrap(), None);
         sync(&app).await;
@@ -285,15 +286,15 @@ fn two_devices() {
         second_device(dir.path(), "after-reset", "river stone nine owls");
 
         // Without the recovery key: the server starts empty, and this device fills it again.
-        account::reset_start(EMAIL).await.unwrap();
-        let ticket = account::reset_check(EMAIL, &server.code("reset code")).await.unwrap();
+        account::reset_start(&app, EMAIL).await.unwrap();
+        let ticket = account::reset_check(&app, EMAIL, &server.code("reset code")).await.unwrap();
         let fresh = account::reset_finish(&app, ticket, "amber fox eleven lakes", None).await.unwrap().expect("a new recovery key");
         assert_ne!(fresh, recovery);
         sync(&app).await;
         assert_ne!(keyring::load().await.unwrap().unwrap().sync_key, sync_key, "what the old key sealed is gone, and so is the key");
         let (again, readable) = on_server().await;
         assert!(again >= 5 && !readable, "{again} records after uploading again");
-        assert_eq!(account::recovery_key("amber fox eleven lakes").await.unwrap(), fresh);
+        assert_eq!(account::recovery_key(&app, "amber fox eleven lakes").await.unwrap(), fresh);
         assert_eq!(bookmarks(&app), [("https://second.test/".into(), "Second".into())]);
         assert_eq!(password("wolf").await.as_deref(), Some("changed-on-first"));
         second_device(dir.path(), "after-erase", "amber fox eleven lakes");
@@ -341,7 +342,7 @@ async fn sent_tabs_waiting() -> (usize, bool) {
         if name == devices::SENT {
             waiting = records.iter().filter(|r| r["deleted"] == false).count();
         }
-        let payloads: Vec<u8> = records.iter().flat_map(|r| super::crypto::un64(r["payload"].as_str().unwrap()).unwrap()).collect();
+        let payloads: Vec<u8> = records.iter().flat_map(|r| crypto::un64(r["payload"].as_str().unwrap()).unwrap()).collect();
         let text = answer.to_string() + &String::from_utf8_lossy(&payloads);
         readable |= ["example.org", "127.0.0.1", "Sent From", "Laptop", "Den", "R3DBrowser on"].iter().any(|secret| text.contains(secret));
     }
@@ -401,7 +402,7 @@ fn sent_tabs() {
         let app = testing::app(&dir.path().join("first")).await;
         let browser = app.front();
         let shots = std::env::var("SHOTS").is_ok();
-        account::sign_up_start(EMAIL).await.unwrap();
+        account::sign_up_start(&app, EMAIL).await.unwrap();
         account::sign_up_finish(&app, EMAIL, "moon howl seven pines", &server.code("R3D code")).await.unwrap();
         sync(&app).await;
 
@@ -486,7 +487,7 @@ fn sent_tabs() {
         assert_eq!(sent_tabs_waiting().await.0, 0);
 
         // Signing the other device out from here takes its name off the server too.
-        account::sign_out_device(&others[0].id).await.unwrap();
+        account::sign_out_device(&app, &others[0].id).await.unwrap();
         devices::refresh_now(&app).await.unwrap();
         assert_eq!(app.sync.devices.borrow().iter().map(|d| d.name.clone()).collect::<Vec<_>>(), ["Den"]);
         let (api, token) = (Api::new(), keyring::load().await.unwrap().unwrap().token);
@@ -614,26 +615,26 @@ async fn screenshots(app: &Rc<App>, dir: &str, state: &str) {
         let window: gtk::Window = prefs.window.clone().upcast();
         shot(format!("{state}-page-{look}")).await;
         if state == "signed-out" {
-            let form = super::dialogs::create_account(app, &window);
+            let form = dialogs::create_account(app, &window);
             shot(format!("create-account-{look}")).await;
             form.dialog.force_close();
-            let form = super::dialogs::sign_in(app, &window);
+            let form = dialogs::sign_in(app, &window);
             shot(format!("sign-in-{look}")).await;
             form.dialog.force_close();
-            let form = super::dialogs::reset(app, &window, "you@example.com".into());
+            let form = dialogs::reset(app, &window, "you@example.com".into());
             shot(format!("reset-{look}")).await;
             form.dialog.force_close();
-            let dialog = super::dialogs::show_recovery(&window, &Recovery([7; 32]));
+            let dialog = dialogs::show_recovery(app, &window, &Recovery([7; 32]));
             shot(format!("recovery-key-{look}")).await;
             dialog.force_close();
-            let form = super::dialogs::unlock(app, &window);
+            let form = dialogs::unlock(app, &window);
             shot(format!("unlock-{look}")).await;
             form.dialog.force_close();
         } else {
-            let form = super::dialogs::add_passkey(app, &window);
+            let form = dialogs::add_passkey(app, &window);
             shot(format!("add-passkey-{look}")).await;
             form.dialog.force_close();
-            let form = super::dialogs::delete_account(app, &window);
+            let form = dialogs::delete_account(app, &window);
             shot(format!("delete-account-{look}")).await;
             form.dialog.force_close();
         }

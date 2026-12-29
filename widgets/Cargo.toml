@@ -10,5 +10,6 @@ publish = false
 
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_6"] }
+anyhow = "1.0.105"
 gtk = { version = "0.11", package = "gtk4", features = ["v4_18"] }
 r3dbrowser-core = { path = "../core" }

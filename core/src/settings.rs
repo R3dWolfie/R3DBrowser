@@ -130,7 +130,7 @@ pub struct Settings {
     /// the user has put them away.
     pub welcomed: bool,
     /// The R3D account this computer syncs with; empty while signed out. Its secrets are in the
-    /// keyring, not here.
+    /// keyring, or on Windows locked in a file of their own, not here.
     pub sync_email: String,
     /// A random name for this computer's list of open tabs, made at the first sign-in.
     pub sync_device: String,

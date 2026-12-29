@@ -104,6 +104,13 @@ impl Mirror {
         Ok(())
     }
 
+    fn clear(&self) -> Result<()> {
+        for table in ["mirror", "pending", "cursors", "tabs", "meta", "shown"] {
+            self.db.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        Ok(())
+    }
+
     /// The tabs of other devices, as the JSON they sent, by device.
     pub fn tabs(&self, now: i64) -> Result<Vec<(String, String)>> {
         self.db.execute("DELETE FROM tabs WHERE expires < ?1", [now])?;
@@ -154,9 +161,18 @@ impl Mirror {
 
 /// Removes the file and what SQLite keeps next to it.
 pub fn delete(path: &Path) {
-    let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    {
+        let _one = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+    // Windows does not remove a file that is in use, as this one is for moments during a sync.
+    // Then at least nothing is left in it.
+    if path.exists()
+        && let Ok(mirror) = Mirror::open(path)
+    {
+        let _ = mirror.clear();
     }
 }
 
@@ -164,11 +180,43 @@ pub fn delete(path: &Path) {
 mod tests {
     use super::*;
 
-    /// `sync::tests::two_devices` failed now and then with "database is locked": signing in
+    #[test]
+    fn a_mirror_that_is_deleted_knows_nothing() {
+        let dir = crate::testing::tempdir().unwrap();
+        let path = dir.path().join("sync.db");
+        let fill = || {
+            let mut mirror = Mirror::open(&path).unwrap();
+            mirror.agree("bookmarks", &[("id".into(), Known::default())], Some((7, "epoch"))).unwrap();
+            mirror.set_pending("bookmarks", &Pending::from([("id".into(), (vec![1], 5))])).unwrap();
+            mirror.set_tabs("laptop", Some("{}"), i64::MAX).unwrap();
+            mirror.saw(&["tab".into()], i64::MAX).unwrap();
+            mirror.set_meta("last", "1").unwrap();
+            mirror
+        };
+        let empty = |mirror: &Mirror| {
+            assert_eq!(mirror.cursor("bookmarks").unwrap(), (0, String::new()));
+            assert!(mirror.known("bookmarks", 0).unwrap().is_empty() && mirror.pending("bookmarks").unwrap().is_empty());
+            assert!(mirror.tabs(0).unwrap().is_empty() && mirror.meta("last").is_none());
+            assert_eq!(mirror.unseen(&["tab".into()], 0).unwrap(), ["tab"]);
+        };
+        // As Windows leaves it, where the file cannot go while it is open.
+        let mirror = fill();
+        mirror.clear().unwrap();
+        empty(&mirror);
+        drop(mirror);
+        let open = fill();
+        delete(&path);
+        empty(&Mirror::open(&path).unwrap());
+        drop(open);
+        delete(&path);
+        assert!(!path.exists());
+    }
+
+    /// `sync::tests::two_devices` (in src/sync) failed now and then with "database is locked": signing in
     /// starts a sync and a read of the mirror at once, and both opened the new file.
     #[test]
     fn a_new_mirror_can_be_opened_from_several_threads_at_once() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         for round in 0..40 {
             let path = dir.path().join(format!("sync{round}.db"));
             let start = std::sync::Arc::new(std::sync::Barrier::new(6));

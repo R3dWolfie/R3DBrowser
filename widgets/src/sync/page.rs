@@ -1,19 +1,15 @@
 //! The Sync page of the settings window. It is drawn again whenever the account or a sync changes.
-use super::merge::KINDS;
-use super::{account, devices, dialogs};
-use crate::app::App;
-use crate::preferences::Prefs;
+use super::{Host, dialogs, has_passkeys};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
+use r3dbrowser_core::sync::merge::KINDS;
+use r3dbrowser_core::sync::{self, account, devices};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const ABOUT: &str = "Keep your bookmarks, history, passwords, cards, addresses and tabs the same on all your computers. \
-                     Everything is encrypted on this computer first: the server cannot read it.";
-
-struct Page {
-    app: Rc<App>,
+struct Page<H> {
+    app: Rc<H>,
     window: adw::Window,
     page: adw::PreferencesPage,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
@@ -21,10 +17,11 @@ struct Page {
     passkeys: RefCell<Vec<(String, String, i64)>>,
 }
 
-pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
+/// The page, for `window` to show. Its dialogs open over that window.
+pub fn page<H: Host>(app: &Rc<H>, window: &adw::Window) -> adw::PreferencesPage {
     let this = Rc::new(Page {
-        app: prefs.app.clone(),
-        window: prefs.window.clone(),
+        app: app.clone(),
+        window: window.clone(),
         page: adw::PreferencesPage::new(),
         groups: RefCell::default(),
         passkeys: RefCell::default(),
@@ -32,7 +29,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     this.draw();
     // Drawn again after every sync, for as long as the window is there.
     let weak = Rc::downgrade(&this);
-    super::watch(&prefs.app, move || weak.upgrade().is_some_and(|page| {
+    sync::watch(app, move || weak.upgrade().is_some_and(|page| {
         page.draw();
         true
     }));
@@ -42,8 +39,12 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         this,
         move |_| this.fetch()
     ));
-    crate::preferences::keep(&this.page, this.clone());
-    this.page.clone()
+    // Only weak references point to it: it lives as long as what it draws.
+    let page = this.page.clone();
+    page.connect_destroy(move |_| {
+        let _ = &this;
+    });
+    page
 }
 
 /// "5 minutes ago", for a time in Unix seconds.
@@ -65,7 +66,7 @@ fn row(title: &str, subtitle: &str) -> adw::ActionRow {
     adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build()
 }
 
-impl Page {
+impl<H: Host> Page<H> {
     fn group(&self, title: &str, description: &str) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder().title(title).build();
         if !description.is_empty() {
@@ -77,7 +78,7 @@ impl Page {
     }
 
     /// A row with a button that opens something over the settings window.
-    fn opens(self: &Rc<Self>, group: &adw::PreferencesGroup, title: &str, subtitle: &str, label: &str, open: impl Fn(&Rc<App>, &gtk::Window) + 'static) -> gtk::Button {
+    fn opens(self: &Rc<Self>, group: &adw::PreferencesGroup, title: &str, subtitle: &str, label: &str, open: impl Fn(&Rc<H>, &gtk::Window) + 'static) -> gtk::Button {
         let (line, button) = (row(title, subtitle), button(label));
         button.connect_clicked(clone!(
             #[weak(rename_to = this)]
@@ -101,14 +102,14 @@ impl Page {
     }
 
     fn fetch(self: &Rc<Self>) {
-        if !super::signed_in(&self.app) {
+        if !sync::signed_in(&self.app) {
             return;
         }
         let this = self.clone();
         glib::spawn_future_local(async move {
             // The devices are kept by the browser, which draws this page again when they change.
             let _ = devices::refresh_now(&this.app).await;
-            let Ok(passkeys) = account::account_passkeys().await else { return };
+            let Ok(passkeys) = account::account_passkeys(&this.app).await else { return };
             this.passkeys.replace(passkeys);
             this.draw();
         });
@@ -118,17 +119,18 @@ impl Page {
         for group in self.groups.take() {
             self.page.remove(&group);
         }
-        let email = self.app.settings.borrow().sync_email.clone();
+        let email = self.app.settings().sync_email.clone();
+        let about = format!("Keep your {} the same on all your computers. Everything is encrypted on this computer first: the server cannot read it.", H::WHAT);
         if email.is_empty() {
-            let group = self.group("Sync", ABOUT);
+            let group = self.group("Sync", &about);
             self.opens(&group, "Sign in", "To an R3D account you already have", "Sign In", |app, over| drop(dialogs::sign_in(app, over)));
             self.opens(&group, "Create an account", "Free, with your email address", "Create Account", |app, over| drop(dialogs::create_account(app, over)));
             return;
         }
-        let status = self.app.sync.status.borrow().clone();
+        let status = self.app.sync().status.borrow().clone();
         let now = glib::real_time() / 1_000_000;
 
-        let group = self.group("Sync", ABOUT);
+        let group = self.group("Sync", &about);
         let state = match (&status.problem, status.last) {
             (Some(problem), _) => problem.clone(),
             (None, Some(last)) => format!("Last synced {}", ago(last, now)),
@@ -153,16 +155,19 @@ impl Page {
                     sync.set_sensitive(false);
                     sync.set_label("Syncing…");
                     // The page is drawn again when it is done, with what happened.
-                    glib::spawn_future_local(async move { drop(super::run(&this.app).await) });
+                    glib::spawn_future_local(async move { drop(sync::run(&this.app).await) });
                 }
             ));
             account.add_suffix(&sync);
         }
         group.add(&account);
 
-        let group = self.group("What Syncs", "");
-        for (_, name, title, subtitle) in KINDS {
-            let switch = adw::SwitchRow::builder().title(*title).subtitle(*subtitle).active(!self.app.settings.borrow().sync_off.contains(*name)).build();
+        let (here, missing): (Vec<_>, Vec<_>) = KINDS.iter().partition(|kind| H::KINDS.contains(&kind.0));
+        let missing: Vec<&str> = missing.iter().map(|kind: &&(_, _, &str, _)| kind.2).collect();
+        let note = format!("Not in this version yet: {}. What your other computers have of them stays as it is.", missing.join(", ").to_lowercase());
+        let group = self.group("What Syncs", if missing.is_empty() { "" } else { &note });
+        for (_, name, title, subtitle) in here {
+            let switch = adw::SwitchRow::builder().title(*title).subtitle(*subtitle).active(!self.app.settings().sync_off.contains(*name)).build();
             switch.connect_active_notify(clone!(
                 #[weak(rename_to = app)]
                 self.app,
@@ -170,14 +175,14 @@ impl Page {
                     app.change(|s| {
                         if switch.is_active() { s.sync_off.remove(*name) } else { s.sync_off.insert(name.to_string()) };
                     });
-                    super::changed();
+                    sync::changed();
                 }
             ));
             group.add(&switch);
         }
 
         let group = self.group("Devices", "The computers signed in to this account. You can send a tab to any of them. Their names are encrypted like everything else.");
-        let name = adw::EntryRow::builder().title("This computer's name").text(devices::own_name(&self.app.settings.borrow())).show_apply_button(true).build();
+        let name = adw::EntryRow::builder().title("This computer's name").text(devices::own_name(&self.app.settings())).show_apply_button(true).build();
         name.connect_apply(clone!(
             #[weak(rename_to = this)]
             self,
@@ -185,12 +190,12 @@ impl Page {
                 // The name it has without one being chosen follows the computer's own name.
                 let chosen = Some(name.text().trim().to_string()).filter(|chosen| *chosen != devices::default_name());
                 this.app.change(|s| s.device_name = chosen.unwrap_or_default());
-                name.set_text(&devices::own_name(&this.app.settings.borrow()));
+                name.set_text(&devices::own_name(&this.app.settings()));
                 this.fetch();
             }
         ));
         group.add(&name);
-        let devices = self.app.sync.devices.borrow().clone();
+        let devices = self.app.sync().devices.borrow().clone();
         // This computer is the row above.
         for device in devices.iter().filter(|device| !device.current) {
             let line = row(device.label(), &format!("Last seen {}", ago(device.seen, now)));
@@ -200,8 +205,8 @@ impl Page {
                 #[weak(rename_to = this)]
                 self,
                 move |_| {
-                    let id = id.clone();
-                    this.act(async move { account::sign_out_device(&id).await });
+                    let (app, id) = (this.app.clone(), id.clone());
+                    this.act(async move { account::sign_out_device(&app, &id).await });
                 }
             ));
             line.add_suffix(&out);
@@ -223,26 +228,28 @@ impl Page {
         }
 
         let group = self.group("Signing In", "");
-        self.opens(&group, "Passkey", "Sign in on this computer without typing your password", "Add a Passkey", |app, over| drop(dialogs::add_passkey(app, over)));
+        if has_passkeys::<H>() {
+            self.opens(&group, "Passkey", "Sign in on this computer without typing your password", "Add a Passkey", |app, over| drop(dialogs::add_passkey(app, over)));
+        }
         for (id, name, created) in self.passkeys.borrow().iter() {
             // One added by an earlier version is named after its computer.
             let title = if name == "R3DBrowser" { "Passkey".to_string() } else { format!("Passkey of {name}") };
             let line = row(&title, &format!("Added {}", ago(*created, now)));
-            let remove = crate::password_manager::icon_button("user-trash-symbolic", "Remove");
+            let remove = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Remove").valign(gtk::Align::Center).css_classes(["flat"]).build();
             let id = id.clone();
             remove.connect_clicked(clone!(
                 #[weak(rename_to = this)]
                 self,
                 move |_| {
-                    let id = id.clone();
-                    this.act(async move { account::remove_passkey(&id).await });
+                    let (app, id) = (this.app.clone(), id.clone());
+                    this.act(async move { account::remove_passkey(&app, &id).await });
                 }
             ));
             line.add_suffix(&remove);
             group.add(&line);
         }
         self.opens(&group, "Password", "It also encrypts what you sync", "Change Password", |app, over| drop(dialogs::change_password(app, over)));
-        self.opens(&group, "Recovery key", "Keeps your data if you forget your password", "Show Recovery Key", |_, over| drop(dialogs::recovery_key(over)));
+        self.opens(&group, "Recovery key", "Keeps your data if you forget your password", "Show Recovery Key", |app, over| drop(dialogs::recovery_key(app, over)));
 
         let group = self.group("Account", "");
         let line = row("Sign out", "What was synced to this computer stays on it");

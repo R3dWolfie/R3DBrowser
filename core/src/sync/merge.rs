@@ -33,6 +33,10 @@ pub const KINDS: &[(Kind, &str, &str, &str)] = &[
 ];
 
 impl Kind {
+    /// The kinds that every version of the browser has. Cards, addresses and passkeys are only in
+    /// the Linux version.
+    pub const EVERYWHERE: &[Kind] = &[Kind::Bookmarks, Kind::History, Kind::Logins, Kind::Tabs];
+
     pub fn name(self) -> &'static str {
         KINDS.iter().find(|k| k.0 == self).expect("every kind is listed").1
     }

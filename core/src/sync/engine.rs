@@ -1,14 +1,13 @@
 //! One round of sync for one collection: fetch, compare, write here, send. The comparing,
 //! the encryption and the mirror's database all run on a background thread.
-use super::api::Api;
-use super::collections::{self, Item, Read};
+use super::Host;
+use super::api::{Api, Client};
+use super::collections::{self, Item, Read, blocking};
 use super::crypto::{self, Key, b64, un64};
-use super::keyring::Secrets;
 use super::merge::{self, Kind, Local, Remote, canonical};
 use super::mirror::{Known, Mirror};
-use crate::app::App;
-use anyhow::{Context, Result, anyhow, bail};
-use gtk::gio;
+use super::secrets::Secrets;
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
@@ -52,12 +51,8 @@ struct Prepared {
     unreadable: usize,
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    gio::spawn_blocking(work).await.map_err(|_| anyhow!("a background task stopped unexpectedly"))?
-}
-
 pub fn now() -> i64 {
-    gtk::glib::real_time() / 1000
+    glib::real_time() / 1000
 }
 
 /// Opens one record the server sent: its natural id and its value (neither for a deletion),
@@ -98,7 +93,12 @@ fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched:
     let keys = crypto::Collection::new(key, kind.name());
     let hash = |value: &Value| keys.fingerprint(&canonical(value));
     let mut mirror = Mirror::open(path)?;
-    let known = mirror.known(kind.name(), read.floor)?;
+    let mut known = mirror.known(kind.name(), read.floor)?;
+    // What is here and does not open is not missing: as if never agreed on, it is neither sent
+    // nor deleted, and what the server has of it takes its place.
+    for natural in &read.locked {
+        known.remove(&keys.id(natural));
+    }
 
     let mut local = HashMap::new();
     for Item { natural, value } in read.items {
@@ -148,7 +148,7 @@ fn prepare(kind: Kind, key: &Key, path: &Path, read: Read, first: bool, fetched:
 }
 
 /// Everything the server has in the collection that is newer than `since`, and its epoch.
-async fn fetch(api: &Api, token: &str, kind: Kind, mut since: i64) -> Result<(Vec<Value>, i64, String)> {
+async fn fetch<C: Client>(api: &Api<C>, token: &str, kind: Kind, mut since: i64) -> Result<(Vec<Value>, i64, String)> {
     let (mut records, mut size) = (Vec::new(), 0);
     loop {
         let mut answer = api.get(&format!("/v1/sync/{}?since={since}&limit={PAGE}", kind.name()), Some(token)).await?;
@@ -170,10 +170,14 @@ async fn fetch(api: &Api, token: &str, kind: Kind, mut since: i64) -> Result<(Ve
     }
 }
 
-pub async fn sync(app: &Rc<App>, api: &Api, secrets: &Secrets, key: Key, kind: Kind) -> Result<Done> {
-    let path = app.data_dir.join("sync.db");
+pub async fn sync<H: Host>(app: &Rc<H>, api: &Api<H::Client>, secrets: &Secrets, key: Key, kind: Kind) -> Result<Done> {
+    // What this version has no place for would look as if it had all been deleted here.
+    if !H::KINDS.contains(&kind) {
+        return Ok(Done::default());
+    }
+    let path = app.data_dir().join("sync.db");
     let name = kind.name();
-    let device = app.settings.borrow().sync_device.clone();
+    let device = app.settings().sync_device.clone();
     let mut done = Done::default();
     for _ in 0..ROUNDS {
         let (since, epoch) = blocking({
@@ -246,7 +250,7 @@ mod tests {
     use super::*;
 
     fn read(items: &[(&str, &str)]) -> Read {
-        Read { items: items.iter().map(|(natural, title)| Item { natural: natural.to_string(), value: json!({ "title": title }) }).collect(), floor: 0 }
+        Read { items: items.iter().map(|(natural, title)| Item { natural: natural.to_string(), value: json!({ "title": title }) }).collect(), locked: vec![], floor: 0 }
     }
 
     /// What the server would hand another device for a record this one sent.
@@ -256,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_change_keeps_the_time_it_was_noticed_and_reaches_the_other_device() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::testing::tempdir().unwrap();
         let (first, second, key) = (dir.path().join("first.db"), dir.path().join("second.db"), crypto::random::<32>());
         let time = |upload: &Upload| {
             let keys = crypto::Collection::new(&key, "bookmarks");
@@ -293,6 +297,7 @@ mod tests {
         // A server that marks a live record as deleted, to have every device delete it: the
         // record itself says otherwise, so nothing is deleted. Nor the other way round.
         Mirror::open(&second).unwrap().agree("bookmarks", &taken.agreed, None).unwrap();
+        let taken_before = taken.agreed;
         let had = prepare(Kind::Bookmarks, &key, &second, read(&[("https://a.test/", "A2")]), false, fetched.clone(), 9600).unwrap();
         assert!(had.apply.is_empty() && had.uploads.is_empty());
         let mut forged = fetched[0].clone();
@@ -319,6 +324,16 @@ mod tests {
             let refused = prepare(Kind::Bookmarks, &key, &second, read(&[("https://a.test/", "A2"), ("https://b.test/", "B")]), false, vec![record], 9950).unwrap();
             assert_eq!((refused.apply.len(), refused.unreadable), (0, 1));
         }
+        // One that is here but does not open, as a password that Windows no longer unlocks: it is
+        // not deleted elsewhere. What the server has of it is taken when it comes by.
+        let mirror = dir.path().join("locked.db");
+        Mirror::open(&mirror).unwrap().agree("bookmarks", &taken_before, None).unwrap();
+        let locked = || Read { locked: vec!["https://a.test/".into()], ..read(&[]) };
+        let kept = prepare(Kind::Bookmarks, &key, &mirror, locked(), false, vec![], 9960).unwrap();
+        assert!(kept.uploads.is_empty() && kept.apply.is_empty() && kept.agreed.is_empty());
+        assert_eq!(prepare(Kind::Bookmarks, &key, &mirror, locked(), false, fetched.clone(), 9960).unwrap().apply.len(), 1);
+        let gone = prepare(Kind::Bookmarks, &key, &mirror, read(&[]), false, vec![], 9960).unwrap();
+        assert_eq!(gone.uploads[0].record["deleted"], true, "one that is missing is deleted");
         // A record too large for the server is left out, and the others still go.
         let huge = "x".repeat(400_000);
         let sent = prepare(Kind::Bookmarks, &key, &first, read(&[("https://a.test/", "A2"), ("https://huge.test/", &huge)]), false, vec![], 9900).unwrap();
