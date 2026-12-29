@@ -109,6 +109,36 @@ pub enum Send {
     Always,
 }
 
+/// Asks whether reports of crashes may be sent by themselves. `yes` is called if so.
+pub fn may_send_reports(parent: &impl IsA<gtk::Window>, yes: impl Fn() + 'static) {
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(18).margin_bottom(18).margin_start(18).margin_end(18).build();
+    column.append(&gtk::Label::builder().label("Send Crash Reports?").xalign(0.0).css_classes(["heading"]).build());
+    let why = "When R3DBrowser crashes or freezes, it can send a short report by itself, so that it gets fixed: the version, \
+        your Windows and graphics card, and where in the program it happened. No pages, no history, nothing you typed, \
+        and nothing that says who you are. The settings can change this at any time.";
+    column.append(&gtk::Label::builder().label(why).wrap(true).xalign(0.0).build());
+    let buttons = gtk::Box::builder().spacing(8).halign(gtk::Align::End).build();
+    let (no, send) = (gtk::Button::with_label("No, Thanks"), gtk::Button::builder().label("Send Reports").css_classes(["suggested-action"]).build());
+    buttons.append(&no);
+    buttons.append(&send);
+    column.append(&buttons);
+    let window = adw::Window::builder().transient_for(parent).modal(true).title("R3DBrowser").default_width(460).resizable(false).content(&column).build();
+    no.connect_clicked(clone!(
+        #[weak]
+        window,
+        move |_| window.close()
+    ));
+    send.connect_clicked(clone!(
+        #[weak]
+        window,
+        move |_| {
+            yes();
+            window.close();
+        }
+    ));
+    window.present();
+}
+
 /// Asks whether to send crash reports, and shows them whole. `answer` gets `None` if the window
 /// was closed without one.
 pub fn crash_report(parent: &impl IsA<gtk::Window>, reports: &str, answer: impl Fn(Option<Send>) + 'static) {
@@ -118,7 +148,7 @@ pub fn crash_report(parent: &impl IsA<gtk::Window>, reports: &str, answer: impl 
     column.set_margin_start(18);
     column.set_margin_end(18);
     column.append(&gtk::Label::builder().label("Send a Crash Report?").xalign(0.0).css_classes(["heading"]).build());
-    let why = "R3DBrowser crashed. A report says which version crashed, on which Windows and graphics card, \
+    let why = "R3DBrowser crashed or froze. A report says which version it was, on which Windows and graphics card, \
         and where in the program. It holds no pages, history or anything you typed, and nothing that says who you are.";
     column.append(&gtk::Label::builder().label(why).wrap(true).xalign(0.0).build());
     let text = gtk::Label::builder().label(reports).xalign(0.0).yalign(0.0).selectable(true).can_focus(false).css_classes(["monospace"]).build();

@@ -1,5 +1,8 @@
 # Crash reports
 
+At its first start R3DBrowser asks once whether it may send crash reports by itself: **Send Reports**
+or **No, Thanks**. The settings can change that. Whoever does not say yes is asked when there is one:
+
 After a crash, R3DBrowser asks whether to send a report: **Send**, **Always Send** or
 **Don't Send**. Nothing is sent before that answer, and "Don't Send" lets that crash go.
 After "Always Send", reports go without asking, and a note says so, with a button that stops it.
@@ -19,7 +22,7 @@ Every field, and nothing else; the server refuses a report with any other
 | `process` | `R3DBrowser.exe`, or one of WebKit's: `WebKitWebProcess.exe` and so on |
 | `kind` | `crash` (the system saw it) or `panic` (our own code noticed something impossible) |
 | `code`, `module`, `module_version`, `offset` | `0xc0000005` in `WebKit2.dll` at `0x13a4f2c` |
-| `panic` | For a panic: the place in our source, then its message with every address, path and email address taken out |
+| `panic` | For a panic: the place in our source, then its message with every address, path and email address taken out. When the window froze: for how long, and where the program was stuck, as `frozen in WebKit2.dll+1a2b: for 7 s, ntdll.dll+9d3 WebKit2.dll+1a2b+3c4d` |
 | `date` | `2026-12-27`: the day, not the time |
 
 No page, address, history, path, user or computer name, and nothing typed. The question window
@@ -33,6 +36,11 @@ itself. The browser takes only those of programs in its own folder, from the las
 start and a few seconds after a page crashed. It remembers the last one it reported, in
 `crashes/last-seen` in its profile. Panics of its own code it notes in `crashes/` when they
 happen.
+
+A window that does not answer for five seconds is no crash for Windows, which only offers to close
+the program. A thread of the browser's own looks for that (`windows/src/freeze.rs`) and notes which
+calls the main thread was in: the names of the program files, some of which may be of other
+programs that put themselves into every window, and the places in them.
 
 ## Where it goes
 

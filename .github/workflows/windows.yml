@@ -154,6 +154,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture light_pages_are_darkened
+      - name: Test that a freeze is noted
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_freeze_is_noted
       - name: Test that a chosen file is read
         working-directory: windows
         timeout-minutes: 5

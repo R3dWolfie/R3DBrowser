@@ -8,6 +8,8 @@ release whose number is higher than its own.
 - Windows: sites are told whether the browser is dark, so those with a dark look of their own use it.
 - Windows: pages with much script respond faster. Whatever a page wanted done at once had to wait a
   sixtieth of a second for it, sometimes two.
+- Windows: the browser asks once, at its first start, whether it may send crash reports by itself. When its
+  window freezes, it notes where it was stuck, and offers to send that like a crash.
 - Windows: dark pages, as on Linux. Light sites are shown dark with a dark theme, always or never; the
   settings choose, and the lock in the address bar has a switch for one site.
 - A page shown dark is printed on white paper.

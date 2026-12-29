@@ -11,6 +11,7 @@ mod dialogs;
 mod downloads;
 mod extensions;
 mod fingerprint;
+mod freeze;
 mod icons;
 mod import;
 mod keys;
@@ -35,9 +36,9 @@ use shared::Shared;
 use gtk::{gio, glib};
 // What this version shares with the Linux one.
 use r3dbrowser_core::{address, history, settings, store};
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub const APP_ID: &str = "com.r3dwolfie.r3dbrowser";
 
@@ -76,6 +77,11 @@ fn find_gstreamer(data: &std::path::Path) {
     }
 }
 
+thread_local! {
+    /// What all windows share, for what comes from other threads.
+    static FIRST: RefCell<Weak<Shared>> = RefCell::default();
+}
+
 fn main() -> glib::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         println!("R3DBrowser {}", env!("CARGO_PKG_VERSION"));
@@ -112,6 +118,17 @@ fn main() -> glib::ExitCode {
         let shared = shared.get_or_init(|| {
             let browser = Browser::new(gtk, &data);
             browser.look_for_crashes(&[5]);
+            browser.ask_for_reports();
+            let first: &Rc<Shared> = &browser;
+            FIRST.set(Rc::downgrade(first));
+            freeze::watch(&data, || {
+                glib::MainContext::default().invoke(|| {
+                    let front = FIRST.with_borrow(Weak::upgrade).and_then(|shared| shared.front());
+                    if let Some(browser) = front {
+                        browser.look_for_crashes(&[1]);
+                    }
+                });
+            });
             browser.keep_updated();
             browser.offer_to_be_default();
             sync::start::<Shared>(&browser);

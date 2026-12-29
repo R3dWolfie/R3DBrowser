@@ -1398,9 +1398,34 @@ impl Browser {
                 if this.settings.borrow().send_crash_reports {
                     this.send_crashes(found);
                 } else {
-                    let text = "R3DBrowser crashed. A report would help fix it.";
+                    let froze = found.reports.iter().all(|report| report.panic.starts_with("frozen in "));
+                    let text = if froze { "R3DBrowser froze for a while. A report would help fix it." } else { "R3DBrowser crashed. A report would help fix it." };
                     this.note_with(text, "Send Report…", Some(Noted::Crashes(found)));
                 }
+            }
+        ));
+    }
+
+    /// Asks once whether reports may go by themselves. Whoever says no, or nothing, is asked when
+    /// there is one.
+    pub fn ask_for_reports(self: &Rc<Self>) {
+        if self.settings.borrow().asked_about_reports || self.settings.borrow().send_crash_reports {
+            return;
+        }
+        glib::timeout_add_local_once(std::time::Duration::from_secs(2), clone!(
+            #[weak(rename_to = this)]
+            self,
+            move || {
+                this.settings.borrow_mut().asked_about_reports = true;
+                this.save_settings();
+                dialogs::may_send_reports(&this.window, clone!(
+                    #[weak]
+                    this,
+                    move || {
+                        this.settings.borrow_mut().send_crash_reports = true;
+                        this.save_settings();
+                    }
+                ));
             }
         ));
     }
