@@ -91,6 +91,7 @@ pub fn open(browser: &Rc<Browser>) {
             });
         }
     ));
+    switch(&general, "Check spelling", "Of what you type, in the languages Windows is set to", "spell-check");
     page.add(&general);
 
     let looks = group("Appearance");

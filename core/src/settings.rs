@@ -107,6 +107,8 @@ pub struct Settings {
     pub block_third_party_cookies: bool,
     /// Answer cookie pop-ups with "reject".
     pub reject_cookies: bool,
+    /// Check the spelling of what is typed on pages, in the languages the system is set to.
+    pub spell_check: bool,
     /// Sites can differ, with "autoplay" in `permissions`.
     pub autoplay: Autoplay,
     /// Sites can go without, with "fingerprinting" in `permissions`. Private windows never do.
@@ -213,6 +215,7 @@ impl Default for Settings {
             https_only: false,
             block_third_party_cookies: true,
             reject_cookies: true,
+            spell_check: true,
             autoplay: Autoplay::BlockAudio,
             fingerprinting: Fingerprinting::Standard,
             permissions: BTreeMap::new(),

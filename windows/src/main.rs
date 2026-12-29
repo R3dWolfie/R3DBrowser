@@ -20,6 +20,7 @@ mod print;
 mod settings_window;
 mod shared;
 mod single;
+mod spelling;
 mod tab;
 mod tabs;
 mod update;

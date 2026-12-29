@@ -182,7 +182,6 @@ impl App {
         let mut languages: Vec<&str> = names.iter().filter_map(|n| n.split(['.', '@']).next()).filter(|n| n.len() == 5).collect();
         languages.dedup();
         this.context.set_spell_checking_languages(&languages);
-        this.context.set_spell_checking_enabled(true);
         let clicked = gio::SimpleAction::new("notification", Some(glib::VariantTy::new("(ut)").expect("a valid type")));
         clicked.connect_activate(clone!(
             #[weak]
@@ -477,6 +476,7 @@ impl App {
         self.apply_keys();
         self.web_settings.set_default_font_size(self.settings.borrow().font_size);
         self.web_settings.set_minimum_font_size(self.settings.borrow().min_font_size);
+        self.context.set_spell_checking_enabled(self.settings.borrow().spell_check);
         self.apply_to_containers();
         let windows = self.windows.borrow().clone();
         for window in windows {

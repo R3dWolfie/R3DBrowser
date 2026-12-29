@@ -8,7 +8,7 @@ use crate::tab::{Link, Tab};
 use crate::passwords::Vault;
 use crate::tabs::TabMenu;
 use crate::webkit::{Engine, Ref, Scripts, View};
-use crate::{address, crash, default_browser, dialogs, fingerprint, keys, password_window, settings_window, update};
+use crate::{address, crash, default_browser, dialogs, fingerprint, keys, password_window, settings_window, spelling, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -418,6 +418,12 @@ impl Browser {
                 _ => Autoplay::BlockAudio,
             }
         });
+        self.add_switch("spell-check", self.settings.borrow().spell_check, |this, on| {
+            this.settings.borrow_mut().spell_check = on;
+            if let Some(engine) = this.engine.get() {
+                engine.check_spelling(on.then(spelling::languages).as_deref());
+            }
+        });
         let dark = format!("{:?}", self.settings.borrow().dark_pages);
         self.add_choice("dark-pages", dark, |settings, dark| {
             if let Some(choice) = r3dbrowser_core::dark::CHOICES.iter().find(|choice| format!("{:?}", choice.1) == dark) {
@@ -696,6 +702,7 @@ impl Browser {
             let engine = Engine::new(&self.data.join("webkit"));
             engine.set_scripts(self.scripts());
             let settings = self.settings.borrow();
+            engine.check_spelling(settings.spell_check.then(spelling::languages).as_deref());
             let this = Rc::downgrade(self);
             let failed = move |why: &str| {
                 if let Some(this) = this.upgrade() {

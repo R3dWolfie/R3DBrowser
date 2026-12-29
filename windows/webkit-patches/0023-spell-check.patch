@@ -1,0 +1,543 @@
+What is typed is checked by Windows' own spell checker, in the user's languages.
+
+WebKit asks for every text field on every system, and its Windows port had nobody to answer. Now
+`TextCheckerWin.cpp` does, through `ISpellChecker`. The answers come from another program of Windows, so a
+thread of its own waits for them, and a page that needs one at once, for the menu under a misspelled word,
+gets none after a second. The dictionaries are opened with the first text that is typed.
+
+A word that is right in one of the languages is right, and a word in letters that none of them is written
+in is left alone.
+
+`WKTextCheckerSetSpellCheckingLanguages` names the languages. The menu loses "Spelling and Grammar", whose
+window Windows does not have, and offers fonts only where text can have one, as with GTK.
+
+diff --git a/Source/WTF/wtf/PlatformUse.h b/Source/WTF/wtf/PlatformUse.h
+index 3ac1f03..e9c130d 100644
+--- a/Source/WTF/wtf/PlatformUse.h
++++ b/Source/WTF/wtf/PlatformUse.h
+@@ -176,7 +176,7 @@
+ #define USE_IMLANG_FONT_LINK2 1
+ #endif
+ 
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+ #define USE_UNIFIED_TEXT_CHECKING 1
+ #endif
+ 
+diff --git a/Source/WebCore/page/ContextMenuController.cpp b/Source/WebCore/page/ContextMenuController.cpp
+index da76b27..6d52211 100644
+--- a/Source/WebCore/page/ContextMenuController.cpp
++++ b/Source/WebCore/page/ContextMenuController.cpp
+@@ -1023,6 +1023,20 @@ TextCheckingGuesses ContextMenuController::guessesForSpellingAndGrammarItems(Loc
+     if (guesses.misspelled || guesses.ungrammatical || !frame.selection().isCaret())
+         return guesses;
+ 
++#if PLATFORM(WIN)
++    // A click has only put the caret into the word. The caret says where, also in a form field, where
++    // a hit test ends at the field.
++    VisibleSelection word { frame.selection().selection().base() };
++    word.expandUsingGranularity(TextGranularity::WordGranularity);
++    if (auto wordRange = word.toNormalizedRange(); wordRange && !wordRange->collapsed()) {
++        auto wordGuesses = editor->guessesForMisspelledOrUngrammatical(*wordRange);
++        if (wordGuesses.misspelled || wordGuesses.ungrammatical) {
++            m_spellingAndGrammarTarget.emplace(createLiveRange(*wordRange), plainText(*wordRange));
++            return wordGuesses;
++        }
++    }
++#endif
++
+     if (!contextualClickSkippedWordSelection(protect(m_context.event()), editor))
+         return guesses;
+ 
+@@ -1512,7 +1526,7 @@ void ContextMenuController::populate()
+ #endif
+ #endif
+ 
+-#if !PLATFORM(GTK) && !PLATFORM(WPE)
++#if !PLATFORM(GTK) && !PLATFORM(WPE) && !PLATFORM(WIN)
+ #if !ENABLE(WRITING_TOOLS)
+             appendItem(*separatorItem(), m_contextMenu.get());
+ #endif
+@@ -1531,7 +1545,7 @@ void ContextMenuController::populate()
+             if (createAndAppendTransformationsSubMenu(transformationsMenuItem))
+                 appendItem(transformationsMenuItem, m_contextMenu.get());
+ #endif
+-#if PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+             bool shouldShowFontMenu = frame->editor().canEditRichly();
+ #else
+             bool shouldShowFontMenu = true;
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index a5de6da..14e27ba 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -57,6 +57,7 @@ list(APPEND WebKit_SOURCES
+     UIProcess/win/AutomationClientWin.cpp
+     UIProcess/win/AutomationSessionClientWin.cpp
+     UIProcess/win/PageClientImpl.cpp
++    UIProcess/win/TextCheckerWin.cpp
+     UIProcess/win/WebContextMenuProxyWin.cpp
+     UIProcess/win/WebPageProxyWin.cpp
+     UIProcess/win/WebPasteboardProxyWin.cpp
+diff --git a/Source/WebKit/UIProcess/API/C/WKTextChecker.cpp b/Source/WebKit/UIProcess/API/C/WKTextChecker.cpp
+index 3619476..18f02f2 100644
+--- a/Source/WebKit/UIProcess/API/C/WKTextChecker.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKTextChecker.cpp
+@@ -27,6 +27,7 @@
+ #include "WKTextChecker.h"
+ 
+ #include "TextChecker.h"
++#include "WKAPICast.h"
+ 
+ using namespace WebKit;
+ 
+@@ -34,3 +35,12 @@ void WKTextCheckerSetTestingMode(bool enabled)
+ {
+     TextChecker::setTestingMode(enabled);
+ }
++
++void WKTextCheckerSetSpellCheckingLanguages(WKStringRef languages)
++{
++#if PLATFORM(WIN)
++    TextChecker::setSpellCheckingLanguages(toWTFString(languages).split(','));
++#else
++    UNUSED_PARAM(languages);
++#endif
++}
+diff --git a/Source/WebKit/UIProcess/API/C/WKTextChecker.h b/Source/WebKit/UIProcess/API/C/WKTextChecker.h
+index 4bedb96..69df79d 100644
+--- a/Source/WebKit/UIProcess/API/C/WKTextChecker.h
++++ b/Source/WebKit/UIProcess/API/C/WKTextChecker.h
+@@ -34,6 +34,9 @@ extern "C" {
+ 
+ WK_EXPORT void WKTextCheckerSetTestingMode(bool enabled);
+ 
++/* Windows only. Checks what is typed in these languages, like "en-US,de-DE". Empty for no checking. */
++WK_EXPORT void WKTextCheckerSetSpellCheckingLanguages(WKStringRef languages);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/Source/WebKit/UIProcess/TextChecker.cpp b/Source/WebKit/UIProcess/TextChecker.cpp
+index 3631612..b4240cc 100644
+--- a/Source/WebKit/UIProcess/TextChecker.cpp
++++ b/Source/WebKit/UIProcess/TextChecker.cpp
+@@ -28,7 +28,7 @@
+ #include "config.h"
+ #include "TextChecker.h"
+ 
+-#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
++#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE) && !PLATFORM(WIN)
+ #include "TextCheckerState.h"
+ #include <WebCore/NotImplemented.h>
+ 
+diff --git a/Source/WebKit/UIProcess/TextChecker.h b/Source/WebKit/UIProcess/TextChecker.h
+index aeff773..c2a3bb7 100644
+--- a/Source/WebKit/UIProcess/TextChecker.h
++++ b/Source/WebKit/UIProcess/TextChecker.h
+@@ -73,6 +73,11 @@ public:
+     static Vector<String> loadedSpellCheckingLanguages();
+ #endif
+ 
++#if PLATFORM(WIN)
++    // Those Windows has a dictionary for. None switches it off.
++    static void setSpellCheckingLanguages(const Vector<String>&);
++#endif
++
+     static void continuousSpellCheckingEnabledStateChanged(bool);
+     static void grammarCheckingEnabledStateChanged(bool);
+     
+diff --git a/Source/WebKit/UIProcess/win/TextCheckerWin.cpp b/Source/WebKit/UIProcess/win/TextCheckerWin.cpp
+new file mode 100644
+index 0000000..08dff05
+--- /dev/null
++++ b/Source/WebKit/UIProcess/win/TextCheckerWin.cpp
+@@ -0,0 +1,388 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "TextChecker.h"
++
++#if PLATFORM(WIN)
++
++#include "TextCheckerCompletion.h"
++#include "TextCheckerState.h"
++#include "WebProcessPool.h"
++#include <WebCore/COMPtr.h>
++#include <WebCore/TextCheckerClient.h>
++#include <algorithm>
++#include <array>
++#include <objbase.h>
++#include <spellcheck.h>
++#include <unicode/uscript.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/RunLoop.h>
++#include <wtf/ThreadSafeRefCounted.h>
++#include <wtf/WorkQueue.h>
++#include <wtf/text/StringView.h>
++#include <wtf/threads/BinarySemaphore.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++// Windows' own spell checker, with the dictionaries and the words of the user that other programs
++// know, too. It is another program, reached through COM: a thread of its own waits for it.
++class WindowsSpellChecker {
++public:
++    static WindowsSpellChecker& singleton()
++    {
++        static NeverDestroyed<WindowsSpellChecker> checker;
++        return checker;
++    }
++
++    static WorkQueue& queue()
++    {
++        static NeverDestroyed<Ref<WorkQueue>> queue { WorkQueue::create("Spell checker"_s) };
++        return queue.get();
++    }
++
++    // All of these on the queue only.
++
++    // The dictionaries are opened with the first text to check.
++    void setLanguages(Vector<String>&& languages)
++    {
++        m_languages = WTF::move(languages);
++        m_dictionaries.clear();
++        m_areOpen = false;
++    }
++
++    Vector<TextCheckingResult> check(const String& text)
++    {
++        Vector<TextCheckingResult> results;
++        Vector<ULONG> seen;
++        auto characters = text.wideCharacters();
++        for (auto& dictionary : dictionaries()) {
++            COMPtr<IEnumSpellingError> errors;
++            if (FAILED(dictionary.checker->Check(characters.span().data(), &errors)) || !errors)
++                continue;
++            while (true) {
++                COMPtr<ISpellingError> error;
++                if (errors->Next(&error) != S_OK || !error)
++                    break;
++                ULONG start = 0;
++                ULONG length = 0;
++                if (!isMistake(*error) || FAILED(error->get_StartIndex(&start)) || FAILED(error->get_Length(&length)))
++                    continue;
++                if (!length || start >= text.length() || length > text.length() - start || seen.contains(start))
++                    continue;
++                seen.append(start);
++                // Windows knows an address when it is complete, but not while it is typed.
++                auto word = text.substring(start, length);
++                if (word.contains('@') || !isWrong(word))
++                    continue;
++                TextCheckingResult result;
++                result.type = TextCheckingType::Spelling;
++                result.range = CharacterRange(start, length);
++                results.append(WTF::move(result));
++            }
++        }
++        std::ranges::sort(results, { }, [](auto& result) {
++            return result.range.location;
++        });
++        return results;
++    }
++
++    Vector<String> guesses(const String& word)
++    {
++        constexpr size_t maximumGuesses = 5;
++        Vector<String> guesses;
++        for (auto* dictionary : dictionariesFor(word)) {
++            COMPtr<IEnumString> suggestions;
++            if (dictionary->checker->Suggest(word.wideCharacters().span().data(), &suggestions) != S_OK || !suggestions)
++                continue;
++            LPOLESTR suggestion = nullptr;
++            while (guesses.size() < maximumGuesses && suggestions->Next(1, &suggestion, nullptr) == S_OK) {
++                String guess { suggestion };
++                CoTaskMemFree(suggestion);
++                if (!guesses.contains(guess))
++                    guesses.append(WTF::move(guess));
++            }
++        }
++        return guesses;
++    }
++
++    void learn(const String& word)
++    {
++        // One dictionary that knows it is enough.
++        if (auto dictionaries = dictionariesFor(word); !dictionaries.isEmpty())
++            dictionaries.first()->checker->Add(word.wideCharacters().span().data());
++    }
++
++    void ignore(const String& word)
++    {
++        if (auto dictionaries = dictionariesFor(word); !dictionaries.isEmpty())
++            dictionaries.first()->checker->Ignore(word.wideCharacters().span().data());
++    }
++
++private:
++    struct Dictionary {
++        COMPtr<ISpellChecker> checker;
++        // What its language is written in.
++        Vector<UScriptCode> scripts;
++    };
++
++    Vector<Dictionary>& dictionaries()
++    {
++        if (m_areOpen)
++            return m_dictionaries;
++        m_areOpen = true;
++
++        static const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++        COMPtr<ISpellCheckerFactory> factory;
++        if (FAILED(initialized) || FAILED(CoCreateInstance(__uuidof(SpellCheckerFactory), nullptr, CLSCTX_INPROC_SERVER, __uuidof(ISpellCheckerFactory), reinterpret_cast<void**>(&factory))))
++            return m_dictionaries;
++        for (auto& language : m_languages) {
++            auto name = language.wideCharacters();
++            BOOL isSupported = FALSE;
++            COMPtr<ISpellChecker> checker;
++            if (FAILED(factory->IsSupported(name.span().data(), &isSupported)) || !isSupported || FAILED(factory->CreateSpellChecker(name.span().data(), &checker)))
++                continue;
++            std::array<UScriptCode, 8> scripts;
++            UErrorCode status = U_ZERO_ERROR;
++            auto count = uscript_getCode(makeUTF8CString(language).legacyCStringPointer(), scripts.data(), scripts.size(), &status);
++            Vector<UScriptCode> known;
++            if (U_SUCCESS(status) && count > 0)
++                known.append(std::span { scripts }.first(count));
++            else
++                known.append(USCRIPT_LATIN);
++            m_dictionaries.append({ WTF::move(checker), WTF::move(known) });
++        }
++        return m_dictionaries;
++    }
++
++    // Those that can judge the word: a dictionary for English takes every word in Hebrew for wrong.
++    Vector<Dictionary*> dictionariesFor(const String& word)
++    {
++        auto script = USCRIPT_COMMON;
++        for (auto character : StringView { word }.codePoints()) {
++            UErrorCode status = U_ZERO_ERROR;
++            script = uscript_getScript(character, &status);
++            if (U_SUCCESS(status) && script != USCRIPT_COMMON && script != USCRIPT_INHERITED)
++                break;
++        }
++        Vector<Dictionary*> judges;
++        for (auto& dictionary : dictionaries()) {
++            if (dictionary.scripts.contains(script))
++                judges.append(&dictionary);
++        }
++        return judges;
++    }
++
++    // A word that is right in one of the user's languages is right.
++    bool isWrong(const String& word)
++    {
++        auto judges = dictionariesFor(word);
++        return !judges.isEmpty() && std::ranges::all_of(judges, [&](auto* dictionary) {
++            COMPtr<IEnumSpellingError> errors;
++            COMPtr<ISpellingError> error;
++            return SUCCEEDED(dictionary->checker->Check(word.wideCharacters().span().data(), &errors)) && errors
++                && errors->Next(&error) == S_OK && error && isMistake(*error);
++        });
++    }
++
++    // A word that is there twice is none.
++    static bool isMistake(ISpellingError& error)
++    {
++        auto action = CORRECTIVE_ACTION_NONE;
++        return SUCCEEDED(error.get_CorrectiveAction(&action)) && (action == CORRECTIVE_ACTION_GET_SUGGESTIONS || action == CORRECTIVE_ACTION_REPLACE);
++    }
++
++    Vector<String> m_languages;
++    Vector<Dictionary> m_dictionaries;
++    bool m_areOpen { false };
++};
++
++// For the questions a page waits for. Without an answer in time, nothing is wrong.
++template<typename Result> static Result ask(Function<Result(WindowsSpellChecker&)>&& question)
++{
++    struct Answer : ThreadSafeRefCounted<Answer> {
++        BinarySemaphore given;
++        Result result;
++    };
++    Ref answer = adoptRef(*new Answer);
++    WindowsSpellChecker::queue().dispatch([answer, question = WTF::move(question)] {
++        answer->result = question(WindowsSpellChecker::singleton());
++        answer->given.signal();
++    });
++    if (!answer->given.waitFor(1_s))
++        return { };
++    return WTF::move(answer->result);
++}
++
++static OptionSet<TextCheckerState>& checkerState()
++{
++    static OptionSet<TextCheckerState> textCheckerState;
++    return textCheckerState;
++}
++
++OptionSet<TextCheckerState> TextChecker::state()
++{
++    return checkerState();
++}
++
++void TextChecker::setSpellCheckingLanguages(const Vector<String>& languages)
++{
++    WindowsSpellChecker::queue().dispatch([languages = languages]() mutable {
++        WindowsSpellChecker::singleton().setLanguages(WTF::move(languages));
++    });
++    setContinuousSpellCheckingEnabled(!languages.isEmpty());
++}
++
++void TextChecker::setTestingMode(bool)
++{
++}
++
++bool TextChecker::isTestingMode()
++{
++    return false;
++}
++
++bool TextChecker::isContinuousSpellCheckingAllowed()
++{
++    return true;
++}
++
++bool TextChecker::setContinuousSpellCheckingEnabled(bool enabled)
++{
++    if (checkerState().contains(TextCheckerState::ContinuousSpellCheckingEnabled) == enabled)
++        return false;
++    checkerState().set(TextCheckerState::ContinuousSpellCheckingEnabled, enabled);
++    WebProcessPool::notifyProcessPoolsTextCheckerStateChanged();
++    return true;
++}
++
++void TextChecker::setGrammarCheckingEnabled(bool)
++{
++}
++
++void TextChecker::continuousSpellCheckingEnabledStateChanged(bool enabled)
++{
++    checkerState().set(TextCheckerState::ContinuousSpellCheckingEnabled, enabled);
++}
++
++void TextChecker::grammarCheckingEnabledStateChanged(bool)
++{
++}
++
++SpellDocumentTag TextChecker::uniqueSpellDocumentTag(WebPageProxy*)
++{
++    return { };
++}
++
++void TextChecker::closeSpellDocumentWithTag(SpellDocumentTag)
++{
++}
++
++void TextChecker::checkSpellingOfString(SpellDocumentTag tag, StringView text, int32_t& misspellingLocation, int32_t& misspellingLength)
++{
++    misspellingLocation = -1;
++    misspellingLength = 0;
++    auto results = checkTextOfParagraph(tag, text, 0, TextCheckingType::Spelling, false);
++    if (results.isEmpty())
++        return;
++    misspellingLocation = results.first().range.location;
++    misspellingLength = results.first().range.length;
++}
++
++void TextChecker::checkGrammarOfString(SpellDocumentTag, StringView, Vector<GrammarDetail>&, int32_t&, int32_t&)
++{
++}
++
++bool TextChecker::spellingUIIsShowing()
++{
++    return false;
++}
++
++void TextChecker::toggleSpellingUIIsShowing()
++{
++}
++
++void TextChecker::updateSpellingUIWithMisspelledWord(SpellDocumentTag, const String&)
++{
++}
++
++void TextChecker::updateSpellingUIWithGrammarString(SpellDocumentTag, const String&, const GrammarDetail&)
++{
++}
++
++void TextChecker::getGuessesForWord(SpellDocumentTag, const String& word, const String&, int32_t, Vector<String>& guesses, bool)
++{
++    guesses = ask<Vector<String>>([word](auto& checker) {
++        return checker.guesses(word);
++    });
++}
++
++void TextChecker::learnWord(SpellDocumentTag, const String& word)
++{
++    WindowsSpellChecker::queue().dispatch([word] {
++        WindowsSpellChecker::singleton().learn(word);
++    });
++}
++
++void TextChecker::ignoreWord(SpellDocumentTag, const String& word)
++{
++    WindowsSpellChecker::queue().dispatch([word] {
++        WindowsSpellChecker::singleton().ignore(word);
++    });
++}
++
++void TextChecker::requestCheckingOfString(Ref<TextCheckerCompletion>&& completion, int32_t)
++{
++    if (!completion->textCheckingRequestData().checkingTypes().contains(TextCheckingType::Spelling)) {
++        completion->didCancelCheckingText();
++        return;
++    }
++    auto text = completion->textCheckingRequestData().text();
++    WindowsSpellChecker::queue().dispatch([text = WTF::move(text), completion = WTF::move(completion)]() mutable {
++        auto results = WindowsSpellChecker::singleton().check(text);
++        RunLoop::mainSingleton().dispatch([results = WTF::move(results), completion = WTF::move(completion)] {
++            completion->didFinishCheckingText(results);
++        });
++    });
++}
++
++void TextChecker::requestExtendedCheckingOfString(Ref<TextCheckerCompletion>&& completion, int32_t)
++{
++    completion->didCancelCheckingText();
++}
++
++Vector<TextCheckingResult> TextChecker::checkTextOfParagraph(SpellDocumentTag, StringView text, int32_t, OptionSet<TextCheckingType> checkingTypes, bool)
++{
++    if (!checkingTypes.contains(TextCheckingType::Spelling))
++        return { };
++    return ask<Vector<TextCheckingResult>>([text = text.toString()](auto& checker) {
++        return checker.check(text);
++    });
++}
++
++} // namespace WebKit
++
++#endif // PLATFORM(WIN)

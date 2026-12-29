@@ -9,6 +9,9 @@ release whose number is higher than its own.
 - Windows: dark pages, as on Linux. Light sites are shown dark with a dark theme, always or never; the
   settings choose, and the lock in the address bar has a switch for one site.
 - A page shown dark is printed on white paper.
+- Windows: what you type is checked for spelling by Windows itself, in the languages of your list there. A
+  right click on a marked word offers corrections, and "Learn Spelling" adds it to your own words.
+- Spell checking can be switched off in the settings.
 
 ## 0.3.0 (29 December 2026)
 

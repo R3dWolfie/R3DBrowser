@@ -951,6 +951,7 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         let app = app.clone();
         move |size| app.change(|s| s.reader_text_size = size as u32)
     }));
+    group.add(&switch(app, "Check spelling", "Of what you type, in the languages your system is set to", |s| s.spell_check, |s, on| s.spell_check = on));
     page
 }
 

@@ -66,6 +66,8 @@ api! {
     WKPreferencesSetDeveloperExtrasEnabled(Ref, bool);
     WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(Ref, bool);
     WKPreferencesSetFullScreenEnabled(Ref, bool);
+    WKPreferencesSetAsynchronousSpellCheckingEnabled(Ref, bool);
+    WKTextCheckerSetSpellCheckingLanguages(Ref);
     WKPageConfigurationCreate() -> Ref;
     WKPageConfigurationSetWebsiteDataStore(Ref, Ref);
     WKPageConfigurationSetContext(Ref, Ref);
@@ -745,6 +747,7 @@ impl Engine {
         wk!(WKPreferencesSetDeveloperExtrasEnabled(preferences.0, true));
         wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, false)); // No pop-ups without a click.
         wk!(WKPreferencesSetFullScreenEnabled(preferences.0, true));
+        wk!(WKPreferencesSetAsynchronousSpellCheckingEnabled(preferences.0, true)); // Typing does not wait for it.
 
         let content = Owned(wk!(WKUserContentControllerCreate()));
         let configuration = Self::configure(&store, &context, &preferences, &content);
@@ -772,6 +775,11 @@ impl Engine {
             wk!(WKWebsiteDataStoreEnableDefaultNetworkProxySettings(store.0));
             Self::configure(&store, &self.context, &self.preferences, &self.content)
         }).0
+    }
+
+    /// Checks what is typed in these languages, like "en-US,de-DE", or not at all.
+    pub fn check_spelling(&self, languages: Option<&str>) {
+        wk!(WKTextCheckerSetSpellCheckingLanguages(string(languages.unwrap_or_default()).0));
     }
 
     /// Forgets the cookies and site data of private windows. For when the last one has closed.
