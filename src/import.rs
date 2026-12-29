@@ -259,85 +259,12 @@ fn has_table(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.table_exists(None, name)?)
 }
 
-/// Adds another line to an address.
-fn add_line(street: &mut String, line: &str) {
-    if !line.is_empty() {
-        street.push_str(if street.is_empty() { "" } else { "\n" });
-        street.push_str(line);
-    }
-}
-
-fn is_useful(address: &Address) -> bool {
-    !address.name.is_empty() || !address.organization.is_empty() || !address.street.is_empty()
-}
-
 fn chromium_addresses(profile: &Path) -> Result<Vec<Address>> {
     let path = profile.join("Web Data");
     if !path.exists() {
         return Ok(vec![]);
     }
-    let s = snapshot(&path)?;
-    let mut out = Vec::new();
-    // One row per detail. Before 2024 the browser's own addresses and those of the Google account
-    // were kept apart, in tables of the same shape.
-    for table in ["address_type_tokens", "local_addresses_type_tokens", "contact_info_type_tokens"] {
-        if !has_table(&s.db, table)? {
-            continue;
-        }
-        let all = rows(&s.db, &format!("SELECT guid, type, value FROM {table} ORDER BY guid, type"), |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
-        })?;
-        for details in all.chunk_by(|a, b| a.0 == b.0) {
-            let mut address = Address::default();
-            for (_, kind, value) in details {
-                // The numbers are those of `FieldType` in Chromium's field_types.h.
-                match kind {
-                    7 => address.name = value.clone(),
-                    9 => address.email = value.clone(),
-                    14 => address.phone = value.clone(),
-                    33 => address.city = value.clone(),
-                    34 => address.region = value.clone(),
-                    35 => address.postcode = value.clone(),
-                    36 => address.country = value.to_uppercase(),
-                    60 => address.organization = value.clone(),
-                    77 => address.street = value.clone(),
-                    81 => add_line(&mut address.street, value), // A suburb or district.
-                    _ => {}
-                }
-            }
-            out.push(address);
-        }
-    }
-    // Until 2023: one row per address, with the name, e-mail and phone in tables of their own.
-    if has_table(&s.db, "autofill_profiles")? {
-        out.extend(rows(
-            &s.db,
-            "SELECT company_name, street_address, dependent_locality, city, state, zipcode, country_code,
-                 (SELECT full_name FROM autofill_profile_names n WHERE n.guid=p.guid),
-                 (SELECT email FROM autofill_profile_emails e WHERE e.guid=p.guid),
-                 (SELECT number FROM autofill_profile_phones t WHERE t.guid=p.guid)
-             FROM autofill_profiles p",
-            |r| {
-                let text = |i: usize| Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(i)?.unwrap_or_default());
-                let mut address = Address {
-                    id: String::new(),
-                    organization: text(0)?,
-                    street: text(1)?,
-                    city: text(3)?,
-                    region: text(4)?,
-                    postcode: text(5)?,
-                    country: text(6)?.to_uppercase(),
-                    name: text(7)?,
-                    email: text(8)?,
-                    phone: text(9)?,
-                };
-                add_line(&mut address.street, &text(2)?);
-                Ok(address)
-            },
-        )?);
-    }
-    out.retain(is_useful);
-    Ok(out)
+    Ok(r3dbrowser_core::wallet::chromium_addresses(&snapshot(&path)?.db)?)
 }
 
 fn chromium_cards(profile: &Path, keys: &[[u8; 16]], out: &mut Vec<Card>) -> Result<()> {
@@ -573,29 +500,7 @@ fn firefox_autofill(profile: &Path) -> Result<Value> {
 }
 
 fn firefox_addresses(profile: &Path) -> Result<Vec<Address>> {
-    let json = firefox_autofill(profile)?;
-    let read = |entry: &Value| {
-        let text = |name: &str| entry[name].as_str().unwrap_or_default().trim().to_string();
-        // Until 2023 a name was only kept in parts.
-        let parts = ["given-name", "additional-name", "family-name"].map(text);
-        let parts = parts.iter().filter(|p| !p.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ");
-        let mut address = Address {
-            id: String::new(),
-            name: Some(text("name")).filter(|n| !n.is_empty()).unwrap_or(parts),
-            organization: text("organization"),
-            street: text("street-address"),
-            city: text("address-level2"),
-            region: text("address-level1"),
-            postcode: text("postal-code"),
-            country: text("country").to_uppercase(),
-            phone: text("tel"),
-            email: text("email"),
-        };
-        add_line(&mut address.street, &text("address-level3"));
-        address
-    };
-    // Deleted entries stay in the file with nothing but their number.
-    Ok(json["addresses"].as_array().into_iter().flatten().map(read).filter(is_useful).collect())
+    Ok(r3dbrowser_core::wallet::firefox_addresses(&firefox_autofill(profile)?))
 }
 
 fn firefox_cards(profile: &Path, out: &mut Vec<Card>) -> Result<()> {

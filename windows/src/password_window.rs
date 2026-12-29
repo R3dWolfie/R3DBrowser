@@ -570,6 +570,7 @@ impl Manager {
         if !found.logins.is_empty() || found.kept_back + found.locked == 0 {
             self.kept(&found.logins, profile.browser);
         }
+        self.keep_wallet(&found, profile.browser);
         if found.kept_back > 0 {
             let browser = profile.browser;
             let heading = format!("{browser} Keeps Its Passwords to Itself");
@@ -580,6 +581,24 @@ impl Manager {
             }
         } else if found.locked > 0 {
             self.toast(&format!("{} of {} could not be unlocked", many(found.locked, "password"), profile.browser));
+        }
+    }
+
+    /// Keeps the addresses and cards that came with an import, and says what did not come.
+    fn keep_wallet(self: &Rc<Self>, found: &import::Found, browser: &str) {
+        let kept = self.with(|vault| {
+            let before = (vault.addresses()?.len(), vault.cards()?.len());
+            found.addresses.iter().try_for_each(|address| vault.save_address(address))?;
+            found.cards.iter().try_for_each(|card| vault.save_card(card))?;
+            Ok((vault.addresses()?.len() - before.0, vault.cards()?.len() - before.1))
+        });
+        if let Some((addresses, cards)) = kept.filter(|new| *new != (0, 0)) {
+            let parts = [(addresses, "address"), (cards, "card")].into_iter().filter(|(count, _)| *count > 0).map(|(count, one)| if one == "address" && count != 1 { format!("{count} addresses") } else { many(count, one) });
+            self.toast(&format!("Imported {} from {browser}", parts.collect::<Vec<_>>().join(" and ")));
+            self.refresh();
+        }
+        if found.cards_left > 0 {
+            self.toast(&format!("{browser} keeps {} to itself. No other program can read {}", many(found.cards_left, "card"), if found.cards_left == 1 { "it" } else { "them" }));
         }
     }
 

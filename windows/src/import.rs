@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use gtk::glib;
 use r3dbrowser_core::firefox;
 use serde_json::Value;
+use r3dbrowser_core::wallet::{Address, Card};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -35,6 +36,10 @@ pub struct Found {
     pub kept_back: usize,
     /// Those that do not open for another reason.
     pub locked: usize,
+    pub addresses: Vec<Address>,
+    pub cards: Vec<Card>,
+    /// Cards their browser keeps for itself, or that do not open: they stay where they are.
+    pub cards_left: usize,
 }
 
 /// Below the folder for programs' data on this computer, or the one that goes along to others.
@@ -91,10 +96,18 @@ pub fn folders() -> Vec<PathBuf> {
 /// Blocking: off the main thread. `private` is an empty folder in the profile, for copies.
 pub fn read(profile: &Profile, private: &Path, primary_password: &str) -> Result<Found> {
     match profile.kind {
-        Kind::Chromium => chromium(&profile.path, private),
+        Kind::Chromium => {
+            let mut found = chromium(&profile.path, private)?;
+            // Besides the passwords, and no reason to lose those if it cannot be read.
+            let _ = chromium_wallet(&profile.path, private, &mut found);
+            Ok(found)
+        }
         Kind::Firefox => {
             let (logins, locked) = firefox::logins(&profile.path, private, primary_password, nss)?;
-            Ok(Found { logins, kept_back: 0, locked })
+            // Firefox locks the numbers of its cards as it does passwords; they are not read here.
+            let autofill = profile.path.join("autofill-profiles.json");
+            let addresses = if autofill.is_file() { r3dbrowser_core::wallet::firefox_addresses(&json(&autofill)) } else { vec![] };
+            Ok(Found { logins, locked, addresses, ..Found::default() })
         }
     }
 }
@@ -168,6 +181,39 @@ fn chromium(profile: &Path, private: &Path) -> Result<Found> {
     Ok(found)
 }
 
+/// The addresses and cards of a relative of Chromium. Addresses are not locked. A card's number is
+/// locked as a password is: what the browser keeps for itself (app-bound encryption) stays there.
+fn chromium_wallet(profile: &Path, private: &Path, found: &mut Found) -> Result<()> {
+    let copy = private.join("web-data");
+    std::fs::copy(profile.join("Web Data"), &copy)?;
+    let db = rusqlite::Connection::open(&copy)?;
+    found.addresses = r3dbrowser_core::wallet::chromium_addresses(&db)?;
+    let mut query = db.prepare("SELECT name_on_card, expiration_month, expiration_year, card_number_encrypted FROM credit_cards")?;
+    let rows = query.query_map([], |row| {
+        let name = row.get::<_, Option<String>>(0)?.unwrap_or_default();
+        Ok((Card { name, month: row.get(1)?, year: row.get(2)?, ..Card::default() }, row.get::<_, Vec<u8>>(3)?))
+    })?;
+    let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut key = None;
+    for (card, secret) in rows {
+        let plain = match secret.split_at_checked(3) {
+            Some((b"v10" | b"v11", sealed)) => {
+                if key.is_none() {
+                    key = chromium_key(profile).ok();
+                }
+                key.as_ref().and_then(|key| open(key, sealed))
+            }
+            Some((b"v20", _)) | None => None,
+            _ => unlock(&secret, b""), // As it was until 2020.
+        };
+        match plain.and_then(|number| String::from_utf8(number).ok()).filter(|number| r3dbrowser_core::wallet::valid_number(number)) {
+            Some(number) => found.cards.push(Card { number, ..card }),
+            None => found.cards_left += 1,
+        }
+    }
+    Ok(())
+}
+
 /// AES-GCM, after the 12 bytes that start it off.
 fn open(key: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     let (nonce, sealed) = sealed.split_at_checked(12)?;
@@ -233,6 +279,19 @@ mod tests {
         let state = serde_json::json!({ "os_crypt": { "encrypted_key": glib::base64_encode(&locked).as_str() }, "profile": { "info_cache": { "Default": { "name": "Mine" }, "Profile 1": { "name": "Work" } } } });
         std::fs::write(edge.join("Local State"), state.to_string()).unwrap();
 
+        // Addresses, which are not locked, and cards, whose numbers are locked as passwords are.
+        let db = rusqlite::Connection::open(edge.join("Default").join("Web Data")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE address_type_tokens(guid, type, value);
+             INSERT INTO address_type_tokens VALUES('a', 7, 'R3d Wolfie'), ('a', 77, '1 Den Road'), ('a', 33, 'Cork'), ('a', 36, 'ie');
+             CREATE TABLE credit_cards(name_on_card, expiration_month, expiration_year, card_number_encrypted);",
+        )
+        .unwrap();
+        for (name, number) in [("Ours", seal(&key, b"v10", "4111111111111111")), ("Chrome's", seal(&key, b"v20", "5555555555554444")), ("Broken", seal(&[1; 32], b"v10", "4111111111111111"))] {
+            db.execute("INSERT INTO credit_cards VALUES(?1, 4, 2030, ?2)", rusqlite::params![name, number]).unwrap();
+        }
+        drop(db);
+
         let all = profiles(&[home.path().into()]);
         assert_eq!(all.iter().map(|p| (p.browser, p.name.as_str())).collect::<Vec<_>>(), [("Edge", "Mine"), ("Edge", "Work")]);
         let private = Private::new(home.path()).unwrap();
@@ -240,6 +299,11 @@ mod tests {
         let logins: Vec<_> = found.logins.iter().map(|l| (l.origin.as_str(), l.username.as_str(), l.password.as_str())).collect();
         assert_eq!(logins, [("https://a.test", "me", "hünter2"), ("https://old.test", "me", "older")]);
         assert_eq!((found.kept_back, found.locked), (1, 1));
+        assert_eq!(found.addresses.iter().map(|a| (a.name.as_str(), a.street.as_str(), a.country.as_str())).collect::<Vec<_>>(), [("R3d Wolfie", "1 Den Road", "IE")]);
+        assert_eq!(found.cards.iter().map(|c| (c.name.as_str(), c.number.as_str(), c.month, c.year)).collect::<Vec<_>>(), [("Ours", "4111111111111111", 4, 2030)]);
+        assert_eq!(found.cards_left, 2, "what Chrome keeps for itself, and what does not open, stay there");
+        let other = read(&all[1], private.path(), "").unwrap();
+        assert!(other.addresses.is_empty() && other.cards.is_empty() && other.logins.len() == 2, "a profile without them still gives its passwords");
         let copies = private.path().to_path_buf();
         drop(private);
         assert!(!copies.exists(), "no copy is left");
