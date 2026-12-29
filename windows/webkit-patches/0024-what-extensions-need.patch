@@ -1,0 +1,614 @@
+What a browser needs to run extensions, in the C interface: pages of an address scheme of its own, scripts and
+style sheets for the pages that match a pattern, single cookies, what a page loads, headers of a request,
+and pages that may read from other places.
+
+All of it is in WebKit, where the Mac, GTK and WPE versions reach it through interfaces of their own. These
+are wrappers and nothing more, in files that WebKit does not have, so that a newer WebKit rarely touches them.
+
+Two things in files of WebKit's own: only the Mac version gave a page the handlers of address schemes that its
+configuration has (WebView.cpp), and an extension's style sheet did nothing in a page that has none itself
+(FrameLoader.cpp).
+
+diff --git a/Source/WebCore/loader/FrameLoader.cpp b/Source/WebCore/loader/FrameLoader.cpp
+index c03bc42..7f947e1 100644
+--- a/Source/WebCore/loader/FrameLoader.cpp
++++ b/Source/WebCore/loader/FrameLoader.cpp
+@@ -147,6 +147,7 @@
+ #include "SerializedScriptValue.h"
+ #include "Settings.h"
+ #include "ShouldTreatAsContinuingLoad.h"
++#include "StyleDocumentScope.h"
+ #include "StyleTreeResolver.h"
+ #include "SubframeLoader.h"
+ #include "SubresourceLoader.h"
+@@ -155,6 +156,7 @@
+ #include "UnloadCountIncrementer.h"
+ #include "UserContentController.h"
+ #include "UserGestureIndicator.h"
++#include "UserStyleSheet.h"
+ #include "ViewTransition.h"
+ #include "WindowFeatures.h"
+ #include "XMLDocumentParser.h"
+@@ -963,6 +965,17 @@ void FrameLoader::didBeginDocument(bool dispatch, LocalDOMWindow* previousWindow
+     Ref document = *frame->document();
+     document->setReadyState(Document::ReadyState::Loading);
+ 
++    // Added sheets of the author's level join the page's own when those are gone through, and a
++    // page without any never asks for that.
++    if (RefPtr userContentProvider = frame->userContentProvider()) {
++        bool hasAuthorStyleSheet = false;
++        userContentProvider->forEachUserStyleSheet([&](const UserStyleSheet& sheet) {
++            hasAuthorStyleSheet |= sheet.level() == UserStyleLevel::Author;
++        });
++        if (hasAuthorStyleSheet)
++            protect(document->styleScope())->didChangeExtensionStyleSheets();
++    }
++
+     if (dispatch)
+         dispatchDidClearWindowObjectsInAllWorlds();
+ 
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 14e27ba..725c2bc 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -34,6 +34,7 @@ list(APPEND WebKit_SOURCES
+     Shared/win/NativeWebWheelEventWin.cpp
+     Shared/win/WebEventFactory.cpp
+ 
++    UIProcess/API/C/win/WKExtensionSupport.cpp
+     UIProcess/API/C/win/WKView.cpp
+ 
+     UIProcess/API/win/APIContentRuleListStoreWin.cpp
+@@ -120,6 +121,7 @@ list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
+ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
+     Shared/API/c/win/WKBaseWin.h
+ 
++    UIProcess/API/C/win/WKExtensionSupport.h
+     UIProcess/API/C/win/WKView.h
+ )
+ 
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.cpp b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.cpp
+new file mode 100644
+index 0000000..b7b35e5
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.cpp
+@@ -0,0 +1,399 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "WKExtensionSupport.h"
++
++#include "APIArray.h"
++#include "APIContentWorld.h"
++#include "APIDictionary.h"
++#include "APIHTTPCookieStore.h"
++#include "APINavigationAction.h"
++#include "APIPageConfiguration.h"
++#include "APIResourceLoadClient.h"
++#include "APIString.h"
++#include "APIURLRequest.h"
++#include "APIUserScript.h"
++#include "APIUserStyleSheet.h"
++#include "ImageOptions.h"
++#include "InjectUserScriptImmediately.h"
++#include "JavaScriptEvaluationResultUIProcess.h"
++#include "ResourceLoadInfo.h"
++#include "RunJavaScriptParameters.h"
++#include "WKAPICast.h"
++#include "WebPageProxy.h"
++#include "WebProcessPool.h"
++#include "WebURLSchemeHandler.h"
++#include "WebURLSchemeTask.h"
++#include "WebUserContentControllerProxy.h"
++#include <WebCore/Cookie.h>
++#include <WebCore/ExceptionDetails.h>
++#include <WebCore/HTTPHeaderNames.h>
++#include <WebCore/ResourceError.h>
++#include <WebCore/ResourceResponse.h>
++#include <WebCore/RunJavaScriptParameters.h>
++#include <WebCore/ShareableBitmap.h>
++#include <WebCore/SharedBuffer.h>
++#include <wtf/NeverDestroyed.h>
++
++using namespace WebKit;
++
++namespace {
++
++class CallbackURLSchemeHandler final : public WebURLSchemeHandler {
++public:
++    static Ref<CallbackURLSchemeHandler> create(WKURLSchemeTaskCallback callback, const void* clientInfo)
++    {
++        return adoptRef(*new CallbackURLSchemeHandler(callback, clientInfo));
++    }
++
++private:
++    CallbackURLSchemeHandler(WKURLSchemeTaskCallback callback, const void* clientInfo)
++        : m_callback(callback)
++        , m_clientInfo(clientInfo)
++    {
++    }
++
++    void platformStartTask(WebPageProxy& page, WebURLSchemeTask& task) final
++    {
++        auto request = task.request();
++        Ref origin = API::String::create(request.httpHeaderField(WebCore::HTTPHeaderName::Origin));
++        Ref apiRequest = API::URLRequest::create(request);
++        m_callback(toAPI(&page), toAPI(static_cast<API::Object*>(&task)), toAPI(apiRequest.ptr()), toAPI(origin.ptr()), m_clientInfo);
++    }
++
++    void platformStopTask(WebPageProxy&, WebURLSchemeTask&) final
++    {
++    }
++
++    const WKURLSchemeTaskCallback m_callback;
++    const void* const m_clientInfo;
++};
++
++class CallbackResourceLoadClient final : public API::ResourceLoadClient {
++    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CallbackResourceLoadClient);
++public:
++    CallbackResourceLoadClient(WKPageResourceLoadCallback callback, const void* clientInfo)
++        : m_callback(callback)
++        , m_clientInfo(clientInfo)
++    {
++    }
++
++private:
++    void tell(WKResourceLoadEvent event, const ResourceLoadInfo& info, const URL& url, const WebCore::ResourceResponse* response = nullptr, const URL& redirectURL = { }) const
++    {
++        API::Dictionary::MapType headers;
++        if (response) {
++            for (auto& header : response->httpHeaderFields())
++                headers.set(header.key, API::String::create(header.value));
++        }
++        Ref headerFields = API::Dictionary::create(WTF::move(headers));
++        auto urlText = makeUTF8CString(url.string());
++        auto method = makeUTF8CString(info.originalHTTPMethod);
++        auto redirectText = makeUTF8CString(redirectURL.string());
++        WKResourceLoad load {
++            event,
++            info.resourceLoadID.toUInt64(),
++            static_cast<int>(info.type),
++            !info.parentFrameID,
++            WallTime::now().secondsSinceEpoch().milliseconds(),
++            urlText.legacyCStringPointer(),
++            method.legacyCStringPointer(),
++            redirectText.legacyCStringPointer(),
++            response ? response->httpStatusCode() : 0,
++            toAPI(headerFields.ptr())
++        };
++        m_callback(&load, m_clientInfo);
++    }
++
++    void didSendRequest(ResourceLoadInfo&& info, WebCore::ResourceRequest&& request) const final
++    {
++        tell(kWKResourceLoadSent, info, request.url());
++    }
++
++    void didPerformHTTPRedirection(ResourceLoadInfo&& info, WebCore::ResourceResponse&& response, WebCore::ResourceRequest&& request) const final
++    {
++        tell(kWKResourceLoadRedirected, info, response.url(), &response, request.url());
++    }
++
++    void didReceiveChallenge(ResourceLoadInfo&&, WebCore::AuthenticationChallenge&&) const final
++    {
++    }
++
++    void didReceiveResponse(ResourceLoadInfo&& info, WebCore::ResourceResponse&& response) const final
++    {
++        tell(kWKResourceLoadAnswered, info, response.url(), &response);
++    }
++
++    void didCompleteWithError(ResourceLoadInfo&& info, WebCore::ResourceResponse&& response, WebCore::ResourceError&& error) const final
++    {
++        bool hasFailed = !error.isNull();
++        tell(hasFailed ? kWKResourceLoadFailed : kWKResourceLoadFinished, info, response.url().isEmpty() ? info.originalURL : response.url(), &response);
++    }
++
++    const WKPageResourceLoadCallback m_callback;
++    const void* const m_clientInfo;
++};
++
++class CallbackCookieObserver final : public API::HTTPCookieStoreObserver {
++public:
++    static Ref<CallbackCookieObserver> create(WKHTTPCookieStoreChangedFunction callback, const void* context)
++    {
++        return adoptRef(*new CallbackCookieObserver(callback, context));
++    }
++
++private:
++    CallbackCookieObserver(WKHTTPCookieStoreChangedFunction callback, const void* context)
++        : m_callback(callback)
++        , m_context(context)
++    {
++    }
++
++    void cookiesDidChange(API::HTTPCookieStore&) final
++    {
++        m_callback(m_context);
++    }
++
++    const WKHTTPCookieStoreChangedFunction m_callback;
++    const void* const m_context;
++};
++
++Ref<API::ContentWorld> world(WKStringRef nameRef)
++{
++    auto name = toWTFString(nameRef);
++    return name.isEmpty() ? Ref { API::ContentWorld::pageContentWorldSingleton() } : API::ContentWorld::sharedWorldWithName(name);
++}
++
++Vector<String> texts(WKArrayRef array)
++{
++    return array ? protect(toImpl(array))->toStringVector() : Vector<String> { };
++}
++
++WebCore::UserContentInjectedFrames frames(bool forMainFrameOnly)
++{
++    return forMainFrameOnly ? WebCore::UserContentInjectedFrames::InjectInTopFrameOnly : WebCore::UserContentInjectedFrames::InjectInAllFrames;
++}
++
++WebCore::Cookie toCookie(const WKCookie& from)
++{
++    WebCore::Cookie cookie;
++    cookie.name = String::fromUTF8(from.name);
++    cookie.value = String::fromUTF8(from.value);
++    cookie.domain = String::fromUTF8(from.domain);
++    cookie.path = String::fromUTF8(from.path);
++    cookie.created = WallTime::now().secondsSinceEpoch().milliseconds();
++    if (from.expires)
++        cookie.expires = from.expires;
++    cookie.session = !from.expires;
++    cookie.httpOnly = from.isHTTPOnly;
++    cookie.secure = from.isSecure;
++    cookie.sameSite = from.sameSite == 2 ? WebCore::Cookie::SameSitePolicy::Strict : from.sameSite == 1 ? WebCore::Cookie::SameSitePolicy::Lax : WebCore::Cookie::SameSitePolicy::None;
++    return cookie;
++}
++
++} // namespace
++
++void WKPageConfigurationSetURLSchemeHandler(WKPageConfigurationRef configuration, WKStringRef scheme, WKURLSchemeTaskCallback callback, const void* clientInfo)
++{
++    protect(toImpl(configuration))->setURLSchemeHandlerForURLScheme(CallbackURLSchemeHandler::create(callback, clientInfo), toWTFString(scheme));
++}
++
++void WKURLSchemeTaskFinish(WKTypeRef taskRef, int status, WKStringRef mimeType, WKDictionaryRef headers, const uint8_t* bytes, size_t size)
++{
++    Ref task = *static_cast<WebURLSchemeTask*>(toImpl(taskRef));
++    WebCore::ResourceResponse response { URL { task->request().url() }, toWTFString(mimeType), static_cast<long long>(size), "UTF-8"_s };
++    response.setHTTPStatusCode(status);
++    response.setHTTPStatusText("OK"_s);
++    for (auto& header : protect(toImpl(headers))->map()) {
++        if (RefPtr value = dynamicDowncast<API::String>(header.value))
++            response.setHTTPHeaderField(header.key, value->string());
++    }
++    if (task->didReceiveResponse(WTF::move(response)) != WebURLSchemeTask::ExceptionType::None)
++        return;
++    task->didReceiveData(WebCore::SharedBuffer::create(std::span { bytes, size }));
++    task->didComplete({ });
++}
++
++void WKURLSchemeTaskFail(WKTypeRef taskRef)
++{
++    Ref task = *static_cast<WebURLSchemeTask*>(toImpl(taskRef));
++    auto url = task->request().url();
++    task->didComplete(WebCore::ResourceError { "R3DBrowser"_s, 0, url, "Not available"_s, WebCore::ResourceError::Type::AccessControl });
++}
++
++void WKContextRegisterURLSchemeAsCORSEnabled(WKContextRef context, WKStringRef scheme)
++{
++    protect(toImpl(context))->registerURLSchemeAsCORSEnabled(toWTFString(scheme));
++}
++
++void WKPageConfigurationSetCORSDisablingPatterns(WKPageConfigurationRef configuration, WKArrayRef patterns)
++{
++    protect(toImpl(configuration))->setCORSDisablingPatterns(texts(patterns));
++}
++
++void WKPageConfigurationSetOverrideContentSecurityPolicy(WKPageConfigurationRef configuration, WKStringRef policy)
++{
++    protect(toImpl(configuration))->setOverrideContentSecurityPolicy(toWTFString(policy));
++}
++
++WKUserScriptRef WKUserScriptCreateForPages(WKStringRef source, _WKUserScriptInjectionTime injectionTime, bool forMainFrameOnly, WKStringRef worldName, WKArrayRef allowed, WKArrayRef blocked)
++{
++    return toAPILeakingRef(API::UserScript::create(WebCore::UserScript { toWTFString(source), { }, texts(allowed), texts(blocked), toUserScriptInjectionTime(injectionTime), frames(forMainFrameOnly) }, world(worldName).get()));
++}
++
++void WKUserContentControllerRemoveUserScript(WKUserContentControllerRef userContentController, WKUserScriptRef script)
++{
++    protect(toImpl(userContentController))->removeUserScript(*protect(toImpl(script)));
++}
++
++WKTypeRef WKUserStyleSheetCreateForPages(WKStringRef source, bool isAuthorSheet, bool forMainFrameOnly, WKStringRef worldName, WKArrayRef allowed, WKArrayRef blocked)
++{
++    auto level = isAuthorSheet ? WebCore::UserStyleLevel::Author : WebCore::UserStyleLevel::User;
++    Ref sheet = API::UserStyleSheet::create(WebCore::UserStyleSheet { toWTFString(source), URL { }, texts(allowed), texts(blocked), frames(forMainFrameOnly), WebCore::UserContentMatchParentFrame::Never, level }, world(worldName).get());
++    return toAPI(static_cast<API::Object*>(&sheet.leakRef()));
++}
++
++void WKUserContentControllerAddStyleSheet(WKUserContentControllerRef userContentController, WKTypeRef sheet)
++{
++    protect(toImpl(userContentController))->addUserStyleSheet(*static_cast<API::UserStyleSheet*>(toImpl(sheet)));
++}
++
++void WKUserContentControllerRemoveStyleSheet(WKUserContentControllerRef userContentController, WKTypeRef sheet)
++{
++    protect(toImpl(userContentController))->removeUserStyleSheet(*static_cast<API::UserStyleSheet*>(toImpl(sheet)));
++}
++
++void WKUserContentControllerRemoveScriptMessageHandlerInWorld(WKUserContentControllerRef userContentController, WKStringRef name, WKStringRef worldName)
++{
++    protect(toImpl(userContentController))->removeUserMessageHandlerForName(toWTFString(name), world(worldName).get());
++}
++
++void WKPageEvaluateJavaScriptInWorld(WKPageRef page, WKStringRef script, WKStringRef worldName, void* context, WKPageScriptResultFunction callback)
++{
++    auto source = IPC::TransferString::create(toImpl(script)->stringView());
++    if (!source) {
++        callback(nullptr, toAPI(API::String::create("The script is too long"_s).ptr()), context);
++        return;
++    }
++    protect(toImpl(page))->runJavaScriptInFrameInScriptWorld(RunJavaScriptParameters {
++        WTF::move(*source),
++        JSC::SourceTaintedOrigin::Untainted,
++        URL { },
++        WebCore::RunAsAsyncFunction::No,
++        std::nullopt,
++        WebCore::ForceUserGesture::No,
++        WebCore::RemoveTransientActivation::Yes
++    }, std::nullopt, world(worldName).get(), true, [callback, context](auto&& result) {
++        if (result) {
++            callback(toAPI(toAPIObject(WTF::move(*result)).get()), nullptr, context);
++            return;
++        }
++        Ref why = API::String::create(result.error() ? result.error()->message : String { "The page is gone"_s });
++        callback(nullptr, toAPI(why.ptr()), context);
++    });
++}
++
++void WKPageTakeSnapshot(WKPageRef page, void* context, WKPageSnapshotFunction callback)
++{
++    protect(toImpl(page))->takeSnapshotLegacy({ }, { }, { SnapshotOption::Shareable, SnapshotOption::VisibleContentRect }, [callback, context](std::optional<WebCore::ShareableBitmapHandle>&& handle) {
++        RefPtr bitmap = handle ? WebCore::ShareableBitmap::create(WTF::move(*handle), WebCore::SharedMemory::Protection::ReadOnly) : nullptr;
++        if (bitmap)
++            callback(bitmap->span().data(), bitmap->size().width(), bitmap->size().height(), bitmap->bytesPerRow(), context);
++        else
++            callback(nullptr, 0, 0, 0, context);
++    });
++}
++
++void WKHTTPCookieStoreGetCookies(WKHTTPCookieStoreRef cookieStore, WKStringRef url, void* context, WKHTTPCookieStoreCookiesFunction callback)
++{
++    auto give = [context, callback](Vector<WebCore::Cookie>&& cookies) {
++        struct Texts {
++            UTF8CString name;
++            UTF8CString value;
++            UTF8CString domain;
++            UTF8CString path;
++        };
++        auto texts = cookies.map([](auto& cookie) {
++            return Texts { makeUTF8CString(cookie.name), makeUTF8CString(cookie.value), makeUTF8CString(cookie.domain), makeUTF8CString(cookie.path) };
++        });
++        Vector<WKCookie> found;
++        for (size_t i = 0; i < cookies.size(); ++i) {
++            auto& cookie = cookies[i];
++            auto& text = texts[i];
++            bool endsWithSession = cookie.session || !cookie.expires;
++            found.append(WKCookie { text.name.legacyCStringPointer(), text.value.legacyCStringPointer(), text.domain.legacyCStringPointer(), text.path.legacyCStringPointer(), endsWithSession ? 0 : *cookie.expires, cookie.httpOnly, cookie.secure, static_cast<int>(cookie.sameSite) });
++        }
++        callback(found.span().data(), found.size(), context);
++    };
++    auto address = toWTFString(url);
++    if (address.isEmpty())
++        protect(toImpl(cookieStore))->cookies(WTF::move(give));
++    else
++        protect(toImpl(cookieStore))->cookiesForURL(URL { address.releaseImpl() }, WTF::move(give));
++}
++
++void WKHTTPCookieStoreSetCookie(WKHTTPCookieStoreRef cookieStore, const WKCookie* cookie, void* context, WKHTTPCookieStoreDoneFunction callback)
++{
++    protect(toImpl(cookieStore))->setCookies({ toCookie(*cookie) }, [context, callback] {
++        callback(context);
++    });
++}
++
++void WKHTTPCookieStoreDeleteCookie(WKHTTPCookieStoreRef cookieStore, const WKCookie* cookie, void* context, WKHTTPCookieStoreDoneFunction callback)
++{
++    protect(toImpl(cookieStore))->deleteCookie(toCookie(*cookie), [context, callback] {
++        callback(context);
++    });
++}
++
++void WKHTTPCookieStoreObserveChanges(WKHTTPCookieStoreRef cookieStore, const void* context, WKHTTPCookieStoreChangedFunction callback)
++{
++    static NeverDestroyed<Vector<Ref<CallbackCookieObserver>>> observers;
++    Ref observer = CallbackCookieObserver::create(callback, context);
++    protect(toImpl(cookieStore))->registerObserver(observer.get());
++    observers->append(WTF::move(observer));
++}
++
++void WKPageObserveResourceLoads(WKPageRef page, WKPageResourceLoadCallback callback, const void* clientInfo)
++{
++    protect(toImpl(page))->setResourceLoadClient(callback ? makeUnique<CallbackResourceLoadClient>(callback, clientInfo) : nullptr);
++}
++
++WKURLRequestRef WKURLRequestCopySettingHTTPHeaderField(WKURLRequestRef requestRef, WKStringRef name, WKStringRef value)
++{
++    auto request = protect(toImpl(requestRef))->resourceRequest();
++    request.setHTTPHeaderField(toWTFString(name), toWTFString(value));
++    return toAPILeakingRef(API::URLRequest::create(request));
++}
++
++WKStringRef WKURLRequestCopyHTTPHeaderField(WKURLRequestRef request, WKStringRef name)
++{
++    return toCopiedAPI(protect(toImpl(request))->resourceRequest().httpHeaderField(toWTFString(name)));
++}
++
++bool WKNavigationActionIsRedirect(WKNavigationActionRef action)
++{
++    return protect(toImpl(action))->isRedirect();
++}
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.h b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.h
+new file mode 100644
+index 0000000..69ac980
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/C/win/WKExtensionSupport.h
+@@ -0,0 +1,115 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser authors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS''
++ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
++ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
++ * THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <WebKit/WKBase.h>
++#include <WebKit/WKUserScriptInjectionTime.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/* What a browser needs to run extensions, which other ports offer in interfaces of their own. */
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Pages from an address scheme of the browser's. Every task has to be finished, once; for one that WebKit has
++   given up in the meantime that does nothing. The origin is that of who asks, and empty for a page itself. */
++typedef void (*WKURLSchemeTaskCallback)(WKPageRef page, WKTypeRef task, WKURLRequestRef request, WKStringRef origin, const void* clientInfo);
++WK_EXPORT void WKPageConfigurationSetURLSchemeHandler(WKPageConfigurationRef configuration, WKStringRef scheme, WKURLSchemeTaskCallback callback, const void* clientInfo);
++/* The headers are texts by their names. */
++WK_EXPORT void WKURLSchemeTaskFinish(WKTypeRef task, int status, WKStringRef mimeType, WKDictionaryRef headers, const uint8_t* bytes, size_t size);
++WK_EXPORT void WKURLSchemeTaskFail(WKTypeRef task);
++WK_EXPORT void WKContextRegisterURLSchemeAsCORSEnabled(WKContextRef context, WKStringRef scheme);
++
++/* Pages may read from these places without being asked back, like "https://example.com/" and a star. */
++WK_EXPORT void WKPageConfigurationSetCORSDisablingPatterns(WKPageConfigurationRef configuration, WKArrayRef patterns);
++WK_EXPORT void WKPageConfigurationSetOverrideContentSecurityPolicy(WKPageConfigurationRef configuration, WKStringRef policy);
++
++/* Scripts and style sheets for the pages these patterns match. An empty world is the page's own. */
++WK_EXPORT WKUserScriptRef WKUserScriptCreateForPages(WKStringRef source, _WKUserScriptInjectionTime injectionTime, bool forMainFrameOnly, WKStringRef world, WKArrayRef allowed, WKArrayRef blocked);
++WK_EXPORT void WKUserContentControllerRemoveUserScript(WKUserContentControllerRef userContentController, WKUserScriptRef script);
++WK_EXPORT WKTypeRef WKUserStyleSheetCreateForPages(WKStringRef source, bool isAuthorSheet, bool forMainFrameOnly, WKStringRef world, WKArrayRef allowed, WKArrayRef blocked);
++WK_EXPORT void WKUserContentControllerAddStyleSheet(WKUserContentControllerRef userContentController, WKTypeRef sheet);
++WK_EXPORT void WKUserContentControllerRemoveStyleSheet(WKUserContentControllerRef userContentController, WKTypeRef sheet);
++WK_EXPORT void WKUserContentControllerRemoveScriptMessageHandlerInWorld(WKUserContentControllerRef userContentController, WKStringRef name, WKStringRef world);
++
++/* Runs a script in a world of the page's main frame, where it stays: what one declares, the next one sees. The
++   callback gets what its last line gave, null for nothing WebKit can hand over, or why it failed. */
++typedef void (*WKPageScriptResultFunction)(WKTypeRef result, WKStringRef error, void* context);
++WK_EXPORT void WKPageEvaluateJavaScriptInWorld(WKPageRef page, WKStringRef script, WKStringRef world, void* context, WKPageScriptResultFunction callback);
++
++/* What is to be seen of the page: rows of pixels from the top, four bytes each, blue first. Null if it cannot be had. */
++typedef void (*WKPageSnapshotFunction)(const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t bytesPerRow, void* context);
++WK_EXPORT void WKPageTakeSnapshot(WKPageRef page, void* context, WKPageSnapshotFunction callback);
++
++/* Texts are UTF-8 and last as long as the call. */
++typedef struct WKCookie {
++    const char* name;
++    const char* value;
++    const char* domain;
++    const char* path;
++    double expires; /* Milliseconds since 1970, or 0 for the end of the session. */
++    bool isHTTPOnly;
++    bool isSecure;
++    int sameSite; /* 0 none, 1 lax, 2 strict. */
++} WKCookie;
++typedef void (*WKHTTPCookieStoreCookiesFunction)(const WKCookie* cookies, size_t count, void* context);
++typedef void (*WKHTTPCookieStoreDoneFunction)(void* context);
++typedef void (*WKHTTPCookieStoreChangedFunction)(const void* context);
++/* All cookies, or those a request to this address would carry. */
++WK_EXPORT void WKHTTPCookieStoreGetCookies(WKHTTPCookieStoreRef cookieStore, WKStringRef url, void* context, WKHTTPCookieStoreCookiesFunction callback);
++WK_EXPORT void WKHTTPCookieStoreSetCookie(WKHTTPCookieStoreRef cookieStore, const WKCookie* cookie, void* context, WKHTTPCookieStoreDoneFunction callback);
++WK_EXPORT void WKHTTPCookieStoreDeleteCookie(WKHTTPCookieStoreRef cookieStore, const WKCookie* cookie, void* context, WKHTTPCookieStoreDoneFunction callback);
++/* From now on, for as long as the program runs. */
++WK_EXPORT void WKHTTPCookieStoreObserveChanges(WKHTTPCookieStoreRef cookieStore, const void* context, WKHTTPCookieStoreChangedFunction callback);
++
++/* What a page loads. */
++typedef enum { kWKResourceLoadSent, kWKResourceLoadRedirected, kWKResourceLoadAnswered, kWKResourceLoadFinished, kWKResourceLoadFailed } WKResourceLoadEvent;
++typedef struct WKResourceLoad {
++    WKResourceLoadEvent event;
++    uint64_t identifier;
++    int type; /* As in WebKit::ResourceLoadInfo::Type. */
++    bool isInMainFrame;
++    double time; /* Milliseconds since 1970. */
++    const char* url;
++    const char* method;
++    const char* redirectURL; /* Only for a redirect. */
++    int status; /* 0 before there is an answer. */
++    WKDictionaryRef headers; /* Of the answer. */
++} WKResourceLoad;
++typedef void (*WKPageResourceLoadCallback)(const WKResourceLoad* load, const void* clientInfo);
++/* A null callback ends it. */
++WK_EXPORT void WKPageObserveResourceLoads(WKPageRef page, WKPageResourceLoadCallback callback, const void* clientInfo);
++
++/* The same request with one more header, and what a header of it says. */
++WK_EXPORT WKURLRequestRef WKURLRequestCopySettingHTTPHeaderField(WKURLRequestRef request, WKStringRef name, WKStringRef value);
++WK_EXPORT WKStringRef WKURLRequestCopyHTTPHeaderField(WKURLRequestRef request, WKStringRef name);
++WK_EXPORT bool WKNavigationActionIsRedirect(WKNavigationActionRef action);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/Source/WebKit/UIProcess/win/WebView.cpp b/Source/WebKit/UIProcess/win/WebView.cpp
+index 2957c75..157fd44 100644
+--- a/Source/WebKit/UIProcess/win/WebView.cpp
++++ b/Source/WebKit/UIProcess/win/WebView.cpp
+@@ -241,9 +241,14 @@ WebView::WebView(RECT rect, const API::PageConfiguration& configuration, HWND pa
+ 
+     Ref pageConfiguration = configuration.copy();
+     pageConfiguration->preferences().setAllowTestOnlyIPC(pageConfiguration->allowTestOnlyIPC());
++    auto urlSchemeHandlers = pageConfiguration->urlSchemeHandlers();
+     WebProcessPool& processPool = pageConfiguration->processPool();
+     lazyInitialize(m_page, processPool.createWebPage(*m_pageClient, WTF::move(pageConfiguration)));
+ 
++    // The configuration only keeps them. A page takes them before its process hears of it.
++    for (auto& handler : urlSchemeHandlers)
++        m_page->setURLSchemeHandlerForScheme(handler.value.copyRef(), handler.key);
++
+     auto& configurationFromPage = m_page->configuration();
+     m_page->initializeWebPage(configurationFromPage.openedSite(), configurationFromPage.initialSandboxFlags(), configurationFromPage.initialReferrerPolicy());
+ 
