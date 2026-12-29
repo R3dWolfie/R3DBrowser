@@ -9,17 +9,13 @@ use super::{Browser, Tab, WORLD};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
-use serde::Deserialize;
+use r3dbrowser_core::pip::{TITLE, Video, WIDTHS, size};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use webkit6::prelude::*;
 use webkit6::{LoadEvent, UserContentInjectedFrames, UserStyleLevel, UserStyleSheet, WebView};
 
-/// The name of the small window. The desktop finds it by this.
-const TITLE: &str = "Picture-in-picture";
-/// How wide the small window can be, in pixels.
-pub const WIDTHS: (i32, i32) = (200, 1600);
 /// How often a video in its window is asked whether it still plays, and is still there.
 const ASKED_EVERY: Duration = Duration::from_secs(2);
 
@@ -34,22 +30,6 @@ pub(super) struct Pip {
     asking: glib::SourceId,
     /// It began because the tab was left, so it ends when the tab is back in front.
     auto: bool,
-}
-
-/// The video `pip.js` chose.
-#[derive(Deserialize)]
-struct Video {
-    width: f64,
-    height: f64,
-    state: String,
-}
-
-/// The size of the window for a video of this shape, as wide as the one before was.
-fn size(remembered: i32, width: f64, height: f64) -> (i32, i32) {
-    let wide = remembered.clamp(WIDTHS.0, WIDTHS.1);
-    // A video that does not say its shape gets the usual one.
-    let shape = if width >= 1.0 && height >= 1.0 { (height / width).clamp(0.25, 2.5) } else { 9.0 / 16.0 };
-    (wide, (wide as f64 * shape).round() as i32)
 }
 
 impl Tab {
@@ -450,18 +430,6 @@ workspace.windowList().forEach(float);
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_window_has_the_shape_of_its_video() {
-        assert_eq!(size(400, 1920.0, 1080.0), (400, 225));
-        assert_eq!(size(640, 640.0, 480.0), (640, 480));
-        assert_eq!(size(400, 1080.0, 1920.0), (400, 711), "upright, as on a phone");
-        // No shape yet, a sliver, and a width nobody chose.
-        assert_eq!(size(400, 0.0, 0.0), (400, 225));
-        assert_eq!(size(400, 4000.0, 10.0), (400, 100));
-        assert_eq!(size(5, 16.0, 9.0).0, WIDTHS.0);
-        assert_eq!(size(90000, 16.0, 9.0).0, WIDTHS.1);
-    }
 
     #[test]
     fn the_script_for_kwin_names_this_process_and_the_corner() {

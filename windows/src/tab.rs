@@ -51,6 +51,8 @@ pub struct Tab {
     queued: Cell<bool>,
     /// The address last counted in history, so that a page is one visit however often it changes.
     recorded: RefCell<String>,
+    /// Its video is in a small window of its own, and its page with it.
+    pub pip: RefCell<Option<crate::pip::Pip>>,
 }
 
 impl Tab {
@@ -85,6 +87,7 @@ impl Tab {
             failed: Cell::default(),
             queued: Cell::default(),
             recorded: RefCell::default(),
+            pip: RefCell::default(),
         });
         tab.area.connect_resize(clone!(
             #[weak]
@@ -100,7 +103,7 @@ impl Tab {
             tab,
             move |_| {
                 // Until it has moved, its page is still in the window it came from.
-                if tab.moving.get() {
+                if tab.moving.get() || tab.in_pip() {
                     return;
                 }
                 tab.place();
@@ -135,6 +138,7 @@ impl Tab {
 
     /// It leaves its window, for `move_to` to put it into another one, or back.
     pub fn leave(&self) {
+        self.end_pip();
         self.moving.set(true);
         if let Some(view) = self.view() {
             view.set_visible(false);
@@ -199,6 +203,7 @@ impl Tab {
             return self.show_own(); // Once more.
         }
         if self.owner.take().is_some() {
+            self.end_pip();
             drop(self.view.take()); // An extension's page and an ordinary one have nothing in common.
         }
         self.uri.replace(uri.into());
@@ -213,6 +218,7 @@ impl Tab {
     /// Has it show another address once it is looked at: in a page of its own for the extension
     /// `owner`, or an ordinary one.
     pub fn replace(&self, uri: &str, owner: Option<String>) {
+        self.end_pip();
         drop(self.view.take());
         self.close_list();
         self.session.take();
@@ -309,6 +315,7 @@ impl Tab {
 
     /// Lets go of the page and its process, but not of where it was.
     pub fn sleep(&self) {
+        self.end_pip();
         let Some(view) = self.view.take() else { return };
         self.close_list();
         if !self.failed.take() && self.owner.borrow().is_none() {
@@ -322,6 +329,7 @@ impl Tab {
 
     /// Back to a blank tab.
     pub fn make_blank(&self) {
+        self.end_pip();
         drop(self.view.take());
         self.owner.take();
         self.uri.take();
@@ -333,7 +341,7 @@ impl Tab {
 
     /// Whether nothing is lost if this tab sleeps. The one in front is not asked.
     pub fn may_sleep(&self) -> bool {
-        self.view().is_some_and(|view| view.progress() >= 1.0 && !view.plays_sound() && !view.captures()) && !self.edited.get() && !self.page().is_pinned()
+        self.view().is_some_and(|view| view.progress() >= 1.0 && !view.plays_sound() && !view.captures()) && !self.edited.get() && !self.page().is_pinned() && !self.in_pip()
     }
 
     pub fn is_muted(&self) -> bool {
@@ -373,7 +381,7 @@ impl Tab {
     /// `place`, but with so many pixels left out at the bottom.
     fn place_shorter(&self, by: i32) {
         let (Some(view), Some(native)) = (self.view(), self.area.native()) else { return };
-        if self.moving.get() {
+        if self.moving.get() || self.in_pip() {
             return;
         }
         let (Some(bounds), Some(surface)) = (self.area.compute_bounds(&native), native.surface()) else { return };
@@ -487,6 +495,13 @@ impl Events for Link {
                 tab.here.replace(view.shown());
             }
             extensions::loaded(&browser, &tab, Load::Committed);
+            if tab.in_pip() {
+                // A page that goes elsewhere takes its video along. Later: WebKit is still calling.
+                let tab = tab.clone();
+                glib::idle_add_local_once(move || {
+                    tab.end_pip();
+                });
+            }
             tab.close_list(); // It was for a field of the page before.
             tab.edited.set(false);
             // Until the new page has said which icon is its own.

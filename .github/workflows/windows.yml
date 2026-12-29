@@ -111,6 +111,13 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages
+      - name: Test picture-in-picture
+        # A video goes into a small window that stays on top, plays on there and comes back.
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_video_plays_on_in_a_window_of_its_own
       - name: Test that a crash is reported
         working-directory: windows
         timeout-minutes: 5

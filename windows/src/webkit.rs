@@ -1096,6 +1096,8 @@ impl Engine {
             Piece::script(include_str!("icon.js"), AT_DOCUMENT_END, true, Some(WORLD)),
             // Finds login forms, in the page itself and not in what it embeds.
             Piece::script(include_str!("../../src/page.js"), AT_DOCUMENT_END, true, Some(WORLD)),
+            // Shows a video alone while it is in its small window. It finds only what pip.js has marked.
+            Piece::sheet(include_str!("../../src/pip.css")),
         ];
         if scripts.block_ads {
             let source = include_str!("../../src/youtube.js");

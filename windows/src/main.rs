@@ -17,7 +17,11 @@ mod import;
 mod keys;
 mod net;
 mod password_window;
+mod page_settings;
+#[cfg(test)]
+mod page_tests;
 mod passwords;
+mod pip;
 mod print;
 mod settings_window;
 mod shared;

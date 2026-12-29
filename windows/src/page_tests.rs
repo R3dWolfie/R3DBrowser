@@ -1,0 +1,193 @@
+//! Tests of what one does with a page, each with a browser and a site of its own on this computer.
+//! They open a window for some seconds and need our own build of WebKit.
+//! usage: dot-source env.ps1, then cargo test -- --ignored --nocapture NAME
+use crate::browser::Browser;
+use adw::prelude::*;
+use gtk::{gio, glib};
+use std::cell::RefCell;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// A browser with an empty profile and without filter lists, so that it stays off the internet.
+pub fn start() -> (tempfile::TempDir, adw::Application, Rc<Browser>) {
+    // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+    std::panic::set_hook(Box::new(|why| {
+        eprintln!("{why}");
+        std::process::abort();
+    }));
+    let data = tempfile::tempdir().unwrap();
+    crate::find_gstreamer(data.path());
+    crate::webkit::load(&crate::webkit_dir()).unwrap();
+    adw::init().unwrap();
+    let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let browser = Browser::new(&app, data.path());
+    browser.settings.borrow_mut().disabled_lists = r3dbrowser_core::filters::LISTS.iter().map(|list| list.2.to_string()).collect();
+    browser.present();
+    (data, app, browser)
+}
+
+/// What a site answers to a path: the type and the body, or nothing for a page that is not there.
+pub type Answer = Option<(&'static str, Vec<u8>)>;
+
+/// A site on this computer. Returns its address, without a slash at the end.
+pub fn serve(answer: impl Fn(&str) -> Answer + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let site = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 4096];
+            let length = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..length]).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or_default().to_string();
+            let (status, kind, body) = match answer(&path) {
+                Some((kind, body)) => ("200 OK", kind, body),
+                None => ("404 Not Found", "text/plain", b"not here".to_vec()),
+            };
+            let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+        }
+    });
+    site
+}
+
+pub fn html(page: &str) -> Answer {
+    Some(("text/html; charset=utf-8", page.as_bytes().to_vec()))
+}
+
+pub async fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out: {what}");
+        glib::timeout_future(Duration::from_millis(50)).await;
+    }
+    println!("ok: {what}"); // The last one printed tells where a crash happened.
+}
+
+pub async fn pause(milliseconds: u64) {
+    glib::timeout_future(Duration::from_millis(milliseconds)).await;
+}
+
+pub fn title(browser: &Browser) -> String {
+    browser.tabs.selected_page().map(|page| page.title().to_string()).unwrap_or_default()
+}
+
+/// Loads an address in the tab in front and waits for the page with this title.
+pub async fn go(browser: &Rc<Browser>, uri: &str, titled: &str) {
+    browser.open_or_fill(uri);
+    let there = || title(browser) == titled && browser.current().and_then(|tab| tab.view()).is_some_and(|view| !view.is_loading());
+    until(&format!("the page \"{titled}\" has loaded"), there).await;
+}
+
+/// What the body of a function returns in the page in front, in the world of our scripts.
+pub async fn ask(browser: &Browser, body: &str) -> String {
+    let said: Rc<RefCell<Option<String>>> = Rc::default();
+    let heard = said.clone();
+    let view = browser.current().and_then(|tab| tab.view()).expect("a page is in front");
+    view.call(body, &[], move |now| drop(heard.replace(Some(now.unwrap_or_else(|| "no answer".into())))));
+    until(&format!("the page answers: {}", body.chars().take(60).collect::<String>()), || said.borrow().is_some()).await;
+    said.take().unwrap()
+}
+
+/// Asks the page in front again and again, until it says this.
+pub async fn until_says(browser: &Browser, body: &str, wanted: &str) {
+    let start = Instant::now();
+    loop {
+        let said = ask(browser, body).await;
+        if said == wanted {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "timed out: the page said \"{said}\" and not \"{wanted}\"");
+        pause(200).await;
+    }
+}
+
+/// The end of a test that passed. WebKit does not let its thread, here the test's own, come to an end.
+pub fn passed(name: &str) -> ! {
+    println!("{name} passed");
+    std::process::exit(0)
+}
+
+mod pip {
+    use super::*;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetParent, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, WS_EX_TOPMOST};
+
+    const PLAYER: &str = "<!doctype html><title>player</title><body style='margin:40px'><h1>A film</h1>
+        <div style='transform:scale(0.9);overflow:hidden;width:320px'><video id=film src=/film.webm muted autoplay loop width=320 height=180></video></div>
+        <p>And a page around it.</p>";
+
+    /// The video of a tab goes into a small window that stays on top, plays on there, fills it,
+    /// and comes back. One that plays with sound goes by itself when its tab is left.
+    #[test]
+    #[ignore]
+    fn a_video_plays_on_in_a_window_of_its_own() {
+        let (_data, app, browser) = start();
+        let site = serve(|path| match path {
+            "/film.webm" => Some(("video/webm", include_bytes!("../video-test-vp9-opus.webm").to_vec())),
+            "/plain" => html("<!doctype html><title>plain</title><p>No video here."),
+            _ => html(PLAYER),
+        });
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/plain"), "plain").await;
+            browser.toggle_pip();
+            pause(500).await;
+            let tab = browser.current().unwrap();
+            assert!(!tab.in_pip(), "a page without a video has no small window");
+
+            go(&browser, &format!("{site}/"), "player").await;
+            until_says(&browser, "return String(film.readyState > 2 && !film.paused && film.currentTime > 0)", "true").await;
+            let view = tab.view().unwrap();
+            let main = unsafe { GetParent(view.window()) };
+            browser.toggle_pip();
+            until("the video is in a small window", || tab.in_pip()).await;
+            until("the page is in another window, and shown", || unsafe { GetParent(view.window()) != main && IsWindowVisible(view.window()) != 0 }).await;
+            let small = unsafe { GetParent(view.window()) };
+            pause(500).await;
+            assert!(unsafe { GetWindowLongPtrW(small, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0, "the small window stays on top");
+            assert_eq!(tab.stack.visible_child_name().as_deref(), Some("pip"), "the tab shows a note where its page was");
+            // The video fills the page, which fills the small window.
+            let shape = ask(&browser, "const box = film.getBoundingClientRect(); return [box.left, box.top, box.width === innerWidth, box.height === innerHeight, getComputedStyle(document.querySelector('h1')).visibility].join()").await;
+            assert_eq!(shape, "0,0,true,true,hidden");
+            let (mut page, mut window) = (RECT::default(), RECT::default());
+            unsafe { (GetWindowRect(view.window(), &mut page), GetWindowRect(small, &mut window)) };
+            println!("the small window is at {},{} to {},{}, its page at {},{} to {},{}", window.left, window.top, window.right, window.bottom, page.left, page.top, page.right, page.bottom);
+            assert!(page.right - page.left >= 200 && page.left >= window.left && page.right <= window.right, "the page is inside the small window");
+            let before: f64 = ask(&browser, "return String(film.currentTime + film.played.length)").await.parse().unwrap();
+            pause(1200).await;
+            assert_eq!(ask(&browser, "return String(!film.paused)").await, "true", "it plays on, at {before}");
+            assert!(!tab.may_sleep(), "a tab whose video is shown does not sleep");
+
+            browser.toggle_pip();
+            until("the page is back in its tab", || !tab.in_pip() && unsafe { GetParent(view.window()) == main && IsWindowVisible(view.window()) != 0 }).await;
+            assert_eq!(ask(&browser, "return [getComputedStyle(document.querySelector('h1')).visibility, film.hasAttribute('r3d-pip'), typeof globalThis.r3dPip].join()").await, "visible,false,undefined");
+            assert_eq!(tab.stack.visible_child_name().as_deref(), Some("web"));
+
+            // With sound, it goes by itself when its tab is left, and comes back with it.
+            ask(&browser, "film.muted = false; return ''").await;
+            until("the tab plays sound", || view.plays_sound()).await;
+            browser.open(&format!("{site}/plain"), true);
+            until("leaving the tab sends its video to a small window", || tab.in_pip()).await;
+            browser.tabs.set_selected_page(tab.page());
+            until("coming back ends that", || !tab.in_pip()).await;
+            // Not when the setting is off.
+            browser.settings.borrow_mut().pip_auto = false;
+            browser.tabs.select_next_page();
+            pause(1500).await;
+            assert!(!tab.in_pip(), "it stays in its tab when asked to");
+
+            // A page that goes elsewhere takes its video along.
+            browser.tabs.set_selected_page(tab.page());
+            pause(300).await;
+            browser.toggle_pip();
+            until("in a small window once more", || tab.in_pip()).await;
+            tab.load(&format!("{site}/plain"));
+            until("the next page is back in the tab", || !tab.in_pip() && title(&browser) == "plain").await;
+            app.quit();
+        });
+        passed("a_video_plays_on_in_a_window_of_its_own");
+    }
+}

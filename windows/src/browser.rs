@@ -94,6 +94,7 @@ const ACTIONS: &[Action] = &[
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
+    action("picture-in-picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
     action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
     action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
@@ -189,6 +190,11 @@ impl std::ops::Deref for Browser {
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tip).action_name(format!("win.{action}")).build()
+}
+
+/// The keys of a command.
+pub fn keys_of(name: &str) -> &'static [&'static str] {
+    ACTIONS.iter().find(|action| action.name == name).map_or(&[], |action| action.keys)
 }
 
 /// The command for a key, if it has one. `key` is the one without Shift, such as "t" or "1".
@@ -631,6 +637,7 @@ impl Browser {
                     this.settings.borrow_mut().window_size = window.default_size();
                 }
                 this.settings.borrow_mut().maximized = window.is_maximized();
+                this.end_all_pip();
                 this.save_settings();
                 this.extensions.close_popup();
                 extensions::window_event(&this, "windows.onRemoved");
@@ -945,6 +952,7 @@ impl Browser {
         }
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
         let another = !self.front.borrow().ptr_eq(&Rc::downgrade(&tab));
+        self.tab_left(self.front.borrow().upgrade(), &tab);
         self.note_front(&tab);
         for other in self.all.borrow().iter() {
             other.forms.in_front(Rc::ptr_eq(other, &tab));
@@ -1669,7 +1677,7 @@ fn main_menu() -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
