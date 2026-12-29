@@ -154,6 +154,7 @@ fn main() -> glib::ExitCode {
     let profile = data.clone();
     gtk.connect_activate(move |gtk| {
         let shared = shared.get_or_init(|| {
+            dialogs::give_parents(gtk);
             // Started for an app: its window is all there is to show, until the browser is asked for.
             apps::starts_alone(&data, &addresses);
             let browser = Browser::new(gtk, &data);

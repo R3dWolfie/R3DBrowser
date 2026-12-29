@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
 use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 /// Windows counts process time in ten millionths of a second.
@@ -77,13 +77,18 @@ fn measure(pid: u32) -> Option<(u64, u64)> {
         if process.is_null() {
             return None;
         }
-        let mut memory: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
-        let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-        let measured = GetProcessMemoryInfo(process, (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>(), size) != 0;
+        // What it holds of the computer's memory right now and shares with nobody, as Windows' own
+        // Task Manager counts. What it has set aside is many times that: WebKit reserves plenty.
+        let mut memory: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+        let mut asked = |size: usize| GetProcessMemoryInfo(process, (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>(), size as u32) != 0;
+        // A Windows 10 without its later updates knows only the shorter answer, with what is shared.
+        let exact = asked(size_of::<PROCESS_MEMORY_COUNTERS_EX2>());
+        let measured = exact || asked(size_of::<PROCESS_MEMORY_COUNTERS>());
+        let used = if exact { memory.PrivateWorkingSetSize } else { memory.WorkingSetSize };
         let (mut made, mut ended, mut inside, mut own) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
         let timed = GetProcessTimes(process, &mut made, &mut ended, &mut inside, &mut own) != 0;
         CloseHandle(process);
-        (measured && timed).then(|| (memory.PrivateUsage as u64, ticks(inside) + ticks(own)))
+        (measured && timed).then(|| (used as u64, ticks(inside) + ticks(own)))
     }
 }
 

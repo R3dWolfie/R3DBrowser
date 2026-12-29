@@ -8,6 +8,25 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
+/// A window that belongs to another opens over its middle; one that does not goes wherever Windows
+/// puts it. libadwaita's own dialogs, shown without a parent, and a few windows of ours have none:
+/// they get the browser window that was in use. The small window of a video finds its corner itself.
+pub fn give_parents(app: &adw::Application) {
+    let app = app.downgrade();
+    gtk::Window::toplevels().connect_items_changed(move |all, at, _, added| {
+        for window in (at..at + added).filter_map(|n| all.item(n).and_downcast::<gtk::Window>()) {
+            let app = app.clone();
+            // Only then is it known what the window is.
+            window.connect_realize(move |window| {
+                let alone = window.transient_for().is_none() && !window.is::<gtk::ApplicationWindow>();
+                if alone && window.title().as_deref() != Some(r3dbrowser_core::pip::TITLE) {
+                    window.set_transient_for(app.upgrade().and_then(|app| app.active_window()).as_ref());
+                }
+            });
+        }
+    });
+}
+
 /// For failures before there is a window.
 pub fn fatal(why: &str) {
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
