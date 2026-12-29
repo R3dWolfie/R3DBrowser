@@ -571,6 +571,7 @@ impl Manager {
             self.kept(&found.logins, profile.browser);
         }
         self.keep_wallet(&found, profile.browser);
+        self.keep_cookies(&found, profile.browser).await;
         if found.kept_back > 0 {
             let browser = profile.browser;
             let heading = format!("{browser} Keeps Its Passwords to Itself");
@@ -582,6 +583,18 @@ impl Manager {
         } else if found.locked > 0 {
             self.toast(&format!("{} of {} could not be unlocked", many(found.locked, "password"), profile.browser));
         }
+    }
+
+    /// Offers to take the cookies of the other browser along, which keep the user signed in.
+    async fn keep_cookies(self: &Rc<Self>, found: &import::Found, browser: &str) {
+        use adw::ResponseAppearance::{Default, Suggested};
+        let Some(window) = self.browser.upgrade().filter(|_| !found.cookies.is_empty()) else { return };
+        let body = format!("{} of {browser}. They keep you signed in to most sites.", many(found.cookies.len(), "cookie"));
+        if self.ask("Import the Cookies Too?", &body, None, &[("no", "Not Now", Default), ("yes", "Import", Suggested)]).await != "yes" {
+            return;
+        }
+        found.cookies.iter().for_each(|cookie| window.engine().set_cookie(cookie, || {}));
+        self.toast(&format!("Imported {} from {browser}", many(found.cookies.len(), "cookie")));
     }
 
     /// Keeps the addresses and cards that came with an import, and says what did not come.

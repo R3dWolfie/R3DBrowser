@@ -261,3 +261,90 @@ pub fn sample_profile(folder: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// The cookies in a copy of Firefox's `cookies.sqlite`, those that are over left out. Cookies with
+/// origin attributes belong to containers, private windows or partitions, and stay there.
+pub fn cookies(db: &rusqlite::Connection, now: i64) -> rusqlite::Result<Vec<crate::extensions::Cookie>> {
+    use crate::extensions::{Cookie, SameSite};
+    let mut query = db.prepare("SELECT host, name, value, path, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies WHERE originAttributes=''")?;
+    let rows = query.query_map([], |r| {
+        let expiry = r.get::<_, i64>(4)?;
+        Ok(Cookie {
+            domain: r.get(0)?,
+            name: r.get(1)?,
+            value: r.get(2)?,
+            path: r.get(3)?,
+            // Recent versions of Firefox keep milliseconds instead of seconds.
+            expires: Some(if expiry > 100_000_000_000 { expiry / 1000 } else { expiry }),
+            secure: r.get(5)?,
+            http_only: r.get(6)?,
+            same_site: match r.get::<_, i64>(7)? {
+                0 => SameSite::None,
+                2 => SameSite::Strict,
+                _ => SameSite::Lax,
+            },
+        })
+    })?;
+    let mut all = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    all.retain(|cookie| cookie.expires.is_some_and(|expires| expires > now));
+    Ok(all)
+}
+
+/// The cards in Firefox's `autofill-profiles.json`, read as `json`, and how many do not open.
+/// `key` is what Firefox locks their numbers with, which the system keeps for it.
+pub fn cards(json: &Value, key: &[u8]) -> (Vec<crate::wallet::Card>, usize) {
+    use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
+    let number = |sealed: &str| {
+        let sealed = glib::base64_decode(sealed);
+        let (nonce, sealed) = sealed.split_at_checked(12)?;
+        String::from_utf8(Aes128Gcm::new_from_slice(key).ok()?.decrypt(nonce.try_into().ok()?, sealed).ok()?).ok()
+    };
+    let (mut cards, mut locked) = (Vec::new(), 0);
+    for card in json["creditCards"].as_array().into_iter().flatten() {
+        let Some(sealed) = card["cc-number-encrypted"].as_str() else { continue };
+        match number(sealed) {
+            Some(number) => cards.push(crate::wallet::Card {
+                id: String::new(),
+                name: card["cc-name"].as_str().unwrap_or_default().into(),
+                number,
+                month: card["cc-exp-month"].as_u64().unwrap_or_default() as u8,
+                year: card["cc-exp-year"].as_u64().unwrap_or_default() as u16,
+            }),
+            None => locked += 1,
+        }
+    }
+    (cards, locked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookies_and_cards_of_a_profile() {
+        use aes_gcm::{Aes128Gcm, KeyInit, aead::Aead};
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE moz_cookies(host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes);
+             INSERT INTO moz_cookies VALUES('.a.test', 'sid', 'one', '/', 2000, 1, 1, 2, ''), ('a.test', 'new', 'two', '/x', 3000000000000, 0, 0, 0, ''),
+                 ('a.test', 'old', 'x', '/', 500, 0, 0, 1, ''), ('a.test', 'contained', 'x', '/', 2000, 0, 0, 1, '^userContextId=1');",
+        )
+        .unwrap();
+        let found = cookies(&db, 1000).unwrap();
+        let told: Vec<_> = found.iter().map(|c| (c.domain.as_str(), c.name.as_str(), c.expires, c.secure, c.same_site == crate::extensions::SameSite::Strict)).collect();
+        assert_eq!(told, [(".a.test", "sid", Some(2000), true, true), ("a.test", "new", Some(3000000000), false, false)], "milliseconds are read as such; what is over or of a container stays");
+
+        let key = [9u8; 16];
+        let seal = |key: &[u8], number: &str| {
+            let sealed = Aes128Gcm::new_from_slice(key).unwrap().encrypt(&[1u8; 12].into(), number.as_bytes()).unwrap();
+            glib::base64_encode(&[&[1u8; 12][..], &sealed].concat()).to_string()
+        };
+        let json = serde_json::json!({ "creditCards": [
+            { "cc-name": "R3d", "cc-exp-month": 4, "cc-exp-year": 2030, "cc-number-encrypted": seal(&key, "4111111111111111") },
+            { "cc-name": "Other", "cc-number-encrypted": seal(&[1; 16], "5555555555554444") },
+            { "guid": "deleted" },
+        ] });
+        let (found, locked) = cards(&json, &key);
+        assert_eq!(found.iter().map(|c| (c.name.as_str(), c.number.as_str(), c.month, c.year)).collect::<Vec<_>>(), [("R3d", "4111111111111111", 4, 2030)]);
+        assert_eq!(locked, 1);
+    }
+}

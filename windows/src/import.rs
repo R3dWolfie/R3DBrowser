@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use gtk::glib;
 use r3dbrowser_core::firefox;
 use serde_json::Value;
+use r3dbrowser_core::extensions::Cookie;
 use r3dbrowser_core::wallet::{Address, Card};
 use std::path::{Path, PathBuf};
 
@@ -40,6 +41,8 @@ pub struct Found {
     pub cards: Vec<Card>,
     /// Cards their browser keeps for itself, or that do not open: they stay where they are.
     pub cards_left: usize,
+    /// Those of ordinary tabs that are not over. Only Firefox lets another program read them.
+    pub cookies: Vec<Cookie>,
 }
 
 /// Below the folder for programs' data on this computer, or the one that goes along to others.
@@ -107,7 +110,26 @@ pub fn read(profile: &Profile, private: &Path, primary_password: &str) -> Result
             // Firefox locks the numbers of its cards as it does passwords; they are not read here.
             let autofill = profile.path.join("autofill-profiles.json");
             let addresses = if autofill.is_file() { r3dbrowser_core::wallet::firefox_addresses(&json(&autofill)) } else { vec![] };
-            Ok(Found { logins, locked, addresses, ..Found::default() })
+            let mut found = Found { logins, locked, addresses, ..Found::default() };
+            // The numbers of its cards are locked with a key that Windows keeps for Firefox.
+            if autofill.is_file() {
+                let stored = json(&autofill);
+                let sealed = stored["creditCards"].as_array().into_iter().flatten().filter(|card| card["cc-number-encrypted"].is_string()).count();
+                match firefox_key() {
+                    Some(key) => {
+                        let (cards, left) = firefox::cards(&stored, &key);
+                        (found.cards, found.cards_left) = (cards.into_iter().filter(|card| r3dbrowser_core::wallet::valid_number(&card.number)).collect(), left);
+                    }
+                    None => found.cards_left = sealed,
+                }
+            }
+            let copy = private.join("cookies");
+            if std::fs::copy(profile.path.join("cookies.sqlite"), &copy).is_ok() {
+                // What Firefox has not written into the file yet stays behind.
+                let now = glib::DateTime::now_utc().map_or(0, |now| now.to_unix());
+                found.cookies = rusqlite::Connection::open(&copy).and_then(|db| firefox::cookies(&db, now)).unwrap_or_default();
+            }
+            Ok(found)
         }
     }
 }
@@ -179,6 +201,28 @@ fn chromium(profile: &Path, private: &Path) -> Result<Found> {
         }
     }
     Ok(found)
+}
+
+/// The key Firefox locks the numbers of cards with, which it keeps in the Windows Credential
+/// Manager under this name: 16 bytes, as they are or as base64.
+fn firefox_key() -> Option<Vec<u8>> {
+    use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW};
+    let name: Vec<u16> = "Firefox Encrypted Storage".encode_utf16().chain([0]).collect();
+    let mut found: *mut CREDENTIALW = std::ptr::null_mut();
+    // SAFETY: the name ends in a zero; what Windows gives is copied and given back.
+    let blob = unsafe {
+        if CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 || found.is_null() {
+            return None;
+        }
+        let blob = std::slice::from_raw_parts((*found).CredentialBlob, (*found).CredentialBlobSize as usize).to_vec();
+        CredFree(found.cast());
+        blob
+    };
+    if blob.len() == 16 {
+        return Some(blob);
+    }
+    let text = String::from_utf8(blob).ok()?;
+    Some(glib::base64_decode(text.trim())).filter(|key| key.len() == 16)
 }
 
 /// The addresses and cards of a relative of Chromium. Addresses are not locked. A card's number is
