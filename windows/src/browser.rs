@@ -95,6 +95,8 @@ const ACTIONS: &[Action] = &[
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
     action("reader-view", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
+    action("translate-page", &[], |b| b.translate_page()),
+    action("summarize-kagi", &["<Ctrl><Alt>k"], |b| b.summarize_page()),
     action("save-page", &["<Ctrl>s"], |b| b.save_page()),
     action("screenshot", &["<Ctrl><Shift>s"], |b| b.screenshot()),
     action("picture-in-picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
@@ -557,7 +559,8 @@ impl Browser {
                     // Another window is about to get it, or this one again. Until then no page is in
                     // the way: one would take the tab for something dropped on it.
                     this.pages_reachable(false);
-                    gone.iter().for_each(|tab| tab.leave());
+                    gone.iter().for_each(|tab| tab.close_panels());
+                gone.iter().for_each(|tab| tab.leave());
                     this.moving.borrow_mut().extend(gone);
                     return; // A window it leaves empty closes once it has arrived.
                 }
@@ -729,6 +732,8 @@ impl Browser {
         const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
             .page-area { color: var(--window-bg-color); }
             .gesture-ink { color: var(--ink-800); }
+            popover.page-panel-window > contents { padding: 0; border: none; background: none; box-shadow: none; }
+            popover.page-panel-window .page-panel { margin: 0; }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
         self.apply_dark_pages();
@@ -982,6 +987,7 @@ impl Browser {
         self.find.set_search_mode(false);
         self.bar.reset(); // What was typed belonged to the tab that was in front.
         self.look_for_article(&tab);
+        self.consider_translation(&tab);
         self.tab_changed(&tab);
         if tab.is_blank() {
             // Ready to type in, but the list stays shut until it is asked for.
@@ -1699,12 +1705,17 @@ fn main_menu() -> gio::Menu {
     let section = |items: &[(&str, &str)]| {
         let section = gio::Menu::new();
         for (label, action) in items {
-            section.append(Some(label), Some(&format!("win.{action}")));
+            let item = gio::MenuItem::new(Some(label), Some(&format!("win.{action}")));
+            // Not there where it cannot be used, as on Linux.
+            if *action == "summarize-kagi" {
+                item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            }
+            section.append_item(&item);
         }
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Translate Page", "translate-page"), ("Summarize with Kagi", "summarize-kagi"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu

@@ -107,6 +107,12 @@ impl Tools {
         self.reader.set_visible(open || tab.readerable.get() == Some(true));
         self.reader.set_css_classes(if open { &["flat", "accent"] } else { &["flat"] });
         self.reader.set_tooltip_text(Some(if open { "Close reader view" } else { "Reader view" }));
+        // Only where Kagi could read the page: not for one on this computer or the local network.
+        if let Some(browser) = tab.browser()
+            && let Some(summarize) = browser.window().lookup_action("summarize-kagi").and_downcast::<gtk::gio::SimpleAction>()
+        {
+            summarize.set_enabled(browser.can_summarize());
+        }
     }
 }
 
@@ -116,6 +122,7 @@ impl Tab {
         self.readerable.set(None);
         self.end_pip();
         self.close_reader();
+        self.close_panels();
     }
 }
 
@@ -131,4 +138,68 @@ pub async fn picture(view: &View) -> Option<crate::webkit::Picture> {
     let (said, heard) = futures_channel::oneshot::channel();
     view.picture(move |picture| drop(said.send(picture)));
     heard.await.ok().flatten()
+}
+
+impl Tab {
+    /// Shows a panel with this heading and text over the page's top right corner, in place of an
+    /// earlier one of its kind. Each button closes it, then runs its action. Nothing GTK draws
+    /// shows above a page, so the panel is a window of its own.
+    pub fn show_panel(self: &Rc<Self>, kind: &'static str, heading: &str, text: &str, buttons: Vec<(&str, Box<dyn Fn()>)>) {
+        self.close_panel(kind);
+        let panel = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["page-panel"]).build();
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        top.append(&gtk::Label::builder().label(heading).xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+        let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close").css_classes(["flat", "circular"]).build();
+        close.connect_clicked(clone!(
+            #[weak(rename_to = tab)]
+            self,
+            move |_| tab.close_panel(kind)
+        ));
+        top.append(&close);
+        panel.append(&top);
+        panel.append(&gtk::Label::builder().label(text).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).max_width_chars(38).build());
+        let row = gtk::Box::builder().spacing(8).margin_top(8).homogeneous(true).build();
+        for (number, (label, action)) in buttons.into_iter().enumerate() {
+            let button = gtk::Button::builder().label(label).build();
+            if number == 0 {
+                button.add_css_class("suggested-action");
+            }
+            button.connect_clicked(clone!(
+                #[weak(rename_to = tab)]
+                self,
+                move |_| {
+                    tab.close_panel(kind);
+                    action();
+                }
+            ));
+            row.append(&button);
+        }
+        panel.append(&row);
+        let window = gtk::Popover::builder().child(&panel).has_arrow(false).autohide(false).position(gtk::PositionType::Bottom).halign(gtk::Align::End).css_classes(["page-panel-window"]).build();
+        window.set_parent(&self.stack);
+        window.set_pointing_to(Some(&gtk::gdk::Rectangle::new((self.stack.width() - 12).max(0), 0, 1, 1)));
+        self.panels.borrow_mut().push((kind, window.clone()));
+        window.popup();
+    }
+
+    /// The panel of this kind, if it is shown.
+    #[cfg(test)]
+    pub fn panel(&self, kind: &str) -> Option<gtk::Popover> {
+        self.panels.borrow().iter().find(|panel| panel.0 == kind).map(|panel| panel.1.clone())
+    }
+
+    pub fn close_panel(&self, kind: &str) {
+        let closed: Vec<_> = self.panels.borrow_mut().extract_if(.., |panel| panel.0 == kind).collect();
+        for (_, window) in closed {
+            window.popdown();
+            window.unparent();
+        }
+    }
+
+    /// The tab is going: its panels are windows that would be left behind.
+    pub fn close_panels(&self) {
+        for (_, window) in self.panels.take() {
+            window.unparent();
+        }
+    }
 }

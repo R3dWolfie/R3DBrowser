@@ -555,3 +555,80 @@ mod palette {
         passed("the_palette_runs_commands_and_finds_tabs");
     }
 }
+
+mod kagi {
+    use super::*;
+
+    const FRENCH: &str = "<!doctype html><title>Fable</title><h1>Le corbeau et le renard</h1><p>Maître Corbeau, sur un arbre perché, tenait en son bec un fromage. \
+        Maître Renard, par l'odeur alléché, lui tint à peu près ce langage : Et bonjour, Monsieur du Corbeau.</p>\
+        <p>Que vous êtes joli ! Que vous me semblez beau ! Sans mentir, si votre ramage se rapporte à votre plumage, \
+        vous êtes le phénix des hôtes de ces bois.</p>";
+    const ENGLISH: &str = "<!doctype html><title>Fox</title><h1>The fox and the crow</h1><p>A crow was sitting on a branch of a tree with a piece of cheese in her \
+        beak when a fox observed her and set his wits to work to discover some way of getting the cheese.</p>";
+
+    /// The text of every label inside a widget.
+    fn words(within: &impl IsA<gtk::Widget>) -> String {
+        let mut all = String::new();
+        let mut next = within.as_ref().first_child();
+        while let Some(child) = next {
+            if let Some(label) = child.downcast_ref::<gtk::Label>() {
+                all += &format!("{}\n", label.text());
+            }
+            all += &words(&child);
+            next = child.next_sibling();
+        }
+        all
+    }
+
+    /// A page in another language gets an offer in its corner, which can be declined for its site.
+    /// A summary opens in the next tab. Nothing here reaches kagi.com: the extension is not added.
+    #[test]
+    #[ignore]
+    fn a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab() {
+        let (_data, app, browser) = start();
+        let site = serve(|path| match path {
+            "/fr" => html(FRENCH),
+            "/summarizer/" => html("<!doctype html><title>Stand-in</title>A stand-in for kagi.com, for this test."),
+            _ => html(ENGLISH),
+        });
+        // SAFETY: nothing else in this test reads or writes the environment at this point.
+        unsafe { std::env::set_var("R3DBROWSER_SUMMARIZER", format!("{site}/summarizer/")) };
+        browser.settings.borrow_mut().translate_into = "en".into();
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/en"), "Fox").await;
+            let tab = browser.current().unwrap();
+            pause(700).await;
+            assert!(tab.panel(crate::translate::PANEL).is_none(), "a page in the reader's language gets no offer");
+
+            go(&browser, &format!("{site}/fr"), "Fable").await;
+            until("the offer", || tab.panel(crate::translate::PANEL).is_some()).await;
+            let panel = tab.panel(crate::translate::PANEL).unwrap();
+            let said = words(&panel);
+            assert!(said.contains("Translate This Page?") && said.contains("This page is in French. Kagi Translate can put it into English."), "{said}");
+            assert!(button(&panel, "Translate").is_some() && button(&panel, "Always Translate French").is_some());
+            button(&panel, "Never for This Site").unwrap().emit_clicked();
+            assert!(tab.panel(crate::translate::PANEL).is_none());
+            assert!(browser.settings.borrow().never_translate.contains("127.0.0.1"));
+            // And so it is: the page loaded once more gets none.
+            tab.load(&format!("{site}/en"));
+            until("another page", || title(&browser) == "Fox").await;
+            go(&browser, &format!("{site}/fr"), "Fable").await;
+            pause(700).await;
+            assert!(tab.panel(crate::translate::PANEL).is_none(), "the site was to be left alone");
+
+            // A page on this computer is not Kagi's to fetch.
+            assert!(!browser.can_summarize());
+            let before = browser.tabs.n_pages();
+            browser.summarize_page();
+            pause(300).await;
+            assert_eq!(browser.tabs.n_pages(), before, "a summary of a local page was asked for");
+            browser.summarize(&tab, "https://example.org/wolves?in=winter");
+            let summary = browser.current().unwrap();
+            assert!(!Rc::ptr_eq(&summary, &tab) && browser.tabs.page_position(summary.page()) == browser.tabs.page_position(tab.page()) + 1);
+            assert_eq!(summary.uri(), format!("{site}/summarizer/?url=https%3A%2F%2Fexample.org%2Fwolves%3Fin%3Dwinter&summary=summary"));
+            until("the summary loads", || title(&browser) == "Stand-in").await;
+            app.quit();
+        });
+        passed("a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab");
+    }
+}

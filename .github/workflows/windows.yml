@@ -150,6 +150,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture the_palette_runs_commands_and_finds_tabs
+      - name: Test the offer to translate, and summaries
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab
       - name: Test that a crash is reported
         working-directory: windows
         timeout-minutes: 5

@@ -29,10 +29,8 @@ mod privacy;
 mod scope;
 mod shortcuts;
 mod sidebar;
-mod summarize;
 mod sync;
 mod tasks;
-mod translate;
 #[cfg(test)]
 mod testing;
 mod tidy;
@@ -46,7 +44,7 @@ use adw::prelude::*;
 use app::App;
 use gtk::{gio, glib};
 // What this version shares with the Windows one, under the names it always had here.
-use r3dbrowser_core::{address, gestures, history, settings, store};
+use r3dbrowser_core::{address, gestures, history, settings, store, summarize, translate};
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 

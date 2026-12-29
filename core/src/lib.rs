@@ -21,7 +21,9 @@ pub mod reader;
 pub mod screenshot;
 pub mod settings;
 pub mod store;
+pub mod summarize;
 pub mod sync;
+pub mod translate;
 pub mod update;
 
 /// A folder for one test. Written here, not taken from a crate: a shell that is a project of its

@@ -61,6 +61,9 @@ pub struct Tab {
     pub refused: RefCell<Option<crate::webkit::Unverified>>,
     /// The address that was made of what the user typed without saying "https://".
     pub guessed: RefCell<String>,
+    /// What is shown over a corner of its page, by kind.
+    pub panels: RefCell<Vec<(&'static str, gtk::Popover)>>,
+    pub translate: crate::translate::State,
 }
 
 impl Tab {
@@ -100,6 +103,8 @@ impl Tab {
             readerable: Cell::default(),
             refused: RefCell::default(),
             guessed: RefCell::default(),
+            panels: RefCell::default(),
+            translate: Default::default(),
         });
         tab.area.connect_resize(clone!(
             #[weak]
@@ -529,6 +534,7 @@ impl Events for Link {
             extensions::loaded(&browser, &tab, Load::Committed);
             tab.readerable.set(None);
             tab.close_reader();
+            browser.translation_arrived(&tab);
             if tab.in_pip() {
                 // A page that goes elsewhere takes its video along. Later: WebKit is still calling.
                 let tab = tab.clone();
@@ -548,6 +554,7 @@ impl Events for Link {
         self.with(|tab, browser| {
             extensions::loaded(&browser, &tab, Load::Finished);
             browser.look_for_article(&tab);
+            browser.consider_translation(&tab);
         });
     }
 
