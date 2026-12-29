@@ -80,14 +80,16 @@ jobs:
           path: |
             ~\.cargo\registry\index
             ~\.cargo\registry\cache
-          key: windows-crates-${{ hashFiles('windows/Cargo.lock') }}
+          key: windows-crates-${{ hashFiles('windows/Cargo.lock', 'server/Cargo.lock') }}
           restore-keys: windows-crates-
       # Compiled code cannot be checked, so a release is always compiled afresh.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref_type != 'tag'
         with:
-          path: windows\target
-          key: windows-target-${{ hashFiles('windows/Cargo.lock') }}
+          path: |
+            windows\target
+            server\target
+          key: windows-target-${{ hashFiles('windows/Cargo.lock', 'server/Cargo.lock') }}
           restore-keys: windows-target-
 
       - name: Test
@@ -127,6 +129,19 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture logins_are_saved_and_filled
+      - name: Build the sync server
+        # As it is on Linux, for the next test alone. Nothing of it gets into the installer.
+        working-directory: server
+        timeout-minutes: 15
+        run: cargo build --locked
+      - name: Test that two computers sync
+        # Two profiles and that server, all on this machine: an account, sign-in, bookmarks, history,
+        # logins, a tab sent over, a key that no longer opens, a reset with the recovery key.
+        working-directory: windows
+        timeout-minutes: 10
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture two_profiles_sync
       - name: Test that tabs sleep and come back
         working-directory: windows
         timeout-minutes: 5

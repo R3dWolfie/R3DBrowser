@@ -24,6 +24,8 @@ pub struct Shared {
     pub store: Store,
     pub places: Rc<Places>,
     pub vault: OnceCell<Vault>,
+    /// Empty while no account is signed in.
+    pub sync: crate::sync::Sync,
     pub engine: OnceCell<Engine>,
     /// Starts with WebKit. Absent with a WebKit that cannot block, as its own build for Windows.
     pub blocker: OnceCell<Rc<Blocker>>,
@@ -76,6 +78,7 @@ impl Shared {
             store,
             places,
             vault: OnceCell::new(),
+            sync: Default::default(),
             engine: OnceCell::new(),
             blocker: OnceCell::new(),
             protection: OnceCell::new(),

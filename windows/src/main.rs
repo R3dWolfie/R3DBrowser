@@ -21,6 +21,7 @@ mod settings_window;
 mod shared;
 mod single;
 mod spelling;
+mod sync;
 mod tab;
 mod tabs;
 mod update;
@@ -112,6 +113,7 @@ fn main() -> glib::ExitCode {
             browser.look_for_crashes(&[5]);
             browser.keep_updated();
             browser.offer_to_be_default();
+            sync::start::<Shared>(&browser);
             Rc::clone(&browser)
         });
         let open = {

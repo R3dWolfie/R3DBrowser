@@ -34,7 +34,7 @@ pub fn lock(plain: &[u8], with: &[u8]) -> Result<Vec<u8>> {
     let mut made = CRYPT_INTEGER_BLOB { cbData: 0, pbData: null_mut() };
     // SAFETY: all blobs outlive the call.
     let done = unsafe { CryptProtectData(&blob(plain), null(), &blob(with), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut made) };
-    ensure!(done != 0, "Windows could not lock the password: {}", std::io::Error::last_os_error());
+    ensure!(done != 0, "Windows could not lock a secret: {}", std::io::Error::last_os_error());
     Ok(taken(made))
 }
 
@@ -67,6 +67,7 @@ impl Vault {
     pub fn save(&self, login: &Login) -> Result<()> {
         let locked = lock(login.password.as_bytes(), &belongs(&login.origin, &login.username))?;
         self.0.execute("INSERT OR REPLACE INTO logins VALUES(?1, ?2, ?3)", params![login.origin, login.username, locked])?;
+        crate::sync::changed();
         Ok(())
     }
 
@@ -112,18 +113,33 @@ impl Vault {
 
     pub fn delete(&self, entry: &Entry) -> Result<()> {
         self.0.execute("DELETE FROM logins WHERE origin=?1 AND username=?2", [&entry.origin, &entry.username])?;
+        crate::sync::changed();
         Ok(())
     }
 
-    /// Every login with its password, for a file the user asked for.
-    pub fn all(&self) -> Result<Vec<Login>> {
-        let mut all = Vec::new();
+    /// Every login with its password, for a file the user asked for and for sync. Then those that
+    /// Windows does not open any more.
+    pub fn all(&self) -> Result<(Vec<Login>, Vec<Entry>)> {
+        let (mut open, mut locked) = (Vec::new(), Vec::new());
         for entry in self.list()? {
-            if let Some(password) = self.secret(&entry)? {
-                all.push(Login { origin: entry.origin, username: entry.username, password });
+            match self.secret(&entry)? {
+                Some(password) => open.push(Login { origin: entry.origin, username: entry.username, password }),
+                None => locked.push(entry),
             }
         }
-        Ok(all)
+        Ok((open, locked))
+    }
+
+    /// Keeps each login with this password, or deletes it. All of them, or none if something goes wrong.
+    pub fn change(&self, changes: Vec<(Entry, Option<String>)>) -> Result<()> {
+        let together = self.0.unchecked_transaction()?;
+        for (entry, password) in changes {
+            match password {
+                Some(password) => self.save(&Login { origin: entry.origin, username: entry.username, password })?,
+                None => self.delete(&entry)?,
+            }
+        }
+        Ok(together.commit()?)
     }
 }
 
@@ -220,7 +236,8 @@ mod tests {
         // A password moved to another site's row does not open.
         vault.0.execute("UPDATE logins SET origin='https://evil.test' WHERE username='amy'", []).unwrap();
         assert_eq!(vault.secret(&entry("https://evil.test", "amy")).unwrap(), None);
-        assert_eq!(vault.all().unwrap().len(), 2, "one that does not open is left out");
+        let (open, locked) = vault.all().unwrap();
+        assert_eq!((open.len(), &locked[..]), (2, &[entry("https://evil.test", "amy")][..]), "one that does not open is told apart from one that is gone");
 
         vault.delete(&entry("https://b.test", "zed")).unwrap();
         assert_eq!(vault.secret(&entry("https://b.test", "zed")).unwrap(), None);
@@ -236,6 +253,13 @@ mod tests {
         println!("500 logins kept in {:?}", begun.elapsed());
         assert_eq!(vault.save_all(&many).unwrap(), 0, "nothing new the second time");
         assert_eq!(vault.save_all(&[login("https://site7.test", "me", "another")]).unwrap(), 1);
-        assert_eq!(vault.all().unwrap().len(), 500);
+        assert_eq!(vault.all().unwrap().0.len(), 500);
+        // As sync does it: one changed, one gone, one new and without a password.
+        let change = |n: usize, password: Option<&str>| (entry(&format!("https://site{n}.test"), "me"), password.map(String::from));
+        vault.change(vec![change(1, Some("changed")), change(2, None), change(500, Some(""))]).unwrap();
+        let (open, locked) = vault.all().unwrap();
+        assert_eq!((open.len(), locked.len()), (500, 0));
+        let secret = |n: usize| vault.secret(&entry(&format!("https://site{n}.test"), "me")).unwrap();
+        assert_eq!((secret(1).as_deref(), secret(2), secret(500).as_deref()), (Some("changed"), None, Some("")));
     }
 }

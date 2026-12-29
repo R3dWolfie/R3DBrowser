@@ -550,7 +550,7 @@ impl Manager {
         }
         let dialog = gtk::FileDialog::builder().title("Export Passwords").initial_name("passwords.csv").build();
         let Some(path): Option<PathBuf> = dialog.save_future(Some(&self.window)).await.ok().and_then(|file| file.path()) else { return };
-        let Some(logins) = self.with(|vault| vault.all()) else { return };
+        let Some((logins, _)) = self.with(|vault| vault.all()) else { return };
         match std::fs::write(&path, passwords::to_csv(&logins)) {
             Ok(()) => self.toast(&format!("Exported {}", many(logins.len(), "login"))),
             Err(why) => self.toast(&format!("Could not write the file: {why}")),

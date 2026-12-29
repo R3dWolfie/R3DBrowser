@@ -14,6 +14,7 @@ use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
 use r3dbrowser_core::filters::Lists;
+use r3dbrowser_core::sync::devices::{SentTab, many_arrived};
 use r3dbrowser_widgets::{history_view, icons};
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
 use std::cell::{Cell, Ref as Borrowed, RefCell};
@@ -118,6 +119,8 @@ thread_local! {
 /// What the button of a note does.
 enum Noted {
     File(PathBuf),
+    /// Another device sent this page.
+    Tab(String),
     /// A new version is ready: the button closes the browser for it, and opens it again.
     Update,
     Crashes(crash::Found),
@@ -138,8 +141,9 @@ pub struct Browser {
     pub private: bool,
     shared: Rc<Shared>,
     bar: Rc<UrlBar<Browser>>,
-    /// The bookmarks as the menu lists them.
+    /// The bookmarks as the menu lists them, and what is open on the account's other devices.
     bookmarks: gio::Menu,
+    elsewhere: gio::Menu,
     /// Everything above the page.
     bars: [gtk::Widget; 4],
     full_screen: RefCell<Option<FullScreen>>,
@@ -230,12 +234,14 @@ impl Browser {
         // A window of its own: nothing GTK draws can be seen on top of WebKit's window.
         bar.attach_window();
         // The menu's list of bookmarks, filled when the menu opens.
-        let bookmarks = gio::Menu::new();
+        let (bookmarks, elsewhere) = (gio::Menu::new(), gio::Menu::new());
         let menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Menu").primary(true).build();
         // Built when first opened: its widgets and icons would be a good part of starting up.
         menu.set_create_popup_func(clone!(
             #[strong]
             bookmarks,
+            #[strong]
+            elsewhere,
             move |button| {
                 if button.menu_model().is_none() {
                     let marks = gio::Menu::new();
@@ -243,6 +249,7 @@ impl Browser {
                     marks.append_section(None, &bookmarks);
                     let model = main_menu();
                     model.insert_submenu(1, Some("Bookmarks"), &marks);
+                    model.insert_section(2, None, &elsewhere);
                     button.set_menu_model(Some(&model));
                 }
             }
@@ -309,6 +316,7 @@ impl Browser {
             shared,
             bar,
             bookmarks,
+            elsewhere,
             bars,
             full_screen: RefCell::default(),
             back,
@@ -338,6 +346,7 @@ impl Browser {
             move |menu| {
                 if menu.is_active() {
                     browser.list_bookmarks();
+                    browser.list_tabs_elsewhere();
                 }
             }
         ));
@@ -557,6 +566,11 @@ impl Browser {
                     Some(Noted::File(path)) => {
                         let file = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
                         file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
+                    }
+                    Some(Noted::Tab(url)) => {
+                        if !Host::switch_to(&this, &url) {
+                            this.open(&url, true);
+                        }
                     }
                     Some(Noted::Crashes(found)) => this.ask_about_crashes(found),
                     Some(Noted::Default) => default_browser::choose(),
@@ -1101,6 +1115,7 @@ impl Browser {
         if let Err(why) = self.store.toggle_bookmark(&tab.uri(), &tab.page().title()) {
             self.notify(&format!("Could not save the bookmark: {why:#}"), None);
         }
+        crate::sync::changed();
         self.tab_changed(&tab);
     }
 
@@ -1108,13 +1123,37 @@ impl Browser {
     fn list_bookmarks(&self) {
         self.bookmarks.remove_all();
         for mark in self.store.bookmarks("").unwrap_or_default() {
-            let name = if mark.title.is_empty() { history::tidy(&mark.url) } else { mark.title };
-            // An underscore would underline the letter after it.
-            let name: String = name.chars().take(60).collect::<String>().replace('_', "__");
-            let item = gio::MenuItem::new(Some(&name), None);
-            item.set_action_and_target_value(Some("win.open-bookmark"), Some(&mark.url.to_variant()));
-            self.bookmarks.append_item(&item);
+            self.bookmarks.append_item(&page_item(&mark.title, &mark.url));
         }
+    }
+
+    /// Fills the menu's list of what is open on the account's other devices, as of the last sync.
+    /// It is not there without any, nor in a private window.
+    fn list_tabs_elsewhere(&self) {
+        const LISTED: usize = 30;
+        self.elsewhere.remove_all();
+        let devices = if self.private { vec![] } else { crate::sync::other_devices::<Shared>(self) };
+        if devices.is_empty() {
+            return;
+        }
+        let list = gio::Menu::new();
+        for (name, tabs) in &devices {
+            let section = gio::Menu::new();
+            tabs.iter().take(LISTED).for_each(|(url, title)| section.append_item(&page_item(title, url)));
+            list.append_section(Some(name), &section);
+        }
+        self.elsewhere.append_submenu(Some("Tabs From Other Devices"), &list);
+    }
+
+    /// Adds tabs that other devices sent, behind the one in front, and says so. They load once
+    /// they are looked at.
+    pub fn add_sent_tabs(self: &Rc<Self>, tabs: &[(String, SentTab)], left: usize) {
+        for (_, sent) in tabs {
+            self.add_tab(&sent.url, None).page().set_title(&sent.name());
+        }
+        let Some((_, first)) = tabs.first() else { return };
+        let text = if tabs.len() == 1 && left == 0 { format!("Tab from {}: {}", first.sender(), first.name()) } else { many_arrived(tabs.len(), left) };
+        self.note_with(&text, "Show", Some(Noted::Tab(first.url.clone())));
     }
 
     pub fn focus_page(&self) {
@@ -1526,6 +1565,16 @@ impl Host for Browser {
             move |_| this.settle_keyboard()
         ));
     }
+}
+
+/// A page as a menu lists it.
+fn page_item(title: &str, url: &str) -> gio::MenuItem {
+    let name = if title.is_empty() { history::tidy(url) } else { title.into() };
+    // An underscore would underline the letter after it.
+    let name: String = name.chars().take(60).collect::<String>().replace('_', "__");
+    let item = gio::MenuItem::new(Some(&name), None);
+    item.set_action_and_target_value(Some("win.open-bookmark"), Some(&url.to_variant()));
+    item
 }
 
 fn main_menu() -> gio::Menu {

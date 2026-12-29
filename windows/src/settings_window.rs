@@ -1,6 +1,7 @@
 //! The settings, in a window of their own. The switches are the browser window's actions, so what
 //! is chosen here holds at once and in every window.
 use crate::browser::Browser;
+use crate::shared::Shared;
 use crate::settings::{ACCENTS, SEARCH_ENGINES};
 use crate::{default_browser, password_window};
 use adw::prelude::*;
@@ -15,6 +16,16 @@ const SLEEP: [(&str, u32); 6] = [("After 1 minute", 1), ("After 5 minutes", 5), 
 
 thread_local! {
     static OPEN: RefCell<glib::WeakRef<adw::Window>> = RefCell::default();
+    static TOASTS: RefCell<glib::WeakRef<adw::ToastOverlay>> = RefCell::default();
+}
+
+/// Says something in the settings, if they are open. Returns whether they are.
+pub fn toast(text: &str) -> bool {
+    let toasts = TOASTS.with_borrow(|toasts| toasts.upgrade()).filter(|toasts| toasts.is_mapped());
+    if let Some(toasts) = &toasts {
+        toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+    }
+    toasts.is_some()
 }
 
 fn group(title: &str) -> adw::PreferencesGroup {
@@ -153,8 +164,15 @@ pub fn open(browser: &Rc<Browser>) {
     updates.add(&reports);
     page.add(&updates);
 
-    let toolbar = adw::ToolbarView::builder().content(&page).build();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
+    let pages = adw::ViewStack::new();
+    pages.add_titled_with_icon(&page, Some("general"), "General", "preferences-system-symbolic");
+    let sync = r3dbrowser_widgets::sync::page::<Shared>(browser, &window);
+    pages.add_titled_with_icon(&sync, Some("sync"), "Sync", "view-refresh-symbolic");
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&pages));
+    let toolbar = adw::ToolbarView::builder().content(&toasts).build();
+    let switcher = adw::ViewSwitcher::builder().stack(&pages).policy(adw::ViewSwitcherPolicy::Wide).build();
+    toolbar.add_top_bar(&adw::HeaderBar::builder().title_widget(&switcher).build());
     window.set_content(Some(&toolbar));
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(clone!(
@@ -163,7 +181,8 @@ pub fn open(browser: &Rc<Browser>) {
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
+            // One of sync's dialogs has it to itself: the recovery key is shown in one.
+            if key == gtk::gdk::Key::Escape && window.visible_dialog().is_none() {
                 window.close();
             }
             glib::Propagation::Proceed
@@ -171,5 +190,6 @@ pub fn open(browser: &Rc<Browser>) {
     ));
     window.add_controller(keys);
     OPEN.with_borrow(|open| open.set(Some(&window)));
+    TOASTS.with_borrow(|open| open.set(Some(&toasts)));
     window.present();
 }

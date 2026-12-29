@@ -1,10 +1,13 @@
 //! What can be done to tabs: the menu of a tab, sleep, muting, copies, and closing many at once.
 use crate::browser::Browser;
+use crate::shared::Shared;
 use crate::tab::Tab;
 use crate::address;
 use gtk::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib};
+use r3dbrowser_core::sync::account::explain;
+use r3dbrowser_core::sync::devices;
 use std::cell::RefCell;
 use std::ptr::null_mut;
 use std::rc::{Rc, Weak};
@@ -72,6 +75,17 @@ impl Browser {
                 }
             }
         ));
+        let send = gio::SimpleAction::new("send-tab", Some(glib::VariantTy::STRING));
+        send.connect_activate(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |_, device| {
+                if let Some(device) = device.and_then(|device| device.get::<String>()) {
+                    this.send_tab(&device);
+                }
+            }
+        ));
+        self.window().add_action(&send);
         // The icon of a tab that makes sound.
         self.tabs.connect_indicator_activated(clone!(
             #[weak(rename_to = this)]
@@ -154,12 +168,39 @@ impl Browser {
             ("Put to Sleep", "sleep-tab"),
             ("Move to New Window", "move-tab-to-window"),
         ]);
+        // Only with another device to send to, and never from a private window.
+        let devices = if self.private || !devices::sendable(&tab.uri()) { vec![] } else { devices::others::<Shared>(self) };
+        if !devices.is_empty() {
+            let to = gio::Menu::new();
+            for device in devices {
+                // An underscore would underline the letter after it.
+                let item = gio::MenuItem::new(Some(&device.label().replace('_', "__")), None);
+                item.set_action_and_target_value(Some("win.send-tab"), Some(&device.id.to_variant()));
+                to.append_item(&item);
+            }
+            let sending = gio::Menu::new();
+            sending.append_submenu(Some("Send Tab to Device"), &to);
+            menu.append_section(None, &sending);
+        }
         section(&[
             ("Close", "close-tab"),
             ("Close Other Tabs", "close-other-tabs"),
             ("Close Tabs to the Right", "close-tabs-right"),
             ("Reopen Closed Tab", "reopen-tab"),
         ]);
+    }
+
+    /// Sends the tab a command is for to another device of the account, and says how it went.
+    fn send_tab(self: &Rc<Self>, device: &str) {
+        let Some(tab) = self.target().filter(|_| !self.private) else { return };
+        let (this, device, page) = (self.clone(), device.to_string(), (tab.uri(), tab.page().title().to_string()));
+        glib::spawn_future_local(async move {
+            let name = devices::others::<Shared>(&this).into_iter().find(|d| d.id == device).map_or("the device".to_string(), |d| d.label().to_string());
+            match devices::send::<Shared>(&this, &device, &[page]).await {
+                Ok(_) => this.notify(&format!("Sent to {name}"), None),
+                Err(why) => this.notify(&explain(&why), None),
+            }
+        });
     }
 
     /// All tabs, from left to right.
