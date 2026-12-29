@@ -1861,7 +1861,7 @@ mod tests {
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_ESCAPE, VK_F11};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetSystemMetrics, GetWindowRect, IsWindowVisible, PostMessageW, SendMessageW, SM_CXSCREEN, SM_CYSCREEN, WM_KEYUP,
+        GetClientRect, GetSystemMetrics, GetWindowRect, IsWindowVisible, PostMessageW, SendMessageW, SM_CXSCREEN, SM_CYSCREEN, SetCursorPos, WM_KEYUP,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PRINTCLIENT,
     };
 
@@ -1933,8 +1933,21 @@ mod tests {
         browser.tabs.selected_page().map(|page| page.title().to_string()).unwrap_or_default()
     }
 
+    /// Puts the mouse itself over the page in front, 200 pixels from its corner, and says where on the
+    /// screen that is. WebKit asks Windows to tell when the mouse leaves: if it is elsewhere, that comes
+    /// right after a move that is only posted, and a click or a turn of the wheel with it does nothing.
+    fn point(window: HWND) -> POINT {
+        let mut at = POINT { x: 200, y: 200 };
+        unsafe {
+            ClientToScreen(window, &mut at);
+            SetCursorPos(at.x, at.y);
+        }
+        at
+    }
+
     fn click(browser: &Browser) {
         let window = browser.current().unwrap().view().unwrap().window();
+        point(window);
         let at = (200 << 16 | 200) as LParam;
         for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
             unsafe { PostMessageW(window, message, buttons, at) };
@@ -1943,7 +1956,7 @@ mod tests {
     type LParam = windows_sys::Win32::Foundation::LPARAM;
 
     /// Clicks until it has an effect. On GitHub's computers, in about one run in eight, a click late
-    /// in the test does nothing; why is not known. It is said aloud, so that the runs show how often.
+    /// in the test did nothing, before `point` put the mouse there. It is still said aloud if one does.
     async fn click_until(browser: &Browser, what: &str, done: impl Fn() -> bool) {
         let polls = Cell::new(0);
         until(what, || {
@@ -2246,7 +2259,8 @@ mod tests {
             // One notch of the wheel moves the page in several small steps, not in one jump.
             go("/tall", "Tall").await;
             let window = browser.current().unwrap().view().unwrap().window();
-            unsafe { PostMessageW(window, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, 0) };
+            let at = point(window);
+            unsafe { PostMessageW(window, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, (at.y as LParam) << 16 | (at.x as LParam & 0xffff)) };
             glib::timeout_future(Duration::from_secs(1)).await;
             let moves: u32 = title(&browser).trim_start_matches("moves ").parse().unwrap_or(0);
             assert!(moves >= 4, "the wheel glides, but it moved {moves} times");
