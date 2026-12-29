@@ -110,8 +110,11 @@ pub const ACTIONS: &[Action] = &[
     action("fullscreen", |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", |b| {
         b.with_view(|v| {
-            if let Some(inspector) = v.inspector() {
-                inspector.show();
+            // Pressed again it closes them, unless they are in a window of their own.
+            match v.inspector() {
+                Some(inspector) if inspector.is_attached() => inspector.close(),
+                Some(inspector) => inspector.show(),
+                None => (),
             }
         })
     }),

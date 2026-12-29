@@ -11,7 +11,7 @@ use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, SetCursorPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    PostMessageW, SetCursorPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 const LEFT: usize = 1; // MK_LBUTTON and so on.
@@ -252,6 +252,41 @@ fn downloads_are_kept_and_tried_again() {
         app.quit();
     });
     passed("downloads_are_kept_and_tried_again");
+}
+
+/// Feeds such as YouTube Shorts: one notch of the wheel is one video, however fast they come.
+#[test]
+#[ignore]
+fn a_notch_of_the_wheel_is_one_video() {
+    const FEED: &str = "<title>Feed</title><style>body { margin: 0 }
+        #feed { height: 100vh; overflow-y: scroll; scroll-snap-type: y mandatory }
+        section { height: 100%; scroll-snap-align: start; scroll-snap-stop: always }</style>
+        <div id=feed></div><script>feed.innerHTML = '<section>video</section>'.repeat(30)</script>";
+    let (_data, app, browser) = start();
+    let site = serve(|_| html(FEED));
+    glib::MainContext::default().block_on(async {
+        go(&browser, &site, "Feed").await;
+        let page = window(&browser);
+        let mut at = POINT { x: 200, y: 150 };
+        // SAFETY: a window that is open; the message carries only numbers.
+        unsafe {
+            PostMessageW(page, WM_MOUSEMOVE, 0, (at.y << 16 | at.x) as LPARAM);
+            ClientToScreen(page, &mut at);
+            SetCursorPos(at.x, at.y);
+        }
+        pause(500).await;
+        for (notch, count, apart, rests_at) in [(-120i16, 1, 0, "1"), (-120, 4, 120, "5"), (-120, 6, 30, "11"), (120, 3, 60, "8"), (120, 9, 40, "0")] {
+            for _ in 0..count {
+                // SAFETY: as above.
+                unsafe { PostMessageW(page, WM_MOUSEWHEEL, usize::from(notch as u16) << 16, (at.y as LPARAM) << 16 | (at.x as LPARAM & 0xffff)) };
+                pause(apart).await;
+            }
+            pause(1500).await;
+            assert_eq!(ask_page(&browser, "return String(feed.scrollTop / feed.clientHeight)").await, rests_at, "after {count} notches {apart} ms apart");
+        }
+        app.quit();
+    });
+    passed("a_notch_of_the_wheel_is_one_video");
 }
 
 #[test]

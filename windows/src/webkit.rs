@@ -228,6 +228,8 @@ api! {
     WKPageEndPrinting(Ref);
     WKPageGetInspector(Ref) -> Ref;
     WKInspectorShow(Ref);
+    WKInspectorIsVisible(Ref) -> bool;
+    WKInspectorClose(Ref);
     WKNavigationResponseCanShowMIMEType(Ref) -> bool;
     WKNavigationActionShouldPerformDownload(Ref) -> bool;
     WKNavigationActionCopyRequest(Ref) -> Ref;
@@ -1739,6 +1741,8 @@ impl Engine {
             Piece::script(include_str!("media-page.js"), AT_DOCUMENT_START, true, None),
             // Finds login forms, in the page itself and not in what it embeds.
             Piece::script(include_str!("../../src/page.js"), AT_DOCUMENT_END, true, Some(WORLD)),
+            // One notch of the wheel is one video in feeds such as YouTube Shorts.
+            Piece::script(include_str!("../../src/feed.js"), AT_DOCUMENT_END, true, Some(WORLD)),
             // Shows a video alone while it is in its small window. It finds only what pip.js has marked.
             Piece::sheet(include_str!("../../src/pip.css")),
         ];
@@ -2235,9 +2239,14 @@ impl View {
         wk!(WKPageHideFindUI(self.page));
     }
 
+    /// Opens the developer tools, or closes them.
     pub fn inspect(&self) {
         let inspector = wk!(WKPageGetInspector(self.page));
-        wk!(WKInspectorShow(inspector));
+        if wk!(WKInspectorIsVisible(inspector)) {
+            wk!(WKInspectorClose(inspector));
+        } else {
+            wk!(WKInspectorShow(inspector));
+        }
     }
 }
 
