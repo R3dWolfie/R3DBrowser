@@ -15,7 +15,7 @@ const system =
 const arm = /aarch64|arm/i.test(platform + " " + ua);
 
 const notes = {
-  windows: "You are on Windows. R3DBrowser is for Linux; for Windows there is only an early preview, without a sandbox or updates.",
+  windows: "You are on Windows. There is a preview for it, which updates itself. Pages are not kept apart by a sandbox there yet, as they are on Linux.",
   mac: "You are on a Mac. R3DBrowser is for Linux, and there is no Mac version yet.",
   phone: "R3DBrowser is a desktop browser for Linux. Open this page on your computer to install it.",
 };
@@ -27,7 +27,7 @@ if (note) {
   element.textContent = note + " ";
   const more = document.createElement("a");
   more.href = system === "windows" || system === "mac" ? "#" + system : "#linux";
-  more.textContent = { windows: "About the Windows preview", mac: "About a Mac version" }[system] || "Installing on Linux";
+  more.textContent = { windows: "Get the Windows preview", mac: "About a Mac version" }[system] || "Installing on Linux";
   element.append(more);
   element.hidden = false;
 }
