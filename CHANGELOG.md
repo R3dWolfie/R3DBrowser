@@ -43,6 +43,7 @@ Windows and Linux match with this version. What the Linux version had and the Wi
   tabs behind wake up less often.
 - Windows: media keys, and what plays in the panel Windows shows with the volume. The screen stays on during a film.
 - Windows: notices of extensions, and of tabs sent from another device, are notices of Windows.
+- Windows: one notch of the wheel is one video in a feed of short videos, not several.
 - Windows: the address of the link under the mouse, a count of what the find bar finds, the shield and the key in the
   toolbar, a letter for sites without an icon, and the first offers on the new tab page.
 - Windows: passwords are a page of the settings, where they can be checked for weak and reused ones.
@@ -67,6 +68,7 @@ And in both versions, or in the one that is named:
 - Windows: docked developer tools keep to their page and tab.
 - Windows: the list under the address bar stays as wide as the bar.
 - Ctrl+J shows the downloads, beside Ctrl+Shift+Y.
+- F12 closes the developer tools again, too.
 - Windows: pages run in a sandbox. Should a site break out of its page through a mistake in WebKit, it still
   cannot reach your files, the network or the browser itself.
 - Windows: sites are told whether the browser is dark, so those with a dark look of their own use it.
@@ -112,8 +114,6 @@ And in both versions, or in the one that is named:
   The browser says what an extension may do before it is added, and asks again when it wants more. Their
   buttons are in the toolbar, their options open in a tab, and those from a store are kept up to date.
 - Windows: extensions have no part in private windows, but for headers they add to requests, if you allow it.
-- Windows: an extension cannot take a picture of a page yet, and what it wants to tell you is shown in the
-  browser's own line under the tabs.
 
 ## 0.3.0 (29 December 2026)
 
