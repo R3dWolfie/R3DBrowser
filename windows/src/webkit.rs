@@ -617,22 +617,37 @@ pub trait Events {
     fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)>;
 }
 
-/// By their names in `UnifiedWebPreferences.yaml`.
-const ON: [&str; 14] = [
+/// By their names in `UnifiedWebPreferences.yaml`: what WebKitGTK has on there and the Windows port off.
+/// Left out are those that need code which is built for neither, or for Linux alone: a canvas in a worker,
+/// whole folders for a site, cameras, and scrolling on a thread of its own.
+const ON: [&str; 27] = [
     "EventHandlerDrivenSmoothKeyboardScrollingEnabled", // Space and the arrow keys glide, as the wheel does.
-    "TabsToLinks", // The Tab key goes to links too.
+    "TabsToLinks",                                      // The Tab key goes to links too.
     "ShouldPrintBackgrounds",
+    "ShouldRespectImageOrientation", // Or photographs taken with a telephone lie on their side.
+    "OverscrollBehaviorEnabled",
+    "HiddenPageDOMTimerThrottlingEnabled",
+    "HiddenPageCSSAnimationSuspensionEnabled",
     "InputTypeDateEnabled",
     "InputTypeDateTimeLocalEnabled",
     "InputTypeTimeEnabled",
     "InputTypeMonthEnabled",
     "InputTypeWeekEnabled",
+    "DateTimeInputsEditableComponentsEnabled",
     "InputTypeColorEnabled",
     "DataListElementEnabled",
     "FileSystemEnabled",
+    "FileSystemWritableStreamEnabled",
+    "AccessHandleEnabled",
     "StorageAPIEnabled",
     "StorageAPIEstimateEnabled",
     "NavigationAPIEnabled",
+    "NavigationAPIPrecommitHandlerEnabled",
+    "AsyncClipboardRichContentEnabled",
+    "CanvasColorSpaceEnabled",
+    "CoreMathMLEnabled",
+    "CSSFontVariantEmojiEnabled",
+    "CSSTextTransformMathAutoEnabled",
 ];
 
 /// An address a page is about to go to.

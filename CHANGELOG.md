@@ -39,6 +39,8 @@ Windows and Linux match with this version. What the Linux version had and the Wi
   shows what the page takes first.
 - Windows: a page can warn before something you typed is lost, and what it asks belongs to its tab and no longer locks
   the whole browser.
+- Windows: photographs taken with a telephone stand upright, backgrounds are printed, the Tab key reaches links, and
+  tabs behind wake up less often.
 - Windows: media keys, and what plays in the panel Windows shows with the volume. The screen stays on during a film.
 - Windows: notices of extensions, and of tabs sent from another device, are notices of Windows.
 - Windows: the address of the link under the mouse, a count of what the find bar finds, the shield and the key in the
