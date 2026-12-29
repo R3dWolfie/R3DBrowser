@@ -7,7 +7,8 @@ use crate::apps::{self, Installed};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::glib::translate::ToGlibPtr;
-use gtk::{cairo, gdk, gio, glib, pango};
+use gtk::{gdk, gio, glib, pango};
+use r3dbrowser_widgets::apps::launcher_icon;
 use serde_json::Value;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -27,8 +28,6 @@ const MAX_ICON: usize = 8 << 20;
 const ICONS_TRIED: usize = 4;
 /// A site that does not answer in this many seconds is installed with what the page shows.
 const PATIENCE: u32 = 8;
-/// An icon smaller than this is too coarse to fill a launcher's square, and goes on a plate.
-const SMALL_ICON: i32 = 64;
 
 /// What an app's window knows beyond what every window does.
 #[derive(Default)]
@@ -36,21 +35,6 @@ pub(super) struct State {
     /// Minimised, or otherwise out of sight: its page may sleep like a tab in the background.
     hidden: Cell<bool>,
 }
-
-/// What the page says about itself. Read in our own script world; every address is checked again.
-const PAGE_INFO: &str = r#"(() => {
-    const links = rel => [...document.querySelectorAll('link[rel][href]')]
-        .filter(l => l.rel.toLowerCase().split(/\s+/).includes(rel) && /^https?:/.test(l.href))
-        .map(l => [l.href, l.getAttribute('sizes') || '']);
-    const name = document.querySelector('meta[name="application-name"]');
-    return JSON.stringify({
-        manifest: (links('manifest')[0] || [''])[0],
-        touch: links('apple-touch-icon').concat(links('apple-touch-icon-precomposed')),
-        icons: links('icon'),
-        name: name ? name.content : '',
-        title: document.title,
-    });
-})()"#;
 
 /// An app about to be installed.
 struct Offer {
@@ -60,45 +44,6 @@ struct Offer {
     icon: Option<(Vec<u8>, u32)>,
     shown: Option<gdk::Texture>,
     categories: String,
-}
-
-/// A site's icon as a launcher shows it: a square PNG in a size every icon theme knows.
-fn launcher_icon(icon: &gdk::Texture) -> Option<(Vec<u8>, u32, gdk::Texture)> {
-    let (width, height) = (icon.width(), icon.height());
-    if width <= 0 || height <= 0 || width > 4096 || height > 4096 {
-        return None;
-    }
-    let longest = width.max(height);
-    let small = longest < SMALL_ICON;
-    let size = if small { 128 } else { apps::ICON_SIZES.iter().copied().find(|s| *s as i32 <= longest)? as i32 };
-    let mut pixels = vec![0u8; (width * height * 4) as usize];
-    icon.download(&mut pixels, width as usize * 4);
-    let source = cairo::ImageSurface::create_for_data(pixels, cairo::Format::ARgb32, width, height, width * 4).ok()?;
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).ok()?;
-    {
-        let context = cairo::Context::new(&surface).ok()?;
-        let side = size as f64;
-        if small {
-            // A light plate with round corners, as `favicons::visible` puts behind dark icons.
-            let (radius, turn) = (side * 0.22, std::f64::consts::FRAC_PI_2);
-            for (i, (x, y)) in [(side, 0.0), (side, side), (0.0, side), (0.0, 0.0)].into_iter().enumerate() {
-                let inward = |edge: f64| if edge == 0.0 { radius } else { edge - radius };
-                context.arc(inward(x), inward(y), radius, turn * (i as f64 - 1.0), turn * i as f64);
-            }
-            context.set_source_rgb(0.96, 0.95, 0.95);
-            context.fill().ok()?;
-        }
-        let scale = if small { side / 2.0 } else { side } / longest as f64;
-        context.translate((side - width as f64 * scale) / 2.0, (side - height as f64 * scale) / 2.0);
-        context.scale(scale, scale);
-        context.set_source_surface(&source, 0.0, 0.0).ok()?;
-        context.source().set_filter(cairo::Filter::Best);
-        context.paint().ok()?;
-    }
-    let stride = surface.stride() as usize;
-    let bytes = glib::Bytes::from(&*surface.data().ok()?);
-    let texture: gdk::Texture = gdk::MemoryTexture::new(size, size, gdk::MemoryFormat::B8g8r8a8Premultiplied, &bytes, stride).upcast();
-    Some((texture.save_to_png_bytes().to_vec(), size as u32, texture))
 }
 
 /// Tells the desktop that a window belongs to an app's launcher entry and not to the browser's,
@@ -324,7 +269,7 @@ impl Browser {
     async fn app_offer(&self, tab: &Rc<Tab>) -> Option<Offer> {
         let view = tab.view()?;
         let uri = view.uri()?.to_string();
-        let page = view.evaluate_javascript_future(PAGE_INFO, Some(WORLD), None).await.ok().map(|v| v.to_str());
+        let page = view.evaluate_javascript_future(apps::PAGE_INFO, Some(WORLD), None).await.ok().map(|v| v.to_str());
         let page: Value = page.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         let links = |key: &str| -> Vec<(String, String)> {
             let pairs = page[key].as_array().into_iter().flatten();
@@ -343,7 +288,7 @@ impl Browser {
         for address in apps::icon_candidates(&manifest, &links("touch"), &links("icons")).iter().take(ICONS_TRIED) {
             let Ok(bytes) = crate::update::fetch(&session, address, MAX_ICON).await else { continue };
             // Reading a picture takes a moment, so not here.
-            let read = gio::spawn_blocking(move || gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok().and_then(|t| launcher_icon(&t)));
+            let read = gio::spawn_blocking(move || gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).ok().and_then(|t| launcher_icon(&t, apps::ICON_SIZES, 128)));
             icon = read.await.ok().flatten();
             if icon.is_some() {
                 break;
@@ -351,8 +296,8 @@ impl Browser {
         }
         // What the tab shows, or a letter, as tabs do.
         let icon = icon
-            .or_else(|| launcher_icon(&view.favicon()?))
-            .or_else(|| launcher_icon(&crate::favicons::letter_icon_of(&uri, 256)?));
+            .or_else(|| launcher_icon(&view.favicon()?, apps::ICON_SIZES, 128))
+            .or_else(|| launcher_icon(&crate::favicons::letter_icon_of(&uri, 256)?, apps::ICON_SIZES, 128));
         let text = |value: &Value| value.as_str().and_then(apps::tidy_name);
         let name = manifest.name.as_deref().and_then(apps::tidy_name).or_else(|| text(&page["name"])).or_else(|| text(&page["title"]));
         Some(Offer {
@@ -493,14 +438,14 @@ mod tests {
     fn icons_are_made_square_in_a_size_launchers_know() {
         let texture = |side: i32| gdk::Texture::from_bytes(&glib::Bytes::from_owned(png(side, [200, 30, 30]))).unwrap();
         for (given, made) in [(1024, 512), (512, 512), (300, 256), (180, 128), (64, 64), (32, 128), (16, 128)] {
-            let (bytes, size, shown) = launcher_icon(&texture(given)).unwrap();
+            let (bytes, size, shown) = launcher_icon(&texture(given), apps::ICON_SIZES, 128).unwrap();
             assert_eq!(size, made, "from {given}");
             let read = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).unwrap();
             assert_eq!((read.width(), read.height(), shown.width()), (made as i32, made as i32, made as i32));
             assert!(apps::ICON_SIZES.contains(&size));
         }
         // A small icon sits on a plate, not stretched to the edges.
-        let (_, _, small) = launcher_icon(&texture(16)).unwrap();
+        let (_, _, small) = launcher_icon(&texture(16), apps::ICON_SIZES, 128).unwrap();
         let mut pixels = vec![0u8; 128 * 128 * 4];
         small.download(&mut pixels, 128 * 4);
         let at = |x: usize, y: usize| pixels[(y * 128 + x) * 4..][..4].to_vec();

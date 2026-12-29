@@ -1284,6 +1284,7 @@ dependencies = [
  "hmac",
  "libloading",
  "minisign-verify",
+ "psl",
  "regex",
  "rusqlite",
  "serde",

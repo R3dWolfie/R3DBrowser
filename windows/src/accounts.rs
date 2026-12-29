@@ -2,7 +2,8 @@
 //! agents: one field in each of them, so that the features themselves stay in files of their own.
 use crate::containers;
 use r3dbrowser_core::containers::List;
-use std::cell::{Cell, OnceCell};
+use r3dbrowser_core::apps::Installed;
+use std::cell::{Cell, OnceCell, RefCell};
 
 #[derive(Default)]
 pub struct OfTab {
@@ -13,6 +14,9 @@ pub struct OfTab {
 #[derive(Default)]
 pub struct OfWindow {
     pub containers: containers::Marks,
+    /// The app this window is of, and where its header names the page. See apps.rs.
+    pub app: RefCell<Option<Installed>>,
+    pub app_title: RefCell<Option<adw::WindowTitle>>,
 }
 
 #[derive(Default)]

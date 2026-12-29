@@ -4,6 +4,7 @@
 mod accounts;
 #[cfg(test)]
 mod accounts_tests;
+mod apps;
 mod autofill;
 mod backdrop;
 mod blocker;
@@ -102,7 +103,7 @@ fn main() -> glib::ExitCode {
     if update::is_installing(&data) {
         return glib::ExitCode::SUCCESS; // The installer opens the browser when it is done.
     }
-    let addresses: Vec<String> = std::env::args_os().skip(1).map(|arg| gio::File::for_commandline_arg(arg).uri().into()).collect();
+    let addresses: Vec<String> = apps::arguments(std::env::args_os().skip(1));
     match single::claim(&data, &addresses) {
         Ok(true) => {}
         Ok(false) => return glib::ExitCode::SUCCESS,
@@ -121,6 +122,8 @@ fn main() -> glib::ExitCode {
     let profile = data.clone();
     gtk.connect_activate(move |gtk| {
         let shared = shared.get_or_init(|| {
+            // Started for an app: its window is all there is to show, until the browser is asked for.
+            apps::starts_alone(&data, &addresses);
             let browser = Browser::new(gtk, &data);
             browser.look_for_crashes(&[5]);
             browser.ask_for_reports();
@@ -143,6 +146,7 @@ fn main() -> glib::ExitCode {
             let shared = Rc::downgrade(shared);
             move |addresses: Vec<String>| {
                 let Some(shared) = shared.upgrade() else { return };
+                let Some(addresses) = shared.open_apps(addresses) else { return };
                 // Links from other programs are not for a private window.
                 let any = shared.windows.borrow().last().cloned();
                 let Some(browser) = shared.front().or_else(|| any.map(|private| private.open_window(false))) else { return };

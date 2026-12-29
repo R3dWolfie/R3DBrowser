@@ -106,7 +106,7 @@ impl Shared {
 
     /// The window used last, for links from other programs: never a private one.
     pub fn front(&self) -> Option<Rc<Browser>> {
-        self.windows.borrow().iter().rev().find(|window| !window.private).cloned()
+        self.windows.borrow().iter().rev().find(|window| window.normal()).cloned()
     }
 
     /// The other windows, for a setting changed in `this` one.
@@ -126,8 +126,8 @@ impl Shared {
 
     /// Forgets a window that closes, and all that the private ones know once the last of them does.
     pub fn closed(&self, window: &Rc<Browser>) {
-        let last = !self.windows.borrow().iter().any(|other| !other.private && !Rc::ptr_eq(other, window));
-        if !window.private && !last {
+        let last = !self.windows.borrow().iter().any(|other| other.normal() && !Rc::ptr_eq(other, window));
+        if !window.normal() || !last {
             self.windows.borrow_mut().retain(|other| !Rc::ptr_eq(other, window));
         }
         // With the last ordinary window its tabs are what the next start brings back.
@@ -175,7 +175,7 @@ impl Shared {
 
     pub fn save_tabs(&self) {
         self.saving.set(false);
-        let windows: Vec<KeptWindow> = self.windows.borrow().iter().filter(|window| !window.private).map(|window| window.to_keep()).collect();
+        let windows: Vec<KeptWindow> = self.windows.borrow().iter().filter(|window| window.normal()).map(|window| window.to_keep()).collect();
         if windows.is_empty() {
             return; // Private windows are left. What the last ordinary one had is what the next start opens.
         }

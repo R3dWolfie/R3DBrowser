@@ -52,7 +52,7 @@ pub fn css() -> String {
 }
 
 /// Every widget under `root`, itself included.
-fn all_under(root: &gtk::Widget) -> Vec<gtk::Widget> {
+pub fn all_under(root: &gtk::Widget) -> Vec<gtk::Widget> {
     let mut found = vec![root.clone()];
     let mut at = 0;
     while at < found.len() {

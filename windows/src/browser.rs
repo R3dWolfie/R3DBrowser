@@ -94,6 +94,7 @@ const ACTIONS: &[Action] = &[
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
+    action("install-app", &[], |b| b.install_app()),
     action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
     action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
@@ -213,7 +214,9 @@ impl Browser {
         for (tabs, front) in &saved {
             let window = Self::build(app, shared.clone(), false);
             window.restore(tabs, *front);
-            if let Some(before) = last.replace(window) {
+            if let Some(before) = last.replace(window)
+                && !crate::apps::unshown()
+            {
                 Self::present(&before);
             }
         }
@@ -998,6 +1001,9 @@ impl Browser {
             _ => Security::Local,
         };
         self.bar.show(&uri, security, !uri.is_empty() && self.store.is_bookmarked(&uri));
+        if self.is_app() {
+            return self.show_app_title(tab);
+        }
         self.window.set_title(Some(&format!("{} - R3DBrowser{}", tab.page().title(), if self.private { " (Private)" } else { "" })));
     }
 
@@ -1223,7 +1229,7 @@ impl Browser {
         let key = WidgetExt::display(&self.window).translate_key(message.wParam as u32, gdk::ModifierType::empty(), 0);
         let Some((key, ..)) = key else { return };
         let (this, held) = (self.clone(), keys::held(message.lParam));
-        if let Some(action) = command(key, held) {
+        if let Some(action) = command(key, held).filter(|action| self.has_command(action.name)) {
             glib::idle_add_local_once(move || (action.run)(&this));
         } else if !held.is_empty() && !self.private && !self.extensions.registry.active.borrow().is_empty() {
             glib::idle_add_local_once(move || {
@@ -1675,7 +1681,7 @@ fn main_menu() -> gio::Menu {
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Install as App…", "install-app"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu

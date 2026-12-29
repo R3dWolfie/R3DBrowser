@@ -28,6 +28,7 @@ hkdf = "0.13"
 hmac = "0.13"
 libloading = "0.9.1"
 minisign-verify = "0.3"
+psl = "2"
 regex = "1"
 rusqlite = "0.44"
 serde = { version = "1.0.230", features = ["derive"] }

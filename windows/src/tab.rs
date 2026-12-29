@@ -517,7 +517,7 @@ impl Events for Link {
         self.with(|tab, browser| {
             may = match tab.extension() {
                 Some(id) => to.whole_page && Own::allows(&id, to.uri),
-                None => extensions::may_go(&browser, &tab, to),
+                None => !browser.leaves_app(&tab, to) && extensions::may_go(&browser, &tab, to),
             }
         });
         may

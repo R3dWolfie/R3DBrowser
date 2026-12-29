@@ -145,6 +145,7 @@ pub fn open(browser: &Rc<Browser>, page_name: &str) {
     page.add(&privacy);
     if !browser.private {
         page.add(&crate::containers::settings_group(browser, &window));
+        page.add(&crate::apps::settings_group(browser, &window));
     }
 
     let memory = group("Memory");
