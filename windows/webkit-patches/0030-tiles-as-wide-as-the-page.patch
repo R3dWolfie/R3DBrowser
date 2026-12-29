@@ -1,0 +1,31 @@
+On Windows a change of a page is painted in two or three pieces, not in six to nine, or fifteen on a wide screen.
+
+What is seen of a page is cut into tiles of 512 x 512. The page was painted once for each that had changed, and
+each time WebKit went through all of its layers again, and had a new bitmap made in another process: half of the
+time of an update went there in Speedometer 3.1 (sampled with 331445-11 and 0025). The tiles are now as wide as
+the page and 512 high.
+
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp b/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp
+index f4df3ed..0f9212d 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCTileGrid.cpp
+@@ -28,6 +28,7 @@
+ 
+ #if USE(GRAPHICS_LAYER_WC)
+ 
++#include <algorithm>
+ #include <wtf/TZoneMallocInlines.h>
+ 
+ namespace WebKit {
+@@ -88,7 +89,10 @@ WebCore::IntSize WCTileGrid::tileSizeFromPixelSize(const WebCore::IntSize& size)
+ 
+ WebCore::IntSize WCTileGrid::tilePixelSize() const
+ {
+-    return { 512, 512 };
++    // The page is painted once for each tile, all of its layers over again. So they are as wide as
++    // what they are for, and few, and scrolling adds one at a time.
++    constexpr int maximumTileWidth = 4096;
++    return { std::clamp(m_size.width(), 512, maximumTileWidth), 512 };
+ }
+ 
+ void WCTileGrid::addDirtyRect(const WebCore::IntRect& dirtyRect)
