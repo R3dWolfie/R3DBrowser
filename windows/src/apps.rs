@@ -486,12 +486,67 @@ impl Browser {
                 glib::Propagation::Proceed
             }
         ));
+        // Minimised: its page is a tab in the background then, which sleeps by the same rules.
+        if let Some(surface) = window.surface().and_downcast::<gdk::Toplevel>() {
+            surface.connect_state_notify(clone!(
+                #[weak(rename_to = this)]
+                self,
+                move |surface| this.app_hidden(surface.state().intersects(gdk::ToplevelState::MINIMIZED | gdk::ToplevelState::SUSPENDED))
+            ));
+        }
         name_window(self.hwnd(), &app);
         let url = app.url.clone();
         self.accounts.app.replace(Some(app));
         self.accounts.app_title.replace(Some(title));
         self.laid_out_as_app();
         self.open(&url, true);
+    }
+
+    /// Notes that the app's window went out of sight or came back. Out of sight, its page is a
+    /// tab in the background, which sleeps by the same rules; back, it wakes.
+    pub fn app_hidden(self: &Rc<Self>, hidden: bool) {
+        if !self.is_app() || self.accounts.app_hidden.replace(hidden) == hidden {
+            return;
+        }
+        let Some(tab) = self.current() else { return };
+        if hidden {
+            tab.last_used.set(std::time::Instant::now());
+        } else {
+            tab.wake();
+        }
+    }
+
+    /// Whether this is an app whose window nobody can see.
+    pub fn out_of_sight(&self) -> bool {
+        self.accounts.app_hidden.get()
+    }
+
+    /// The first letter of a page's site on a colour of its own, as a picture: for the launcher of
+    /// a site that has no icon. Drawn as the window draws, so the window has to be there.
+    fn letter_icon(&self, uri: &str, size: f32) -> Option<gdk::Texture> {
+        use gtk::{graphene, gsk};
+        /// The colours of `label.letter` in style.css.
+        const COLORS: [u32; 8] = [0xbc4945, 0xa46400, 0x478638, 0x008883, 0x007cb8, 0x6e64c8, 0x9f51a4, 0x596475];
+        let name = r3dbrowser_core::history::site(uri);
+        if name.is_empty() {
+            return None;
+        }
+        let (first, hue) = r3dbrowser_widgets::icons::letter_of(name);
+        let part = |shift: u32| (COLORS[hue] >> shift & 0xff) as f32 / 255.0;
+        let snapshot = gtk::Snapshot::new();
+        let all = graphene::Rect::new(0.0, 0.0, size, size);
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(all, size / 4.0));
+        snapshot.append_color(&gdk::RGBA::new(part(16), part(8), part(0), 1.0), &all);
+        let layout = self.window().create_pango_layout(Some(&first));
+        let mut font = pango::FontDescription::from_string("Sora, sans-serif Bold");
+        font.set_absolute_size(f64::from(size) * 0.6 * f64::from(pango::SCALE));
+        layout.set_font_description(Some(&font));
+        let ink = layout.pixel_extents().0;
+        snapshot.translate(&graphene::Point::new((size - ink.width() as f32) / 2.0 - ink.x() as f32, (size - ink.height() as f32) / 2.0 - ink.y() as f32));
+        snapshot.append_layout(&layout, &gdk::RGBA::WHITE);
+        snapshot.pop();
+        let node = snapshot.to_node()?;
+        Some(self.window().renderer()?.render_texture(&node, Some(&all)))
     }
 
     /// The header of an app's window: the page's name, and its site once it is not the app's
@@ -549,6 +604,8 @@ impl Browser {
             return self.notify("Only a web page can be installed as an app", None);
         };
         let shown = tab.page().icon().and_downcast::<gdk::Texture>().or_else(|| self.icons.of(&uri));
+        // What the tab shows, or a letter, as tabs do.
+        let letter = self.letter_icon(&uri, 256.0);
         // What the page says about itself, read in a world of our own.
         view.call(&format!("return {}", apps::PAGE_INFO), &[], clone!(
             #[weak(rename_to = this)]
@@ -556,7 +613,7 @@ impl Browser {
             move |said| {
                 let page: Value = said.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
                 glib::spawn_future_local(async move {
-                    let offer = app_offer(uri, page, shown).await;
+                    let offer = app_offer(uri, page, shown, letter).await;
                     this.offer_app(offer);
                 });
             }
@@ -631,8 +688,8 @@ impl Browser {
 }
 
 /// Name, first page and icon for a page: from the site's manifest if it has one, otherwise from
-/// the page. `page` is what `PAGE_INFO` said, `shown` the icon of its tab.
-async fn app_offer(uri: String, page: Value, shown: Option<gdk::Texture>) -> Offer {
+/// the page. `page` is what `PAGE_INFO` said, `shown` the icon of its tab, `letter` what stands in for one.
+async fn app_offer(uri: String, page: Value, shown: Option<gdk::Texture>, letter: Option<gdk::Texture>) -> Offer {
     let links = |key: &str| -> Vec<(String, String)> {
         let pairs = page[key].as_array().into_iter().flatten();
         pairs.filter_map(|pair| Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string()))).collect()
@@ -654,7 +711,7 @@ async fn app_offer(uri: String, page: Value, shown: Option<gdk::Texture>) -> Off
             break;
         }
     }
-    let icon = icon.or_else(|| square(&shown?));
+    let icon = icon.or_else(|| square(&shown?)).or_else(|| square(&letter?));
     let text = |value: &Value| value.as_str().and_then(apps::tidy_name);
     let name = manifest.name.as_deref().and_then(apps::tidy_name).or_else(|| text(&page["name"])).or_else(|| text(&page["title"]));
     Offer { name: name.unwrap_or_else(|| r3dbrowser_core::address::host(&uri)), url: manifest.start_url.clone().unwrap_or(uri), icon }
@@ -806,7 +863,7 @@ mod tests {
             let app = list(data.path()).remove(0);
             assert_eq!((app.name.as_str(), app.url.as_str()), ("Wolf Shop", format!("{site}/start").as_str()), "the first page is the manifest's");
             assert!(data.path().join("start-menu").join("Wolf Shop.lnk").exists(), "its shortcut is where the test asked for it");
-            println!("the app has {}", if app.icon.is_some() { "an icon of its own" } else { "the browser's icon: the server has none to give" });
+            assert!(app.icon.as_ref().is_some_and(|icon| std::fs::read(icon).is_ok_and(|file| file.starts_with(&[0, 0, 1, 0]))), "a site without an icon gets a letter for one");
 
             // Its window: one page, the app's name, few commands.
             let window = shared.open_app(&app.id).expect("the app does not open");

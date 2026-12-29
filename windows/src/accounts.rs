@@ -21,6 +21,8 @@ pub struct OfWindow {
     /// The app this window is of, and where its header names the page. See apps.rs.
     pub app: RefCell<Option<Installed>>,
     pub app_title: RefCell<Option<adw::WindowTitle>>,
+    /// An app's window is minimised: its page may sleep like a tab in the background.
+    pub app_hidden: Cell<bool>,
     /// The bar that says that an agent controls the tab in front.
     pub agent: crate::agent::OfWindow,
 }

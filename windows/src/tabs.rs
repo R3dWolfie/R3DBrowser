@@ -580,7 +580,7 @@ impl Browser {
         let settings = self.settings.borrow();
         let mut tabs = self.all.borrow().clone();
         // Not the one in front, nor the one beside it in a split view.
-        tabs.retain(|tab| !self.on_screen(tab) && tab.may_sleep() && !settings.never_sleeps(&address::host(&tab.uri())));
+        tabs.retain(|tab| (!self.on_screen(tab) || self.out_of_sight()) && tab.may_sleep() && !settings.never_sleeps(&address::host(&tab.uri())));
         tabs.sort_by_key(|tab| std::cmp::Reverse(tab.last_used.get()));
         tabs
     }
