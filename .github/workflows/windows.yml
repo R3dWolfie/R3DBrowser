@@ -154,6 +154,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture light_pages_are_darkened
+      - name: Test that timers go off when they are due
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture timers_go_off_when_they_are_due
       - name: Test that pages are printed and PDFs shown
         working-directory: windows
         timeout-minutes: 5

@@ -2636,6 +2636,56 @@ mod tests {
         site
     }
 
+    /// What a page wants done at once is done at once. Needs our own build of WebKit; opens a window
+    /// for some seconds.
+    /// usage: cargo test -- --ignored timers_go_off_when_they_are_due
+    #[test]
+    #[ignore]
+    fn timers_go_off_when_they_are_due() {
+        // Ending while WebKit runs hangs, so a failure stops the process where it stands.
+        std::panic::set_hook(Box::new(|why| {
+            eprintln!("{why}");
+            std::process::abort();
+        }));
+        crate::webkit::load(&crate::webkit_dir()).unwrap();
+        adw::init().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let browser = Browser::new(&app, data.path());
+        browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+        browser.present();
+        let site = serve_pages();
+        // The middle one of 30 each: a timer that is due, one in 5 ms, and a message to itself. Each is
+        // asked for in a frame: WebKit makes a timer wait 8 ms on purpose that other timers led to.
+        const MEASURE: &str = "const late = (start) => new Promise((done) => requestAnimationFrame(() => { const asked = performance.now(); start(() => done(performance.now() - asked)); }));
+            const middle = async (start) => {
+                const all = [];
+                for (let i = 0; i < 30; i++) {
+                    all.push(await late(start));
+                    await new Promise((done) => setTimeout(done, 20));
+                }
+                return all.sort((a, b) => a - b)[15];
+            };
+            const message = (done) => { const channel = new MessageChannel(); channel.port1.onmessage = done; channel.port2.postMessage(0); };
+            return [await middle((done) => setTimeout(done, 0)), await middle((done) => setTimeout(done, 5)), await middle(message)].join()";
+        glib::MainContext::default().block_on(async {
+            browser.open(&format!("{site}/framed"), true);
+            let there = || browser.current().and_then(|tab| tab.view()).is_some_and(|view| view.title() == "framed" && !view.is_loading());
+            until("the page", there).await;
+            let said = Rc::new(RefCell::new(String::new()));
+            let heard = said.clone();
+            browser.with_view(|view| view.call(MEASURE, &[], move |now| *heard.borrow_mut() = now.unwrap_or("no answer".into())));
+            until("it has measured", || !said.borrow().is_empty()).await;
+            println!("now, in 5 ms, a message: {} ms", said.borrow());
+            let times: Vec<f64> = said.borrow().split(',').map(|time| time.parse().unwrap()).collect();
+            assert!(times[0] < 5.0 && (4.5..9.0).contains(&times[1]) && times[2] < 5.0, "late: {times:?}");
+            app.quit();
+        });
+        println!("timers_go_off_when_they_are_due passed");
+        std::process::exit(0); // As the program ends: WebKit's own threads are still there.
+    }
+
     /// Pages are told of a dark browser, in every process, and light ones are darkened, as the theme,
     /// the setting and the site's switch say, without being loaded again. Needs our own build of
     /// WebKit; opens a window for some seconds.

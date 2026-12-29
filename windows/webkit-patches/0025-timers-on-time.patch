@@ -1,0 +1,196 @@
+On Windows a page's timer goes off when it is due, and at once if that is now.
+
+It was 15.6 ms late, and a message a page sent to itself 31 ms (measured with 331445-10 and setTimeout(0) and a
+MessageChannel, on a page with nothing else to do; Firefox needed 6 ms and none that could be measured). Web applications do their work in such steps: in Speedometer
+3.1 the script and the layout took as long as in Firefox, and the wait for the next step four times as long.
+
+The timers were ones that Windows counts in steps of 15.6 ms. The old remedy, timeBeginPeriod, does nothing since
+Windows 11 for a process without a window, which a page's is. A waitable timer of high resolution (Windows 10
+1803) needs no remedy. The run loop's own wait had the same fault, and a timer that was due when another one had
+just gone off was not sent off at once but given to Windows, too.
+
+diff --git a/Source/WTF/wtf/win/RunLoopWin.cpp b/Source/WTF/wtf/win/RunLoopWin.cpp
+index b51e97f..4f8406b 100644
+--- a/Source/WTF/wtf/win/RunLoopWin.cpp
++++ b/Source/WTF/wtf/win/RunLoopWin.cpp
+@@ -26,8 +26,14 @@
+ #include "config.h"
+ #include <wtf/RunLoop.h>
+ 
++#include <algorithm>
++#include <cmath>
+ #include <wtf/WindowsExtras.h>
+ 
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++
+ namespace WTF {
+ 
+ static const UINT PerformWorkMessage = WM_USER + 1;
+@@ -74,6 +80,21 @@ LRESULT RunLoop::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+     return ::DefWindowProc(hWnd, message, wParam, lParam);
+ }
+ 
++// Windows counts the time of a wait in steps of 15.6 ms. Since Windows 11 a process without a window
++// has no say in that any more, and a page's has none. Only such a timer is exact.
++static void waitForMessages(Seconds timeout)
++{
++    HANDLE timer = ::CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++    LARGE_INTEGER due;
++    due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(std::ceil(timeout.microseconds() * 10)));
++    if (timer && ::SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
++        ::MsgWaitForMultipleObjectsEx(1, &timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
++    else // Before Windows 10 1803.
++        ::MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(std::ceil(timeout.milliseconds())), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
++    if (timer)
++        ::CloseHandle(timer);
++}
++
+ void RunLoop::run()
+ {
+     auto& runLoop = RunLoop::currentSingleton();
+@@ -88,9 +109,16 @@ void RunLoop::run()
+             runLoop.dispatchMessage(message);
+         }
+ 
+-        DWORD timeout = runLoop.msTillNextTimer();
+-        if (timeout > 0)
+-            ::MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
++        std::optional<Seconds> timeout;
++        {
++            Locker locker { runLoop.m_loopLock };
++            if (!runLoop.m_timers.isEmpty())
++                timeout = runLoop.m_timers.last()->m_nextFireDate - MonotonicTime::now();
++        }
++        if (!timeout)
++            ::MsgWaitForMultipleObjectsEx(0, nullptr, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
++        else if (*timeout > 0_s)
++            waitForMessages(std::min(*timeout, 1_h));
+     }
+ }
+ 
+diff --git a/Source/WebCore/platform/win/MainThreadSharedTimerWin.cpp b/Source/WebCore/platform/win/MainThreadSharedTimerWin.cpp
+index 04d4383..2c97211 100644
+--- a/Source/WebCore/platform/win/MainThreadSharedTimerWin.cpp
++++ b/Source/WebCore/platform/win/MainThreadSharedTimerWin.cpp
+@@ -32,6 +32,8 @@
+ #include <wtf/Assertions.h>
+ #include <wtf/WindowsExtras.h>
+ 
++#include <algorithm>
++#include <cmath>
+ #include <mmsystem.h>
+ 
+ // These aren't in winuser.h with the MSVS 2003 Platform SDK, 
+@@ -44,6 +46,10 @@
+ #define USER_TIMER_MAXIMUM 0x7FFFFFFF
+ #endif
+ 
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++
+ #ifndef QS_RAWINPUT
+ #define QS_RAWINPUT         0x0400
+ #endif
+@@ -52,14 +58,11 @@ namespace WebCore {
+ 
+ static UINT timerID;
+ 
+-static HANDLE timer;
+ static HWND timerWindowHandle = 0;
+ const LPCWSTR kTimerWindowClassName = L"TimerWindowClass";
+ 
+ static UINT timerFiredMessage = 0;
+-static HANDLE timerQueue;
+ static bool highResTimerActive;
+-static bool processingCustomTimerMessage = false;
+ static LONG pendingTimers;
+ 
+ const int timerResolution = 1; // To improve timer resolution, we call timeBeginPeriod/timeEndPeriod with this value to increase timer resolution to 1ms.
+@@ -84,9 +87,7 @@ LRESULT CALLBACK TimerWindowWndProc(HWND hWnd, UINT message, WPARAM wParam, LPAR
+         }
+     } else if (message == timerFiredMessage) {
+         InterlockedExchange(&pendingTimers, 0);
+-        processingCustomTimerMessage = true;
+         MainThreadSharedTimer::singleton().fired();
+-        processingCustomTimerMessage = false;
+     } else
+         return DefWindowProc(hWnd, message, wParam, lParam);
+ 
+@@ -119,6 +120,24 @@ static void NTAPI queueTimerProc(PVOID, BOOLEAN)
+         PostMessage(timerWindowHandle, timerFiredMessage, 0, 0);
+ }
+ 
++// Every other timer of Windows goes off up to 15.6 ms late, and in a process without a window that
++// cannot be changed since Windows 11.
++static HANDLE preciseTimer()
++{
++    static HANDLE timer = [] {
++        HANDLE made = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++        if (!made) // Before Windows 10 1803.
++            made = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
++        HANDLE wait;
++        if (made && !RegisterWaitForSingleObject(&wait, made, queueTimerProc, nullptr, INFINITE, WT_EXECUTEINWAITTHREAD)) {
++            CloseHandle(made);
++            made = nullptr;
++        }
++        return made;
++    }();
++    return timer;
++}
++
+ void MainThreadSharedTimer::setFireInterval(Seconds intervalInSeconds)
+ {
+     ASSERT(m_firedFunction);
+@@ -147,19 +166,19 @@ void MainThreadSharedTimer::setFireInterval(Seconds intervalInSeconds)
+ 
+     // If the queue doesn't contains input events, we use a higher priorty timer event posting mechanism.
+     if (!(queueStatus & (QS_MOUSEBUTTON | QS_KEY | QS_RAWINPUT))) {
+-        if (intervalInMS < USER_TIMER_MINIMUM && !processingCustomTimerMessage && !(queueStatus & QS_PAINT)) {
++        if (interval <= 0 && !(queueStatus & QS_PAINT)) {
+             // Call PostMessage immediately if the timer is already expired, unless a paint is pending.
+             // (we prioritize paints over timers)
++            if (preciseTimer())
++                CancelWaitableTimer(preciseTimer());
+             if (InterlockedIncrement(&pendingTimers) == 1)
+                 PostMessage(timerWindowHandle, timerFiredMessage, 0, 0);
+             timerSet = true;
+-        } else {
+-            // Otherwise, delay the PostMessage via a CreateTimerQueueTimer
+-            if (!timerQueue)
+-                timerQueue = CreateTimerQueue();
+-            if (timer)
+-                DeleteTimerQueueTimer(timerQueue, timer, 0);
+-            timerSet = CreateTimerQueueTimer(&timer, timerQueue, queueTimerProc, 0, intervalInMS, 0, WT_EXECUTEINTIMERTHREAD | WT_EXECUTEONLYONCE);
++        } else if (preciseTimer()) {
++            // Otherwise, delay the PostMessage
++            LARGE_INTEGER due;
++            due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(std::ceil(std::min<double>(interval, USER_TIMER_MAXIMUM) * 10000)));
++            timerSet = SetWaitableTimer(preciseTimer(), &due, 0, nullptr, nullptr, FALSE);
+         }
+     }
+ 
+@@ -169,17 +188,16 @@ void MainThreadSharedTimer::setFireInterval(Seconds intervalInSeconds)
+             timerID = 0;
+         }
+     } else {
++        if (preciseTimer())
++            CancelWaitableTimer(preciseTimer());
+         timerID = SetTimer(timerWindowHandle, sharedTimerID, intervalInMS, 0);
+-        timer = 0;
+     }
+ }
+ 
+ void MainThreadSharedTimer::stop()
+ {
+-    if (timerQueue && timer) {
+-        DeleteTimerQueueTimer(timerQueue, timer, 0);
+-        timer = 0;
+-    }
++    if (preciseTimer())
++        CancelWaitableTimer(preciseTimer());
+ 
+     if (timerID) {
+         KillTimer(timerWindowHandle, timerID);
