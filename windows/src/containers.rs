@@ -113,7 +113,8 @@ impl Shared {
 /// The settings window, for the part of it that lists the containers.
 pub struct InSettings {
     browser: Rc<Browser>,
-    window: adw::Window,
+    /// Weak: the window holds the group that holds this.
+    window: glib::WeakRef<adw::Window>,
 }
 
 impl Host for InSettings {
@@ -126,7 +127,8 @@ impl Host for InSettings {
     }
 
     fn window(&self) -> gtk::Widget {
-        self.window.clone().into()
+        // Asked for by a button in it, so it is there.
+        self.window.upgrade().map_or_else(|| self.browser.window().clone().upcast(), |window| window.upcast())
     }
 
     fn containers_changed(&self) {
@@ -145,7 +147,7 @@ impl Host for InSettings {
 
 /// The Containers part of the settings window.
 pub fn settings_group(browser: &Rc<Browser>, window: &adw::Window) -> adw::PreferencesGroup {
-    let host = Rc::new(InSettings { browser: browser.clone(), window: window.clone() });
+    let host = Rc::new(InSettings { browser: browser.clone(), window: window.downgrade() });
     let group = r3dbrowser_widgets::containers::settings_group(&host);
     // The group itself holds it only weakly, for a settings window that is the host: here it would
     // be gone at once, and every button of the group with it.

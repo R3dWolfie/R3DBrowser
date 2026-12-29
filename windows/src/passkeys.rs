@@ -144,6 +144,16 @@ struct Waiting {
     request: Assertion,
 }
 
+/// Closes a dialog of ours, which answers it with a no. Never with `force_close`: for a dialog in a
+/// window of its own, libadwaita 1.10 then neither answers nor forgets the window that is gone,
+/// and closing it once more, as the next page does, crashed the browser.
+fn close(dialog: &adw::AlertDialog) {
+    if dialog.parent().is_some() {
+        dialog.set_can_close(true);
+        dialog.close();
+    }
+}
+
 impl Tab {
     /// Another document arrives, or the tab sleeps: what the old one asked is void.
     pub fn forget_passkeys(&self) {
@@ -156,7 +166,7 @@ impl Tab {
     fn close_prompt(&self) {
         let dialog = self.accounts.passkeys.prompt.borrow().clone(); // Closing runs handlers.
         if let Some(dialog) = dialog {
-            dialog.force_close();
+            close(&dialog);
         }
     }
 
@@ -208,7 +218,7 @@ impl Browser {
                 drop(state.waiting.borrow_mut().take_if(|waiting| waiting.id == id));
                 let dialog = state.prompt.borrow().clone().filter(|_| state.asked.get() == Some(id));
                 if let Some(dialog) = dialog {
-                    dialog.force_close();
+                    close(&dialog);
                 }
             }
             (Some(kind @ ("create" | "get")), Some(id)) => {

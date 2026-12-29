@@ -747,7 +747,8 @@ fn confirm_uninstall(browser: &Rc<Browser>, parent: &gtk::Window, installed: &In
 /// The settings window, for the part of it that lists the apps.
 pub struct InSettings {
     browser: Rc<Browser>,
-    window: adw::Window,
+    /// Weak: the window holds the group that holds this.
+    window: glib::WeakRef<adw::Window>,
 }
 
 impl r3dbrowser_widgets::apps::Host for InSettings {
@@ -764,7 +765,9 @@ impl r3dbrowser_widgets::apps::Host for InSettings {
     }
 
     fn confirm_uninstall(&self, app: &Installed, done: impl Fn() + 'static) {
-        confirm_uninstall(&self.browser, self.window.upcast_ref(), app, done);
+        if let Some(window) = self.window.upgrade() {
+            confirm_uninstall(&self.browser, window.upcast_ref(), app, done);
+        }
     }
 
     fn toast(&self, text: &str) {
@@ -774,7 +777,7 @@ impl r3dbrowser_widgets::apps::Host for InSettings {
 
 /// The Apps part of the settings window.
 pub fn settings_group(browser: &Rc<Browser>, window: &adw::Window) -> adw::PreferencesGroup {
-    let host = Rc::new(InSettings { browser: browser.clone(), window: window.clone() });
+    let host = Rc::new(InSettings { browser: browser.clone(), window: window.downgrade() });
     let group = r3dbrowser_widgets::apps::group(&host);
     // The group itself holds it only weakly, for a settings window that is the host: here it would
     // be gone at once, and every button of the group with it.
