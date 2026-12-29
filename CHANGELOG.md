@@ -12,6 +12,14 @@ release whose number is higher than its own.
 - Windows: what you type is checked for spelling by Windows itself, in the languages of your list there. A
   right click on a marked word offers corrections, and "Learn Spelling" adds it to your own words.
 - Spell checking can be switched off in the settings.
+- Windows: sync, as on Linux and with the same account. In Settings > Sync you make an account or sign in,
+  and bookmarks, history, passwords and open tabs are the same on all your computers, encrypted
+  before they leave this one. The recovery key, resetting the password, the list of your devices and
+  what syncs are there too. Windows locks the key to your data to your account on this computer.
+- Windows: a tab can be sent to another of your computers, with a right click on it, and one that is
+  sent here opens in the background with a note. The menu lists what is open on the others.
+- Windows has no payment cards, addresses and passkeys yet. Those you have on other computers stay as they
+  are, and signing in to the account with a passkey works on Linux only.
 
 ## 0.3.0 (29 December 2026)
 

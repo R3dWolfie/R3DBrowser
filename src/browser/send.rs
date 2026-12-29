@@ -1,5 +1,5 @@
 //! Sending a tab or a link to another of the account's devices, and a page's address as a QR
-//! code for a phone to read. `sync/devices.rs` does the sending; here are the commands, the
+//! code for a phone to read. `core/src/sync/devices.rs` does the sending; here are the commands, the
 //! entries of the menus and the two small popovers. Nothing exists until one of them is used.
 use super::{Browser, Tab};
 use crate::sync::devices::{self, Device};

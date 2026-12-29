@@ -71,14 +71,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/feed.js` | Feeds of full-height videos: one notch of the wheel is one video |
 | `src/footprint.rs` | Tells GTK, the graphics loader and the JavaScript engine to stay small |
 | `src/scope.rs` | Moves the browser out of its launcher's systemd service |
-| `src/sync/mod.rs` | R3D accounts and sync: when it runs, and what the rest of the browser sees of it. Nothing runs signed out |
-| `src/sync/crypto.rs` | The keys of sync and what they seal. Must do exactly what `docs/SYNC.md` says |
-| `src/sync/merge.rs` | Who wins when two devices changed a record. No keys, network or GTK here |
-| `src/sync/collections.rs` | Reading and writing each synced kind on this device. Passkeys plug in here |
-| `src/sync/engine.rs`, `mirror.rs` | One round of sync, and what device and server last agreed on (`sync.db`) |
-| `src/sync/account.rs`, `api.rs`, `keyring.rs` | Signing up, in and out, reset; the server's HTTP interface; the session and sync key in the keyring |
-| `src/sync/devices.rs` | The account's devices by name, sending a tab to one, and the one request that waits for a tab sent here |
-| `src/sync/page.rs`, `dialogs.rs` | The Sync page of the settings, and the account's dialogs |
+| `src/sync/` | Sync as the Linux version has it: requests through libsoup, the session and the key in the keyring, passkeys, cards and addresses, tabs that arrive. What sync does is in `core/src/sync/` |
 
 What the Linux and the Windows version share is in two crates, members of the workspace at the
 root. `core/` knows neither GTK nor WebKit, only GLib for its main loop; `widgets/` is GTK without
@@ -94,9 +87,17 @@ each version hands its data directory in. Code that only one version can use sta
 | `core/src/logins.rs` | Which site a login belongs to, making and judging passwords, the files other programs export them to |
 | `core/src/firefox.rs` | Logins from a Firefox profile, unlocked with Mozilla's own library |
 | `core/src/history.rs` | Searching and ranking history, past searches, most used sites. `Places` reads off the main thread |
+| `core/src/sync/mod.rs` | R3D accounts and sync: when it runs, and what the rest of the browser sees of it. Nothing runs signed out. `Host` is what a version does its own way, and which kinds of things it has |
+| `core/src/sync/crypto.rs` | The keys of sync and what they seal. Must do exactly what `docs/SYNC.md` says |
+| `core/src/sync/merge.rs` | Who wins when two devices changed a record. No keys, network or GTK here |
+| `core/src/sync/collections.rs` | Reading and writing each synced kind on this device |
+| `core/src/sync/engine.rs`, `mirror.rs` | One round of sync, and what device and server last agreed on (`sync.db`) |
+| `core/src/sync/account.rs`, `api.rs`, `secrets.rs` | Signing up, in and out, reset; the server's HTTP interface; the session and sync key, for a version to lock away |
+| `core/src/sync/devices.rs` | The account's devices by name, sending a tab to one, and the one request that waits for a tab sent here |
 | `core/src/filters.rs` | Which filter lists there are, how they are turned into WebKit's content blockers, and what a shell keeps on disk about the compiled ones. Behind the feature `filters`, as it brings in the adblock crate |
 | `core/src/style.css` | Styling. Colours only through the `--red-*` and `--ink-*` variables |
 | `widgets/src/urlbar.rs` | The address bar: completion, the list under it, the lock and the bookmark star. The window around it is its `Host`. Its list lies over the page (`attach`) or is a window of its own (`attach_window`) |
+| `widgets/src/sync/` | The Sync page of the settings, and the account's dialogs |
 | `widgets/src/icons.rs` | The letter that stands in for a site's icon |
 
 The Windows version is a crate of its own in `windows/`, with its own `Cargo.lock`, around WebKit's
@@ -107,13 +108,14 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 |---|---|
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
 | `windows/src/blocker.rs` | Ad blocking: the lists of the Linux version, compiled into WebKit's store in the profile, found again at the next start. Needs our own build of WebKit |
-| `windows/src/net.rs` | Downloads the browser makes for itself, through Windows' own HTTP client |
+| `windows/src/net.rs` | Downloads and requests the browser makes for itself, those of sync included, through Windows' own HTTP client |
 | `windows/src/fingerprint.rs` | Fingerprinting protection: `src/fingerprint.js` of the Linux version, with a seed that the page works out itself, as all pages share their scripts here |
 | `windows/src/update.rs` | Updates: downloads a release's installer, checks it, and runs it as the browser ends. The installer's side is the code in `windows/installer/r3dbrowser.iss` |
 | `windows/src/browser.rs` | The window, its commands and menu, history and bookmarks, the saved tabs, and the test of real pages |
 | `windows/src/tab.rs` | One tab, where WebKit's own window goes, and when a page counts as visited |
 | `windows/src/backdrop.rs` | The colour a page's window has while there is nothing of the page to show, where WebKit paints transparent pixels |
 | `windows/src/passwords.rs` | Logins on Windows: a file in the profile, each password locked by Windows (DPAPI) together with the site and name it belongs to |
+| `windows/src/sync.rs` | Sync on Windows: the session and the key in `sync.key`, locked by Windows; no passkeys, cards or addresses, which are left alone on the server |
 | `windows/src/autofill.rs` | Filling in logins, the list under a field, the offer to keep one. Uses `src/page.js` and `src/fill.js` |
 | `windows/src/password_window.rs` | The Passwords window, importing and exporting |
 | `windows/src/import.rs` | Logins from other browsers on Windows. What Chrome locks for itself alone is left alone |
@@ -161,6 +163,8 @@ one SQLite file. `docs/SYNC.md` is its protocol; change both together.
 - A window has one tab view for each workspace it has tabs in. `Browser::tab_view` is the one on screen;
   for a given tab use `Browser::view_of`, `select`, `close` and `show_tab`, as the tab may be in another.
   `tab.page.is_selected()` is true for the tab in front of every workspace; ask `Browser::in_front`.
+- What syncs must not be read as empty when it cannot be read: every other device would delete it. A
+  version syncs only the kinds in its `Host::KINDS`, and says which entries do not open (`Logins::locked`).
 - Passwords never go to logs, the clipboard history, or an automation client.
 - Plain code over clever code. No speculative options. Comments say why, not what. User-visible text
   is short, plain and in sentence case with title-case headings, like the existing dialogs.
@@ -176,7 +180,9 @@ Tests of real pages start with `testing::app` and run one per process, as `scrip
 The keyring in tests is libsecret's file backend, which locks up when something is stored while
 something else is being read: let a page finish its first read before saving in a test.
 `cargo test` in `server/` tests the sync server. `sync::tests::two_devices` and `sync::tests::sent_tabs` run two browsers against
-it, and builds it first if `scripts/test.sh` has not. The server never logs a password, key, token,
+it, and builds it first if `scripts/test.sh` has not. `sync::tests::a_version_without_cards_leaves_them_alone`
+adds a version with only what the Windows one has. On Windows, `two_profiles_sync` does the same with two
+profiles, once `cargo build` has run in `server/`. `server/testing.rs` starts the server for all of them. The server never logs a password, key, token,
 code or email body, and an email address only as a keyed hash.
 Look at a screenshot of any interface you change.
 `scripts/kwin.sh`, inside `headless.sh`, runs a test under a KWin of its own, for what only KDE does.

@@ -4,4 +4,4 @@ Web pages are not sandboxed. If a page exploits a bug in the browser engine, it 
 
 It updates itself: a new version is fetched in the background and installed when you close the browser. You can switch that off in the settings.
 
-Not working yet: extensions, sync and video calls.
+Not working yet: extensions and video calls.

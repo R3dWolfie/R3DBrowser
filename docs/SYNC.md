@@ -2,8 +2,10 @@
 
 Sync keeps bookmarks, history, logins, passkeys, cards, addresses and open tabs the same on every computer
 signed in to one R3D account. Everything is encrypted in the browser before it leaves, with a key
-the server never sees. The server is `server/`, a crate of its own; the browser's side is
-`src/sync/`.
+the server never sees. The server is `server/`, a crate of its own. The browser's side is
+`core/src/sync/`, the same code on Linux and Windows, with its page and dialogs in
+`widgets/src/sync/`. What differs, such as the HTTP client and where secrets are kept, is in `src/sync/`
+for Linux and `windows/src/sync.rs` for Windows.
 
 ## What the server can and cannot see
 
@@ -60,7 +62,7 @@ or resetting with the recovery key wraps the same key anew; none of them makes a
 that once held the sync key and kept a copy of it (a stolen, unlocked computer, say) could still
 read records it gets hold of later. Only a reset without the recovery key makes a new key, and
 erases what the old one opened. A device that signs out, or is signed out from elsewhere, deletes
-the sync key and its session from its keyring.
+the sync key and its session from where it kept them.
 
 Someone who controls the account's mailbox can reset the password. Without the recovery key that
 erases the synced data on the server; it never reveals it. They can then sign in to an empty
@@ -107,7 +109,15 @@ syncKey ──HKDF("r3dsync v1 escrow")──▶ escrowKey
 - The server keeps `SHA-256(recoveryAuth)`. A password reset may keep the data only when the browser
   shows recoveryAuth, which proves it holds the recovery key.
 
-On a device, the sync key and the session token are kept in the system keyring and nowhere else.
+On a device, the sync key and the session token are kept in one place and nowhere else:
+
+- On Linux in the system keyring.
+- On Windows in `sync.key` in the profile, locked by Windows (DPAPI) for the user's account on that
+  computer, together with a text that says what it is for, so that it does not open as a saved
+  password nor a saved password as it. The file is written under another name and then renamed. If it
+  does not open any more (the Windows password was reset by someone else, or the profile was copied
+  from another computer), the browser is signed out there and says so. It deletes the file and
+  nothing on the server; signing in again brings everything back.
 
 ## Accounts
 
@@ -228,18 +238,17 @@ sends `device`, always as `R3DBrowser`, and this server drops whatever is there.
    its own data again.
 
 Either way every session ends, the account's passkeys are removed, and the account gets an email.
-A device whose session ended keeps its sync key in the keyring, marked with the account it is for.
+A device whose session ended deletes its sync key with it.
 
 ### Passkeys for the account
 
 A passkey replaces the password for signing in, not for decrypting: it cannot derive wrapKey. The
 relying party is `sync.r3dwolfie.com`, origin `https://sync.r3dwolfie.com`, and credentials are
-discoverable, so signing in needs no email address. After a passkey sign-in, a device whose keyring
-has no sync key asks once for the password or the recovery key, and unwraps the sync key from
-`/v1/account/keys`. A key left from an earlier session of the same account is used again if it still
-opens `recovery_escrow`.
+discoverable, so signing in needs no email address. After a passkey sign-in, the device asks once
+for the password or the recovery key, and unwraps the sync key from `/v1/account/keys`.
 
-WebKitGTK has no WebAuthn, so the browser makes and uses these passkeys itself (`src/passkeys.rs`).
+WebKitGTK has no WebAuthn, so the browser makes and uses these passkeys itself (`src/passkeys.rs`). The
+Windows version cannot, and offers no sign-in with one; it lists the account's passkeys and can remove them.
 The server requires user verification and accepts ES256 with no attestation.
 
 ## Records
@@ -308,7 +317,7 @@ with a version that did not keep it takes the list's word once.)
 - **Receiving.** A signed-in browser keeps one `wait` open on `senttabs`. When it is told of news
   it fetches the collection from where it last read, opens the records, and for each one whose
   `to` is its own `device_id`: adds the page as a sleeping background tab of a window that is not
-  private, says so in that window and in a desktop notification, and deletes the record. Records
+  private, says so in that window and (on Linux) in a desktop notification, and deletes the record. Records
   for other devices are left alone. A record nobody fetched is dropped by the server after its
   30 days.
 - **What arrives is checked** as if the server had made it up, though it cannot:
@@ -326,7 +335,9 @@ with a version that did not keep it takes the list's word once.)
   needs to be told of it later.
 - The server wakes every waiting device of the account that waits on the collection something
   was stored in; each looks for itself whether it is meant.
-- Private windows send nothing, and nothing that arrives opens in one.
+- Private windows send nothing, and nothing that arrives opens in one. On Windows, where a
+  notification cannot stand in for a window, the browser does not ask for sent tabs while only
+  private windows are open: they wait on the server.
 - Without the wait (a server that is busy, or one that does not know it yet) the browser asks
   again after a minute, then less often, up to every 15 minutes. Sent tabs still arrive, later.
 
@@ -350,11 +361,20 @@ secrets are in it.
    - History merges instead of choosing: the larger visit count and the later visit.
 3. Send what the device changed, with `base`. Conflicts go round again, up to three times.
 
+**What a version of the browser does not have, it does not sync.** The Windows version has no cards,
+addresses or passkeys. It neither fetches nor sends those collections (`Host::KINDS` in
+`core/src/sync/mod.rs`): read as empty, they would look as if everything in them had been deleted, and
+step 3 would delete it for every other device.
+
+**What is on a device but does not open is not deleted either.** A password that Windows no longer
+unlocks is left out of the comparison: nothing is sent for it, and the server's copy, when it
+comes by, takes its place.
+
 It runs 30 seconds after the browser starts, every 15 minutes, and a minute after a bookmark, login,
 card or address was changed. History and tabs change with every page, so they wait for the next
 quarter of an hour. Beside that, a signed-in browser has one request waiting for sent tabs (see
 "Devices and sent tabs"), and looks up the devices after each sync. Signed out, none of this
-exists: no timer, no request, no file, no keyring lookup. Private
+exists: no timer, no request, no file, no look for a key. Private
 windows are never read. Key derivation, encryption and the database run on background threads.
 
 ## Operations
