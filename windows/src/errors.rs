@@ -122,6 +122,20 @@ impl Browser {
         }
     }
 
+    /// The site shows another certificate than the one that was accepted for it, which is worth
+    /// nothing any more: the new one is looked at like that of any site.
+    fn forget_outdated(self: &Rc<Self>, host: &str) {
+        if self.certificates.private.borrow_mut().remove(host).is_some() {
+            self.engine().accept_certificate(true, host, None);
+        }
+        if self.certificates.kept.borrow_mut().remove(host).is_some() {
+            self.engine().accept_certificate(false, host, None);
+            if let Err(why) = self.store.set_certificate(host, None) {
+                eprintln!("could not forget the certificate of {host}: {why:#}");
+            }
+        }
+    }
+
     /// Takes back what `trust_certificate` did for a site, at once: its certificate is questioned
     /// again, here and in the other windows.
     pub fn distrust_certificate(self: &Rc<Self>, host: &str) {
@@ -133,6 +147,9 @@ impl Browser {
         }
     }
 }
+
+/// What curl says when a site has another key than the accepted certificate: CURLE_SSL_PINNEDPUBKEYNOTMATCH.
+const OTHER_KEY: i32 = 90;
 
 /// The page at `uri` failed to load: says why in its tab, and offers what may help.
 pub fn show(browser: &Rc<Browser>, tab: &Rc<Tab>, uri: &str, code: i32, why: &str) {
@@ -151,6 +168,10 @@ pub fn show(browser: &Rc<Browser>, tab: &Rc<Tab>, uri: &str, code: i32, why: &st
             return tab.load(uri);
         }
         return certificate(browser, tab, &site, &host, &found);
+    }
+    if code == OTHER_KEY && browser.trusts_by_exception(&host) {
+        browser.forget_outdated(&host);
+        return tab.load(uri);
     }
     let problem = Problem::of_curl(code, why, gio::NetworkMonitor::default().is_network_available());
     let (icon, title, body) = problem.words(&site);

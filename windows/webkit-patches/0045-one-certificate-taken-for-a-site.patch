@@ -96,7 +96,7 @@ index 620638c..21632db 100644
 +    // curl checks that key itself, and only shares a connection among transfers that ask for the same
 +    // one. So a connection made under an exception serves nobody without that exception.
 +    auto pin = makeString("sha256//"_s, String { base64EncodeToString(std::span<const uint8_t> { hash }.first(hashSize)) });
-+    if (curl_easy_setopt(m_handle, CURLOPT_PINNEDPUBLICKEY, pin.utf8().data()) != CURLE_OK)
++    if (curl_easy_setopt(m_handle, CURLOPT_PINNEDPUBLICKEY, makeUTF8CString(pin).legacyCStringPointer()) != CURLE_OK)
 +        return;
 +
 +    // The certificate may be for another name, so curl does not look at the name: CurlSSLVerifier
@@ -218,7 +218,7 @@ index a4c0340..fd2b367 100644
 +        name = name.substring(1, name.length() - 2);
 +    if (name.endsWith('.'))
 +        name = name.left(name.length() - 1);
-+    m_host = name.utf8();
++    m_host = makeUTF8CString(name);
 +    m_acceptedCertificate = certificate;
 +}
 +
@@ -239,8 +239,8 @@ index a4c0340..fd2b367 100644
 +        return verified;
 +
 +    // An address is compared with the addresses a certificate names and never with its names; -2 says it is no address.
-+    int namesAddress = X509_check_ip_asc(certificate, m_host.data(), 0);
-+    bool isForHost = namesAddress == -2 ? X509_check_host(certificate, m_host.data(), m_host.length(), 0, nullptr) == 1 : namesAddress == 1;
++    int namesAddress = X509_check_ip_asc(certificate, m_host.legacyCStringPointer(), 0);
++    bool isForHost = namesAddress == -2 ? X509_check_host(certificate, m_host.legacyCStringPointer(), m_host.length(), 0, nullptr) == 1 : namesAddress == 1;
 +    if (isForHost)
 +        return 1;
 +
@@ -301,7 +301,7 @@ index 0dc0ea7..ae4682c 100644
  
      CertificateInfo::CertificateChain m_certificateChain;
 +#if OS(WINDOWS)
-+    CString m_host;
++    UTF8CString m_host;
 +    CertificateInfo::Certificate m_acceptedCertificate;
 +#endif
  };
