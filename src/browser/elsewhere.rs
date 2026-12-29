@@ -1,10 +1,12 @@
 //! Netflix and the like: what they show is locked in a way WebKit has no key for, so it plays
-//! nothing here. The browser offers to open such a page in another one that is installed.
+//! nothing here. And sites for calls, while those are off. The browser offers to open such a page in
+//! another one that is installed.
 use super::{Browser, Tab};
-use crate::settings::Elsewhere;
+use crate::settings::{Elsewhere, Settings};
 use adw::prelude::*;
 use gtk::gio;
 use gtk::glib::{self, clone};
+use r3dbrowser_core::elsewhere::Why;
 use std::rc::Rc;
 use webkit6::LoadEvent;
 use webkit6::prelude::*;
@@ -16,12 +18,12 @@ const WITH_KEY: [&str; 5] = ["firefox", "google-chrome", "brave", "vivaldi", "mi
 
 pub const CHOICES: &[(&str, Elsewhere)] = &[("Ask", Elsewhere::Ask), ("Open there at once", Elsewhere::Always), ("Do nothing", Elsewhere::Never)];
 
-fn service(uri: &str) -> Option<&'static str> {
+fn service(settings: &Settings, uri: &str) -> Option<(&'static str, Why)> {
     #[cfg(test)]
     if uri.contains("127.0.0.1") && uri.ends_with("/locked-film") {
-        return Some("Test TV");
+        return Some(("Test TV", Why::Protected));
     }
-    r3dbrowser_core::elsewhere::service(uri)
+    r3dbrowser_core::elsewhere::service(settings, uri)
 }
 
 fn other_browser() -> Option<gio::AppInfo> {
@@ -39,18 +41,19 @@ impl Browser {
         tab.close_panel(PANEL);
         let uri = tab.uri();
         let choice = self.app.settings.borrow().elsewhere;
-        let Some(service) = service(&uri).filter(|_| choice != Elsewhere::Never && !self.private && !tab.controlled()) else { return };
+        let found = service(&self.app.settings.borrow(), &uri);
+        let Some((service, why)) = found.filter(|_| choice != Elsewhere::Never && !self.private && !tab.controlled()) else { return };
         let Some(other) = other_browser() else { return };
         if choice == Elsewhere::Always {
             if self.open_elsewhere(&other, &uri, service) {
                 self.leave(tab);
             }
         } else if tab.offered_elsewhere.replace(service) != service {
-            self.offer_elsewhere(tab, service, other);
+            self.offer_elsewhere(tab, service, why, other);
         }
     }
 
-    fn offer_elsewhere(self: &Rc<Self>, tab: &Rc<Tab>, service: &'static str, other: gio::AppInfo) {
+    fn offer_elsewhere(self: &Rc<Self>, tab: &Rc<Tab>, service: &'static str, why: Why, other: gio::AppInfo) {
         let name = other.name();
         let open = |always: bool| -> Box<dyn Fn()> {
             let other = other.clone();
@@ -69,7 +72,10 @@ impl Browser {
                 }
             ))
         };
-        let text = format!("{service} plays only in browsers with a licence for its copy protection. {name} has one.");
+        let text = match why {
+            Why::Protected => format!("{service} plays only in browsers with a licence for its copy protection. {name} has one."),
+            Why::Calls => format!("Calls in web pages do not work well here yet. {name} can make them."),
+        };
         let label = format!("Open in {name}");
         tab.show_panel(PANEL, &format!("Open {service} in {name}?"), &text, vec![(&label, open(false)), ("Always", open(true))]);
     }

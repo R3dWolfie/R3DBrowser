@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 /// The name of a site's own answer in `Settings::permissions`.
 pub const KIND: &str = "calls";
-pub const CHOICES: &[(&str, Calls)] = &[("Only on call sites", Calls::CallSites), ("Everywhere", Calls::Everywhere), ("Off completely", Calls::Off)];
+pub const CHOICES: &[(&str, Calls)] = &[("Off completely", Calls::Off), ("Only on call sites", Calls::CallSites), ("Everywhere", Calls::Everywhere)];
 
 /// What one visits to talk to someone.
 const CALL_SITES: &[&str] = &[
@@ -31,6 +31,7 @@ const CALL_SITES: &[&str] = &[
     "whereby.com",
     "web.webex.com",
     "app.wire.com",
+    "voice.r3dwolfie.com",
 ];
 
 /// Whether a page at `uri` finds WebRTC: the site's own answer, or else a site that is known for
@@ -96,7 +97,8 @@ mod tests {
 
     #[test]
     fn calls_are_for_the_sites_that_make_them() {
-        let mut settings = Settings::default();
+        assert!(!allowed(&Settings::default(), "https://discord.com/", false), "off unless switched on");
+        let mut settings = Settings { calls: Calls::CallSites, ..Settings::default() };
         let (call, news) = ("https://discord.com/channels/1/2", "https://news.test/today");
         assert!(allowed(&settings, call, false) && allowed(&settings, call, true));
         for other in [news, "https://discord.com/oauth2/authorize?client_id=1", "https://discord.com/login?redirect_to=%2Foauth2%2Fauthorize", "https://discord.com.evil.test/", "https://evil.test/discord.com", "about:blank", "file:///home/me/a.html", ""] {

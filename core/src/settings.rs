@@ -238,7 +238,8 @@ impl Default for Settings {
             reject_cookies: true,
             spell_check: true,
             elsewhere: Elsewhere::Ask,
-            calls: Calls::CallSites,
+            // WebKitGTK 2.54 finds no way to the servers most calls go through (docs/CALLS.md).
+            calls: Calls::Off,
             autoplay: Autoplay::BlockAudio,
             fingerprinting: Fingerprinting::Standard,
             permissions: BTreeMap::new(),

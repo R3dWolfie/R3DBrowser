@@ -400,7 +400,7 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let chosen = crate::calls::CHOICES.iter().position(|c| c.1 == app.settings.borrow().calls).unwrap_or_default();
     group.add(&choice(
         "Calls in web pages (WebRTC)",
-        "A site that has it can learn this computer's addresses, behind some VPNs too. The lock in the address bar allows it on one site",
+        "Many do not connect yet: that takes a newer WebKit. A site that has it can learn this computer's addresses, behind some VPNs too",
         &choices,
         chosen,
         clone!(
@@ -412,8 +412,8 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let choices: Vec<&str> = crate::browser::ELSEWHERE.iter().map(|c| c.0).collect();
     let chosen = crate::browser::ELSEWHERE.iter().position(|c| c.1 == app.settings.borrow().elsewhere).unwrap_or_default();
     group.add(&choice(
-        "Netflix and other protected video",
-        "It plays only in browsers with a licence for it, such as Firefox",
+        "Netflix, calls and other sites for another browser",
+        "Protected video plays only in browsers with a licence for it, such as Firefox",
         &choices,
         chosen,
         clone!(

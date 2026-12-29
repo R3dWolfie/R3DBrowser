@@ -147,6 +147,7 @@ mod tests {
         glib::MainContext::default().block_on(async {
             let app = testing::app(dir.path()).await;
             let on = if app.call_settings == app.web_settings { NONE } else { "heard hello" };
+            app.change(|s| s.calls = Calls::CallSites);
             let (_server, base, asked) = serve(|_, message| page(message, CALL));
             let other = base.replace("127.0.0.1", "localhost");
             let visits = std::cell::Cell::new(0);
