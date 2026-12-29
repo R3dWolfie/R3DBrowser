@@ -102,7 +102,7 @@ const ACTIONS: &[Action] = &[
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
     action("passwords", &[], password_window::open),
-    action("shortcuts", &["<Ctrl>question"], |b| settings_window::open(b, "shortcuts")),
+    action("shortcuts", &["<Ctrl>question"], |b| r3dbrowser_widgets::shortcuts::show::<Shared>(b, None)),
     action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
     action("sync", &[], |b| settings_window::open(b, "sync")),
     action("extensions", &[], |b| settings_window::open(b, "extensions")),

@@ -320,3 +320,42 @@ fn record<H: Host>(host: &Rc<H>, window: &adw::Window, action: &'static Command,
     dialog.add_controller(keys);
     dialog.present(Some(window));
 }
+
+/// Every command with its shortcuts, as they are set now.
+/// `over` is the window it is laid over. Without one it is a window of its own.
+pub fn show<H: Host>(host: &Rc<H>, over: Option<&gtk::Widget>) {
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    for action in host.commands() {
+        let keys = shortcuts::keys(&host.settings(), action.name);
+        let row = adw::ActionRow::builder().title(action.label).build();
+        let caps = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).build();
+        for key in keys.iter().filter_map(|k| gtk::accelerator_parse(k)).map(|(key, modifiers)| gtk::accelerator_get_label(key, modifiers)) {
+            caps.append(&gtk::Label::builder().label(key).css_classes(["keycap"]).build());
+        }
+        row.add_suffix(&caps);
+        list.append(&row);
+    }
+    let search = gtk::SearchEntry::builder().placeholder_text("Search commands").hexpand(true).build();
+    list.set_filter_func(clone!(
+        #[weak]
+        search,
+        #[upgrade_or]
+        true,
+        move |row| {
+            let title = row.downcast_ref::<adw::ActionRow>().map(|r| r.title().to_lowercase()).unwrap_or_default();
+            title.contains(&search.text().to_lowercase())
+        }
+    ));
+    search.connect_search_changed(clone!(
+        #[weak]
+        list,
+        move |_| list.invalidate_filter()
+    ));
+    let clamp = adw::Clamp::builder().child(&list).margin_top(12).margin_bottom(24).margin_start(12).margin_end(12).build();
+    let scroll = gtk::ScrolledWindow::builder().child(&clamp).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let toolbar = adw::ToolbarView::builder().content(&scroll).build();
+    toolbar.add_top_bar(&adw::HeaderBar::builder().title_widget(&search).build());
+    let dialog =
+        adw::Dialog::builder().title("Keyboard Shortcuts").content_width(560).content_height(680).child(&toolbar).build();
+    dialog.present(over);
+}

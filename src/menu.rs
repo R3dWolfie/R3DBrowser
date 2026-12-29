@@ -1,7 +1,6 @@
 //! The main menu, and the two small windows of its Help part.
 //! Built anew each time it opens, so shortcuts, history and groups are always current. An entry
 //! whose action this build does not have is left out.
-use crate::actions::ACTIONS;
 use crate::browser::Browser;
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -377,40 +376,7 @@ pub fn attach(browser: &Rc<Browser>, button: &gtk::MenuButton) {
 
 /// Every command with its shortcuts, as they are set now.
 pub fn shortcuts(browser: &Rc<Browser>) {
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
-    for action in ACTIONS {
-        let keys = browser.app.keys(action.name);
-        let row = adw::ActionRow::builder().title(action.label).build();
-        let caps = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).build();
-        for key in keys.iter().filter_map(|k| shortcut_label(k)) {
-            caps.append(&gtk::Label::builder().label(key).css_classes(["keycap"]).build());
-        }
-        row.add_suffix(&caps);
-        list.append(&row);
-    }
-    let search = gtk::SearchEntry::builder().placeholder_text("Search commands").hexpand(true).build();
-    list.set_filter_func(clone!(
-        #[weak]
-        search,
-        #[upgrade_or]
-        true,
-        move |row| {
-            let title = row.downcast_ref::<adw::ActionRow>().map(|r| r.title().to_lowercase()).unwrap_or_default();
-            title.contains(&search.text().to_lowercase())
-        }
-    ));
-    search.connect_search_changed(clone!(
-        #[weak]
-        list,
-        move |_| list.invalidate_filter()
-    ));
-    let clamp = adw::Clamp::builder().child(&list).margin_top(12).margin_bottom(24).margin_start(12).margin_end(12).build();
-    let scroll = gtk::ScrolledWindow::builder().child(&clamp).hscrollbar_policy(gtk::PolicyType::Never).build();
-    let toolbar = adw::ToolbarView::builder().content(&scroll).build();
-    toolbar.add_top_bar(&adw::HeaderBar::builder().title_widget(&search).build());
-    let dialog =
-        adw::Dialog::builder().title("Keyboard Shortcuts").content_width(560).content_height(680).child(&toolbar).build();
-    dialog.present(Some(&browser.window));
+    r3dbrowser_widgets::shortcuts::show(&browser.app, Some(browser.window.upcast_ref()));
 }
 
 pub fn about(browser: &Rc<Browser>) {
