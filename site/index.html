@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>R3DBrowser: a light web browser for Linux</title>
-<meta name="description" content="A web browser for Linux on WebKit, with Rust and GTK. No Chromium, no Electron. Blocks ads, imports from Firefox, Chrome and Brave, and puts tabs you are not using to sleep.">
+<title>R3DBrowser: a light web browser for Linux and Windows</title>
+<meta name="description" content="A web browser for Linux and Windows on WebKit, with Rust and GTK. No Chromium, no Electron. Blocks ads, imports from Firefox, Chrome and Brave, and puts tabs you are not using to sleep.">
 <meta name="theme-color" content="#020101">
-<meta property="og:title" content="R3DBrowser: a light web browser for Linux">
+<meta property="og:title" content="R3DBrowser: a light web browser for Linux and Windows">
 <meta property="og:description" content="WebKit, with Rust and GTK. No Chromium, no Electron.">
 <meta property="og:image" content="https://browser.r3dwolfie.com/screenshot.png">
 <meta property="og:url" content="https://browser.r3dwolfie.com/">
@@ -33,9 +33,9 @@
 
 <main>
   <section class="hero" aria-labelledby="title">
-    <h1 id="title">A light web browser for Linux</h1>
+    <h1 id="title">A light web browser for Linux and Windows</h1>
     <p class="lede">R3DBrowser runs on WebKit, with Rust and GTK around it. No Chromium and no Electron:
-      one 10&nbsp;MB program on top of the WebKit your system already has.</p>
+      on Linux one 10&nbsp;MB program on top of the WebKit your system already has.</p>
 
     <p class="for-you" id="for-you" hidden></p>
     <div class="address" role="group" aria-label="Install command">
@@ -238,12 +238,14 @@
 
       <section id="windows" class="system" aria-labelledby="windows-title">
         <h3 id="windows-title">Windows</h3>
-        <p>There is a preview for Windows 10 and 11. Video, ad blocking, on YouTube too, saved
-          passwords, private windows, printing, PDFs, history and bookmarks work, background tabs give
-          their memory back, and it updates itself. Passwords come over from Firefox with a click, and
-          from Chrome and Edge through the file they export. It is not for everyday browsing yet: pages
-          are not kept apart by a sandbox as they are on Linux. Extensions, sync and video calls do not
-          work yet.</p>
+        <p>For Windows 10 and 11, with what the Linux version has: ad blocking, on YouTube too,
+          extensions made for Firefox or Chrome, sync with your other computers, vertical tabs, workspaces,
+          picture-in-picture, reader view, translation, dark pages, passwords, cards and passkeys. Pages run in
+          a sandbox, background tabs give their memory back, and it updates itself. Passwords, cookies and
+          cards come over from Firefox with a click, and passwords from Chrome and Edge through the file they
+          export.</p>
+        <p>Not there yet: video calls, and camera, microphone, location and notifications for sites. Netflix and
+          others that play only in browsers with a licence for their protection open in another browser.</p>
         <p>Version 0.2.0 could not update itself: if you have it, install this one over it once.</p>
         <ul class="files">
           <li><a href="https://github.com/R3dWolfie/R3DBrowser/releases/latest/download/R3DBrowser-windows-x86_64-setup.exe">R3DBrowser-windows-x86_64-setup.exe</a>
@@ -252,8 +254,8 @@
         <p>It installs for you alone and needs no administrator. Windows will warn that it does not
           know the publisher: the installer is signed with the project’s minisign key, as the Linux
           files are, but not with a certificate from Microsoft’s programme.
-          <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/docs/PLATFORMS.md">PLATFORMS.md</a>
-          explains what a finished Windows version would take.</p>
+          <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/docs/WINDOWS-WEBKIT.md">WINDOWS-WEBKIT.md</a>
+          says how the engine is built and how its pages are kept apart.</p>
       </section>
 
       <section id="mac" class="system" aria-labelledby="mac-title">
@@ -280,12 +282,14 @@
   <section class="limits" aria-labelledby="limits-title">
     <h2 id="limits-title">Before you switch</h2>
     <ul>
-      <li>It is early: version 0.1, made by one person.</li>
+      <li>It is early: version 0.4, made by two people. Expect rough edges.</li>
       <li>Extensions work in part. <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/docs/EXTENSIONS.md">EXTENSIONS.md</a> lists what does.</li>
-      <li>There is no picture-in-picture, because WebKitGTK does not offer it. Media keys and your desktop’s media controls work.</li>
+      <li>Netflix, Spotify and others that play only in browsers with a licence for their protection do not
+        work. The browser offers to open them in another one you have.</li>
       <li>Sites see WebKitGTK’s own user agent, Safari on Linux. Of 27 popular sites tried, none refused it.</li>
       <li>In Speedometer 3 it scores a little below Firefox and Chromium.</li>
-      <li>Security fixes for the engine come from your distribution’s WebKitGTK package. Keep your system updated.</li>
+      <li>On Linux, security fixes for the engine come from your distribution’s WebKitGTK package. Keep your
+        system updated. On Windows they come with the browser’s own updates.</li>
     </ul>
   </section>
 </main>

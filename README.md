@@ -1,7 +1,7 @@
 # R3DBrowser
 
-A small, fast web browser in R3D colours for Linux. Rust, GTK 4, libadwaita and WebKitGTK.
-No Chromium, no Electron: one 6 MB program on top of the WebKit your system already has.
+A small, fast web browser in R3D colours for Linux and Windows. Rust, GTK 4, libadwaita and WebKit.
+No Chromium, no Electron: on Linux one 6 MB program on top of the WebKit your system already has.
 
 ![R3DBrowser](docs/screenshot.png)
 
@@ -83,8 +83,7 @@ never replaces itself; at most it says that a newer version exists.
   the site and the account. What a page can and cannot do is in [SECURITY.md](SECURITY.md).
 - **Sync** (`core/src/sync/`, `server/`): bookmarks, history, passwords, cards, addresses and open tabs, the same on all
   your computers, encrypted with your password before they leave this one. The server is in this repository and
-  cannot read what it keeps; [docs/SYNC.md](docs/SYNC.md) says how it works. On Windows without cards, addresses
-  and passkeys, which stay as they are on your other computers.
+  cannot read what it keeps; [docs/SYNC.md](docs/SYNC.md) says how it works.
 - **Send a tab** (`core/src/sync/devices.rs`, `src/browser/send.rs`): a tab or a link goes to another of your computers
   in a second or two, encrypted like everything else. For a phone, any page has a QR code, made on this computer.
 - **Errors you can act on** (`src/browser/errors.rs`): a page that does not load says why, with Try Again. A site
@@ -114,9 +113,12 @@ never replaces itself; at most it says that a newer version exists.
 
 ## Status and known limits
 
-Early: version 0.3, made by two people, in daily use by few. Expect rough edges.
+Early: version 0.4, made by two people, in daily use by few. Expect rough edges.
 
-- Made for Linux. There is an early Windows preview in `windows/`, with an installer in each release. It updates itself; only 0.2.0 could not, so install the next one over it by hand. [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS and Windows would take.
+- The Windows version (`windows/`) has what the Linux version has, on our own build of WebKit, whose pages run in a
+  sandbox. Each release has an installer, and it updates itself; only 0.2.0 could not, so install the next one over
+  it by hand. Not there yet: video calls, and camera, microphone, location and notifications for sites.
+  [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS would take.
 - Extension support is partial ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)). Add them with one click on
   addons.mozilla.org or in the Chrome Web Store, or use the puzzle button for a folder, ZIP, XPI or
   CRX you trust. Signatures are not verified; downloads are checked against the store's digest.
@@ -132,8 +134,8 @@ Early: version 0.3, made by two people, in daily use by few. Expect rough edges.
 
 Your data is in `~/.local/share/r3dbrowser`. Nothing is sent anywhere except the pages you
 visit, the filter list downloads, the update check, which carries no identifier, and, if you turn
-on sync, your data, encrypted so that the server cannot read it. The Windows preview also asks,
-after a crash, whether to send a crash report ([docs/CRASHES.md](docs/CRASHES.md) says what one holds).
+on sync, your data, encrypted so that the server cannot read it. After a crash
+the browser asks whether to send a report ([docs/CRASHES.md](docs/CRASHES.md) says what one holds).
 
 ## Licence
 
