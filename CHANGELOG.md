@@ -45,6 +45,7 @@ Windows and Linux match with this version. What the Linux version had and the Wi
   toolbar, a letter for sites without an icon, and the first offers on the new tab page.
 - Windows: passwords are a page of the settings, where they can be checked for weak and reused ones.
 - Windows: each private window has cookies of its own, and is protected from fingerprinting whatever the settings say.
+  A container looks like another computer to sites, so that two accounts cannot be told to be one person's.
 - Windows: ads that a site serves itself are hidden, by the rules the lists have for that site.
 - Windows: clearing the last hour or day takes what sites kept in it, not only cookies.
 - Linux: crash reports, as on Windows. The browser asks before it sends one.

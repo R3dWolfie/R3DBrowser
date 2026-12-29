@@ -881,13 +881,23 @@ impl Browser {
         Some(self.accounts_of_all().private_seeds.borrow_mut().get_or_insert_with(fingerprint::script).clone().into())
     }
 
+    /// The same for the pages of containers, each with a key of its own.
+    fn container_protection(&self) -> Rc<dyn Fn(u32) -> Option<String>> {
+        let (on, exempt) = (self.protects(), fingerprint::exempt(&self.settings.borrow()));
+        let seeds = self.accounts_of_all().container_seeds.clone();
+        Rc::new(move |id| {
+            let script = on.then(|| seeds.borrow_mut().entry(id).or_insert_with(fingerprint::script).clone())?;
+            Some(if exempt.is_empty() { script } else { fingerprint::except(&script, &exempt) })
+        })
+    }
+
     pub fn scripts(&self) -> Scripts<'_> {
         let settings = self.settings.borrow();
         let dark_theme = adw::StyleManager::default().is_dark();
         let dark = r3dbrowser_core::dark::shared_script(&settings, dark_theme);
         let private_dark = r3dbrowser_core::dark::shared_script(&Settings { permissions: Default::default(), ..settings.clone() }, dark_theme);
         let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
-        Scripts { protection: self.protection(), private_protection: self.private_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, passkeys }
+        Scripts { protection: self.protection(), private_protection: self.private_protection(), container_protection: self.container_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded

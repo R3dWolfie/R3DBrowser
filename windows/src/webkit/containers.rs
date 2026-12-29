@@ -35,7 +35,7 @@ impl Engine {
             let store = Owned(wk!(WKWebsiteDataStoreCreateWithConfiguration(store.0)));
             wk!(WKWebsiteDataStoreEnableDefaultNetworkProxySettings(store.0));
             self.tell_of_certificates(store.0);
-            let configuration = Self::configure(&store, &self.context, &self.preferences, self.contents.ordinary.0);
+            let configuration = Self::configure(&store, &self.context, &self.preferences, self.contents.container(id));
             extension::serve_files(&configuration);
             (store, configuration)
         });
@@ -67,6 +67,8 @@ impl Engine {
     /// closed. What is on disk is the caller's to remove.
     pub fn forget_container(&self, id: u32) {
         self.containers.0.borrow_mut().remove(&id);
+        let gone = self.contents.containers.borrow_mut().remove(&id);
+        drop(gone);
     }
 
     /// How many containers were used in this run.

@@ -1363,6 +1363,9 @@ pub struct Scripts<'a> {
     pub protection: Option<std::borrow::Cow<'a, str>>,
     /// The same with a key of its own, for private pages.
     pub private_protection: Option<std::borrow::Cow<'a, str>>,
+    /// The same for the pages of a container, by its number: a site is not to tell that the person
+    /// signed in there is the one of the other tabs.
+    pub container_protection: Rc<dyn Fn(u32) -> Option<String>>,
     /// The same as `dark`, for private pages: what is remembered for sites does not hold there.
     pub private_dark: Option<String>,
     /// Take YouTube's ads out of what its player is given: they come from where its videos do.
@@ -1386,6 +1389,14 @@ struct Contents {
     /// What keeps sites from recognising this computer, and what darkens them: for ordinary pages,
     /// and for private ones, which are somebody else as far as a site can tell.
     seeds: RefCell<(Vec<extension::Piece>, Vec<extension::Piece>)>,
+    /// What the pages of each container have that was used in this run, and the pieces of that kind
+    /// among it. All else is as for ordinary pages.
+    containers: RefCell<HashMap<u32, (Owned, Vec<extension::Piece>)>>,
+    container_seeds: RefCell<Option<Rc<dyn Fn(u32) -> Vec<extension::Piece>>>>,
+    /// What extensions gave to ordinary pages, and the names they listen for with the world of each:
+    /// for a container that is used later.
+    given: RefCell<Vec<extension::Piece>>,
+    heard: RefCell<Vec<(usize, String)>>,
     /// What hides the ads that a site serves itself, by site: for those visited in this run.
     hiding: RefCell<HashMap<String, (String, extension::Piece)>>,
     /// What shows a button on the pages of the extension stores, for both.
@@ -1408,6 +1419,7 @@ impl Contents {
     /// Calls `act` with what the ordinary pages have, and with what the private ones do, if there are any.
     fn each(&self, act: impl Fn(Ref, bool)) {
         act(self.ordinary.0, false);
+        self.containers.borrow().values().for_each(|(content, _)| act(content.0, false));
         if let Some(private) = &*self.private.borrow() {
             act(private.0, true);
         }
@@ -1460,6 +1472,35 @@ impl Contents {
         if let Some(private) = &*self.private.borrow() {
             swap(private.0, &before.1, &now.1);
         }
+    }
+
+    fn set_container_seeds(&self, seeds: Rc<dyn Fn(u32) -> Vec<extension::Piece>>) {
+        for (id, (content, pieces)) in self.containers.borrow_mut().iter_mut() {
+            pieces.iter().for_each(|piece| piece.remove(content.0));
+            *pieces = seeds(*id);
+            pieces.iter().for_each(|piece| piece.add(content.0));
+        }
+        self.container_seeds.replace(Some(seeds));
+    }
+
+    /// What the pages of a container are given.
+    fn container(&self, id: u32) -> Ref {
+        if let Some((content, _)) = self.containers.borrow().get(&id) {
+            return content.0;
+        }
+        let content = Self::new_controller();
+        if let Some(button) = &*self.store_button.borrow() {
+            extension::add_store_button(content.0, button);
+        }
+        self.add_shared(content.0);
+        self.given.borrow().iter().for_each(|piece| piece.add(content.0));
+        self.heard.borrow().iter().for_each(|(number, world)| extension::listen(content.0, world, Some(world), *number));
+        let seeds = self.container_seeds.borrow().as_ref().map(|seeds| seeds(id)).unwrap_or_default();
+        seeds.iter().for_each(|piece| piece.add(content.0));
+        let page = content.0;
+        self.containers.borrow_mut().insert(id, (content, seeds));
+        self.apply_lists();
+        page
     }
 
     /// Puts the rule lists to work as they are now, in the pages that are open too.
@@ -1556,6 +1597,10 @@ impl Engine {
             ours: RefCell::default(),
             seeds: RefCell::default(),
             hiding: RefCell::default(),
+            containers: RefCell::default(),
+            container_seeds: RefCell::default(),
+            given: RefCell::default(),
+            heard: RefCell::default(),
             store_button: RefCell::default(),
             lists: RefCell::default(),
             extensions: RefCell::default(),
@@ -1704,6 +1749,8 @@ impl Engine {
             protection.into_iter().chain(dark).collect::<Vec<_>>()
         };
         self.contents.set_seeds(seeds(scripts.protection, &scripts.dark), seeds(scripts.private_protection, &scripts.private_dark));
+        let (of_container, container_dark) = (scripts.container_protection, scripts.dark.clone());
+        self.contents.set_container_seeds(Rc::new(move |id| seeds(of_container(id).map(Into::into), &container_dark)));
         if scripts.dark.is_some() || scripts.private_dark.is_some() {
             ours.push(Piece::sheet(r3dbrowser_core::dark::STYLE));
         }

@@ -152,18 +152,25 @@ pub struct Handler {
     /// Which world they are in. Without one it is the page's own.
     world: Option<String>,
     id: usize,
+    /// It hears the pages of containers too.
+    everywhere: Option<Weak<Contents>>,
+}
+
+/// Has what scripts post under a name go to the handler with this number.
+pub(super) fn listen(content: Ref, name: &str, world: Option<&str>, number: usize) {
+    let info: Info = std::ptr::without_provenance(number);
+    match world {
+        Some(world) => wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content, string(name).0, string(world).0, heard, info)),
+        None => wk!(WKUserContentControllerAddScriptMessageHandler(content, string(name).0, heard, info)),
+    }
 }
 
 impl Handler {
     fn new(content: Ref, name: &str, world: Option<&str>, act: impl Fn(Message) + 'static) -> Self {
         let id = NEXT.replace(NEXT.get() + 1);
         HANDLERS.with_borrow_mut(|all| all.insert(id, Rc::new(act)));
-        let info: Info = std::ptr::without_provenance(id);
-        match world {
-            Some(world) => wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content, string(name).0, string(world).0, heard, info)),
-            None => wk!(WKUserContentControllerAddScriptMessageHandler(content, string(name).0, heard, info)),
-        }
-        Self { content: Owned::also(content), name: name.into(), world: world.map(Into::into), id }
+        listen(content, name, world, id);
+        Self { content: Owned::also(content), name: name.into(), world: world.map(Into::into), id, everywhere: None }
     }
 }
 
@@ -171,6 +178,10 @@ impl Drop for Handler {
     fn drop(&mut self) {
         let world = string(self.world.as_deref().unwrap_or_default());
         wk!(WKUserContentControllerRemoveScriptMessageHandlerInWorld(self.content.0, string(&self.name).0, world.0));
+        if let Some(contents) = self.everywhere.as_ref().and_then(Weak::upgrade) {
+            contents.heard.borrow_mut().retain(|(number, _)| *number != self.id);
+            contents.containers.borrow().values().for_each(|(content, _)| wk!(WKUserContentControllerRemoveScriptMessageHandlerInWorld(content.0, string(&self.name).0, world.0)));
+        }
         let act = HANDLERS.with_borrow_mut(|all| all.remove(&self.id));
         drop(act); // After the borrow, for what it holds on to.
     }
@@ -257,15 +268,23 @@ impl Engine {
 
     pub fn add_pieces(&self, pieces: &[Piece]) {
         pieces.iter().for_each(|piece| piece.add(self.contents.ordinary.0));
+        self.contents.containers.borrow().values().for_each(|(content, _)| pieces.iter().for_each(|piece| piece.add(content.0)));
+        self.contents.given.borrow_mut().extend(pieces.iter().cloned());
     }
 
     pub fn remove_pieces(&self, pieces: &[Piece]) {
         pieces.iter().for_each(|piece| piece.remove(self.contents.ordinary.0));
+        self.contents.containers.borrow().values().for_each(|(content, _)| pieces.iter().for_each(|piece| piece.remove(content.0)));
+        self.contents.given.borrow_mut().retain(|given| !pieces.iter().any(|piece| Rc::ptr_eq(&piece.object, &given.object)));
     }
 
     /// Hears what scripts in this world post in ordinary pages. The name is that of the world.
     pub fn hear(&self, world: &str, act: impl Fn(Message) + 'static) -> Handler {
-        Handler::new(self.contents.ordinary.0, world, Some(world), act)
+        let mut handler = Handler::new(self.contents.ordinary.0, world, Some(world), act);
+        self.contents.containers.borrow().values().for_each(|(content, _)| listen(content.0, world, Some(world), handler.id));
+        self.contents.heard.borrow_mut().push((handler.id, world.into()));
+        handler.everywhere = Some(Rc::downgrade(&self.contents));
+        handler
     }
 
     pub fn own_store(&self) -> OwnStore {

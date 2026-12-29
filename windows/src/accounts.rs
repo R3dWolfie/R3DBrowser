@@ -4,6 +4,8 @@ use crate::containers;
 use r3dbrowser_core::containers::List;
 use r3dbrowser_core::apps::Installed;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Default)]
 pub struct OfTab {
@@ -32,6 +34,8 @@ pub struct OfBrowser {
     /// The script that keeps sites from recognising this computer in private windows: made when
     /// the first of them opens, with a key of its own.
     pub private_seeds: RefCell<Option<String>>,
+    /// The same for each container used in this run, by its number.
+    pub container_seeds: Rc<RefCell<HashMap<u32, String>>>,
     /// Read when a container is first asked for.
     pub containers: OnceCell<List>,
     /// The pipe for agents, and who is connected to it.
