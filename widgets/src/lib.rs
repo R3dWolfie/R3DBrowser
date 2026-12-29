@@ -4,6 +4,7 @@ pub mod containers;
 pub mod extensions;
 pub mod history_view;
 pub mod icons;
+pub mod passkeys;
 pub mod sync;
 pub mod urlbar;
 pub mod wallet;

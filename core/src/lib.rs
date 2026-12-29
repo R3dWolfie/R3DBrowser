@@ -15,6 +15,7 @@ pub mod filters;
 pub mod firefox;
 pub mod history;
 pub mod logins;
+pub mod passkeys;
 pub mod settings;
 pub mod store;
 pub mod sync;

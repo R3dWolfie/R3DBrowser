@@ -72,8 +72,7 @@ pub fn title(browser: &Browser) -> String {
 /// Loads an address in the tab in front and waits for a title that says so: the pages here end
 /// theirs with the query they were asked with.
 pub async fn go(browser: &Rc<Browser>, address: &str) {
-    let view = browser.current().unwrap().view().unwrap();
-    view.load(address);
+    browser.current().unwrap().load(address);
     let query = address.split_once('?').map_or("", |(_, query)| query).to_string();
     until(&format!("{address} loads"), || title(browser).ends_with(&format!(" ?{query}"))).await;
 }

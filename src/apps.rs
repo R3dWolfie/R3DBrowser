@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use url::Url;
 
-pub use r3dbrowser_core::apps::{Installed, Manifest, PAGE_INFO, PREFIX, icon_candidates, icon_size, id_of, parse_manifest, same_site, site, tidy_name, valid_id};
+pub use r3dbrowser_core::apps::{Installed, Manifest, PAGE_INFO, icon_candidates, id_of, parse_manifest, same_site, site, tidy_name, valid_id};
 
 /// The key of a desktop entry that holds the page an app opens with.
 const URL_KEY: &str = "X-R3DBrowser-URL";
@@ -168,6 +168,7 @@ pub fn list(data_home: &Path) -> Vec<Installed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use r3dbrowser_core::apps::{PREFIX, icon_size};
 
     const MANIFEST: &str = r#"{
         "name": " Mail  Box ", "short_name": "Mail", "start_url": "/inbox?source=pwa", "categories": ["Productivity", "social"],

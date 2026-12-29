@@ -9,6 +9,8 @@ use std::cell::{Cell, OnceCell, RefCell};
 pub struct OfTab {
     /// The container its pages keep their cookies and site data in, by its number.
     pub container: Cell<Option<u32>>,
+    /// What its page asked about passkeys.
+    pub passkeys: crate::passkeys::State,
 }
 
 #[derive(Default)]

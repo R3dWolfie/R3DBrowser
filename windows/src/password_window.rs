@@ -212,6 +212,12 @@ impl Manager {
         group.add(&tools);
         group.add(&this.list);
         page.add(&group);
+        let toast = clone!(
+            #[weak]
+            this,
+            move |text: &str| this.toast(text)
+        );
+        page.add(&crate::passkeys::group(browser, &this.window, toast));
         page.add(&this.never);
         add.connect_clicked(clone!(
             #[weak]

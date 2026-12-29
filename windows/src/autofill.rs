@@ -49,6 +49,8 @@ pub struct State {
 enum Pick {
     Login(Entry),
     New(String),
+    /// By its ID.
+    Passkey(String),
     /// By its id: the number is read when the card is picked.
     Card(String),
     Address(Address),
@@ -102,7 +104,7 @@ impl List {
         let fits = |item: &Item| match item.pick {
             _ if all => true,
             Pick::Manage | Pick::New(_) => true,
-            Pick::Login(_) => has(&item.title),
+            Pick::Login(_) | Pick::Passkey(_) => has(&item.title),
             Pick::Card(_) => has(&item.subtitle), // Whoever types a number wants another card.
             Pick::Address(_) => has(&item.title) || has(&item.subtitle),
         };
@@ -196,6 +198,9 @@ impl Browser {
         let Ok(message) = serde_json::from_str::<Value>(message) else { return };
         if message["type"] == "edited" {
             return tab.edited.set(true);
+        }
+        if message["type"] == "passkey" {
+            return self.passkey_message(tab, origin, &message);
         }
         if message["type"] == "icons" {
             let addresses = message["addresses"].as_array().into_iter().flatten().filter_map(|address| address.as_str().map(String::from)).collect();
@@ -304,13 +309,22 @@ impl Browser {
     }
 
     /// What can be filled into a field, with the way to all passwords at the end; or nothing.
-    fn items(&self, field: &Value, origin: &str) -> Vec<Item> {
+    fn items(&self, tab: &Tab, field: &Value, origin: &str) -> Vec<Item> {
         let (cards, addresses) = (self.settings.borrow().fill_cards, self.settings.borrow().fill_addresses);
         let secure = secure(origin);
         let mut items = Vec::new();
         let mut manage = "Manage Passwords";
         match field["group"].as_str() {
             Some("login") if field["secret"] == false || field["empty"] == true => {
+                // Only where the page said that its form takes them.
+                for passkey in self.vault().map(|vault| tab.passkeys_offered(vault, origin)).unwrap_or_default() {
+                    items.push(Item {
+                        title: if passkey.user_name.is_empty() { "No name".into() } else { passkey.user_name },
+                        subtitle: format!("Passkey for {}", passkey.rp_id),
+                        icon: "auth-fingerprint-symbolic",
+                        pick: Pick::Passkey(passkey.id),
+                    });
+                }
                 for entry in self.vault().and_then(|vault| vault.at(origin)).unwrap_or_default() {
                     items.push(Item {
                         title: if entry.username.is_empty() { "No username".into() } else { entry.username.clone() },
@@ -354,7 +368,7 @@ impl Browser {
     }
 
     fn open_list(self: &Rc<Self>, tab: &Rc<Tab>, origin: String, field: &Value) {
-        let items = self.items(field, &origin);
+        let items = self.items(tab, field, &origin);
         let over = &tab.stack;
         if items.is_empty() || !over.is_mapped() {
             return;
@@ -451,6 +465,7 @@ impl Browser {
                 Ok(None) => self.notify("Windows does not open this password for you. Was the password of your Windows account reset?", None),
                 Err(why) => self.notify(&format!("Could not read the passwords: {why:#}"), None),
             },
+            Pick::Passkey(id) => self.passkey_picked(&tab, &origin, &id),
             Pick::Card(id) => match self.vault().and_then(|vault| vault.card(&id)) {
                 Ok(Some(card)) => self.fill(&tab, &origin, "card", &json!({ "name": card.name, "number": card.number, "month": card.month, "year": card.year }), |_| {}),
                 Ok(None) => {}

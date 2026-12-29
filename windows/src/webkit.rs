@@ -930,6 +930,8 @@ pub struct Scripts<'a> {
     pub reject_cookies: bool,
     /// Darkens light pages, if any are to be.
     pub dark: Option<String>,
+    /// Passkeys for pages: the script for the page's own world, and the one between it and the browser.
+    pub passkeys: Option<(&'a str, &'a str)>,
 }
 
 /// What is added to every page: scripts, style sheets, and rules for what it may load. Ordinary
@@ -1101,6 +1103,11 @@ impl Engine {
             // Finds login forms, in the page itself and not in what it embeds.
             Piece::script(include_str!("../../src/page.js"), AT_DOCUMENT_END, true, Some(WORLD)),
         ];
+        if let Some((page, bridge)) = scripts.passkeys {
+            // Before the page's first script, in the top document only. See passkeys.rs.
+            ours.push(Piece::script(bridge, AT_DOCUMENT_START, true, Some(WORLD)));
+            ours.push(Piece::script(page, AT_DOCUMENT_START, true, None));
+        }
         if scripts.block_ads {
             let source = include_str!("../../src/youtube.js");
             let source = format!("if (/(^|\\.)youtube(-nocookie)?\\.com$/.test(location.hostname)) {{\n{source}\n}}");

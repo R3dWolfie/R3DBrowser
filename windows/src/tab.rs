@@ -314,6 +314,7 @@ impl Tab {
     pub fn sleep(&self) {
         let Some(view) = self.view.take() else { return };
         self.close_list();
+        self.forget_passkeys();
         if !self.failed.take() && self.owner.borrow().is_none() {
             self.session.replace(Some(view.session()));
         }
@@ -491,6 +492,7 @@ impl Events for Link {
             }
             extensions::loaded(&browser, &tab, Load::Committed);
             tab.close_list(); // It was for a field of the page before.
+            tab.forget_passkeys();
             tab.edited.set(false);
             // Until the new page has said which icon is its own.
             let uri = tab.view().map(|view| view.uri()).unwrap_or_default();

@@ -147,6 +147,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_site_is_installed_and_runs_in_a_window_of_its_own
+      - name: Test that pages register and sign in with passkeys
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture pages_register_and_sign_in_with_passkeys
       - name: Build the sync server
         # As it is on Linux, for the next test alone. Nothing of it gets into the installer.
         working-directory: server

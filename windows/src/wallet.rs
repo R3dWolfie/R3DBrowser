@@ -108,11 +108,12 @@ impl Vault {
     }
 }
 
-/// The cards or the addresses, for sync. Fails while one of them does not open: it would count
+/// The cards, the addresses or the passkeys, for sync. Fails while one of them does not open: it would count
 /// as deleted here, and be deleted on every other device.
 pub fn read(file: &Path, kind: Kind) -> Result<Vec<Item>> {
     let vault = Vault::open(file)?;
     Ok(match kind {
+        Kind::Passkeys => crate::passkeys::read(&vault)?,
         Kind::Cards => {
             let (cards, locked) = vault.kept::<Card>(CARD)?;
             ensure!(locked == 0, "Windows does not open {locked} of the cards saved here");
@@ -132,6 +133,7 @@ pub fn apply(file: &Path, kind: Kind, changes: Vec<(String, Option<Value>)>) -> 
     let together = vault.db().unchecked_transaction()?;
     for (natural, value) in changes {
         match (kind, value) {
+            (Kind::Passkeys, value) => crate::passkeys::apply(&vault, natural, value)?,
             (Kind::Cards, Some(value)) => vault.save_card(&card_of(natural, &value))?,
             (Kind::Cards, None) => {
                 for card in vault.full_cards()?.iter().filter(|card| card.number == natural) {

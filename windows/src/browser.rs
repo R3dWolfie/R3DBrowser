@@ -785,7 +785,8 @@ impl Browser {
     fn scripts(&self) -> Scripts<'_> {
         let settings = self.settings.borrow();
         let dark = r3dbrowser_core::dark::shared_script(&settings, adw::StyleManager::default().is_dark());
-        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark }
+        let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
+        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark, passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded

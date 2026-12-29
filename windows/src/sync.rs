@@ -1,6 +1,6 @@
 //! R3D accounts and sync as this version has them: requests through Windows' own HTTP client, the
-//! session and the sync key in a file locked by Windows (DPAPI), cards and addresses in the file of
-//! the logins, and no passkeys. What sync does is in `core/src/sync/`, its page and dialogs are in `widgets/src/sync/`.
+//! session and the sync key in a file locked by Windows (DPAPI), cards, addresses and passkeys in the file
+//! of the logins. What sync does is in `core/src/sync/`, its page and dialogs are in `widgets/src/sync/`.
 use crate::net::Session;
 use crate::passwords::{Entry, Vault, copy_secret, lock, unlock};
 use crate::history::Places;
@@ -78,7 +78,7 @@ fn clear(path: &Path) -> Result<()> {
 
 impl Host for Shared {
     type Client = Http;
-    const KINDS: &'static [Kind] = &[Kind::Bookmarks, Kind::History, Kind::Logins, Kind::Cards, Kind::Addresses, Kind::Tabs];
+    const KINDS: &'static [Kind] = &[Kind::Bookmarks, Kind::History, Kind::Logins, Kind::Passkeys, Kind::Cards, Kind::Addresses, Kind::Tabs];
 
     fn sync(&self) -> &Sync {
         &self.sync
@@ -170,6 +170,14 @@ impl r3dbrowser_widgets::sync::Host for Shared {
         let window = self.windows.borrow().last().cloned();
         window.is_some_and(|window| copy_secret(window.hwnd(), secret))
     }
+
+    async fn sign_in_with_passkey(self: &Rc<Self>, over: &gtk::Window) -> Result<bool> {
+        r3dbrowser_widgets::passkeys::sign_in_account(self, &crate::passkeys::Kept::of(self), Some(gtk::prelude::Cast::upcast_ref(over))).await
+    }
+
+    async fn add_passkey(self: &Rc<Self>, over: &gtk::Window, password: &str) -> Result<()> {
+        r3dbrowser_widgets::passkeys::add_to_account(self, &crate::passkeys::Kept::of(self), Some(gtk::prelude::Cast::upcast_ref(over)), password).await
+    }
 }
 
 #[cfg(test)]
@@ -220,12 +228,11 @@ mod tests {
         assert_eq!(unlock(&lock(b"", b"x").unwrap(), b"x"), Some(vec![]));
     }
 
-    /// Passkeys have no place here yet. If that changes, they need `read` and `apply` first: a
-    /// kind that reads as empty is deleted on every other device.
+    /// Every kind has a place here, with `read` and `apply`: a kind that reads as empty is
+    /// deleted on every other device.
     #[test]
-    fn what_is_missing_here_does_not_sync() {
-        assert!(!Shared::KINDS.contains(&Kind::Passkeys));
-        assert!(Kind::EVERYWHERE.iter().chain(&[Kind::Cards, Kind::Addresses]).all(|kind| Shared::KINDS.contains(kind)));
+    fn everything_syncs_here() {
+        assert!(r3dbrowser_core::sync::merge::KINDS.iter().all(|kind| Shared::KINDS.contains(&kind.0)));
     }
 
     async fn until(what: &str, done: impl Fn() -> bool) {
@@ -360,7 +367,7 @@ mod tests {
             until("the settings show the account", || texts(settings.upcast_ref()).iter().any(|text| text == EMAIL)).await;
             let shown = texts(settings.upcast_ref());
             assert!(["Bookmarks", "Passwords", "Payment cards", "Addresses", "Open tabs", "Sync Now", "Show Recovery Key"].iter().all(|wanted| shown.iter().any(|text| text == wanted)), "{shown:?}");
-            assert!(!shown.iter().any(|text| text == "Passkeys" || text == "Add a Passkey"), "{shown:?}");
+            assert!(shown.iter().any(|text| text == "Passkeys"), "{shown:?}");
 
             // Its key does not open any more: signed out here, and nothing is deleted there.
             let bookmarks = on_server("bookmarks", &secrets.token).await;

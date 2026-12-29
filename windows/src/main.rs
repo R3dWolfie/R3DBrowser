@@ -21,6 +21,7 @@ mod icons;
 mod import;
 mod keys;
 mod net;
+mod passkeys;
 mod password_window;
 mod passwords;
 mod print;

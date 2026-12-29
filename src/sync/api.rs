@@ -3,6 +3,7 @@ use gtk::glib;
 use r3dbrowser_core::sync::api::{Answer, Client, MAX_ANSWER, Request};
 use soup::prelude::*;
 
+#[cfg(test)]
 pub type Api = r3dbrowser_core::sync::api::Api<Http>;
 
 pub struct Http(soup::Session);
