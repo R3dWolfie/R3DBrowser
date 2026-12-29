@@ -1,0 +1,31 @@
+WebKit can be built with a profile on Windows too: once with counters in it, and then again by what they counted.
+
+WebKit's build files have both for every system but this one, where the linker is not called through the compiler.
+windows/build-webkit.py says when each is used, and docs/WINDOWS-WEBKIT.md how the profile is made.
+
+diff --git a/Source/cmake/WebKitCommon.cmake b/Source/cmake/WebKitCommon.cmake
+index eb711f5..8ef7fd0 100644
+--- a/Source/cmake/WebKitCommon.cmake
++++ b/Source/cmake/WebKitCommon.cmake
+@@ -421,6 +421,21 @@ if (NOT HAS_RUN_WEBKIT_COMMON)
+         message(STATUS "  Override at runtime with: LLVM_PROFILE_FILE=/your/path/%p_%m.profraw")
+     endif ()
+ 
++    # On Windows the linker is called by itself. The compiler has every object name the runtime,
++    # which is found where the variable LIB says.
++    if (ENABLE_LLVM_PROFILE_GENERATION AND COMPILER_IS_CLANG AND MSVC)
++        WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS("-fprofile-generate")
++        message(STATUS "PGO profile generation enabled")
++    endif ()
++    if (USE_PGO_PROFILE AND COMPILER_IS_CLANG AND MSVC)
++        if (NOT EXISTS "${PGO_PROFILE_PATH}")
++            message(FATAL_ERROR "PGO_PROFILE_PATH does not exist: ${PGO_PROFILE_PATH}")
++        endif ()
++        # Code that has changed since is built as without a profile, and that is no fault.
++        WEBKIT_PREPEND_GLOBAL_COMPILER_FLAGS("-fprofile-use=${PGO_PROFILE_PATH}" "-Wno-profile-instr-unprofiled" "-Wno-profile-instr-out-of-date" "-Wno-backend-plugin")
++        message(STATUS "PGO profile use enabled with: ${PGO_PROFILE_PATH}")
++    endif ()
++
+     # Phase 2: Profile Use - build optimized binary using collected profile data.
+     # This is the generic single-profile path for most ports. On Apple internal SDK
+     # builds, the WebKitAdditions overlay applies per-framework profiles instead,

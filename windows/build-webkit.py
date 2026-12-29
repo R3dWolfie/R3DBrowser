@@ -164,6 +164,32 @@ def media(root):
     print(f"GLib and GStreamer are in {folder}: {sum(1 for file in folder.rglob('*') if file.is_file())} files")
 
 
+def training():
+    """Whether this build is to count what it does, to make a profile for the others with."""
+    return os.environ.get("WEBKIT_TRAINING") == "true"
+
+
+def profile(root):
+    """What such a build counted, as webkit-profile.txt names it, or nothing. The compiler goes by it:
+    what runs often is made fast, and what hardly runs small. The file is named after its content, so
+    that with another one everything is compiled again."""
+    if training() or not (HERE / "webkit-profile.txt").exists():
+        return None
+    address, checksum = named("webkit-profile.txt", "profile")
+    file = root / "build" / "profile" / f"{checksum[:16]}.profdata"
+    if not file.exists():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        if not address.startswith("https://"):
+            sys.exit(f"{address} is not an https address")
+        print(f"Downloading {address}", flush=True)
+        with urllib.request.urlopen(address) as response:
+            content = response.read()
+        if hashlib.sha256(content).hexdigest() != checksum:
+            sys.exit(f"{address} is not the file that is named with it")
+        file.write_bytes(content)
+    return file
+
+
 def linker(root):
     """lld-link of the LLVM that LINKER names, in build\\linker, where it is kept with the tree."""
     address, checksum = LINKER
@@ -241,6 +267,12 @@ def building(root):
     env = environment()
     env["PATH"] = f"{root / 'gperf' / 'bin'};{env['PATH']}"
     env["PKG_CONFIG_PATH"] = (root / "build" / "media" / "lib" / "pkgconfig").as_posix()
+    if training():
+        # What counts is a library of the compiler's, which every object asks the linker for.
+        found = list((clang().parent.parent / "lib" / "clang").glob("*/lib/windows/clang_rt.profile-x86_64.lib"))
+        if len(found) != 1:
+            sys.exit(f"the compiler comes with {len(found)} libraries that count")
+        env["LIB"] = f"{env['LIB']};{found[0].parent}"
     return env
 
 
@@ -253,6 +285,7 @@ def tools():
         f"{output('cmake', '--version').splitlines()[0]}, ninja {output('ninja', '--version')}",
         # The folder belongs to whoever made the machine, which git would refuse to read.
         f"vcpkg {output('git', '-c', 'safe.directory=*', '-C', env['VCPKG_ROOT'], 'rev-parse', 'HEAD')}",
+        *(["counting what it does"] if training() else []),
     ])
 
 
@@ -370,6 +403,10 @@ def configure(root):
         "-DPKG_CONFIG_USE_CMAKE_PREFIX_PATH=OFF",
         *OPTIONS,
     ]
+    if training():
+        options.append("-DENABLE_LLVM_PROFILE_GENERATION=ON")
+    elif counted := profile(root):
+        options += ["-DUSE_PGO_PROFILE=ON", f"-DPGO_PROFILE_PATH={counted.as_posix()}"]
     # Ninja runs CMake again by itself when a CMake file has changed, but not when these have.
     asked = build / "configured-with.txt"
     corrected = use_linker(build, link)
@@ -454,6 +491,7 @@ def package(root, folder):
         f"GLib, from {' sha256 '.join(named('webkit-build.txt', 'GTK'))}\n"
         f"GStreamer, from {' sha256 '.join(named('gstreamer-build.txt', 'address'))}\n"
         "Neither is in this archive: it needs their libraries beside it, of these very builds.\n"
+        + (f"Compiled by a profile, from {' sha256 '.join(named('webkit-profile.txt', 'profile'))}\n" if profile(root) else "") +
         f"Built with:\n{tools()}\nMicrosoft's C++ runtime: {runtime}\n"
         f"Linked with: {output(str(linker(root)), '--version')}, from {' sha256 '.join(LINKER)}\n{checked}\n"
     )

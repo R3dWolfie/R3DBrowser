@@ -20,6 +20,11 @@ name: WebKit for Windows, our build
 # branch is a rehearsal: the same steps, as webkit-trial-<revision>-<run>, and no pull request.
 on:
   workflow_dispatch:
+    inputs:
+      training:
+        description: Build one that counts what it does, to make a profile with (docs/WINDOWS-WEBKIT.md, section 3)
+        type: boolean
+        default: false
   push:
     branches: ["win/webkit-build"]
   workflow_call:
@@ -58,6 +63,8 @@ env:
   STATE: 4
   # Minutes after its start at which a part stops building, to keep what it has.
   BUDGET: 285
+  # Such a build has a tree of its own, and is not published.
+  WEBKIT_TRAINING: ${{ inputs.training || false }}
 
 jobs:
   build:
@@ -190,6 +197,8 @@ jobs:
         run: |
           $maps = New-Item -ItemType Directory "$env:RUNNER_TEMP\maps"
           Get-ChildItem "$env:WK\build" -Recurse -Filter *.map | Where-Object { $_.BaseName -in "WebKit2", "JavaScriptCore" } | Copy-Item -Destination $maps
+          # What puts together what a training build wrote. It has to be of the same LLVM.
+          if ($env:WEBKIT_TRAINING -eq 'true') { Copy-Item "$env:ProgramFiles\LLVM\bin\llvm-profdata.exe" $maps }
           Get-ChildItem $maps | Select-Object Name, Length
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.build.outputs.finished
@@ -251,7 +260,7 @@ jobs:
   publish:
     name: Publish
     needs: test
-    if: (github.event_name != 'push' && github.ref == 'refs/heads/master') || inputs.revision
+    if: ((github.event_name != 'push' && github.ref == 'refs/heads/master') || inputs.revision) && !inputs.training
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
