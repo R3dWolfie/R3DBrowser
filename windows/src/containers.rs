@@ -343,6 +343,7 @@ impl Browser {
     // ---- Menus ----
 
     pub fn connect_containers(self: &Rc<Self>) {
+        self.connect_group_menu();
         self.tabs.connect_selected_page_notify(clone!(
             #[weak(rename_to = this)]
             self,
@@ -426,6 +427,7 @@ impl Browser {
                 move |button| {
                     if button.is_active() {
                         this.list_containers(button);
+                        this.list_groups(button);
                     }
                 }
             ));
