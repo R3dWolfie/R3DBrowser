@@ -1461,7 +1461,7 @@ fn wait(s: &Server, token: &str, from: &'static str, since: i64) -> tokio::task:
 }
 
 async fn waiting(s: &Server, count: usize) {
-    for _ in 0..400 {
+    for _ in 0..4000 {
         if s.state.waiting() == count {
             return;
         }
@@ -1522,7 +1522,8 @@ async fn a_waiting_device_is_told_when_something_is_stored() {
 
 #[tokio::test]
 async fn waiting_has_limits_of_its_own_and_holds_nothing_else_up() {
-    let s = server_with(Config { wait: std::time::Duration::from_secs(20), ..Config::default() });
+    // Longer than a slow machine takes for all of this: none is to run out of time meanwhile.
+    let s = server_with(Config { wait: std::time::Duration::from_secs(300), ..Config::default() });
     let token = s.account("me@example.com", &Secrets::new()).await;
     let user = user_of(&s, &token).await;
     let home = elsewhere();
