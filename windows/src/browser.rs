@@ -8,7 +8,7 @@ use crate::tab::{Link, Tab};
 use crate::passwords::Vault;
 use crate::tabs::{TabMenu, open_popover};
 use crate::webkit::{Engine, Ref, Scripts, View};
-use crate::{address, crash, default_browser, dialogs, extensions, fingerprint, keys, password_window, settings_window, spelling, update};
+use crate::{address, crash, default_browser, dialogs, extensions, fingerprint, keys, password_page, settings_window, spelling, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
@@ -120,7 +120,7 @@ const ACTIONS: &[Action] = &[
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
     action("task-manager", &["<Shift>Escape"], crate::tasks::show),
     action("command-palette", &["<Ctrl>k"], crate::palette::open),
-    action("passwords", &[], password_window::open),
+    action("passwords", &[], password_page::open),
     action("agent-control", &[], crate::agent::preferences),
     action("shortcuts", &["<Ctrl>question"], |b| r3dbrowser_widgets::shortcuts::show::<Shared>(b, None)),
     action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
@@ -3352,7 +3352,7 @@ mod tests {
 
             // The window with all of them.
             WidgetExt::activate_action(&browser.window, "win.passwords", None).unwrap();
-            let window = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().as_deref() == Some("Passwords"));
+            let window = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().as_deref() == Some("Settings"));
             until("the window with the passwords opens", || window().is_some_and(|w| w.is_mapped())).await;
             pause(500).await;
             window().unwrap().close();

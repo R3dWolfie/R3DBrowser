@@ -19,6 +19,7 @@ pub mod firefox;
 pub mod gestures;
 pub mod groups;
 pub mod history;
+pub mod import;
 pub mod logins;
 pub mod page_menu;
 pub mod passkeys;

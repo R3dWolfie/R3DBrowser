@@ -1,16 +1,18 @@
-//! The window with the saved passwords: finding, showing, changing, importing and exporting them.
-//! It holds none: each is unlocked when it is shown, copied or exported. The cards and addresses
-//! are here too, on the page the Linux version has for them (widgets/src/wallet.rs).
+//! The page of the settings with the saved passwords: finding, showing, changing, checking and
+//! exporting them. It holds none: each is unlocked when it is shown, copied or exported. The cards
+//! and addresses are here too (widgets/src/wallet.rs).
 use crate::browser::Browser;
-use crate::import::{self, Kind, Private, Profile};
 use crate::passwords::{self, Entry, Login, copy_secret, site};
+use crate::settings_window::{self, Prefs};
 use crate::wallet::{Address, Card, CardEntry};
 use adw::prelude::*;
 use anyhow::Context;
 use gtk::glib::clone;
 use gtk::{gio, glib};
+use r3dbrowser_widgets::prefs::{self, Removable};
 use r3dbrowser_widgets::wallet::{self as wallet_page, Wallet};
 use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
@@ -19,20 +21,18 @@ const MOST_SHOWN: usize = 300;
 const HIDDEN: &str = "••••••••••";
 
 thread_local! {
-    /// There is one of these windows at most.
+    /// The page in the open settings window.
     static OPEN: RefCell<Weak<Manager>> = const { RefCell::new(Weak::new()) };
 }
 
 pub struct Manager {
-    browser: Weak<Browser>,
-    window: adw::Window,
-    toasts: adw::ToastOverlay,
+    prefs: Weak<Prefs>,
     search: gtk::SearchEntry,
     /// One group for each site.
     list: gtk::Box,
-    /// The sites where nothing is offered.
-    never: adw::PreferencesGroup,
-    never_rows: RefCell<Vec<adw::ActionRow>>,
+    /// What the last check found wrong with a login.
+    problems: RefCell<HashMap<Entry, String>>,
+    never: OnceCell<Rc<Removable>>,
     wallet: OnceCell<Rc<Wallet<Manager>>>,
 }
 
@@ -46,13 +46,13 @@ impl wallet_page::Host for Manager {
     }
 
     fn toast_with(&self, text: &str, button: &str, clicked: impl Fn() + 'static) {
-        let toast = adw::Toast::builder().title(text).use_markup(false).button_label(button).timeout(8).build();
-        toast.connect_button_clicked(move |_| clicked());
-        self.toasts.add_toast(toast);
+        if let Some(prefs) = self.prefs.upgrade() {
+            prefs.frame.toast_with(text, button, clicked);
+        }
     }
 
     fn window(&self) -> gtk::Widget {
-        self.window.clone().into()
+        self.window().expect("the page is in a window").upcast()
     }
 
     async fn cards(&self) -> anyhow::Result<Vec<CardEntry>> {
@@ -99,157 +99,189 @@ fn many(count: usize, one: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {one}s") }
 }
 
-/// Where a browser that keeps its passwords to itself writes them to a file.
-fn export_page(browser: &str) -> &'static str {
-    match browser {
-        "Edge" => "edge://settings/autofill/passwords",
-        "Brave" => "brave://password-manager/settings",
-        "Vivaldi" => "vivaldi://password-manager/settings",
-        "Opera" | "Opera GX" => "opera://password-manager/settings",
-        _ => "chrome://password-manager/settings",
-    }
-}
-
-/// How to get that file, step by step, with the address to copy.
-fn steps(browser: &str) -> adw::PreferencesGroup {
-    let address = export_page(browser);
-    let first = adw::ActionRow::builder().title(format!("1. Open this in {browser}")).subtitle(address).use_markup(false).subtitle_selectable(true).build();
-    let copy = icon_button("edit-copy-symbolic", "Copy the address");
-    copy.connect_clicked(move |copy| {
-        copy.clipboard().set_text(address);
-        copy.set_icon_name("object-select-symbolic");
-    });
-    first.add_suffix(&copy);
-    let place = if browser == "Edge" { "It is in the menu with the three dots, above the list" } else { "It may be called “Download file”" };
-    let second = adw::ActionRow::builder().title("2. Choose “Export passwords” and save the file").subtitle(place).use_markup(false).build();
-    let third = adw::ActionRow::builder().title("3. Come back here and choose that file").use_markup(false).build();
-    let group = adw::PreferencesGroup::new();
-    for row in [first, second, third] {
-        group.add(&row);
-    }
-    group
-}
-
+/// Shows the page: the Passwords command.
 pub fn open(browser: &Rc<Browser>) {
-    if let Some(open) = OPEN.with_borrow(Weak::upgrade) {
-        open.refresh();
-        return open.window.present();
-    }
-    let this = Manager::new(browser);
-    OPEN.set(Rc::downgrade(&this));
-    this.refresh();
-    this.window.present();
-    // The window keeps it, until it is closed.
-    let window = this.window.clone();
-    let kept = RefCell::new(Some(this));
-    window.connect_destroy(move |_| drop(kept.take()));
+    settings_window::open(browser, "passwords");
 }
 
-impl Manager {
-    fn new(browser: &Rc<Browser>) -> Rc<Self> {
-        let window = adw::Window::builder().transient_for(browser.window()).title("Passwords").default_width(620).default_height(680).build();
-        let this = Rc::new(Self {
-            browser: Rc::downgrade(browser),
-            toasts: adw::ToastOverlay::new(),
-            search: gtk::SearchEntry::builder().placeholder_text("Search logins").hexpand(true).build(),
-            list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(12).build(),
-            never: adw::PreferencesGroup::builder().title("Never Offered On").build(),
-            never_rows: RefCell::default(),
-            wallet: OnceCell::new(),
-            window,
-        });
+/// The steps to bring over a file of passwords, on the page.
+pub fn import_file(browser: &Rc<Browser>) {
+    open(browser);
+    if let Some(this) = OPEN.with_borrow(Weak::upgrade) {
+        glib::spawn_future_local(this.import_file());
+    }
+}
 
-        let page = adw::PreferencesPage::new();
-        let group = adw::PreferencesGroup::new();
-        let switch = |title: &str, subtitle: &str, on: bool, set: fn(&mut crate::settings::Settings, bool)| {
-            let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build();
-            row.connect_active_notify(clone!(
-                #[weak]
-                browser,
-                move |row| {
-                    set(&mut browser.settings.borrow_mut(), row.is_active());
-                    browser.save_settings();
-                }
-            ));
-            group.add(&row);
-        };
-        let (offer, fill, cards, addresses) = {
-            let settings = browser.settings.borrow();
-            (settings.offer_passwords, settings.fill_logins, settings.fill_cards, settings.fill_addresses)
-        };
-        switch("Offer to save passwords", "When you sign in somewhere. Windows locks them to your account on this computer", offer, |s, on| s.offer_passwords = on);
-        switch("Fill in passwords", "As a page opens, if you have one login for the site. With more, you choose", fill, |s, on| s.fill_logins = on);
-        switch("Fill in payment cards", "Offers your cards when you pay, and to save new ones", cards, |s, on| s.fill_cards = on);
-        switch("Fill in addresses", "Offers your addresses in forms, and to save new ones", addresses, |s, on| s.fill_addresses = on);
-        page.add(&group);
-        let _ = this.wallet.set(Wallet::new(&this, &page));
+/// The page may have been open while something was saved.
+pub fn changed() {
+    if let Some(this) = OPEN.with_borrow(Weak::upgrade) {
+        this.refresh();
+    }
+}
 
-        let group = adw::PreferencesGroup::builder().title("Saved Logins").build();
-        let menu = gio::Menu::new();
-        for (label, action) in [("Import from Another Browser…", "import-browser"), ("Import from a File…", "import-file"), ("Export to a File…", "export-file")] {
-            menu.append(Some(label), Some(&format!("logins.{action}")));
-        }
-        let actions = gio::SimpleActionGroup::new();
-        let add_action = |name: &str, run: fn(Rc<Manager>)| {
-            let action = gio::SimpleAction::new(name, None);
-            action.connect_activate(clone!(
-                #[weak]
-                this,
-                move |_, _| run(this)
-            ));
-            actions.add_action(&action);
-        };
-        add_action("import-browser", |this| drop(glib::spawn_future_local(this.import_browser())));
-        add_action("import-file", |this| drop(glib::spawn_future_local(this.import_file())));
-        add_action("export-file", |this| drop(glib::spawn_future_local(this.export_file())));
-        this.window.insert_action_group("logins", Some(&actions));
-        let add = gtk::Button::builder().label("Add").css_classes(["suggested-action"]).build();
-        let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("Import and export").menu_model(&menu).build();
-        let tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        tools.append(&this.search);
-        tools.append(&add);
-        tools.append(&more);
-        group.add(&tools);
-        group.add(&this.list);
-        page.add(&group);
+/// The page for the settings. What it lists is read when it is looked at.
+pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
+    let host = &prefs.shared;
+    let page = adw::PreferencesPage::new();
+    let this = Rc::new(Manager {
+        prefs: Rc::downgrade(prefs),
+        search: gtk::SearchEntry::builder().placeholder_text("Search logins").hexpand(true).build(),
+        list: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(12).build(),
+        problems: RefCell::default(),
+        never: OnceCell::new(),
+        wallet: OnceCell::new(),
+    });
+    OPEN.set(Rc::downgrade(&this));
+
+    let group = prefs::group(&page, "", "");
+    group.add(&prefs::switch(host, "Offer to save passwords", "When you sign in somewhere. Windows locks them to your account on this computer", |s| s.offer_passwords, |s, on| s.offer_passwords = on));
+    group.add(&prefs::switch(host, "Fill in passwords", "As a page opens, if you have one login for the site. With more, you choose", |s| s.fill_logins, |s, on| s.fill_logins = on));
+    group.add(&prefs::switch(host, "Fill in payment cards", "Offers your cards when you pay, and to save new ones", |s| s.fill_cards, |s, on| s.fill_cards = on));
+    group.add(&prefs::switch(host, "Fill in addresses", "Offers your addresses in forms, and to save new ones", |s| s.fill_addresses, |s, on| s.fill_addresses = on));
+    let _ = this.wallet.set(Wallet::new(&this, &page));
+
+    let group = prefs::group(&page, "Saved Logins", "");
+    if let Some(browser) = prefs.browser() {
         let toast = clone!(
             #[weak]
             this,
             move |text: &str| this.toast(text)
         );
-        page.add(&crate::passkeys::group(browser, &this.window, toast));
-        page.add(&this.never);
-        add.connect_clicked(clone!(
-            #[weak]
-            this,
-            move |_| this.edit(None)
-        ));
-        this.search.connect_search_changed(clone!(
-            #[weak]
-            this,
-            move |_| this.render()
-        ));
+        page.add(&crate::passkeys::group(&browser, &prefs.window, toast));
+    }
 
-        this.toasts.set_child(Some(&page));
-        let content = adw::ToolbarView::builder().content(&this.toasts).build();
-        content.add_top_bar(&adw::HeaderBar::new());
-        this.window.set_content(Some(&content));
-        this
+    let menu = gio::Menu::new();
+    let section = gio::Menu::new();
+    section.append(Some("Check for Weak and Reused Passwords"), Some("logins.check"));
+    menu.append_section(None, &section);
+    let section = gio::Menu::new();
+    for (label, action) in [("Import from Another Browser…", "import-browser"), ("Import from a File…", "import-file"), ("Export to a File…", "export-file")] {
+        section.append(Some(label), Some(&format!("logins.{action}")));
+    }
+    menu.append_section(None, &section);
+    let actions = gio::SimpleActionGroup::new();
+    let add_action = |name: &str, run: fn(Rc<Manager>)| {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate(clone!(
+            #[weak]
+            this,
+            move |_, _| run(this)
+        ));
+        actions.add_action(&action);
+    };
+    add_action("check", |this| this.check());
+    add_action("import-browser", |this| {
+        if let (Some(browser), Some(window)) = (this.browser(), this.window()) {
+            crate::importing::import_over(&browser, window.upcast_ref());
+        }
+    });
+    add_action("import-file", |this| drop(glib::spawn_future_local(this.import_file())));
+    add_action("export-file", |this| drop(glib::spawn_future_local(this.export_file())));
+    page.insert_action_group("logins", Some(&actions));
+
+    let add = gtk::Button::builder().label("Add").css_classes(["suggested-action"]).build();
+    let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("Check, import and export").menu_model(&menu).build();
+    let tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    tools.append(&this.search);
+    tools.append(&add);
+    tools.append(&more);
+    group.add(&tools);
+    group.add(&this.list);
+    add.connect_clicked(clone!(
+        #[weak]
+        this,
+        move |_| this.edit(None)
+    ));
+    this.search.connect_search_changed(clone!(
+        #[weak]
+        this,
+        move |_| this.render()
+    ));
+
+    let group = prefs::group(&page, "Never Offer to Save On", "");
+    let never = adw::EntryRow::builder().title("Add a site, such as bank.example.com").show_apply_button(true).build();
+    group.add(&never);
+    let list = Removable::new(
+        &group,
+        "No sites yet",
+        clone!(
+            #[weak]
+            host,
+            #[upgrade_or_default]
+            move || prefs::Host::settings(&*host).never_save.iter().map(|origin| (site(origin), String::new(), origin.clone())).collect()
+        ),
+        clone!(
+            #[weak]
+            host,
+            move |origin| prefs::Host::change(&host, &|s| {
+                s.never_save.remove(origin);
+            })
+        ),
+    );
+    never.connect_apply(clone!(
+        #[weak]
+        prefs,
+        #[weak]
+        list,
+        move |never| match typed_origin(&never.text()) {
+            Some(origin) => {
+                prefs::Host::change(&prefs.shared, &|s| {
+                    s.never_save.insert(origin.clone());
+                });
+                never.set_text("");
+                list.refresh();
+            }
+            None => prefs.frame.toast("That is not the name of a site"),
+        }
+    ));
+    let _ = this.never.set(list);
+    // Each time it is looked at: something may have been saved meanwhile.
+    page.connect_map(clone!(
+        #[weak]
+        this,
+        move |_| this.refresh()
+    ));
+    prefs::keep(&page, this);
+    page
+}
+
+impl Manager {
+    fn browser(&self) -> Option<Rc<Browser>> {
+        self.prefs.upgrade()?.browser()
+    }
+
+    fn window(&self) -> Option<adw::Window> {
+        Some(self.prefs.upgrade()?.window.clone())
     }
 
     fn toast(&self, text: &str) {
-        self.toasts.add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+        if let Some(prefs) = self.prefs.upgrade() {
+            prefs.frame.toast(text);
+        }
+    }
+
+    /// Looks for passwords that are easy to guess or used twice, and marks them in the list.
+    fn check(self: Rc<Self>) {
+        let Some((logins, _)) = self.with(|vault| vault.all()) else { return };
+        let mut check = passwords::Check::new();
+        for login in logins {
+            check.add(Entry { origin: login.origin, username: login.username }, &login.password);
+        }
+        let (problems, says) = check.found();
+        self.problems.replace(problems);
+        self.render();
+        self.toast(&says);
     }
 
     /// Runs something with the logins, and tells the user if it fails.
     fn with<T>(&self, act: impl FnOnce(&passwords::Vault) -> anyhow::Result<T>) -> Option<T> {
-        let browser = self.browser.upgrade()?;
+        let browser = self.browser()?;
         browser.vault().and_then(act).map_err(|why| self.toast(&format!("Could not use the saved passwords: {why:#}"))).ok()
     }
 
     /// Runs something with the file of the logins, which has the cards and addresses too.
     fn wallet_file<T>(&self, act: impl FnOnce(&passwords::Vault) -> anyhow::Result<T>) -> anyhow::Result<T> {
-        let browser = self.browser.upgrade().context("the browser's window was closed")?;
+        let browser = self.browser().context("the browser's window was closed")?;
         browser.vault().and_then(act)
     }
 
@@ -259,31 +291,9 @@ impl Manager {
         if let Some(wallet) = self.wallet.get().cloned() {
             glib::spawn_future_local(async move { wallet.reload().await });
         }
-        let Some(browser) = self.browser.upgrade() else { return };
-        for row in self.never_rows.take() {
-            self.never.remove(&row);
+        if let Some(never) = self.never.get() {
+            never.refresh();
         }
-        let sites: Vec<String> = browser.settings.borrow().never_save.iter().cloned().collect();
-        self.never.set_visible(!sites.is_empty());
-        let rows = sites.into_iter().map(|origin| {
-            let row = adw::ActionRow::builder().title(site(&origin)).use_markup(false).build();
-            let remove = icon_button("user-trash-symbolic", "Offer again on this site");
-            row.add_suffix(&remove);
-            remove.connect_clicked(clone!(
-                #[weak(rename_to = this)]
-                self,
-                #[weak]
-                browser,
-                move |_| {
-                    browser.settings.borrow_mut().never_save.remove(&origin);
-                    browser.save_settings();
-                    this.refresh();
-                }
-            ));
-            self.never.add(&row);
-            row
-        });
-        self.never_rows.replace(rows.collect());
     }
 
     fn render(self: &Rc<Self>) {
@@ -291,6 +301,7 @@ impl Manager {
             self.list.remove(&child);
         }
         let entries = self.with(|vault| vault.list()).unwrap_or_default();
+        self.problems.borrow_mut().retain(|entry, _| entries.contains(entry));
         let words: Vec<String> = self.search.text().to_lowercase().split_whitespace().map(Into::into).collect();
         let fits = |e: &&Entry| {
             let text = format!("{} {}", e.origin, e.username).to_lowercase();
@@ -337,6 +348,12 @@ impl Manager {
     fn row(self: &Rc<Self>, entry: &Entry) -> adw::ActionRow {
         let name = if entry.username.is_empty() { "No username" } else { &entry.username };
         let row = adw::ActionRow::builder().title(name).subtitle(HIDDEN).use_markup(false).css_classes(["login"]).build();
+        let problem = self.problems.borrow().get(entry).cloned();
+        let hidden = problem.as_ref().map_or(HIDDEN.to_string(), |problem| format!("{HIDDEN}  ·  {problem}"));
+        row.set_subtitle(&hidden);
+        if let Some(problem) = problem {
+            row.add_suffix(&gtk::Image::builder().icon_name("dialog-warning-symbolic").tooltip_text(problem).css_classes(["warning"]).build());
+        }
         let reveal = gtk::ToggleButton::builder().icon_name("view-reveal-symbolic").tooltip_text("Show the password").valign(gtk::Align::Center).css_classes(["flat"]).build();
         let copy_name = icon_button("avatar-default-symbolic", "Copy the username");
         let copy = icon_button("edit-copy-symbolic", "Copy the password");
@@ -356,7 +373,8 @@ impl Manager {
             move |reveal| {
                 let shown = reveal.is_active().then(|| this.secret(&entry)).flatten();
                 reveal.set_icon_name(if shown.is_some() { "view-conceal-symbolic" } else { "view-reveal-symbolic" });
-                row.set_subtitle(shown.as_deref().unwrap_or(HIDDEN));
+                reveal.set_tooltip_text(Some(if shown.is_some() { "Hide the password" } else { "Show the password" }));
+                row.set_subtitle(shown.as_deref().unwrap_or(&hidden));
             }
         ));
         copy_name.connect_clicked(clone!(
@@ -375,7 +393,7 @@ impl Manager {
             #[strong]
             entry,
             move |_| {
-                let (Some(secret), Some(browser)) = (this.secret(&entry), this.browser.upgrade()) else { return };
+                let (Some(secret), Some(browser)) = (this.secret(&entry), this.browser()) else { return };
                 let copied = copy_secret(browser.hwnd(), &secret);
                 this.toast(if copied { "Password copied. It leaves the clipboard in 30 seconds" } else { "Another program is using the clipboard. Try again" });
             }
@@ -404,20 +422,17 @@ impl Manager {
             return;
         }
         self.render();
-        let toast = adw::Toast::builder().title(format!("Deleted the login for {}", site(&entry.origin))).use_markup(false).build();
-        if let Some(password) = secret {
-            let login = Login { origin: entry.origin.clone(), username: entry.username.clone(), password };
-            toast.set_button_label(Some("Undo"));
-            toast.connect_button_clicked(clone!(
-                #[weak(rename_to = this)]
-                self,
-                move |_| {
-                    this.with(|vault| vault.save(&login));
-                    this.render();
-                }
-            ));
-        }
-        self.toasts.add_toast(toast);
+        let deleted = format!("Deleted the login for {}", site(&entry.origin));
+        let Some(password) = secret else { return self.toast(&deleted) };
+        let login = Login { origin: entry.origin.clone(), username: entry.username.clone(), password };
+        wallet_page::Host::toast_with(&**self, &deleted, "Undo", clone!(
+            #[weak(rename_to = this)]
+            self,
+            move || {
+                this.with(|vault| vault.save(&login));
+                this.render();
+            }
+        ));
     }
 
     /// Keeps a login, in place of `old` if that is given. `Err` says what to tell the user.
@@ -427,7 +442,7 @@ impl Manager {
             return Err("A login needs a password".into());
         }
         let entry = Entry { origin: origin.clone(), username: username.into() };
-        let browser = self.browser.upgrade().ok_or("The browser is closing")?;
+        let browser = self.browser().ok_or("The browser is closing")?;
         let vault = browser.vault().map_err(|why| format!("{why:#}"))?;
         let kept = |why: anyhow::Error| format!("{why:#}");
         if old != Some(&entry) && vault.at(&origin).map_err(kept)?.contains(&entry) {
@@ -490,7 +505,7 @@ impl Manager {
                 }
             }
         ));
-        dialog.present(Some(&self.window));
+        dialog.present(self.window().as_ref());
     }
 
     // ---- Import and export ----
@@ -504,7 +519,7 @@ impl Manager {
             dialog.set_response_appearance(id, *looks);
         }
         dialog.set_default_response(answers.last().map(|answer| answer.0));
-        dialog.choose_future(Some(&self.window)).await.into()
+        dialog.choose_future(self.window().as_ref()).await.into()
     }
 
     fn kept(self: &Rc<Self>, logins: &[Login], from: &str) {
@@ -516,112 +531,13 @@ impl Manager {
         }
     }
 
-    async fn import_browser(self: Rc<Self>) {
-        use adw::ResponseAppearance::{Default, Suggested};
-        let profiles = import::profiles(&import::folders());
-        if profiles.is_empty() {
-            let why = "No other browser on this computer has saved passwords. If you have them in a file, from a password manager say, import that.";
-            if self.ask("Nothing to Import", why, None, &[("close", "Close", Default), ("file", "Choose a File…", Suggested)]).await == "file" {
-                self.import_file().await;
-            }
-            return;
-        }
-        let group = adw::PreferencesGroup::new();
-        let choices: Vec<gtk::CheckButton> = profiles.iter().map(|_| gtk::CheckButton::new()).collect();
-        for (profile, choice) in profiles.iter().zip(&choices) {
-            choice.set_group(Some(&choices[0]).filter(|first| *first != choice));
-            let row = adw::ActionRow::builder().title(profile.browser).subtitle(&profile.name).use_markup(false).activatable_widget(choice).build();
-            row.add_prefix(choice);
-            group.add(&row);
-        }
-        choices[0].set_active(true);
-        let body = "The passwords stay where they are, and are copied to R3DBrowser.";
-        if self.ask("Import Passwords", body, Some(group.upcast_ref()), &[("cancel", "Cancel", Default), ("import", "Import", Suggested)]).await != "import" {
-            return;
-        }
-        let picked = choices.iter().position(|choice| choice.is_active()).unwrap_or(0);
-        self.import_from(&profiles[picked]).await;
-    }
-
-    async fn import_from(self: &Rc<Self>, profile: &Profile) {
-        use adw::ResponseAppearance::{Default, Suggested};
-        let Some(data) = self.browser.upgrade().map(|browser| browser.data().to_path_buf()) else { return };
-        let mut primary = String::new();
-        let found = loop {
-            let (data, from, with) = (data.clone(), profile.clone(), primary.clone());
-            let read = move || {
-                let private = Private::new(&data)?;
-                import::read(&from, private.path(), &with)
-            };
-            match gio::spawn_blocking(read).await {
-                Ok(Ok(found)) => break found,
-                Ok(Err(why)) if profile.kind == Kind::Firefox && why.to_string().contains("primary password") => {
-                    let entry = gtk::PasswordEntry::builder().show_peek_icon(true).activates_default(true).build();
-                    let body = if primary.is_empty() { "Firefox locks its passwords with a primary password." } else { "That was not it. Try again." };
-                    if self.ask("Firefox's Primary Password", body, Some(entry.upcast_ref()), &[("cancel", "Cancel", Default), ("go", "Import", Suggested)]).await != "go" {
-                        return;
-                    }
-                    primary = entry.text().into();
-                }
-                Ok(Err(why)) => return self.toast(&format!("{}: {why:#}", profile.browser)),
-                Err(_) => return self.toast(&format!("Could not read the passwords of {}", profile.browser)),
-            }
-        };
-        if !found.logins.is_empty() || found.kept_back + found.locked == 0 {
-            self.kept(&found.logins, profile.browser);
-        }
-        self.keep_wallet(&found, profile.browser);
-        self.keep_cookies(&found, profile.browser).await;
-        if found.kept_back > 0 {
-            let browser = profile.browser;
-            let heading = format!("{browser} Keeps Its Passwords to Itself");
-            let body = format!("It lets no other program read them, but it can put your {} into a file.", many(found.kept_back, "password"));
-            let steps = steps(browser);
-            if self.ask(&heading, &body, Some(steps.upcast_ref()), &[("later", "Later", Default), ("file", "Choose the File…", Suggested)]).await == "file" {
-                self.clone().import_file().await;
-            }
-        } else if found.locked > 0 {
-            self.toast(&format!("{} of {} could not be unlocked", many(found.locked, "password"), profile.browser));
-        }
-    }
-
-    /// Offers to take the cookies of the other browser along, which keep the user signed in.
-    async fn keep_cookies(self: &Rc<Self>, found: &import::Found, browser: &str) {
-        use adw::ResponseAppearance::{Default, Suggested};
-        let Some(window) = self.browser.upgrade().filter(|_| !found.cookies.is_empty()) else { return };
-        let body = format!("{} of {browser}. They keep you signed in to most sites.", many(found.cookies.len(), "cookie"));
-        if self.ask("Import the Cookies Too?", &body, None, &[("no", "Not Now", Default), ("yes", "Import", Suggested)]).await != "yes" {
-            return;
-        }
-        found.cookies.iter().for_each(|cookie| window.engine().set_cookie(cookie, || {}));
-        self.toast(&format!("Imported {} from {browser}", many(found.cookies.len(), "cookie")));
-    }
-
-    /// Keeps the addresses and cards that came with an import, and says what did not come.
-    fn keep_wallet(self: &Rc<Self>, found: &import::Found, browser: &str) {
-        let kept = self.with(|vault| {
-            let before = (vault.addresses()?.len(), vault.cards()?.len());
-            found.addresses.iter().try_for_each(|address| vault.save_address(address))?;
-            found.cards.iter().try_for_each(|card| vault.save_card(card))?;
-            Ok((vault.addresses()?.len() - before.0, vault.cards()?.len() - before.1))
-        });
-        if let Some((addresses, cards)) = kept.filter(|new| *new != (0, 0)) {
-            let parts = [(addresses, "address"), (cards, "card")].into_iter().filter(|(count, _)| *count > 0).map(|(count, one)| if one == "address" && count != 1 { format!("{count} addresses") } else { many(count, one) });
-            self.toast(&format!("Imported {} from {browser}", parts.collect::<Vec<_>>().join(" and ")));
-            self.refresh();
-        }
-        if found.cards_left > 0 {
-            self.toast(&format!("{browser} keeps {} to itself. No other program can read {}", many(found.cards_left, "card"), if found.cards_left == 1 { "it" } else { "them" }));
-        }
-    }
-
     async fn import_file(self: Rc<Self>) {
         let filter = gtk::FileFilter::new();
         filter.set_name(Some("Exported passwords (CSV)"));
         filter.add_suffix("csv");
         let filters = gio::ListStore::from_iter([filter]);
         let dialog = gtk::FileDialog::builder().title("Import Passwords").filters(&filters).build();
-        let Some(path) = dialog.open_future(Some(&self.window)).await.ok().and_then(|file| file.path()) else { return };
+        let Some(path) = dialog.open_future(self.window().as_ref()).await.ok().and_then(|file| file.path()) else { return };
         self.import_from_file(&path).await;
     }
 
@@ -656,7 +572,7 @@ impl Manager {
             return;
         }
         let dialog = gtk::FileDialog::builder().title("Export Passwords").initial_name("passwords.csv").build();
-        let Some(path): Option<PathBuf> = dialog.save_future(Some(&self.window)).await.ok().and_then(|file| file.path()) else { return };
+        let Some(path): Option<PathBuf> = dialog.save_future(self.window().as_ref()).await.ok().and_then(|file| file.path()) else { return };
         let Some((logins, _)) = self.with(|vault| vault.all()) else { return };
         match std::fs::write(&path, passwords::to_csv(&logins)) {
             Ok(()) => self.toast(&format!("Exported {}", many(logins.len(), "login"))),

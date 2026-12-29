@@ -5,7 +5,7 @@
 //!
 //! What floats over the page here is a window of its own, as WebKit's covers everything else.
 use crate::browser::Browser;
-use crate::password_window;
+use crate::password_page;
 use crate::passwords::{self, Entry, Login, fills_unasked, generate, site};
 use crate::tab::Tab;
 use crate::wallet::{Address, Card, CardEntry};
@@ -462,7 +462,7 @@ impl Browser {
         tab.close_list();
         let tab = tab.clone();
         match pick {
-            Pick::Manage => return password_window::open(self),
+            Pick::Manage => return password_page::open(self),
             Pick::Login(entry) => match self.vault().and_then(|vault| vault.secret(&entry)) {
                 Ok(Some(password)) => {
                     let data = json!({ "username": entry.username, "password": password });
@@ -755,7 +755,7 @@ mod tests {
 
             // The window with all of them shows both.
             WidgetExt::activate_action(browser.window(), "win.passwords", None).unwrap();
-            let window = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().as_deref() == Some("Passwords"));
+            let window = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().as_deref() == Some("Settings"));
             until("the window with the passwords opens", || window().is_some_and(|w| w.is_mapped())).await;
             fn texts(under: &gtk::Widget) -> Vec<String> {
                 let mut found: Vec<String> = under.downcast_ref::<gtk::Label>().map(|label| label.label().into()).into_iter().collect();

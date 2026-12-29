@@ -7,6 +7,7 @@ pub mod editors;
 pub mod extensions;
 pub mod history_view;
 pub mod icons;
+pub mod import;
 pub mod menu;
 pub mod newtab;
 pub mod palette;

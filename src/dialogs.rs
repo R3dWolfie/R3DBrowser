@@ -1,12 +1,13 @@
 //! Secondary windows: importing, bookmarks, and choosing a login.
 use crate::browser::{Browser, fill};
-use crate::import::{self, Cookie, Data, Kind, Wanted};
+use crate::import::{self, Cookie, Data, Kind};
 use crate::passwords::{self, Login};
 use crate::store::Store;
 use crate::wallet;
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gio, glib};
+use r3dbrowser_widgets::import::Source;
 use std::rc::Rc;
 use webkit6::WebView;
 
@@ -41,91 +42,22 @@ pub fn import(browser: &Rc<Browser>) {
 /// Offers an import in the window it was asked from, which need not be the browser's. Runs `done`
 /// once something was imported.
 pub fn import_over(browser: &Rc<Browser>, window: &impl IsA<gtk::Window>, done: impl Fn() + 'static) {
-    let window = window.clone().upcast::<gtk::Window>();
     let profiles = import::profiles(&glib::home_dir());
-    if profiles.is_empty() {
-        return tell(&window, "Nothing to Import", "No Brave, Chrome, Chromium or Firefox profiles found.");
-    }
-    let names: Vec<_> = profiles.iter().map(|p| format!("{} — {}", p.browser, p.name)).collect();
-    let names: Vec<_> = names.iter().map(String::as_str).collect();
-    let source = adw::ComboRow::builder().title("From").model(&gtk::StringList::new(&names)).build();
-    let switch = |title: &str, subtitle: &str| {
-        adw::SwitchRow::builder().title(title).subtitle(subtitle).active(true).build()
-    };
-    let marks = switch("Bookmarks", "");
-    let history = switch("History", "");
-    let passwords = switch("Passwords", "Saved to your system keyring");
-    let wallet = switch("Cards and Addresses", "To your system keyring, without security codes");
-    let cookies = switch("Cookies", "Keeps you signed in to most sites");
-    let primary = adw::PasswordEntryRow::builder().title("Firefox primary password, if you set one").build();
-
-    let group = adw::PreferencesGroup::new();
-    let rows: [&gtk::Widget; 7] = [
-        source.upcast_ref(), marks.upcast_ref(), history.upcast_ref(), passwords.upcast_ref(), wallet.upcast_ref(),
-        cookies.upcast_ref(), primary.upcast_ref(),
-    ];
-    rows.iter().for_each(|row| group.add(*row));
-    let start = gtk::Button::builder().label("Import").css_classes(["suggested-action"]).build();
-    let page = adw::PreferencesPage::new();
-    page.add(&group);
-    let header = adw::HeaderBar::new();
-    header.pack_end(&start);
-    let toolbar = adw::ToolbarView::builder().content(&page).build();
-    toolbar.add_top_bar(&header);
-    let dialog = adw::Dialog::builder().title("Import").content_width(480).child(&toolbar).build();
-
-    let is_firefox = {
-        let kinds: Vec<_> = profiles.iter().map(|p| p.kind == Kind::Firefox).collect();
-        move |row: &adw::ComboRow| kinds[row.selected() as usize]
-    };
-    primary.set_visible(is_firefox(&source));
-    source.connect_selected_notify(clone!(
-        #[weak]
-        primary,
-        move |row| primary.set_visible(is_firefox(row))
-    ));
-    let done = Rc::new(done);
-    start.connect_clicked(clone!(
-        #[weak]
-        browser,
-        #[weak]
-        dialog,
-        #[weak]
-        window,
-        move |start| {
-            let done = done.clone();
-            let profile = profiles[source.selected() as usize].clone();
-            let wanted = Wanted {
-                bookmarks: marks.is_active(),
-                history: history.is_active(),
-                passwords: passwords.is_active(),
-                wallet: wallet.is_active(),
-                cookies: cookies.is_active(),
+    let source = |profile: &import::Profile| Source { name: format!("{} — {}", profile.browser, profile.name), firefox: profile.kind == Kind::Firefox, cookies: true };
+    let sources = profiles.iter().map(source).collect();
+    let (browser, done) = (browser.clone(), Rc::new(done));
+    r3dbrowser_widgets::import::ask(window.upcast_ref(), sources, ("Saved to your system keyring", "To your system keyring, without security codes"), move |picked| {
+        let (browser, done, profile) = (browser.clone(), done.clone(), profiles[picked.source].clone());
+        async move {
+            let data = gio::spawn_blocking(move || import::read(&profile, picked.wanted, &picked.primary)).await;
+            let report = match data {
+                Ok(data) => apply(&browser, data).await,
+                Err(_) => "The import stopped unexpectedly.".into(),
             };
-            let primary = primary.text().to_string();
-            start.set_sensitive(false);
-            start.set_label("Importing…");
-            glib::spawn_future_local(async move {
-                let data = gio::spawn_blocking(move || import::read(&profile, wanted, &primary)).await;
-                let report = match data {
-                    Ok(data) => apply(&browser, data).await,
-                    Err(_) => "The import stopped unexpectedly.".into(),
-                };
-                dialog.close();
-                done();
-                // The window may have been closed while the import went on.
-                let window = if window.is_visible() { window } else { browser.window.clone().upcast() };
-                tell(&window, "Import Finished", &report);
-            });
+            done();
+            (report, None)
         }
-    ));
-    dialog.present(Some(&window));
-}
-
-fn tell(window: &gtk::Window, heading: &str, text: &str) {
-    let dialog = adw::AlertDialog::new(Some(heading), Some(text));
-    dialog.add_response("ok", "OK");
-    dialog.present(Some(window));
+    });
 }
 
 /// Stores imported data and describes what happened.

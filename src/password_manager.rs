@@ -596,32 +596,16 @@ impl Manager {
     /// Only a salted fingerprint of each is kept while comparing.
     pub async fn check(self: &Rc<Self>) {
         let entries = self.entries.borrow().clone();
-        let mut salt = [0u8; 16];
-        getrandom::fill(&mut salt).expect("the system has no random numbers");
-        let mut seen: HashMap<[u8; 32], Vec<Entry>> = HashMap::new();
-        let mut problems = HashMap::new();
+        let mut check = passwords::Check::new();
         for entry in entries {
-            let Ok(Some(secret)) = passwords::secret(&entry).await else { continue };
-            if let Some(why) = passwords::weakness(&secret, &entry.username) {
-                problems.insert(entry.clone(), why.to_string());
-            }
-            seen.entry(passwords::fingerprint(&salt, &secret)).or_default().push(entry);
-        }
-        let (weak, mut reused) = (problems.len(), 0);
-        for same in seen.values().filter(|same| same.len() > 1) {
-            reused += same.len();
-            for entry in same {
-                let others: Vec<String> = same.iter().filter(|e| *e != entry).map(|e| passwords::site(&e.origin)).collect();
-                let also = format!("Also the password for {}", others.join(", "));
-                problems.entry(entry.clone()).and_modify(|why| *why = format!("{why}. {also}")).or_insert(also);
+            if let Ok(Some(secret)) = passwords::secret(&entry).await {
+                check.add(entry, &secret);
             }
         }
+        let (problems, says) = check.found();
         self.problems.replace(problems);
         self.render();
-        self.toast(&match (weak, reused) {
-            (0, 0) => "No weak or reused passwords found".to_string(),
-            _ => format!("{weak} easy to guess, {reused} used more than once. They are marked in the list"),
-        });
+        self.toast(&says);
     }
 
     pub async fn import_csv(self: &Rc<Self>, text: &str) -> Result<(usize, usize), String> {

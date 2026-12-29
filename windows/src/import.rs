@@ -1,4 +1,5 @@
-//! Logins from other browsers on this computer. Their files are only read, from a copy.
+//! What other browsers on this computer have: bookmarks, history (core/src/import.rs), logins, cards,
+//! addresses and cookies. Their files are only read, from a copy.
 //!
 //! Firefox: its own library unlocks them (core/src/firefox.rs). Relatives of Chromium used to lock
 //! theirs with a key that Windows opens for this user, as Firefox's own importer uses it too, and
@@ -10,6 +11,8 @@ use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
 use anyhow::{Context, Result, ensure};
 use gtk::glib;
 use r3dbrowser_core::firefox;
+use r3dbrowser_core::import::{self as shared, Wanted};
+use r3dbrowser_core::store::{Bookmark, Visit};
 use serde_json::Value;
 use r3dbrowser_core::extensions::Cookie;
 use r3dbrowser_core::wallet::{Address, Card};
@@ -32,6 +35,8 @@ pub struct Profile {
 
 #[derive(Default)]
 pub struct Found {
+    pub bookmarks: Vec<Bookmark>,
+    pub history: Vec<Visit>,
     pub logins: Vec<Login>,
     /// Those their browser keeps for itself.
     pub kept_back: usize,
@@ -43,6 +48,8 @@ pub struct Found {
     pub cards_left: usize,
     /// Those of ordinary tabs that are not over. Only Firefox lets another program read them.
     pub cookies: Vec<Cookie>,
+    /// What could not be read, and why.
+    pub problems: Vec<String>,
 }
 
 /// Below the folder for programs' data on this computer, or the one that goes along to others.
@@ -60,7 +67,7 @@ fn json(path: &Path) -> Value {
     std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-/// The profiles that have logins, in the two folders where programs keep their data.
+/// The profiles, in the two folders where programs keep their data.
 pub fn profiles(folders: &[PathBuf]) -> Vec<Profile> {
     let mut found = Vec::new();
     for folder in folders {
@@ -69,7 +76,7 @@ pub fn profiles(folders: &[PathBuf]) -> Vec<Profile> {
             let names = json(&root.join("Local State"));
             // Opera has one profile, right in its folder.
             let below = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|entry| entry.path());
-            let mut all: Vec<_> = std::iter::once(root.clone()).chain(below).filter(|path| path.join("Login Data").is_file()).collect();
+            let mut all: Vec<_> = std::iter::once(root.clone()).chain(below).filter(|path| ["Login Data", "History", "Bookmarks"].iter().any(|file| path.join(file).is_file())).collect();
             all.sort();
             for path in &all {
                 let folder = path.file_name().unwrap_or_default().to_string_lossy();
@@ -79,7 +86,7 @@ pub fn profiles(folders: &[PathBuf]) -> Vec<Profile> {
             }
         }
         let below = std::fs::read_dir(folder.join("Mozilla/Firefox/Profiles")).into_iter().flatten().flatten().map(|entry| entry.path());
-        let mut all: Vec<_> = below.filter(|path| firefox::has_logins(path)).collect();
+        let mut all: Vec<_> = below.filter(|path| firefox::has_logins(path) || path.join("places.sqlite").is_file()).collect();
         all.sort();
         for path in &all {
             // "a1b2c3d4.default-release"
@@ -96,24 +103,52 @@ pub fn folders() -> Vec<PathBuf> {
     ["LOCALAPPDATA", "APPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect()
 }
 
-/// Blocking: off the main thread. `private` is an empty folder in the profile, for copies.
-pub fn read(profile: &Profile, private: &Path, primary_password: &str) -> Result<Found> {
+/// Blocking: off the main thread. `private` is an empty folder in the profile, for copies. What
+/// cannot be read is in `problems`, and no reason to lose the rest.
+pub fn read(profile: &Profile, private: &Path, wanted: Wanted, primary_password: &str) -> Found {
+    let mut found = Found::default();
+    let mut problems = Vec::new();
+    let mut note = |what: &str, result: Result<()>| {
+        if let Err(why) = result {
+            problems.push(format!("{what}: {why:#}"));
+        }
+    };
+    let path = &profile.path;
     match profile.kind {
         Kind::Chromium => {
-            let mut found = chromium(&profile.path, private)?;
-            // Besides the passwords, and no reason to lose those if it cannot be read.
-            let _ = chromium_wallet(&profile.path, private, &mut found);
-            Ok(found)
+            if wanted.bookmarks {
+                found.bookmarks = shared::chromium_bookmarks(&json(&path.join("Bookmarks")));
+            }
+            if wanted.history && path.join("History").is_file() {
+                note("History", copy_of(private, path, "History").and_then(|db| Ok(shared::chromium_history(&db)?)).map(|history| found.history = history));
+            }
+            if wanted.passwords && path.join("Login Data").is_file() {
+                note("Passwords", chromium(path, private, &mut found));
+            }
+            if wanted.wallet && path.join("Web Data").is_file() {
+                note("Cards and addresses", chromium_wallet(path, private, &mut found));
+            }
         }
         Kind::Firefox => {
-            let (logins, locked) = firefox::logins(&profile.path, private, primary_password, nss)?;
-            // Firefox locks the numbers of its cards as it does passwords; they are not read here.
-            let autofill = profile.path.join("autofill-profiles.json");
-            let addresses = if autofill.is_file() { r3dbrowser_core::wallet::firefox_addresses(&json(&autofill)) } else { vec![] };
-            let mut found = Found { logins, locked, addresses, ..Found::default() };
-            // The numbers of its cards are locked with a key that Windows keeps for Firefox.
-            if autofill.is_file() {
+            if (wanted.bookmarks || wanted.history) && path.join("places.sqlite").is_file() {
+                note("Bookmarks and history", copy_of(private, path, "places.sqlite").and_then(|db| {
+                    if wanted.bookmarks {
+                        found.bookmarks = shared::firefox_bookmarks(&db)?;
+                    }
+                    if wanted.history {
+                        found.history = shared::firefox_history(&db)?;
+                    }
+                    Ok(())
+                }));
+            }
+            if wanted.passwords && firefox::has_logins(path) {
+                note("Passwords", firefox::logins(path, private, primary_password, nss).map(|(logins, locked)| (found.logins, found.locked) = (logins, locked)));
+            }
+            let autofill = path.join("autofill-profiles.json");
+            if wanted.wallet && autofill.is_file() {
                 let stored = json(&autofill);
+                found.addresses = r3dbrowser_core::wallet::firefox_addresses(&stored);
+                // The numbers of its cards are locked with a key that Windows keeps for Firefox.
                 let sealed = stored["creditCards"].as_array().into_iter().flatten().filter(|card| card["cc-number-encrypted"].is_string()).count();
                 match firefox_key() {
                     Some(key) => {
@@ -123,15 +158,25 @@ pub fn read(profile: &Profile, private: &Path, primary_password: &str) -> Result
                     None => found.cards_left = sealed,
                 }
             }
-            let copy = private.join("cookies");
-            if std::fs::copy(profile.path.join("cookies.sqlite"), &copy).is_ok() {
-                // What Firefox has not written into the file yet stays behind.
+            if wanted.cookies && path.join("cookies.sqlite").is_file() {
                 let now = glib::DateTime::now_utc().map_or(0, |now| now.to_unix());
-                found.cookies = rusqlite::Connection::open(&copy).and_then(|db| firefox::cookies(&db, now)).unwrap_or_default();
+                note("Cookies", copy_of(private, path, "cookies.sqlite").and_then(|db| Ok(firefox::cookies(&db, now)?)).map(|cookies| found.cookies = cookies));
             }
-            Ok(found)
         }
     }
+    found.problems = problems;
+    found
+}
+
+/// Opens a copy of a database, with what its browser has not written into the file itself yet.
+fn copy_of(private: &Path, profile: &Path, name: &str) -> Result<rusqlite::Connection> {
+    let copy = private.join(name);
+    std::fs::copy(profile.join(name), &copy).context("it cannot be read while its browser runs: close that and try again")?;
+    let waiting = format!("{name}-wal");
+    if profile.join(&waiting).is_file() {
+        std::fs::copy(profile.join(&waiting), private.join(&waiting))?;
+    }
+    Ok(rusqlite::Connection::open(&copy)?)
 }
 
 /// The library Firefox comes with.
@@ -169,14 +214,11 @@ fn chromium_key(profile: &Path) -> Result<Vec<u8>> {
     unlock(key, b"").context("Windows does not open its key for this user")
 }
 
-fn chromium(profile: &Path, private: &Path) -> Result<Found> {
-    let copy = private.join("logins");
-    std::fs::copy(profile.join("Login Data"), &copy).context("its passwords cannot be read while it runs: close it and try again")?;
-    let db = rusqlite::Connection::open(&copy)?;
+fn chromium(profile: &Path, private: &Path, found: &mut Found) -> Result<()> {
+    let db = copy_of(private, profile, "Login Data")?;
     let mut query = db.prepare("SELECT origin_url, username_value, password_value FROM logins WHERE blacklisted_by_user=0")?;
     let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Vec<u8>>(2)?)))?;
     let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut found = Found::default();
     let mut key = None;
     for (url, username, secret) in rows {
         let Some(origin) = origin(&url).filter(|_| !secret.is_empty()) else { continue };
@@ -200,7 +242,7 @@ fn chromium(profile: &Path, private: &Path) -> Result<Found> {
             None => found.locked += 1,
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 /// The key Firefox locks the numbers of cards with, which it keeps in the Windows Credential
@@ -228,9 +270,7 @@ fn firefox_key() -> Option<Vec<u8>> {
 /// The addresses and cards of a relative of Chromium. Addresses are not locked. A card's number is
 /// locked as a password is: what the browser keeps for itself (app-bound encryption) stays there.
 fn chromium_wallet(profile: &Path, private: &Path, found: &mut Found) -> Result<()> {
-    let copy = private.join("web-data");
-    std::fs::copy(profile.join("Web Data"), &copy)?;
-    let db = rusqlite::Connection::open(&copy)?;
+    let db = copy_of(private, profile, "Web Data")?;
     found.addresses = r3dbrowser_core::wallet::chromium_addresses(&db)?;
     let mut query = db.prepare("SELECT name_on_card, expiration_month, expiration_year, card_number_encrypted FROM credit_cards")?;
     let rows = query.query_map([], |row| {
@@ -292,6 +332,8 @@ mod tests {
     use super::*;
     use crate::passwords::lock;
 
+    const ALL: Wanted = Wanted { bookmarks: true, history: true, passwords: true, wallet: true, cookies: true };
+
     fn seal(key: &[u8], version: &[u8], text: &str) -> Vec<u8> {
         let nonce = [7u8; 12];
         let sealed = Aes256Gcm::new_from_slice(key).unwrap().encrypt(&nonce.into(), text.as_bytes()).unwrap();
@@ -336,17 +378,27 @@ mod tests {
         }
         drop(db);
 
+        // Bookmarks in a file of their own, and history.
+        let marks = serde_json::json!({ "roots": { "bookmark_bar": { "children": [{ "url": "https://a.test/", "name": "A" }, { "name": "Folder", "children": [{ "url": "https://b.test/", "name": "B" }, { "url": "edge://settings", "name": "No" }] }] } } });
+        std::fs::write(edge.join("Default").join("Bookmarks"), marks.to_string()).unwrap();
+        let db = rusqlite::Connection::open(edge.join("Default").join("History")).unwrap();
+        db.execute_batch("CREATE TABLE urls(url, title, visit_count, last_visit_time, hidden); INSERT INTO urls VALUES('https://a.test/', 'A', 3, 13400000000000000, 0), ('edge://newtab', '', 1, 0, 0), ('https://c.test/', 'C', 1, 0, 1)").unwrap();
+        drop(db);
+
         let all = profiles(&[home.path().into()]);
         assert_eq!(all.iter().map(|p| (p.browser, p.name.as_str())).collect::<Vec<_>>(), [("Edge", "Mine"), ("Edge", "Work")]);
         let private = Private::new(home.path()).unwrap();
-        let found = read(&all[0], private.path(), "").unwrap();
+        let found = read(&all[0], private.path(), ALL, "");
+        assert_eq!(found.problems, Vec::<String>::new());
+        assert_eq!(found.bookmarks.iter().map(|mark| (mark.url.as_str(), mark.title.as_str())).collect::<Vec<_>>(), [("https://a.test/", "A"), ("https://b.test/", "B")]);
+        assert_eq!(found.history.iter().map(|visit| (visit.url.as_str(), visit.visits, visit.last)).collect::<Vec<_>>(), [("https://a.test/", 3, 1_755_526_400)]);
         let logins: Vec<_> = found.logins.iter().map(|l| (l.origin.as_str(), l.username.as_str(), l.password.as_str())).collect();
         assert_eq!(logins, [("https://a.test", "me", "hünter2"), ("https://old.test", "me", "older")]);
         assert_eq!((found.kept_back, found.locked), (1, 1));
         assert_eq!(found.addresses.iter().map(|a| (a.name.as_str(), a.street.as_str(), a.country.as_str())).collect::<Vec<_>>(), [("R3d Wolfie", "1 Den Road", "IE")]);
         assert_eq!(found.cards.iter().map(|c| (c.name.as_str(), c.number.as_str(), c.month, c.year)).collect::<Vec<_>>(), [("Ours", "4111111111111111", 4, 2030)]);
         assert_eq!(found.cards_left, 2, "what Chrome keeps for itself, and what does not open, stay there");
-        let other = read(&all[1], private.path(), "").unwrap();
+        let other = read(&all[1], private.path(), ALL, "");
         assert!(other.addresses.is_empty() && other.cards.is_empty() && other.logins.len() == 2, "a profile without them still gives its passwords");
         let copies = private.path().to_path_buf();
         drop(private);
@@ -371,11 +423,10 @@ mod tests {
         let all = profiles(&[home.path().into()]);
         assert_eq!((all.len(), all[0].browser, all[0].name.as_str()), (1, "Firefox", ""));
         let private = Private::new(home.path()).unwrap();
-        let why = read(&all[0], private.path(), "wrong").err().unwrap().to_string();
-        assert_eq!(why, "Firefox's primary password is missing or wrong");
+        assert_eq!(read(&all[0], private.path(), ALL, "wrong").problems, ["Passwords: Firefox's primary password is missing or wrong"]);
         drop(private);
         let private = Private::new(home.path()).unwrap();
-        let found = read(&all[0], private.path(), "primary").unwrap();
+        let found = read(&all[0], private.path(), ALL, "primary");
         assert_eq!((found.logins[0].username.as_str(), found.logins[0].password.as_str(), found.locked), ("me", "hünter2", 0));
         // As Firefox 162 keeps them, in a profile that it wrote itself.
         let folder = home.path().join("Mozilla/Firefox/Profiles/b2.new");
@@ -385,7 +436,7 @@ mod tests {
         assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["default-release", "new"]);
         drop(private);
         let private = Private::new(home.path()).unwrap();
-        let found = read(&all[1], private.path(), "").unwrap();
+        let found = read(&all[1], private.path(), ALL, "");
         let mut logins: Vec<_> = found.logins.iter().map(|l| (l.origin.as_str(), l.username.as_str(), l.password.as_str())).collect();
         logins.sort();
         assert_eq!(logins, [("http://one.test:18080", "from-firefox", "Füchse&2026"), ("https://forum.example", "red@example.com", "a,b\"c d")]);

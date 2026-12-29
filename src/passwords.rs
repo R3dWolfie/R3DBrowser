@@ -3,7 +3,7 @@
 //! backend, so tests never touch a real keyring.
 use anyhow::{Context, Result};
 use libsecret::{Schema, SchemaAttributeType, SchemaFlags, SearchFlags, prelude::*};
-pub use r3dbrowser_core::logins::{Entry, Login, fills_unasked, fingerprint, from_csv, generate, origin, site, to_csv, weakness};
+pub use r3dbrowser_core::logins::{Check, Entry, Login, fills_unasked, from_csv, generate, origin, site, to_csv, weakness};
 use std::collections::HashMap;
 
 /// The same on every login: libsecret will not search without an attribute.

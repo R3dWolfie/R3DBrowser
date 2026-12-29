@@ -1,6 +1,7 @@
 //! Logins: which site they belong to, making and judging passwords, and the files other programs
 //! export them to. Where they are kept differs: the system keyring on Linux (src/passwords.rs), a
 //! file locked by Windows there (windows/src/passwords.rs).
+use std::collections::HashMap;
 use anyhow::{Result, bail};
 use sha2::{Digest, Sha256};
 
@@ -108,6 +109,48 @@ pub fn weakness(password: &str, username: &str) -> Option<&'static str> {
 /// Stands in for a password when looking for reuse, so the passwords themselves need not be kept.
 pub fn fingerprint(salt: &[u8], password: &str) -> [u8; 32] {
     Sha256::new().chain_update(salt).chain_update(password.as_bytes()).finalize().into()
+}
+
+/// Looks for passwords that are easy to guess, or used more than once.
+pub struct Check {
+    salt: [u8; 16],
+    seen: HashMap<[u8; 32], Vec<Entry>>,
+    problems: HashMap<Entry, String>,
+}
+
+impl Check {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).expect("the system has no random numbers");
+        Self { salt, seen: HashMap::new(), problems: HashMap::new() }
+    }
+
+    pub fn add(&mut self, entry: Entry, password: &str) {
+        if let Some(why) = weakness(password, &entry.username) {
+            self.problems.insert(entry.clone(), why.to_string());
+        }
+        self.seen.entry(fingerprint(&self.salt, password)).or_default().push(entry);
+    }
+
+    /// What is wrong with which login, and what to tell the user.
+    pub fn found(self) -> (HashMap<Entry, String>, String) {
+        let Self { seen, mut problems, .. } = self;
+        let (weak, mut reused) = (problems.len(), 0);
+        for same in seen.values().filter(|same| same.len() > 1) {
+            reused += same.len();
+            for entry in same {
+                let others: Vec<String> = same.iter().filter(|e| *e != entry).map(|e| site(&e.origin)).collect();
+                let also = format!("Also the password for {}", others.join(", "));
+                problems.entry(entry.clone()).and_modify(|why| *why = format!("{why}. {also}")).or_insert(also);
+            }
+        }
+        let says = match (weak, reused) {
+            (0, 0) => "No weak or reused passwords found".to_string(),
+            _ => format!("{weak} easy to guess, {reused} used more than once. They are marked in the list"),
+        };
+        (problems, says)
+    }
 }
 
 // ---- CSV, as other browsers and password managers export it ----

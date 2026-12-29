@@ -3,9 +3,9 @@
 //! and what both versions have alike is `widgets/src/prefs_groups.rs`.
 use crate::privacy::{self, Clear};
 use crate::settings::{Autoplay, Fingerprinting, Settings};
-use crate::settings_window::{Prefs, button, choice, switch};
+use crate::settings_window::{Prefs, choice, switch};
 use crate::shared::Shared;
-use crate::{default_browser, password_window};
+use crate::default_browser;
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{glib, pango};
@@ -416,21 +416,6 @@ fn clear_data(prefs: &Rc<Prefs>, page: &adw::PreferencesPage) {
 // ---- Passwords and About ----
 
 /// The logins have a window of their own here, with their settings.
-pub fn passwords(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::new();
-    let group = group(&page, "Passwords", "");
-    button(&group, "Saved passwords", "What is saved, whether to offer and fill in, and importing from another browser", "Open", clone!(
-        #[weak]
-        prefs,
-        move |_| {
-            if let Some(browser) = prefs.browser() {
-                password_window::open(&browser);
-            }
-        }
-    ));
-    page
-}
-
 pub fn about(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let host = &prefs.shared;
     let page = adw::PreferencesPage::new();

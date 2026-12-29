@@ -71,18 +71,6 @@ pub fn choice(group: &adw::PreferencesGroup, title: &str, subtitle: &str, names:
     group.add(&r3dbrowser_widgets::prefs::choice(title, subtitle, names, now, chosen));
 }
 
-pub fn button(group: &adw::PreferencesGroup, title: &str, subtitle: &str, label: &str, act: impl Fn(&adw::ActionRow) + 'static) {
-    let row = adw::ActionRow::builder().title(title).subtitle(subtitle).use_markup(false).build();
-    let button = gtk::Button::builder().label(label).valign(gtk::Align::Center).build();
-    button.connect_clicked(clone!(
-        #[weak]
-        row,
-        move |_| act(&row)
-    ));
-    row.add_suffix(&button);
-    group.add(&row);
-}
-
 fn build(browser: &Rc<Browser>) -> Rc<Prefs> {
     let frame = Frame::new();
     let shared: &Rc<Shared> = browser;
@@ -94,7 +82,7 @@ fn build(browser: &Rc<Browser>) -> Rc<Prefs> {
         settings_pages::appearance(&prefs),
         r3dbrowser_widgets::shortcuts::page(&prefs.shared, &prefs.window),
         settings_pages::privacy(&prefs),
-        settings_pages::passwords(&prefs),
+        crate::password_page::page(&prefs),
         r3dbrowser_widgets::sync::page::<Shared>(&prefs.shared, &prefs.window),
         r3dbrowser_widgets::extensions::page::<Shared>(&prefs.shared),
         settings_pages::apps(&prefs),

@@ -2,7 +2,7 @@
 //! is locked by Windows (DPAPI) for this user of this computer, together with the site and the name
 //! it belongs to: a password moved to another site's row does not open.
 use anyhow::{Context, Result, ensure};
-pub use r3dbrowser_core::logins::{Entry, Login, fills_unasked, from_csv, generate, origin, site, to_csv, weakness};
+pub use r3dbrowser_core::logins::{Check, Entry, Login, fills_unasked, from_csv, generate, origin, site, to_csv, weakness};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use std::ptr::{null, null_mut};

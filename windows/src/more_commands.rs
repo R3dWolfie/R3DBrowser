@@ -45,10 +45,6 @@ impl Browser {
 
     /// Opens the window with the passwords at its offer to import from another browser.
     pub fn import(self: &Rc<Self>) {
-        crate::password_window::open(self);
-        let windows = gtk::Window::list_toplevels().into_iter().filter_map(|window| window.downcast::<gtk::Window>().ok());
-        if let Some(window) = windows.into_iter().find(|window| window.title().as_deref() == Some("Passwords")) {
-            let _ = WidgetExt::activate_action(&window, "logins.import-browser", None);
-        }
+        crate::importing::import_over(self, self.window().upcast_ref());
     }
 }

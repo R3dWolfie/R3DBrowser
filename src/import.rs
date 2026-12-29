@@ -1,5 +1,7 @@
 //! Reads bookmarks, history, logins, cards, addresses and cookies from other browsers. Source profiles are never
 //! written to: each database is copied to a private temporary directory and read there.
+use r3dbrowser_core::import::{self as shared, chromium_time};
+pub use r3dbrowser_core::import::Wanted;
 use crate::passwords::{Login, origin};
 use crate::store::{Bookmark, Visit};
 use crate::wallet::{Address, Card};
@@ -28,16 +30,6 @@ pub struct Profile {
     pub name: String,
     pub path: PathBuf,
     pub kind: Kind,
-}
-
-#[derive(Clone, Copy)]
-pub struct Wanted {
-    pub bookmarks: bool,
-    pub history: bool,
-    pub passwords: bool,
-    /// Payment cards and addresses.
-    pub wallet: bool,
-    pub cookies: bool,
 }
 
 pub struct Cookie {
@@ -128,7 +120,7 @@ pub fn read(profile: &Profile, wanted: Wanted, primary_password: &str) -> Data {
                 note("Bookmarks", chromium_bookmarks(&profile.path).map(|b| data.bookmarks = b));
             }
             if wanted.history {
-                note("History", chromium_history(&profile.path).map(|h| data.history = h));
+                note("History", places(&profile.path.join("History"), shared::chromium_history).map(|h| data.history = h));
             }
             if wanted.passwords {
                 note("Passwords", chromium_logins(&profile.path, &keys, &mut data.logins));
@@ -143,10 +135,10 @@ pub fn read(profile: &Profile, wanted: Wanted, primary_password: &str) -> Data {
         }
         Kind::Firefox => {
             if wanted.bookmarks {
-                note("Bookmarks", firefox_bookmarks(&profile.path).map(|b| data.bookmarks = b));
+                note("Bookmarks", places(&profile.path.join("places.sqlite"), shared::firefox_bookmarks).map(|b| data.bookmarks = b));
             }
             if wanted.history {
-                note("History", firefox_history(&profile.path).map(|h| data.history = h));
+                note("History", places(&profile.path.join("places.sqlite"), shared::firefox_history).map(|h| data.history = h));
             }
             if wanted.passwords {
                 note("Passwords", firefox_logins(&profile.path, primary_password, &mut data.logins));
@@ -188,47 +180,24 @@ fn snapshot(path: &Path) -> Result<Snapshot> {
     Ok(Snapshot { db: Connection::open(copy)?, _dir: dir })
 }
 
+/// What `read` finds in a copy of a database.
+fn places<T>(path: &Path, read: fn(&Connection) -> rusqlite::Result<Vec<T>>) -> Result<Vec<T>> {
+    Ok(read(&snapshot(path)?.db)?)
+}
+
 fn rows<T>(db: &Connection, sql: &str, f: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>) -> Result<Vec<T>> {
     Ok(db.prepare(sql)?.query_map([], f)?.collect::<rusqlite::Result<_>>()?)
 }
 
-fn is_web(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://")
-}
-
 // ---- Chromium family ----
 
-/// Chromium times are microseconds since 1601-01-01.
-fn chromium_time(t: i64) -> i64 {
-    t / 1_000_000 - 11_644_473_600
-}
-
+/// Nothing for a profile that never had one.
 fn chromium_bookmarks(profile: &Path) -> Result<Vec<Bookmark>> {
-    fn walk(node: &Value, out: &mut Vec<Bookmark>) {
-        if let Some(url) = node["url"].as_str().filter(|u| is_web(u)) {
-            out.push(Bookmark { url: url.into(), title: node["name"].as_str().unwrap_or(url).into() });
-        }
-        for child in node["children"].as_array().into_iter().flatten() {
-            walk(child, out);
-        }
-    }
     let path = profile.join("Bookmarks");
-    let mut out = Vec::new();
-    if path.exists() {
-        let json: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        for root in json["roots"].as_object().into_iter().flat_map(|r| r.values()) {
-            walk(root, &mut out);
-        }
+    if !path.exists() {
+        return Ok(vec![]);
     }
-    Ok(out)
-}
-
-fn chromium_history(profile: &Path) -> Result<Vec<Visit>> {
-    let s = snapshot(&profile.join("History"))?;
-    let all = rows(&s.db, "SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden=0", |r| {
-        Ok(Visit { url: r.get(0)?, title: r.get(1)?, visits: r.get(2)?, last: chromium_time(r.get(3)?) })
-    })?;
-    Ok(all.into_iter().filter(|v| is_web(&v.url)).collect())
+    Ok(shared::chromium_bookmarks(&serde_json::from_slice(&std::fs::read(path)?)?))
 }
 
 fn chromium_logins(profile: &Path, keys: &[[u8; 16]], out: &mut Vec<Login>) -> Result<()> {
@@ -431,28 +400,6 @@ fn kwallet_password(folder: &str, entry: &str) -> Option<String> {
 
 // ---- Firefox ----
 
-fn firefox_bookmarks(profile: &Path) -> Result<Vec<Bookmark>> {
-    let s = snapshot(&profile.join("places.sqlite"))?;
-    let all = rows(
-        &s.db,
-        "SELECT p.url, coalesce(b.title, p.title, p.url)
-         FROM moz_bookmarks b JOIN moz_places p ON p.id=b.fk WHERE b.type=1",
-        |r| Ok(Bookmark { url: r.get(0)?, title: r.get(1)? }),
-    )?;
-    Ok(all.into_iter().filter(|b| is_web(&b.url)).collect())
-}
-
-fn firefox_history(profile: &Path) -> Result<Vec<Visit>> {
-    let s = snapshot(&profile.join("places.sqlite"))?;
-    let all = rows(
-        &s.db,
-        "SELECT url, coalesce(title, ''), visit_count, coalesce(last_visit_date, 0) / 1000000
-         FROM moz_places WHERE hidden=0 AND visit_count>0",
-        |r| Ok(Visit { url: r.get(0)?, title: r.get(1)?, visits: r.get(2)?, last: r.get(3)? }),
-    )?;
-    Ok(all.into_iter().filter(|v| is_web(&v.url)).collect())
-}
-
 fn firefox_cookies(profile: &Path) -> Result<Vec<Cookie>> {
     let path = profile.join("cookies.sqlite");
     if !path.exists() {
@@ -635,7 +582,7 @@ mod tests {
         assert_eq!(chromium_bookmarks(p).unwrap().iter().map(|b| b.url.as_str()).collect::<Vec<_>>(), [
             "https://rust-lang.org/"
         ]);
-        let history = chromium_history(p).unwrap();
+        let history = places(&p.join("History"), shared::chromium_history).unwrap();
         assert_eq!((history.len(), history[0].visits, history[0].last), (1, 7, 1_655_526_400));
 
         let mut logins = Vec::new();
