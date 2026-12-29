@@ -1,5 +1,7 @@
 //! A picture of the whole page, top to bottom: saved in Pictures/Screenshots and copied.
 use super::{Browser, Tab, WORLD, free_path};
+pub(super) use r3dbrowser_core::screenshot::MAX_HEIGHT;
+use r3dbrowser_core::screenshot::{file_name, folder, limit};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
@@ -8,11 +10,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use webkit6::prelude::*;
 use webkit6::{SnapshotOptions, SnapshotRegion, WebView};
-
-/// The tallest picture taken, in pixels of the screen. Each row of a page 1300 wide is 5 kB while
-/// it is drawn, so this is some 80 MB; a page of 50,000 would be 250 MB, and past 32,767 the
-/// drawing library gives up.
-pub(super) const MAX_HEIGHT: u32 = 16_000;
 
 /// The page's height in its own units, without changing anything.
 const MEASURE: &str = "Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)";
@@ -44,25 +41,6 @@ pub(super) struct Shot {
     pub path: PathBuf,
     /// The page was taller than the picture.
     pub cut: bool,
-}
-
-/// Pictures/Screenshots, where desktops put their own screenshots too.
-fn folder() -> PathBuf {
-    glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(|| glib::home_dir().join("Pictures")).join("Screenshots")
-}
-
-/// "Title 2026-12-18 14.03.22.png". Titles are the page's to choose: no path, and not too long.
-fn file_name(title: &str, time: &str) -> String {
-    let title: String = title.chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { ' ' } else { c }).collect();
-    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title: String = title.trim_start_matches(['.', ' ']).chars().take(80).collect();
-    let title = title.trim();
-    format!("{} {time}.png", if title.is_empty() { "Screenshot" } else { title })
-}
-
-/// How many of the page's units fit into the tallest picture.
-fn limit(scale: f64) -> u32 {
-    (MAX_HEIGHT as f64 / scale.max(0.1)).floor() as u32
 }
 
 /// The top `height` rows of a picture that came out taller than was asked for.

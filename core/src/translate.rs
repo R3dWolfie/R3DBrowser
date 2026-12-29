@@ -1,5 +1,5 @@
 //! Which language a page is in, and whether its translation is worth offering. No GTK widgets
-//! here; `browser/translate.rs` asks the page and shows the offer.
+//! here; each version asks the page and shows the offer.
 use whatlang::Lang;
 
 /// The languages the browser can name: the two-letter code pages and Kagi use, the one the
@@ -114,7 +114,7 @@ pub fn first_language<'a>(locales: impl IntoIterator<Item = &'a str>) -> &'stati
 /// The language pages are translated into: the one chosen in the settings, or the system's.
 pub fn target(chosen: &str) -> &'static str {
     code(chosen).unwrap_or_else(|| {
-        let names = gtk::glib::language_names();
+        let names = glib::language_names();
         first_language(names.iter().map(|name| name.as_str()))
     })
 }

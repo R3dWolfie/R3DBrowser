@@ -80,7 +80,7 @@ impl Browser {
         let busy = tab.view().is_some_and(|view| view.plays_sound() || view.captures());
         let kept_awake = self.settings.borrow().never_sleeps(&address::host(&uri));
         // Closing would lose what was typed, and an extension's tab is not ours to close.
-        let in_use = tab.edited.get() || tab.extension().is_some();
+        let in_use = tab.edited.get() || tab.extension().is_some() || tab.in_pip();
         !self.normal() || uri.is_empty() || tab.page().is_pinned() || self.on_screen(tab) || busy || kept_awake || in_use
     }
 

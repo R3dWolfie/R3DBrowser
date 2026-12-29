@@ -1577,6 +1577,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "url",
+ "whatlang",
  "zip",
 ]
 
@@ -1587,6 +1588,7 @@ dependencies = [
  "anyhow",
  "gtk4",
  "libadwaita",
+ "qrcode",
  "r3dbrowser-core",
  "serde_json",
 ]

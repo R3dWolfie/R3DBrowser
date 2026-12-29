@@ -12,10 +12,7 @@ use std::rc::Rc;
 const LISTED: usize = 12;
 
 /// "<Ctrl>t" as people read it: "Ctrl+T".
-pub fn shortcut_label(accelerator: &str) -> Option<String> {
-    let (key, modifiers) = gtk::accelerator_parse(accelerator)?;
-    Some(gtk::accelerator_get_label(key, modifiers).into())
-}
+pub use r3dbrowser_widgets::palette::shortcut_label;
 
 struct Menu {
     browser: Rc<Browser>,

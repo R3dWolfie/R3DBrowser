@@ -9,36 +9,6 @@ use gtk::{gdk, gio, glib, pango};
 use std::rc::Rc;
 
 /// How wide the code is drawn, about, and the white margin a reader needs, in squares.
-const QR_SIZE: usize = 232;
-const QUIET: usize = 4;
-
-/// The squares of the QR code for `text`, dark ones true, and how many there are in a row.
-/// None when the text is too long for one.
-pub(crate) fn qr(text: &str) -> Option<(Vec<bool>, usize)> {
-    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
-    Some((code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect(), code.width()))
-}
-
-/// The code as a picture, black on white whatever the theme: that is what cameras read. Each
-/// square is a whole number of pixels, so that none is blurred.
-fn qr_picture(squares: &[bool], width: usize, scale: usize) -> (gdk::Texture, i32) {
-    let across = width + 2 * QUIET;
-    let square = (QR_SIZE / across).max(2);
-    let (logical, side) = (across * square, across * square * scale);
-    let mut pixels = vec![255u8; side * side * 4];
-    for (at, _) in squares.iter().enumerate().filter(|(_, dark)| **dark) {
-        let (x, y) = ((at % width + QUIET) * square * scale, (at / width + QUIET) * square * scale);
-        for row in y..y + square * scale {
-            let start = (row * side + x) * 4;
-            for pixel in pixels[start..start + square * scale * 4].as_chunks_mut::<4>().0 {
-                pixel[..3].fill(0);
-            }
-        }
-    }
-    let bytes = glib::Bytes::from_owned(pixels);
-    (gdk::MemoryTexture::new(side as i32, side as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, side * 4).upcast(), logical as i32)
-}
-
 impl Browser {
     /// The account's other devices, for a menu. None in a private window, which sends nothing.
     pub(crate) fn send_targets(&self) -> Vec<Device> {
@@ -156,14 +126,9 @@ impl Browser {
         if !devices::sendable(address) {
             return self.toast("Only web pages have a QR code");
         }
-        let Some((squares, width)) = qr(address) else { return self.toast("This address is too long for a QR code") };
-        let (texture, size) = qr_picture(&squares, width, self.window.scale_factor().max(1) as usize);
-        let picture = gtk::Picture::builder().paintable(&texture).can_shrink(true).width_request(size).height_request(size).halign(gtk::Align::Center).build();
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
-        content.append(&gtk::Label::builder().label("Scan to Open on a Phone").css_classes(["heading"]).build());
-        content.append(&picture);
-        let shown = crate::history::shown(address).0;
-        content.append(&gtk::Label::builder().label(shown).ellipsize(pango::EllipsizeMode::Middle).max_width_chars(30).css_classes(["qr-address"]).build());
+        let Some(content) = r3dbrowser_widgets::qr::content(address, self.window.scale_factor().max(1) as usize) else {
+            return self.toast("This address is too long for a QR code");
+        };
         if let Some(popover) = self.popover("qr-code", &content) {
             popover.popup();
         }
@@ -374,22 +339,5 @@ mod tests {
             pause(300).await;
             assert!(qr_popover(&browser).is_none());
         });
-    }
-
-    #[test]
-    fn an_address_becomes_a_qr_code() {
-        let (squares, width) = qr("https://example.org/").unwrap();
-        // Version 2 at the usual error correction: 25 squares, with the three corner marks.
-        assert_eq!((width, squares.len()), (25, 625));
-        let dark = |x: usize, y: usize| squares[y * width + x];
-        for (x, y) in [(0, 0), (width - 7, 0), (0, width - 7)] {
-            assert!(dark(x, y) && dark(x + 6, y + 6) && !dark(x + 1, y + 1) && dark(x + 3, y + 3), "no corner mark at {x},{y}");
-        }
-        // The same address gives the same code, another address another.
-        assert_eq!(qr("https://example.org/").unwrap().0, squares);
-        assert_ne!(qr("https://example.org/a").unwrap().0, squares);
-        // Longer addresses need more squares, and one past what a code holds gets none.
-        assert!(qr(&format!("https://example.org/{}", "a".repeat(300))).unwrap().1 > width);
-        assert!(qr(&"a".repeat(8000)).is_none());
     }
 }

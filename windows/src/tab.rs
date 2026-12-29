@@ -57,6 +57,21 @@ pub struct Tab {
     queued: Cell<bool>,
     /// The address last counted in history, so that a page is one visit however often it changes.
     recorded: RefCell<String>,
+    /// Its video is in a small window of its own, and its page with it.
+    pub pip: RefCell<Option<crate::pip::Pip>>,
+    /// The article of its page, while reader view is open.
+    pub reader: RefCell<Option<crate::reader::Reader>>,
+    /// Whether its page looks like an article, once that is known.
+    pub readerable: Cell<Option<bool>>,
+    /// The certificate that was last refused for its page, until the page has failed over it.
+    pub refused: RefCell<Option<crate::webkit::Unverified>>,
+    /// The address that was made of what the user typed without saying "https://".
+    pub guessed: RefCell<String>,
+    /// What is shown over a corner of its page, by kind.
+    pub panels: RefCell<Vec<(&'static str, gtk::Popover)>>,
+    pub translate: crate::translate::State,
+    /// The service whose pages were last offered to be opened in another browser, once for each.
+    pub offered_elsewhere: Cell<&'static str>,
 }
 
 impl Tab {
@@ -94,6 +109,14 @@ impl Tab {
             failed: Cell::default(),
             queued: Cell::default(),
             recorded: RefCell::default(),
+            pip: RefCell::default(),
+            reader: RefCell::default(),
+            readerable: Cell::default(),
+            refused: RefCell::default(),
+            guessed: RefCell::default(),
+            panels: RefCell::default(),
+            translate: Default::default(),
+            offered_elsewhere: Cell::default(),
         });
         tab.area.connect_resize(clone!(
             #[weak]
@@ -109,7 +132,7 @@ impl Tab {
             tab,
             move |_| {
                 // Until it has moved, its page is still in the window it came from.
-                if tab.moving.get() {
+                if tab.moving.get() || tab.in_pip() {
                     return;
                 }
                 tab.place();
@@ -144,6 +167,9 @@ impl Tab {
 
     /// It leaves its window, for `move_to` to put it into another one, or back.
     pub fn leave(&self) {
+        self.end_pip();
+        // Its article is a page of its own in the window it leaves, and would stay there.
+        self.close_reader();
         self.moving.set(true);
         if let Some(view) = self.view() {
             view.set_visible(false);
@@ -213,6 +239,7 @@ impl Tab {
             return self.show_own(); // Once more.
         }
         if self.owner.take().is_some() {
+            self.page_goes();
             drop(self.view.take()); // An extension's page and an ordinary one have nothing in common.
         }
         self.uri.replace(uri.into());
@@ -227,6 +254,7 @@ impl Tab {
     /// Has it show another address once it is looked at: in a page of its own for the extension
     /// `owner`, or an ordinary one.
     pub fn replace(&self, uri: &str, owner: Option<String>) {
+        self.page_goes();
         drop(self.view.take());
         self.close_list();
         self.session.take();
@@ -300,6 +328,7 @@ impl Tab {
                 }
             }),
         );
+        crate::gestures::watch(self, &view);
         view.set_visible(self.area.is_mapped());
         view.set_muted(self.muted.get());
         self.view.replace(Some(view));
@@ -323,6 +352,7 @@ impl Tab {
 
     /// Lets go of the page and its process, but not of where it was.
     pub fn sleep(&self) {
+        self.page_goes();
         let Some(view) = self.view.take() else { return };
         self.close_list();
         self.forget_passkeys();
@@ -337,6 +367,7 @@ impl Tab {
 
     /// Back to a blank tab.
     pub fn make_blank(&self) {
+        self.page_goes();
         drop(self.view.take());
         self.owner.take();
         self.uri.take();
@@ -348,7 +379,7 @@ impl Tab {
 
     /// Whether nothing is lost if this tab sleeps. The one in front is not asked.
     pub fn may_sleep(&self) -> bool {
-        self.view().is_some_and(|view| view.progress() >= 1.0 && !view.plays_sound() && !view.captures()) && !self.edited.get() && !self.page().is_pinned()
+        self.view().is_some_and(|view| view.progress() >= 1.0 && !view.plays_sound() && !view.captures()) && !self.edited.get() && !self.page().is_pinned() && !self.in_pip()
     }
 
     pub fn is_muted(&self) -> bool {
@@ -388,7 +419,7 @@ impl Tab {
     /// `place`, but with so many pixels left out at the bottom.
     fn place_shorter(&self, by: i32) {
         let (Some(view), Some(native)) = (self.view(), self.area.native()) else { return };
-        if self.moving.get() {
+        if self.moving.get() || self.in_pip() {
             return;
         }
         let (Some(bounds), Some(surface)) = (self.area.compute_bounds(&native), native.surface()) else { return };
@@ -403,12 +434,29 @@ impl Tab {
         view.place(x, y, right - x, (bottom - y - by).max(0));
     }
 
-    fn show_error(&self, title: &str, why: &str) {
+    fn show_error(self: &Rc<Self>, title: &str, why: &str) {
+        self.show_failure("dialog-warning-symbolic", title, why, &crate::errors::retry(self));
+    }
+
+    /// Shows why its page did not load in place of the page, with these buttons under it.
+    pub fn show_failure(&self, icon: &str, title: &str, why: &str, buttons: &impl IsA<gtk::Widget>) {
         self.failed.set(true);
+        self.error.set_icon_name(Some(icon));
         self.error.set_title(title);
         self.error.set_description(Some(&glib::markup_escape_text(why)));
+        self.error.set_child(Some(buttons));
         self.stack.set_visible_child_name("error");
         self.changed();
+    }
+
+    /// Leaves the error for the page the tab still holds. Returns whether it holds one.
+    pub fn clear_failure(&self) -> bool {
+        let Some(shown) = self.view().map(|view| view.shown()).filter(|shown| !shown.is_empty()) else { return false };
+        self.failed.set(false);
+        self.uri.replace(shown);
+        self.stack.set_visible_child_name("web");
+        self.changed();
+        true
     }
 
     /// Many of these arrive at once while a page loads, some in the middle of a call to WebKit.
@@ -481,6 +529,8 @@ impl Events for Link {
 
     fn started(&self) {
         self.with(|tab, browser| {
+            tab.refused.take();
+            tab.close_reader();
             tab.failed.set(false);
             tab.stack.set_visible_child_name("web");
             tab.changed();
@@ -495,6 +545,21 @@ impl Events for Link {
                 tab.here.replace(view.shown());
             }
             extensions::loaded(&browser, &tab, Load::Committed);
+            tab.readerable.set(None);
+            tab.close_reader();
+            browser.translation_arrived(&tab);
+            {
+                // Later: this may close the tab, and WebKit is still calling.
+                let (browser, tab) = (browser.clone(), tab.clone());
+                glib::idle_add_local_once(move || browser.locked_page_arrived(&tab));
+            }
+            if tab.in_pip() {
+                // A page that goes elsewhere takes its video along. Later: WebKit is still calling.
+                let tab = tab.clone();
+                glib::idle_add_local_once(move || {
+                    tab.end_pip();
+                });
+            }
             tab.close_list(); // It was for a field of the page before.
             tab.forget_passkeys();
             tab.edited.set(false);
@@ -505,7 +570,11 @@ impl Events for Link {
     }
 
     fn finished(&self) {
-        self.with(|tab, browser| extensions::loaded(&browser, &tab, Load::Finished));
+        self.with(|tab, browser| {
+            extensions::loaded(&browser, &tab, Load::Finished);
+            browser.look_for_article(&tab);
+            browser.consider_translation(&tab);
+        });
     }
 
     fn moved(&self) {
@@ -537,6 +606,12 @@ impl Events for Link {
         let mut lines = vec![];
         self.with(|tab, browser| lines = extensions::menu(&browser, &tab, hit));
         lines
+    }
+
+    fn turns_down_menu(&self, hit: &extension::Hit) -> bool {
+        let mut turned_down = false;
+        self.with(|tab, browser| turned_down = crate::gestures::menu(&browser, &tab, hit.link.clone()));
+        turned_down
     }
 
     fn menu_chosen(&self, number: usize) {
@@ -580,13 +655,16 @@ impl Events for Link {
         if code == CANCELLED {
             return self.changed();
         }
-        self.with(|tab, _| {
+        self.with(|tab, browser| {
             if !uri.is_empty() {
                 tab.uri.replace(uri.into());
             }
-            let site = Some(address::host(uri)).filter(|h| !h.is_empty()).unwrap_or_else(|| uri.into());
-            tab.show_error("Page Not Loaded", &format!("{site}: {why}"));
+            crate::errors::show(&browser, &tab, uri, code, why);
         });
+    }
+
+    fn unverified(&self, found: crate::webkit::Unverified) {
+        self.with(|tab, _| drop(tab.refused.replace(Some(found))));
     }
 
     fn crashed(&self) {
@@ -682,7 +760,7 @@ impl Events for Link {
 
 /// A file name without what Windows gives a meaning of its own: `a.txt:b` writes to a hidden
 /// part of `a.txt`, `con` is a device, and a dot or space at the end disappears.
-fn windows_name(name: &str) -> String {
+pub fn windows_name(name: &str) -> String {
     let special = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
     let name = address::safe_name(&name.replace(special, "_"));
     let name = name.trim_end_matches(['.', ' ']);

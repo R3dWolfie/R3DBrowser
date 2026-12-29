@@ -76,10 +76,12 @@ api! {
     WKPreferencesSetDeveloperExtrasEnabled(Ref, bool);
     WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(Ref, bool);
     WKPreferencesSetFullScreenEnabled(Ref, bool);
+    WKPreferencesSetJavaScriptMarkupEnabled(Ref, bool);
     WKPreferencesSetAsynchronousSpellCheckingEnabled(Ref, bool);
     WKTextCheckerSetSpellCheckingLanguages(Ref);
     WKPageConfigurationCreate() -> Ref;
     WKPageConfigurationSetWebsiteDataStore(Ref, Ref);
+    WKPageConfigurationGetWebsiteDataStore(Ref) -> Ref;
     WKPageConfigurationSetContext(Ref, Ref);
     WKPageConfigurationSetPreferences(Ref, Ref);
     WKPageConfigurationSetUserContentController(Ref, Ref);
@@ -147,6 +149,7 @@ api! {
     WKPageSetCustomBackingScaleFactor(Ref, f64);
     WKPageForceRepaint(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKPageLoadURL(Ref, Ref);
+    WKPageLoadHTMLString(Ref, Ref, Ref);
     WKPageLoadURLRequest(Ref, Ref);
     WKPageObserveResourceLoads(Ref, Option<extern "C" fn(*const extension::RawLoad, Info)>, Info);
     WKPageSetPageContextMenuClient(Ref, *const extension::ContextMenuClient);
@@ -161,6 +164,7 @@ api! {
     WKHitTestResultCopyAbsoluteMediaURL(Ref) -> Ref;
     WKHitTestResultIsContentEditable(Ref) -> bool;
     WKPageStopLoading(Ref);
+    WKPageTerminate(Ref);
     WKPageReload(Ref);
     WKPageReloadFromOrigin(Ref);
     WKPageGoBack(Ref);
@@ -213,6 +217,13 @@ api! {
     WKDownloadCopyRequest(Ref) -> Ref;
     WKDownloadCancel(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKAuthenticationChallengeGetDecisionListener(Ref) -> Ref;
+    WKAuthenticationChallengeGetProtectionSpace(Ref) -> Ref;
+    WKProtectionSpaceGetAuthenticationScheme(Ref) -> u32;
+    WKProtectionSpaceCopyHost(Ref) -> Ref;
+    WKProtectionSpaceCopyCertificateChain(Ref) -> Ref;
+    WKProtectionSpaceGetCertificateVerificationError(Ref) -> c_int;
+    WKDataGetBytes(Ref) -> *const u8;
+    WKDataGetSize(Ref) -> usize;
     WKAuthenticationDecisionListenerCancel(Ref);
     WKSecurityOriginCopyToString(Ref) -> Ref;
     WKPageRunJavaScriptAlertResultListenerCall(Ref);
@@ -254,6 +265,8 @@ macro_rules! wk {
 // The path is for the example, which takes this file from here.
 #[path = "webkit/extension.rs"]
 pub mod extension;
+#[path = "webkit/plain.rs"]
+pub mod plain;
 #[path = "webkit/sandbox.rs"]
 mod sandbox;
 #[path = "webkit/containers.rs"]
@@ -452,6 +465,8 @@ pub trait Events {
     fn moved(&self) {}
     /// The page at the address did not load.
     fn failed(&self, uri: &str, code: i32, why: &str);
+    /// A site showed a certificate that was not accepted. What was asked of it fails after this.
+    fn unverified(&self, _found: Unverified) {}
     /// Whether the page, or a frame of it, may go to an address, which may also turn out a download.
     fn may_go(&self, _to: &Going) -> bool {
         true
@@ -464,6 +479,10 @@ pub trait Events {
     }
     /// One of those was chosen, by its number.
     fn menu_chosen(&self, _number: usize) {}
+    /// Whether the menu that is about to open on the page is to be ended as it begins.
+    fn turns_down_menu(&self, _hit: &extension::Hit) -> bool {
+        false
+    }
     fn crashed(&self);
     /// The page wants a window of its own: build it with `View::for_page`.
     fn new_page(&self, configuration: Ref) -> Option<Rc<View>>;
@@ -686,9 +705,34 @@ fn decide(listener: Ref, download: bool) {
     if download { wk!(WKFramePolicyListenerDownload(listener)) } else { wk!(WKFramePolicyListenerUse(listener)) }
 }
 
-/// Sign-in prompts and untrusted certificates both arrive here. Until there is an interface for
-/// them both are refused; accepting a certificate silently would undo HTTPS.
-extern "C" fn did_receive_challenge(_: Ref, challenge: Ref, _: Info) {
+/// A certificate that was not accepted.
+pub struct Unverified {
+    /// The site that showed it.
+    pub host: String,
+    /// The certificate and those it came with, each as PEM.
+    pub chain: Vec<String>,
+    /// What OpenSSL found wrong with it: one of its `X509_V_ERR` numbers.
+    pub fault: i32,
+}
+
+/// Sign-in prompts and untrusted certificates both arrive here, and both are refused: there is no
+/// interface for the first, and WebKit would go on with the second by trying again without looking
+/// at the certificate at all, whoever shows which one then. The tab hears what was wrong, to say so.
+extern "C" fn did_receive_challenge(_: Ref, challenge: Ref, info: Info) {
+    const SERVER_TRUST: u32 = 8; // kWKProtectionSpaceAuthenticationSchemeServerTrustEvaluationRequested
+    let space = wk!(WKAuthenticationChallengeGetProtectionSpace(challenge));
+    if !space.is_null() && wk!(WKProtectionSpaceGetAuthenticationScheme(space)) == SERVER_TRUST && let Some(tab) = tab(info) {
+        let chain = Owned(wk!(WKProtectionSpaceCopyCertificateChain(space)));
+        let pem = |at: usize| {
+            let data = wk!(WKArrayGetItemAtIndex(chain.0, at));
+            let (bytes, size) = (wk!(WKDataGetBytes(data)), wk!(WKDataGetSize(data)));
+            // SAFETY: as many bytes as WebKit says, which the list keeps alive.
+            if bytes.is_null() { String::new() } else { String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(bytes, size) }).into_owned() }
+        };
+        let chain = if chain.0.is_null() { vec![] } else { (0..wk!(WKArrayGetSize(chain.0))).map(pem).collect() };
+        let host = text_of(Owned(wk!(WKProtectionSpaceCopyHost(space))).0);
+        tab.unverified(Unverified { host, chain, fault: wk!(WKProtectionSpaceGetCertificateVerificationError(space)) });
+    }
     let listener = wk!(WKAuthenticationChallengeGetDecisionListener(challenge));
     wk!(WKAuthenticationDecisionListenerCancel(listener));
 }
@@ -1102,6 +1146,8 @@ impl Engine {
             Piece::script(include_str!("icon.js"), AT_DOCUMENT_END, true, Some(WORLD)),
             // Finds login forms, in the page itself and not in what it embeds.
             Piece::script(include_str!("../../src/page.js"), AT_DOCUMENT_END, true, Some(WORLD)),
+            // Shows a video alone while it is in its small window. It finds only what pip.js has marked.
+            Piece::sheet(include_str!("../../src/pip.css")),
         ];
         if let Some((page, bridge)) = scripts.passkeys {
             // Before the page's first script, in the top document only. See passkeys.rs.
@@ -1478,6 +1524,11 @@ impl View {
 
     pub fn stop(&self) {
         wk!(WKPageStopLoading(self.page));
+    }
+
+    /// Ends the process of the page at once. Its tab hears of that as of a crash.
+    pub fn end(&self) {
+        wk!(WKPageTerminate(self.page));
     }
 
     pub fn reload(&self, without_cache: bool) {

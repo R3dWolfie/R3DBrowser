@@ -85,7 +85,7 @@ const ACTIONS: &[Action] = &[
     action("last-tab", &["<Ctrl>9"], |b| b.select_tab(b.tabs.n_pages() - 1)),
     action("address", &["<Ctrl>l", "F6"], |b| b.focus_address()),
     action("bookmark", &["<Ctrl>d"], |b| b.toggle_bookmark()),
-    action("back", &["<Alt>Left"], |b| b.with_view(|v| v.back())),
+    action("back", &["<Alt>Left"], |b| b.go_back()),
     action("forward", &["<Alt>Right"], |b| b.with_view(|v| v.forward())),
     action("reload", &["<Ctrl>r", "F5"], |b| b.reload(false)),
     action("reload-all", &["<Ctrl><Shift>r", "<Ctrl>F5"], |b| b.reload(true)),
@@ -97,11 +97,20 @@ const ACTIONS: &[Action] = &[
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
     action("install-app", &[], |b| b.install_app()),
+    action("reader-view", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
+    action("translate-page", &[], |b| b.translate_page()),
+    action("summarize-kagi", &["<Ctrl><Alt>k"], |b| b.summarize_page()),
+    action("qr-code", &[], |b| b.show_qr_code()),
+    action("save-page", &["<Ctrl>s"], |b| b.save_page()),
+    action("screenshot", &["<Ctrl><Shift>s"], |b| b.screenshot()),
+    action("picture-in-picture", &["<Ctrl><Alt>p"], |b| b.toggle_pip()),
     action("zoom-in", &["<Ctrl>plus", "<Ctrl>equal"], |b| b.with_view(|v| v.set_zoom((v.zoom() * 1.1).min(5.0)))),
     action("zoom-out", &["<Ctrl>minus"], |b| b.with_view(|v| v.set_zoom((v.zoom() / 1.1).max(0.25)))),
     action("zoom-reset", &["<Ctrl>0"], |b| b.with_view(|v| v.set_zoom(1.0))),
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
+    action("task-manager", &["<Shift>Escape"], crate::tasks::show),
+    action("command-palette", &["<Ctrl>k"], crate::palette::open),
     action("passwords", &[], password_window::open),
     action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
     action("extensions", &[], |b| settings_window::open(b, "extensions")),
@@ -124,6 +133,8 @@ thread_local! {
 /// What the button of a note does.
 enum Noted {
     File(PathBuf),
+    /// A file to open, not to show in its folder.
+    Open(PathBuf),
     /// Another device sent this page.
     Tab(String),
     /// A new version is ready: the button closes the browser for it, and opens it again.
@@ -186,6 +197,8 @@ pub struct Browser {
     pub printing: Cell<bool>,
     /// Whether the page in front is still loading.
     loading: Cell<bool>,
+    /// The buttons of reader view and the like.
+    pub tools: crate::covers::Tools,
 }
 
 impl std::ops::Deref for Browser {
@@ -198,6 +211,16 @@ impl std::ops::Deref for Browser {
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
     gtk::Button::builder().icon_name(icon).tooltip_text(tip).action_name(format!("win.{action}")).build()
+}
+
+/// The names of all commands this version has.
+pub fn commands() -> impl Iterator<Item = &'static str> {
+    ACTIONS.iter().map(|action| action.name)
+}
+
+/// The keys of a command.
+pub fn keys_of(name: &str) -> &'static [&'static str] {
+    ACTIONS.iter().find(|action| action.name == name).map_or(&[], |action| action.keys)
 }
 
 /// The command for a key, if it has one. `key` is the one without Shift, such as "t" or "1".
@@ -289,6 +312,8 @@ impl Browser {
         header.pack_end(&downloads_button);
         let extension_bar = gtk::Box::builder().visible(false).build();
         header.pack_end(&extension_bar);
+        let tools = crate::covers::Tools::new();
+        header.pack_end(&tools.bar);
 
         let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
         let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -361,6 +386,7 @@ impl Browser {
             closed: RefCell::default(),
             printing: Cell::default(),
             loading: Cell::default(),
+            tools,
         });
         browser.shared.windows.borrow_mut().push(browser.clone());
         browser.apply_theme();
@@ -553,6 +579,7 @@ impl Browser {
                     // Another window is about to get it, or this one again. Until then no page is in
                     // the way: one would take the tab for something dropped on it.
                     this.pages_reachable(false);
+                    gone.iter().for_each(|tab| tab.close_panels());
                     gone.iter().for_each(|tab| tab.leave());
                     this.moving.borrow_mut().extend(gone);
                     return; // A window it leaves empty closes once it has arrived.
@@ -603,6 +630,7 @@ impl Browser {
                         let file = gtk::FileLauncher::new(Some(&gio::File::for_path(path)));
                         file.open_containing_folder(Some(&this.window), gio::Cancellable::NONE, |_| {});
                     }
+                    Some(Noted::Open(path)) => gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(Some(&this.window), gio::Cancellable::NONE, |_| {}),
                     Some(Noted::Tab(url)) => {
                         if !Host::switch_to(&this, &url) {
                             this.open(&url, true);
@@ -648,6 +676,7 @@ impl Browser {
                     this.settings.borrow_mut().window_size = window.default_size();
                 }
                 this.settings.borrow_mut().maximized = window.is_maximized();
+                this.end_all_pip();
                 this.save_settings();
                 this.extensions.close_popup();
                 extensions::window_event(&this, "windows.onRemoved");
@@ -721,6 +750,9 @@ impl Browser {
         // in a page's area: its colour is what the window over it asks for before there is a page.
         const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
             .page-area { color: var(--window-bg-color); }
+            .gesture-ink { color: var(--ink-800); }
+            popover.page-panel-window > contents { padding: 0; border: none; background: none; box-shadow: none; }
+            popover.page-panel-window .page-panel { margin: 0; }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
         self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::layout::css() + &crate::containers::css()));
         self.apply_dark_pages();
@@ -900,7 +932,9 @@ impl Browser {
 
     pub fn add_tab(self: &Rc<Self>, uri: &str, parent: Option<&adw::TabPage>) -> Rc<Tab> {
         let tab = Tab::new(self, uri);
-        let page = self.tabs.add_page(&tab.slot, parent);
+        // Beside the tab it comes from, unless that one is in a workspace that is not on screen.
+        let beside = parent.filter(|parent| self.tab_of(parent).is_some_and(|opener| self.in_view(&opener)));
+        let page = self.tabs.add_page(&tab.slot, beside);
         page.set_title(if uri.is_empty() { "New Tab" } else { uri });
         page.set_icon(self.icons.of(uri).as_ref());
         tab.set_page(page);
@@ -972,6 +1006,8 @@ impl Browser {
         }
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
         let another = !self.front.borrow().ptr_eq(&Rc::downgrade(&tab));
+        let left = self.front.borrow().upgrade();
+        self.tab_left(left, &tab);
         self.note_front(&tab);
         for other in self.all.borrow().iter() {
             other.forms.in_front(Rc::ptr_eq(other, &tab));
@@ -982,6 +1018,8 @@ impl Browser {
         }
         self.find.set_search_mode(false);
         self.bar.reset(); // What was typed belonged to the tab that was in front.
+        self.look_for_article(&tab);
+        self.consider_translation(&tab);
         self.tab_changed(&tab);
         if tab.is_blank() {
             // Ready to type in, but the list stays shut until it is asked for.
@@ -999,6 +1037,7 @@ impl Browser {
         if self.tabs.selected_page().as_ref() != Some(tab.page()) {
             return;
         }
+        self.tools.show(tab);
         let (view, uri) = (tab.view(), tab.uri());
         self.back.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_back()));
         self.forward.set_sensitive(view.as_ref().is_some_and(|v| v.can_go_forward()));
@@ -1113,7 +1152,7 @@ impl Browser {
                 return; // It has closed meanwhile.
             }
             let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
-            let open = this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || open_popover(this.extension_bar.upcast_ref()).is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
+            let open = r3dbrowser_widgets::palette::current().is_some() || this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || open_popover(this.extension_bar.upcast_ref()).is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
             // SAFETY: plain Win32 calls.
             unsafe {
                 if open {
@@ -1134,9 +1173,10 @@ impl Browser {
         glib::idle_add_local_once(move || {
             this.follow_keyboard();
             // SAFETY: plain Win32 call.
-            if this.current().and_then(|tab| tab.view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
+            if this.current().and_then(|tab| tab.front_view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
                 this.downloads_button.popdown();
+                r3dbrowser_widgets::palette::close(0);
                 for menu in this.open_tab_menu().into_iter().chain(open_popover(this.extension_bar.upcast_ref())) {
                     menu.popdown();
                 }
@@ -1159,6 +1199,7 @@ impl Browser {
         if let (Some(uri), Some(tab)) = (uri, self.current()) {
             self.bar.reset();
             tab.load(&uri);
+            tab.guessed.replace(crate::errors::guessed(text, &uri));
             self.focus_page();
         }
     }
@@ -1227,7 +1268,7 @@ impl Browser {
 
     pub fn focus_page(&self) {
         if let Some(tab) = self.current().filter(|tab| !tab.failed())
-            && let Some(view) = tab.view()
+            && let Some(view) = tab.front_view()
         {
             GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
             // SAFETY: the window lives as long as the view.
@@ -1295,6 +1336,11 @@ impl Browser {
 
     pub fn notify(self: &Rc<Self>, text: &str, file: Option<&Path>) {
         self.note_with(text, if file.is_some() { "Show in Folder" } else { "Close" }, file.map(|file| Noted::File(file.into())));
+    }
+
+    /// A note about a file, with a button that opens it.
+    pub fn note_to_open(self: &Rc<Self>, text: &str, file: &Path) {
+        self.note_with(text, "Open", Some(Noted::Open(file.into())));
     }
 
     /// A note that stays until it is answered, or another one comes.
@@ -1707,15 +1753,20 @@ fn main_menu() -> gio::Menu {
     let section = |items: &[(&str, &str)]| {
         let section = gio::Menu::new();
         for (label, action) in items {
-            section.append(Some(label), Some(&format!("win.{action}")));
+            let item = gio::MenuItem::new(Some(label), Some(&format!("win.{action}")));
+            // Not there where it cannot be used, as on Linux.
+            if *action == "summarize-kagi" {
+                item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+            }
+            section.append_item(&item);
         }
         section
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &crate::tabs::menu());
-    menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Install as App…", "install-app"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
+    menu.append_section(None, &section(&[("Find in Page", "find"), ("Reader View", "reader-view"), ("Translate Page", "translate-page"), ("Summarize with Kagi", "summarize-kagi"), ("QR Code for This Page", "qr-code"), ("Print…", "print"), ("Save Page As…", "save-page"), ("Screenshot of Whole Page", "screenshot"), ("Picture-in-Picture", "picture-in-picture"), ("Install as App…", "install-app"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
     menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
-    menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
+    menu.append_section(None, &section(&[("Command Palette", "command-palette"), ("Settings", "settings"), ("Task Manager", "task-manager"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
 }
 

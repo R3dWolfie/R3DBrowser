@@ -322,7 +322,8 @@ impl Browser {
         let Some(beside) = self.current().and_then(|tab| self.split_partner(&tab)) else { return };
         // SAFETY: a plain Win32 call.
         let has_it = unsafe { GetFocus() };
-        if beside.view().is_some_and(|view| view.window() == has_it) {
+        // Its article, if that is what it shows.
+        if beside.front_view().is_some_and(|view| view.window() == has_it) {
             self.select(&beside);
         }
     }

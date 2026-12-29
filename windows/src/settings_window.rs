@@ -161,6 +161,7 @@ pub fn open(browser: &Rc<Browser>, page_name: &str) {
         }
     ));
     page.add(&memory);
+    crate::page_settings::add(browser, &page);
 
     let updates = group("Updates and Crashes");
     switch(&updates, "Update automatically", "A new version is installed when you close the browser", "auto-update");

@@ -111,6 +111,51 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages
+      - name: Test picture-in-picture
+        # A video goes into a small window that stays on top, plays on there and comes back.
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_video_plays_on_in_a_window_of_its_own
+      - name: Test reader view
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture reader_view_shows_the_article_and_back_returns_to_the_page
+      - name: Test that failed loads say why
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture failed_loads_say_why
+      - name: Test the picture of a whole page
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture the_whole_page_is_in_the_picture_and_the_page_is_saved
+      - name: Test mouse gestures
+        # If this one hangs after "the page leaves the right click to the browser", the menu that
+        # WebKit opens on the press was not ended, and the test waits under it.
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture shapes_drawn_with_the_right_button_run_commands
+      - name: Test the command palette
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture the_palette_runs_commands_and_finds_tabs
+      - name: Test the offer to translate, and summaries
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab
       - name: Test that a crash is reported
         working-directory: windows
         timeout-minutes: 5

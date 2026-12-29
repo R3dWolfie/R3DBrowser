@@ -366,7 +366,10 @@ impl Browser {
             let Some(this) = this.upgrade() else { return };
             let front = this.current();
             let beside = front.as_ref().and_then(|tab| this.split_partner(tab));
-            front.iter().chain(beside.iter()).for_each(|tab| tab.place());
+            for tab in front.iter().chain(beside.iter()) {
+                tab.place();
+                tab.place_reader();
+            }
         });
     }
 
