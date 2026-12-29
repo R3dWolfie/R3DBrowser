@@ -270,7 +270,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     );
     until(&view, "document.documentElement.dataset.publicScript", "undefined:ok").await;
     let worlds = app.extensions.active.borrow()[&worlds_id].clone();
-    let page = worlds.page_view(&app, "options.html", None).unwrap();
+    let page = worlds.page_view(&app, "options.html", ()).unwrap();
     until(&page, "document.title", "Optional access").await;
     let clear = "return await browser.notifications.clear('absent')";
     assert!(run(&page, clear).await.starts_with("error:"));
@@ -594,7 +594,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     enable(&app, &id, true).await;
     let restarted = app.extensions.active.borrow()[&id].clone();
     assert!(restarted.background.borrow().is_none());
-    let options = restarted.page_view(&app, "popup.html", None).unwrap();
+    let options = restarted.page_view(&app, "popup.html", ()).unwrap();
     until(&options, "document.title", "Answer 42").await;
     assert_eq!(run(&options, "return Object.keys(await browser.storage.session.get()).length").await, "0");
     assert!(tabs::find(&*app, controlled.id).is_none());

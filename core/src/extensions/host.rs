@@ -126,6 +126,9 @@ pub trait Host: Sized + 'static {
     type Links: Default + 'static;
     /// What a dialog is laid over.
     type Place: 'static;
+    /// Where one of an extension's own pages is shown. By default that is nowhere, as for the
+    /// background page.
+    type Room: Default;
 
     const SYSTEM: System;
 
@@ -143,7 +146,7 @@ pub trait Host: Sized + 'static {
     fn front(self: &Rc<Self>) -> Option<Rc<Self::Window>>;
     /// The browser is starting, and this is not an extension that was only now added.
     fn starting(&self) -> bool;
-    /// Whether new versions of extensions are looked for.
+    /// Whether `store::keep_current` starts once the installed extensions have.
     fn updates(&self) -> bool {
         true
     }
@@ -200,9 +203,11 @@ pub trait Host: Sized + 'static {
     fn call(page: &Self::Page, body: &str, world: Option<&str>) -> impl Future<Output = Result<Value>>;
     /// What can be seen of a page, as a PNG.
     fn picture(page: &Self::Page) -> impl Future<Output = Result<Vec<u8>>>;
+    /// The room for a page that is shown in a tab.
+    fn in_tab(tab: &Rc<Self::Tab>) -> Self::Room;
     /// Makes one of the extension's own pages, which only `Runtime::page_view` asks for. It has
     /// cookies and storage only for this run of the extension, and reaches nothing outside it.
-    fn own_page(self: &Rc<Self>, rt: &Rc<Runtime<Self>>, own: Own, tab: Option<&Rc<Self::Tab>>) -> Result<Self::Page>;
+    fn own_page(self: &Rc<Self>, rt: &Rc<Runtime<Self>>, own: Own, room: Self::Room) -> Result<Self::Page>;
 
     // ---- What an extension has in ordinary tabs ----
 

@@ -2,7 +2,7 @@
 //! is chosen here holds at once and in every window.
 use crate::browser::Browser;
 use crate::shared::Shared;
-use crate::settings::{ACCENTS, SEARCH_ENGINES};
+use crate::settings::ACCENTS;
 use crate::{default_browser, password_window};
 use adw::prelude::*;
 use gtk::glib;
@@ -16,6 +16,7 @@ const SLEEP: [(&str, u32); 6] = [("After 1 minute", 1), ("After 5 minutes", 5), 
 
 thread_local! {
     static OPEN: RefCell<glib::WeakRef<adw::Window>> = RefCell::default();
+    static PAGES: RefCell<glib::WeakRef<adw::ViewStack>> = RefCell::default();
     static TOASTS: RefCell<glib::WeakRef<adw::ToastOverlay>> = RefCell::default();
 }
 
@@ -58,8 +59,12 @@ fn button(group: &adw::PreferencesGroup, title: &str, subtitle: &str, label: &st
     group.add(&row);
 }
 
-pub fn open(browser: &Rc<Browser>) {
+/// Opens them at one of their pages: "general", "sync" or "extensions".
+pub fn open(browser: &Rc<Browser>, page_name: &str) {
     if let Some(open) = OPEN.with_borrow(|open| open.upgrade()) {
+        if let Some(pages) = PAGES.with_borrow(|pages| pages.upgrade()) {
+            pages.set_visible_child_name(page_name);
+        }
         return open.present();
     }
     let window = adw::Window::builder().transient_for(browser.window()).title("Settings").default_width(640).default_height(720).build();
@@ -81,9 +86,10 @@ pub fn open(browser: &Rc<Browser>) {
         let says = if default_browser::is() { "Links from other programs open here" } else { "Windows asks you to confirm this" };
         button(&general, "Default browser", says, "Choose…", |_| default_browser::choose());
     }
-    let engines: Vec<&str> = SEARCH_ENGINES.iter().map(|engine| engine.0).collect();
-    let now = SEARCH_ENGINES.iter().position(|engine| engine.1 == settings.search).unwrap_or(0);
-    choice(&general, "Search engine", "For what you type in the address bar", &engines, now, choose("search", SEARCH_ENGINES.iter().map(|engine| engine.1.to_string()).collect()));
+    let engines = settings.engines(); // Those that extensions brought along too.
+    let names: Vec<&str> = engines.iter().map(|engine| engine.0.as_str()).collect();
+    let now = engines.iter().position(|engine| engine.1 == settings.search).unwrap_or(0);
+    choice(&general, "Search engine", "For what you type in the address bar", &names, now, choose("search", engines.iter().map(|engine| engine.1.clone()).collect()));
     let folder = browser.download_dir().display().to_string();
     button(&general, "Downloads", &folder, "Change…", clone!(
         #[weak]
@@ -168,6 +174,8 @@ pub fn open(browser: &Rc<Browser>) {
     pages.add_titled_with_icon(&page, Some("general"), "General", "preferences-system-symbolic");
     let sync = r3dbrowser_widgets::sync::page::<Shared>(browser, &window);
     pages.add_titled_with_icon(&sync, Some("sync"), "Sync", "view-refresh-symbolic");
+    pages.add_titled_with_icon(&r3dbrowser_widgets::extensions::page::<Shared>(browser), Some("extensions"), "Extensions", "application-x-addon-symbolic");
+    pages.set_visible_child_name(page_name);
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&pages));
     let toolbar = adw::ToolbarView::builder().content(&toasts).build();
@@ -190,6 +198,7 @@ pub fn open(browser: &Rc<Browser>) {
     ));
     window.add_controller(keys);
     OPEN.with_borrow(|open| open.set(Some(&window)));
+    PAGES.with_borrow(|open| open.set(Some(&pages)));
     TOASTS.with_borrow(|open| open.set(Some(&toasts)));
     window.present();
 }

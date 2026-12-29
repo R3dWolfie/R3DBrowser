@@ -147,10 +147,9 @@ impl<H: Host> Runtime<H> {
         Ok(html)
     }
 
-    /// Opens one of the extension's own pages, for `tab` if one is to show it. Only these pages
-    /// have the bridge in their own world: no frames, remote scripts, other addresses or cookies
-    /// shared with the browser.
-    pub fn page_view(self: &Rc<Self>, app: &Rc<H>, path: &str, tab: Option<&Rc<H::Tab>>) -> Result<H::Page> {
+    /// Opens one of the extension's own pages. Only these have the bridge in their own world: no
+    /// frames, remote scripts, other addresses or cookies shared with the browser.
+    pub fn page_view(self: &Rc<Self>, app: &Rc<H>, path: &str, room: H::Room) -> Result<H::Page> {
         let path = package::relative(path);
         ensure!(self.enabled.get() && package::safe(path.split(['?', '#']).next().unwrap()), "Invalid extension page");
         let own = Own {
@@ -159,7 +158,7 @@ impl<H: Host> Runtime<H> {
             csp: csp(self, true),
             reach: network(self).into_iter().map(|o| format!("{o}/*")).collect(),
         };
-        let page = app.own_page(self, own, tab)?;
+        let page = app.own_page(self, own, room)?;
         let mut open = self.own.borrow_mut();
         open.retain(|page| H::page(page).is_some());
         open.push(H::weak(&page));
@@ -173,7 +172,7 @@ impl<H: Host> Runtime<H> {
         ensure!(self.enabled.get(), "Disabled");
         self.idle.set(Instant::now());
         if self.background.borrow().is_none() {
-            let view = self.page_view(app, path, None)?;
+            let view = self.page_view(app, path, H::Room::default())?;
             let started = H::weak(&view);
             self.background.replace(Some(view));
             let (weak, owner) = (Rc::downgrade(self), Rc::downgrade(app));
@@ -226,19 +225,27 @@ impl<H: Host> Runtime<H> {
     }
 }
 
-// Only native actions can mint an owned tab. Typed, linked and restored URLs
-// cannot opt into the page bridge, even when they point to the very same file.
+impl<H: Host> Runtime<H> {
+    // Only native actions can mint an owned tab. Typed, linked and restored URLs
+    // cannot opt into the page bridge, even when they point to the very same file.
+    pub fn open_tab(self: &Rc<Self>, window: &Rc<H::Window>, path: &str, select: bool) -> Rc<H::Tab> {
+        let uri = format!("{SCHEME}://{}/{}", self.id, package::relative(path));
+        let tab = window.add_tab(&uri, &self.name);
+        window.replace_tab(&tab, &uri, Some(self.id.clone()));
+        if select {
+            window.show_tab(&tab);
+        }
+        tab
+    }
+}
+
+/// Opens a new tab, if an extension the user chose for that has a page for it.
 pub fn open_new_tab<H: Host>(app: &Rc<H>, window: &Rc<H::Window>, select: bool) -> bool {
     let Some(id) = app.settings().new_tab_extension.clone() else { return false };
     let rt = app.extensions().active.borrow().get(&id).cloned();
     let Some(rt) = rt else { return false };
     let Some(path) = rt.new_tab() else { return false };
-    let uri = format!("{SCHEME}://{id}/{path}");
-    let tab = window.add_tab(&uri, &rt.name);
-    window.replace_tab(&tab, &uri, Some(id));
-    if select {
-        window.show_tab(&tab);
-    }
+    rt.open_tab(window, path, select);
     true
 }
 
@@ -247,7 +254,7 @@ pub fn tab_page<H: Host>(app: &Rc<H>, tab: &Rc<H::Tab>, uri: &str) -> Option<H::
     let id = tab.extension().filter(|_| !tab.controlled())?;
     let rt = app.extensions().active.borrow().get(&id).cloned()?;
     let path = uri.strip_prefix(&format!("{SCHEME}://{id}/"))?;
-    rt.page_view(app, path, Some(tab)).ok()
+    rt.page_view(app, path, H::in_tab(tab)).ok()
 }
 
 impl<H: Host> Runtime<H> {

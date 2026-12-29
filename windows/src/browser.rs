@@ -6,15 +6,16 @@ use crate::settings::{ACCENTS, Autoplay, Fingerprinting, Scheme, Settings};
 use crate::store::Store;
 use crate::tab::{Link, Tab};
 use crate::passwords::Vault;
-use crate::tabs::TabMenu;
+use crate::tabs::{TabMenu, open_popover};
 use crate::webkit::{Engine, Ref, Scripts, View};
-use crate::{address, crash, default_browser, dialogs, fingerprint, keys, password_window, settings_window, spelling, update};
+use crate::{address, crash, default_browser, dialogs, extensions, fingerprint, keys, password_window, settings_window, spelling, update};
 use adw::prelude::*;
 use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
 use r3dbrowser_core::filters::Lists;
 use r3dbrowser_core::sync::devices::{SentTab, many_arrived};
+use r3dbrowser_widgets::extensions::toolbar;
 use r3dbrowser_widgets::{history_view, icons};
 use r3dbrowser_widgets::urlbar::{Host, Security, UrlBar};
 use std::cell::{Cell, Ref as Borrowed, RefCell};
@@ -99,7 +100,8 @@ const ACTIONS: &[Action] = &[
     action("fullscreen", &["F11"], |b| b.window.set_fullscreened(!b.window.is_fullscreen())),
     action("inspect", &["F12", "<Ctrl><Shift>i"], |b| b.with_view(|v| v.inspect())),
     action("passwords", &[], password_window::open),
-    action("settings", &["<Ctrl>comma"], settings_window::open),
+    action("settings", &["<Ctrl>comma"], |b| settings_window::open(b, "general")),
+    action("extensions", &[], |b| settings_window::open(b, "extensions")),
     action("check-for-updates", &[], |b| b.check_for_updates(true)),
     action("about", &[], |b| dialogs::about(&b.window, &b.logo)),
 ];
@@ -128,10 +130,16 @@ enum Noted {
     Default,
     /// A crash report was sent without asking: the button stops that.
     Sent,
+    /// An extension has something to say, by the key it is known by. It hears of a click by the token.
+    Extension { key: String, token: String },
 }
 
 pub struct Browser {
+    /// Tells it from all other windows there were.
+    pub id: u32,
     window: adw::ApplicationWindow,
+    /// The buttons of extensions. Not there without any.
+    pub extension_bar: gtk::Box,
     pub tabs: adw::TabView,
     pub all: RefCell<Vec<Rc<Tab>>>,
     /// The tab in front, as of when `selected` last ran.
@@ -207,6 +215,7 @@ impl Browser {
                 Self::present(&before);
             }
         }
+        extensions::start(&shared);
         last.expect("there is at least one")
     }
 
@@ -267,6 +276,8 @@ impl Browser {
         }
         let downloads_button = gtk::MenuButton::builder().icon_name("folder-download-symbolic").tooltip_text("Downloads").visible(false).build();
         header.pack_end(&downloads_button);
+        let extension_bar = gtk::Box::builder().visible(false).build();
+        header.pack_end(&extension_bar);
 
         let find_entry = gtk::SearchEntry::builder().placeholder_text("Find in page").width_request(280).build();
         let find_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -306,8 +317,11 @@ impl Browser {
             window.add_css_class("private");
         }
 
+        thread_local!(static NEXT: Cell<u32> = const { Cell::new(1) });
         let browser = Rc::new(Self {
+            id: NEXT.replace(NEXT.get() + 1),
             window,
+            extension_bar,
             tabs,
             all: RefCell::default(),
             front: RefCell::default(),
@@ -340,6 +354,8 @@ impl Browser {
         browser.connect(app);
         browser.connect_tabs();
         browser.connect_downloads();
+        extensions::show_buttons(&browser);
+        extensions::window_event(&browser, "windows.onCreated");
         menu.connect_active_notify(clone!(
             #[weak]
             browser,
@@ -365,8 +381,8 @@ impl Browser {
                 #[weak]
                 browser,
                 move |_| {
-                    if browser.window.is_active() {
-                        browser.shared.used(&browser);
+                    if browser.window.is_active() && browser.shared.used(&browser) {
+                        extensions::window_event(&browser, "windows.onFocusChanged");
                     }
                     browser.settle_keyboard();
                 }
@@ -498,6 +514,7 @@ impl Browser {
             move |tabs, page| {
                 if let Some(tab) = this.tab_of(page)
                     && !tab.is_blank()
+                    && tab.extension().is_none()
                 {
                     this.closed.borrow_mut().push(tab.uri());
                 }
@@ -510,6 +527,9 @@ impl Browser {
             self,
             move |tabs, page, _| {
                 let gone = this.tab_of(page);
+                if let Some(tab) = gone.as_ref().filter(|_| !tabs.is_transferring_page()) {
+                    extensions::closed(&this, tab);
+                }
                 this.all.borrow_mut().retain(|tab| tab.page() != page);
                 if tabs.is_transferring_page() {
                     // Another window is about to get it, or this one again. Until then no page is in
@@ -573,6 +593,7 @@ impl Browser {
                         }
                     }
                     Some(Noted::Crashes(found)) => this.ask_about_crashes(found),
+                    Some(Noted::Extension { token, .. }) => r3dbrowser_core::extensions::api::notice_clicked::<Shared>(&this, &token),
                     Some(Noted::Default) => default_browser::choose(),
                     Some(Noted::Update) => {
                         RESTART.set(true);
@@ -611,6 +632,8 @@ impl Browser {
                 }
                 this.settings.borrow_mut().maximized = window.is_maximized();
                 this.save_settings();
+                this.extensions.close_popup();
+                extensions::window_event(&this, "windows.onRemoved");
                 let shared = this.shared.clone();
                 shared.closed(&this);
                 if !shared.windows.borrow().is_empty() {
@@ -714,6 +737,7 @@ impl Browser {
     pub fn engine(self: &Rc<Self>) -> &Engine {
         self.engine.get_or_init(|| {
             let engine = Engine::new(&self.data.join("webkit"));
+            extensions::attach(self, &engine);
             engine.set_scripts(self.scripts());
             let settings = self.settings.borrow();
             engine.check_spelling(settings.spell_check.then(spelling::languages).as_deref());
@@ -788,13 +812,14 @@ impl Browser {
         }
     }
 
-    /// Runs `act` when a page may load: at once, but for the first milliseconds after WebKit has
-    /// started, while the ad blocker finds its compiled lists.
-    pub fn once_filters_are_read(&self, act: impl FnOnce() + 'static) {
-        match self.blocker.get() {
+    /// Runs `act` when a page may load: at once, but for the first milliseconds after a start, while
+    /// the ad blocker finds its compiled lists and the installed extensions, if there are any, start.
+    pub fn once_pages_may_load(&self, act: impl FnOnce() + 'static) {
+        let shared = self.shared.clone();
+        self.extensions.once_ready(move || match shared.blocker.get() {
             Some(blocker) => blocker.once_read(act),
             None => act(),
-        }
+        });
     }
 
     pub fn tab_of(&self, page: &adw::TabPage) -> Option<Rc<Tab>> {
@@ -863,11 +888,16 @@ impl Browser {
         tab.set_page(page);
         self.all.borrow_mut().push(tab.clone());
         self.save_soon();
+        extensions::created(self, &tab);
         tab
     }
 
-    /// Opens an address in a new tab; an empty one for a blank tab.
+    /// Opens an address in a new tab. An empty one is for a blank tab, or the page of the extension
+    /// that has new tabs.
     pub fn open(self: &Rc<Self>, uri: &str, select: bool) {
+        if uri.is_empty() && extensions::open_new_tab(self, select) {
+            return;
+        }
         let tab = self.add_tab(uri, None);
         if select {
             self.tabs.set_selected_page(tab.page());
@@ -914,11 +944,15 @@ impl Browser {
             self.end_full_screen(); // The page that filled the screen is closed or behind another.
         }
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
+        let another = !self.front.borrow().ptr_eq(&Rc::downgrade(&tab));
         self.note_front(&tab);
         for other in self.all.borrow().iter() {
             other.forms.in_front(Rc::ptr_eq(other, &tab));
         }
         tab.wake();
+        if another {
+            extensions::activated(self, &tab);
+        }
         self.find.set_search_mode(false);
         self.bar.reset(); // What was typed belonged to the tab that was in front.
         self.tab_changed(&tab);
@@ -1045,7 +1079,7 @@ impl Browser {
                 return; // It has closed meanwhile.
             }
             let typing = GtkWindowExt::focus(&this.window).is_some_and(|widget| widget.is::<gtk::Text>());
-            let open = this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
+            let open = this.menu.is_active() || this.downloads_button.is_active() || this.open_tab_menu().is_some() || open_popover(this.extension_bar.upcast_ref()).is_some() || this.about_site.upgrade().is_some_and(|popover| popover.is_mapped());
             // SAFETY: plain Win32 calls.
             unsafe {
                 if open {
@@ -1068,7 +1102,7 @@ impl Browser {
             if this.current().and_then(|tab| tab.view()).is_some_and(|view| view.window() == unsafe { GetFocus() }) {
                 this.menu.popdown();
                 this.downloads_button.popdown();
-                if let Some(menu) = this.open_tab_menu() {
+                for menu in this.open_tab_menu().into_iter().chain(open_popover(this.extension_bar.upcast_ref())) {
                     menu.popdown();
                 }
                 if let Some(popover) = this.about_site.upgrade() {
@@ -1182,9 +1216,14 @@ impl Browser {
             return;
         }
         let key = WidgetExt::display(&self.window).translate_key(message.wParam as u32, gdk::ModifierType::empty(), 0);
-        if let Some(action) = key.and_then(|(key, ..)| command(key, keys::held(message.lParam))) {
-            let this = self.clone();
+        let Some((key, ..)) = key else { return };
+        let (this, held) = (self.clone(), keys::held(message.lParam));
+        if let Some(action) = command(key, held) {
             glib::idle_add_local_once(move || (action.run)(&this));
+        } else if !held.is_empty() && !self.private && !self.extensions.registry.active.borrow().is_empty() {
+            glib::idle_add_local_once(move || {
+                toolbar::press::<Shared>(&this, &this, key, held);
+            });
         }
     }
 
@@ -1194,6 +1233,24 @@ impl Browser {
             return chosen.into();
         }
         glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| glib::home_dir().join("Downloads"))
+    }
+
+    /// A line that an extension wants the user to see.
+    pub fn note_for_extension(self: &Rc<Self>, text: &str, key: &str, token: &str) {
+        // What the browser itself has to ask comes first.
+        if self.note.is_revealed() && matches!(*self.noted.borrow(), Some(Noted::Crashes(_) | Noted::Update)) {
+            return;
+        }
+        self.note_with(text, "Open", Some(Noted::Extension { key: key.into(), token: token.into() }));
+    }
+
+    /// Takes such a line away, if it is still there.
+    pub fn withdraw_note(&self, gone: &str) {
+        let shown = matches!(&*self.noted.borrow(), Some(Noted::Extension { key, .. }) if key == gone);
+        if shown {
+            self.noted.take();
+            self.note.set_revealed(false);
+        }
     }
 
     pub fn notify(self: &Rc<Self>, text: &str, file: Option<&Path>) {
@@ -1440,7 +1497,7 @@ impl Browser {
     /// The tabs of this window, for the next start.
     pub fn to_keep(&self) -> KeptWindow {
         let pages = (0..self.tabs.n_pages()).map(|at| self.tabs.nth_page(at));
-        let tabs: Vec<_> = pages.filter_map(|page| self.tab_of(&page)).filter(|tab| !tab.is_blank()).collect();
+        let tabs: Vec<_> = pages.filter_map(|page| self.tab_of(&page)).filter(|tab| !tab.is_blank() && tab.extension().is_none()).collect();
         let front = self.current().and_then(|now| tabs.iter().position(|tab| Rc::ptr_eq(tab, &now))).unwrap_or(0);
         let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned() };
         (tabs.iter().map(keep).collect(), front as i32)
@@ -1588,7 +1645,7 @@ fn main_menu() -> gio::Menu {
     };
     menu.append_section(None, &section(&[("New Tab", "new-tab"), ("New Window", "new-window"), ("New Private Window", "new-private-window"), ("Reopen Closed Tab", "reopen-tab")]));
     menu.append_section(None, &section(&[("Find in Page", "find"), ("Print…", "print"), ("Zoom In", "zoom-in"), ("Zoom Out", "zoom-out"), ("Reset Zoom", "zoom-reset"), ("Full Screen", "fullscreen")]));
-    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords")]));
+    menu.append_section(None, &section(&[("History", "history"), ("Downloads", "downloads"), ("Passwords", "passwords"), ("Extensions", "extensions")]));
     menu.append_section(None, &section(&[("Settings", "settings"), ("Developer Tools", "inspect"), ("Check for Updates", "check-for-updates"), ("About R3DBrowser", "about")]));
     menu
 }

@@ -166,6 +166,19 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture private_windows_forget
+      - name: Test that extensions run
+        # Fails with a WebKit built without our 0024-what-extensions-need.patch, as everything does then.
+        working-directory: windows
+        timeout-minutes: 10
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture extensions_run
+      - name: Test that a store's page adds an extension
+        working-directory: windows
+        timeout-minutes: 10
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_store_page_adds_an_extension
       - name: Test that content rules block a request
         # Fails with WebKit's own build, which has content rule lists switched off: the ad blocker
         # needs the build of ours that webkit-build.txt names.

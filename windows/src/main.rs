@@ -9,6 +9,7 @@ mod crash;
 mod default_browser;
 mod dialogs;
 mod downloads;
+mod extensions;
 mod fingerprint;
 mod icons;
 mod import;

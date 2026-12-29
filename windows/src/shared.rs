@@ -27,6 +27,7 @@ pub struct Shared {
     /// Empty while no account is signed in.
     pub sync: crate::sync::Sync,
     pub engine: OnceCell<Engine>,
+    pub extensions: crate::extensions::State,
     /// Starts with WebKit. Absent with a WebKit that cannot block, as its own build for Windows.
     pub blocker: OnceCell<Rc<Blocker>>,
     /// The script of fingerprint.rs. Made once, so that a site reads the same all session.
@@ -80,6 +81,7 @@ impl Shared {
             vault: OnceCell::new(),
             sync: Default::default(),
             engine: OnceCell::new(),
+            extensions: Default::default(),
             blocker: OnceCell::new(),
             protection: OnceCell::new(),
             dark: RefCell::default(),
@@ -107,12 +109,14 @@ impl Shared {
         self.windows.borrow().iter().filter(|window| !std::ptr::eq(&***window, this)).cloned().collect()
     }
 
-    pub fn used(&self, window: &Rc<Browser>) {
+    /// Notes that the user is in this window now. Returns whether they were in another one before.
+    pub fn used(&self, window: &Rc<Browser>) -> bool {
         let mut windows = self.windows.borrow_mut();
-        if let Some(at) = windows.iter().position(|other| Rc::ptr_eq(other, window)) {
-            let window = windows.remove(at);
-            windows.push(window);
-        }
+        let Some(at) = windows.iter().position(|other| Rc::ptr_eq(other, window)) else { return false };
+        let new = at + 1 < windows.len();
+        let window = windows.remove(at);
+        windows.push(window);
+        new
     }
 
     /// Forgets a window that closes, and all that the private ones know once the last of them does.
@@ -126,6 +130,9 @@ impl Shared {
             self.save_tabs();
         }
         self.windows.borrow_mut().retain(|other| !Rc::ptr_eq(other, window));
+        if self.windows.borrow().is_empty() {
+            self.extensions.end();
+        }
         if window.private
             && !self.windows.borrow().iter().any(|other| other.private)
             && let Some(engine) = self.engine.get()

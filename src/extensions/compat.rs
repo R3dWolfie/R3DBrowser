@@ -191,7 +191,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
             _ => "",
         };
         if !seed.is_empty() {
-            let sender = rt.page_view(&app, rt.options().context("Probe needs an options page")?, None)?;
+            let sender = rt.page_view(&app, rt.options().context("Probe needs an options page")?, ())?;
             pause(1500).await;
             out["seed"] = eval(&sender, None, seed).await;
         }

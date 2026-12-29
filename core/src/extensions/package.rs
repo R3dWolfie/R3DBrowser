@@ -51,7 +51,16 @@ pub fn safe(path: &str) -> bool {
     path.len() <= 1024
         && !path.contains(['\\', ':', '\0'])
         && path.split('/').count() <= 64
-        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && path.split('/').all(|part| !matches!(part, "" | "." | "..") && (!cfg!(windows) || plain_on_windows(part)))
+}
+
+/// Whether a file of this name is the one it says on Windows: a dot or space at the end is dropped
+/// there, and some names are those of devices, whatever comes after a dot.
+fn plain_on_windows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
+    !name.ends_with(['.', ' ']) && !device
 }
 
 fn regular(path: &Path) -> Result<File> {
@@ -62,7 +71,12 @@ fn regular(path: &Path) -> Result<File> {
 pub fn bytes(dir: &Path, path: &str) -> Result<Vec<u8>> {
     ensure!(safe(path), "Invalid extension path");
     let file = dir.join(path);
-    ensure!(file.canonicalize()?.starts_with(dir.canonicalize()?), "Path outside extension");
+    let (found, root) = (file.canonicalize()?, dir.canonicalize()?);
+    ensure!(found.starts_with(&root), "Path outside extension");
+    // Windows finds a file by other names too: in capitals, or shortened. What is public is
+    // decided by name, so there is only the one.
+    #[cfg(windows)]
+    ensure!(found.strip_prefix(&root)?.to_str().is_some_and(|name| name.replace('\\', "/") == path), "No such file in the extension");
     let mut bytes = vec![];
     regular(&file)?.take(FILE + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= FILE, "Extension file too large");
@@ -545,6 +559,16 @@ mod tests {
         }
         assert!(Staged::prepare(data.path(), Source::Download(archive("manifest.json", b"{}"))).is_err());
         assert_eq!(installed(data.path())[0].id, id);
+    }
+
+    #[test]
+    fn names_that_mean_something_else_on_windows_are_told_apart() {
+        for name in ["aux.js", "CON", "nul.tar.gz", "com1", "lpt9.txt", "file.", "file ", ".. ", "..."] {
+            assert!(!plain_on_windows(name), "{name}");
+        }
+        for name in ["auxiliary.js", "console.js", "icon.png", ".hidden", "com.js", "comma.js", "ü ber.html"] {
+            assert!(plain_on_windows(name), "{name}");
+        }
     }
 
     #[test]

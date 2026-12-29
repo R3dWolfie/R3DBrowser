@@ -468,7 +468,7 @@ fn here(app: &App, id: u32, view: &WebView) -> Option<gtk::Widget> {
 // ---- Popups and options ----
 
 fn popup(app: &Rc<App>, browser: &Rc<Browser>, rt: &Rc<Runtime>, path: &str) -> Result<()> {
-    let view = rt.page_view(app, path, None)?;
+    let view = rt.page_view(app, path, ())?;
     view.set_size_request(400, 640);
     // Popups say how wide they are only by not fitting.
     view.connect_load_changed(|view, event| {
@@ -493,7 +493,7 @@ fn popup(app: &Rc<App>, browser: &Rc<Browser>, rt: &Rc<Runtime>, path: &str) -> 
 
 /// Shows the extension's options in the window that `parent` is in.
 fn show_options(app: &Rc<App>, rt: &Rc<Runtime>, parent: &gtk::Widget) -> Result<()> {
-    let view = rt.page_view(app, rt.options().context("No options page")?, None)?;
+    let view = rt.page_view(app, rt.options().context("No options page")?, ())?;
     let bar = adw::ToolbarView::builder().content(&view).build();
     bar.add_top_bar(&adw::HeaderBar::new());
     let dialog = adw::Dialog::builder().title(&rt.name).content_width(760).content_height(600).child(&bar).build();

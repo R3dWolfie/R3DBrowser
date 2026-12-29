@@ -8,10 +8,11 @@ use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int, c_longlong, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use r3dbrowser_core::consent;
 use r3dbrowser_core::settings::Autoplay;
+use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
@@ -59,8 +60,15 @@ api! {
     WKWebsiteDataStoreCreateWithConfiguration(Ref) -> Ref;
     WKWebsiteDataStoreCreateNonPersistentDataStore() -> Ref;
     WKWebsiteDataStoreEnableDefaultNetworkProxySettings(Ref);
+    WKWebsiteDataStoreGetHTTPCookieStore(Ref) -> Ref;
+    WKHTTPCookieStoreGetCookies(Ref, Ref, *mut c_void, extern "C" fn(*const extension::RawCookie, usize, *mut c_void));
+    WKHTTPCookieStoreSetCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
+    WKHTTPCookieStoreDeleteCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
+    WKHTTPCookieStoreObserveChanges(Ref, Info, extern "C" fn(Info));
     WKContextConfigurationCreate() -> Ref;
     WKContextCreateWithConfiguration(Ref) -> Ref;
+    WKContextRegisterURLSchemeAsSecure(Ref, Ref);
+    WKContextRegisterURLSchemeAsCORSEnabled(Ref, Ref);
     WKPreferencesCreate() -> Ref;
     WKPreferencesSetMediaCapabilitiesEnabled(Ref, bool);
     WKPreferencesSetDeveloperExtrasEnabled(Ref, bool);
@@ -73,11 +81,16 @@ api! {
     WKPageConfigurationSetContext(Ref, Ref);
     WKPageConfigurationSetPreferences(Ref, Ref);
     WKPageConfigurationSetUserContentController(Ref, Ref);
+    WKPageConfigurationSetURLSchemeHandler(Ref, Ref, extern "C" fn(Ref, Ref, Ref, Ref, Info), Info);
+    WKPageConfigurationSetCORSDisablingPatterns(Ref, Ref);
+    WKPageConfigurationSetOverrideContentSecurityPolicy(Ref, Ref);
+    WKURLSchemeTaskFinish(Ref, c_int, Ref, Ref, *const u8, usize);
+    WKURLSchemeTaskFail(Ref);
     WKUserContentControllerCreate() -> Ref;
     WKUserContentControllerAddUserScript(Ref, Ref);
-    WKUserContentControllerRemoveAllUserScripts(Ref);
-    WKUserContentControllerAddUserStyleSheet(Ref, Ref);
-    WKUserContentControllerRemoveAllUserStyleSheets(Ref);
+    WKUserContentControllerRemoveUserScript(Ref, Ref);
+    WKUserContentControllerAddStyleSheet(Ref, Ref);
+    WKUserContentControllerRemoveStyleSheet(Ref, Ref);
     WKPageSetUseDarkAppearance(Ref, bool);
     WKUserContentControllerAddUserContentFilter(Ref, Ref);
     WKUserContentControllerRemoveAllUserContentFilters(Ref);
@@ -86,14 +99,32 @@ api! {
     WKUserContentExtensionStoreLookup(Ref, Ref, *const c_void, extern "C" fn(Ref, u32, *const c_void));
     WKUserScriptCreateWithSource(Ref, c_int, bool) -> Ref;
     WKUserScriptCreateWithSourceInWorld(Ref, c_int, bool, Ref) -> Ref;
+    WKUserScriptCreateForPages(Ref, c_int, bool, Ref, Ref, Ref) -> Ref;
+    WKUserStyleSheetCreateForPages(Ref, bool, bool, Ref, Ref, Ref) -> Ref;
+    WKUserContentControllerAddScriptMessageHandler(Ref, Ref, extern "C" fn(Ref, Ref, Info), Info);
     WKUserContentControllerAddScriptMessageHandlerInWorld(Ref, Ref, Ref, extern "C" fn(Ref, Ref, Info), Info);
+    WKUserContentControllerRemoveScriptMessageHandlerInWorld(Ref, Ref, Ref);
     WKPageCallAsyncJavaScriptInWorld(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
+    WKPageCallAsyncJavaScriptWithoutUserGesture(Ref, Ref, Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
+    WKPageEvaluateJavaScriptInMainFrame(Ref, Ref, *mut c_void, extern "C" fn(Ref, Ref, *mut c_void));
     WKScriptMessageGetBody(Ref) -> Ref;
     WKScriptMessageGetFrameInfo(Ref) -> Ref;
     WKFrameInfoGetPage(Ref) -> Ref;
     WKFrameInfoCopySecurityOrigin(Ref) -> Ref;
     WKGetTypeID(Ref) -> u32;
     WKStringGetTypeID() -> u32;
+    WKBooleanGetTypeID() -> u32;
+    WKBooleanGetValue(Ref) -> bool;
+    WKDoubleGetTypeID() -> u32;
+    WKDoubleGetValue(Ref) -> f64;
+    WKArrayGetTypeID() -> u32;
+    WKArrayGetSize(Ref) -> usize;
+    WKArrayGetItemAtIndex(Ref, usize) -> Ref;
+    WKMutableArrayCreate() -> Ref;
+    WKArrayAppendItem(Ref, Ref);
+    WKDictionaryGetTypeID() -> u32;
+    WKDictionaryCopyKeys(Ref) -> Ref;
+    WKDictionaryGetItemForKey(Ref, Ref) -> Ref;
     WKMutableDictionaryCreate() -> Ref;
     WKDictionarySetItem(Ref, Ref, Ref) -> bool;
     WKViewCreate(RECT, Ref, HWND) -> Ref;
@@ -111,6 +142,19 @@ api! {
     WKPageSetCustomBackingScaleFactor(Ref, f64);
     WKPageForceRepaint(Ref, *const c_void, extern "C" fn(Ref, *const c_void));
     WKPageLoadURL(Ref, Ref);
+    WKPageLoadURLRequest(Ref, Ref);
+    WKPageObserveResourceLoads(Ref, Option<extern "C" fn(*const extension::RawLoad, Info)>, Info);
+    WKPageSetPageContextMenuClient(Ref, *const extension::ContextMenuClient);
+    WKContextMenuItemCreateAsAction(u32, Ref, bool) -> Ref;
+    WKContextMenuItemCreateAsCheckableAction(u32, Ref, bool, bool) -> Ref;
+    WKContextMenuItemCreateAsSubmenu(Ref, bool, Ref) -> Ref;
+    WKContextMenuItemSeparatorItem() -> Ref;
+    WKContextMenuItemGetTag(Ref) -> u32;
+    WKContextMenuItemGetEnabled(Ref) -> bool;
+    WKHitTestResultCopyAbsoluteLinkURL(Ref) -> Ref;
+    WKHitTestResultCopyAbsoluteImageURL(Ref) -> Ref;
+    WKHitTestResultCopyAbsoluteMediaURL(Ref) -> Ref;
+    WKHitTestResultIsContentEditable(Ref) -> bool;
     WKPageStopLoading(Ref);
     WKPageReload(Ref);
     WKPageReloadFromOrigin(Ref);
@@ -140,7 +184,14 @@ api! {
     WKNavigationResponseCanShowMIMEType(Ref) -> bool;
     WKNavigationActionShouldPerformDownload(Ref) -> bool;
     WKNavigationActionCopyRequest(Ref) -> Ref;
+    WKNavigationActionCopyTargetFrameInfo(Ref) -> Ref;
+    WKNavigationActionHasUnconsumedUserGesture(Ref) -> bool;
+    WKNavigationActionIsRedirect(Ref) -> bool;
+    WKURLRequestCreateWithWKURL(Ref) -> Ref;
     WKURLRequestCopyURL(Ref) -> Ref;
+    WKURLRequestCopyHTTPMethod(Ref) -> Ref;
+    WKURLRequestCopyHTTPHeaderField(Ref, Ref) -> Ref;
+    WKURLRequestCopySettingHTTPHeaderField(Ref, Ref, Ref) -> Ref;
     WKWebsitePoliciesCreate() -> Ref;
     WKWebsitePoliciesSetAutoplayPolicy(Ref, u32);
     WKWebsitePoliciesSetContentBlockersEnabled(Ref, bool);
@@ -150,6 +201,7 @@ api! {
     WKNavigationResponseCopyFrameInfo(Ref) -> Ref;
     WKFrameInfoGetIsMainFrame(Ref) -> bool;
     WKFramePolicyListenerUse(Ref);
+    WKFramePolicyListenerIgnore(Ref);
     WKFramePolicyListenerUseWithPolicies(Ref, Ref);
     WKFramePolicyListenerDownload(Ref);
     WKDownloadSetClient(Ref, *const DownloadClient);
@@ -189,10 +241,19 @@ macro_rules! wk {
     };
 }
 
+// The path is for the example, which takes this file from here.
+#[path = "webkit/extension.rs"]
+pub mod extension;
+
 /// A reference this program has to give back.
 struct Owned(Ref);
 
 impl Owned {
+    /// One more to something that is only lent.
+    fn also(lent: Ref) -> Self {
+        Self(wk!(WKRetain(lent)))
+    }
+
     /// For closures: one that says `.0` would copy the pointer and leave the reference behind.
     fn get(&self) -> Ref {
         self.0
@@ -243,11 +304,11 @@ struct NavigationClient {
     did_redirect: Unused,
     did_fail_provisional: extern "C" fn(Ref, Ref, Ref, Ref, Info),
     did_commit: extern "C" fn(Ref, Ref, Ref, Info),
-    did_finish: Unused,
+    did_finish: extern "C" fn(Ref, Ref, Ref, Info),
     did_fail: extern "C" fn(Ref, Ref, Ref, Ref, Info),
     did_fail_in_subframe: Unused,
     did_finish_document: Unused,
-    did_same_document: Unused,
+    did_same_document: extern "C" fn(Ref, Ref, u32, Ref, Info),
     rendering_progress: Unused,
     can_authenticate: Unused,
     did_receive_challenge: extern "C" fn(Ref, Ref, Info),
@@ -355,8 +416,24 @@ pub trait Events {
     fn started(&self);
     /// A page has begun to arrive and takes the place of the one before.
     fn arrived(&self);
+    /// The page is there with all it asked for.
+    fn finished(&self) {}
+    /// It went to another address without loading.
+    fn moved(&self) {}
     /// The page at the address did not load.
     fn failed(&self, uri: &str, code: i32, why: &str);
+    /// Whether the page, or a frame of it, may go to an address, which may also turn out a download.
+    fn may_go(&self, _to: &Going) -> bool {
+        true
+    }
+    /// What the page asks for, while `View::observe` has it told.
+    fn loads(&self, _load: extension::Load) {}
+    /// What goes into the menu that is opened on the page, after WebKit's own lines.
+    fn menu(&self, _hit: &extension::Hit) -> Vec<extension::Line> {
+        vec![]
+    }
+    /// One of those was chosen, by its number.
+    fn menu_chosen(&self, _number: usize) {}
     fn crashed(&self);
     /// The page wants a window of its own: build it with `View::for_page`.
     fn new_page(&self, configuration: Ref) -> Option<Rc<View>>;
@@ -390,6 +467,29 @@ pub trait Events {
     fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)>;
 }
 
+/// An address a page is about to go to.
+pub struct Going<'a> {
+    pub uri: &'a str,
+    /// The page itself goes there, not a frame in it.
+    pub whole_page: bool,
+    /// The server sent the page there.
+    pub redirect: bool,
+    /// The user clicked or pressed something for it.
+    pub clicked: bool,
+    request: Ref,
+}
+
+impl Going<'_> {
+    pub fn method(&self) -> String {
+        text_of(Owned(wk!(WKURLRequestCopyHTTPMethod(self.request))).0)
+    }
+
+    /// A header of the request, if it has it.
+    pub fn header(&self, name: &str) -> Option<String> {
+        Some(text_of(Owned(wk!(WKURLRequestCopyHTTPHeaderField(self.request, string(name).0))).0)).filter(|value| !value.is_empty())
+    }
+}
+
 pub struct SiteRules {
     /// Whether it may start video and sound by itself.
     pub autoplay: Autoplay,
@@ -420,6 +520,7 @@ thread_local! {
     static TABS: RefCell<HashMap<usize, Rc<dyn Events>>> = RefCell::default();
     /// Which of them a page of WebKit's belongs to.
     static PAGES: RefCell<HashMap<Ref, usize>> = RefCell::default();
+    static VIEWS: RefCell<HashMap<usize, Weak<View>>> = RefCell::default();
     static NEXT: Cell<usize> = const { Cell::new(1) };
     static DOWNLOADS: RefCell<HashMap<Ref, Rc<dyn Progress>>> = RefCell::default();
 }
@@ -465,7 +566,15 @@ extern "C" fn playing_audio_changed(_: Ref, info: Info) {
     changed(info);
 }
 
+/// Notes whether the page is loading, before anyone is told of it.
+fn set_loading(info: Info, loading: bool) {
+    if let Some(view) = View::by_id(info.addr()) {
+        view.loading.set(loading);
+    }
+}
+
 extern "C" fn did_start(_: Ref, _: Ref, _: Ref, info: Info) {
+    set_loading(info, true);
     if let Some(tab) = tab(info) {
         tab.started();
     }
@@ -477,7 +586,21 @@ extern "C" fn did_commit(_: Ref, _: Ref, _: Ref, info: Info) {
     }
 }
 
+extern "C" fn did_finish(_: Ref, _: Ref, _: Ref, info: Info) {
+    set_loading(info, false);
+    if let Some(tab) = tab(info) {
+        tab.finished();
+    }
+}
+
+extern "C" fn did_same_document(_: Ref, _: Ref, _: u32, _: Ref, info: Info) {
+    if let Some(tab) = tab(info) {
+        tab.moved();
+    }
+}
+
 extern "C" fn did_fail(_: Ref, _: Ref, error: Ref, _: Ref, info: Info) {
+    set_loading(info, false);
     if let Some(tab) = tab(info) {
         let uri = url_text(Owned(wk!(WKErrorCopyFailingURL(error))).0);
         let why = text_of(Owned(wk!(WKErrorCopyLocalizedDescription(error))).0);
@@ -486,17 +609,29 @@ extern "C" fn did_fail(_: Ref, _: Ref, error: Ref, _: Ref, info: Info) {
 }
 
 extern "C" fn did_crash(_: Ref, info: Info) {
+    set_loading(info, false);
     if let Some(tab) = tab(info) {
         tab.crashed();
     }
 }
 
 extern "C" fn decide_action(_: Ref, action: Ref, listener: Ref, _: Ref, info: Info) {
+    let request = Owned(wk!(WKNavigationActionCopyRequest(action)));
+    let uri = url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0);
+    let frame = Owned(wk!(WKNavigationActionCopyTargetFrameInfo(action))); // None for a new window.
+    let to = Going {
+        uri: &uri,
+        whole_page: !frame.0.is_null() && wk!(WKFrameInfoGetIsMainFrame(frame.0)),
+        redirect: wk!(WKNavigationActionIsRedirect(action)),
+        clicked: wk!(WKNavigationActionHasUnconsumedUserGesture(action)),
+        request: request.0,
+    };
+    if tab(info).is_some_and(|tab| !tab.may_go(&to)) {
+        return wk!(WKFramePolicyListenerIgnore(listener));
+    }
     if wk!(WKNavigationActionShouldPerformDownload(action)) {
         return wk!(WKFramePolicyListenerDownload(listener)); // A link with "download".
     }
-    let request = Owned(wk!(WKNavigationActionCopyRequest(action)));
-    let uri = url_text(Owned(wk!(WKURLRequestCopyURL(request.0))).0);
     let rules = tab(info).map(|tab| tab.rules(&uri)).unwrap_or(SiteRules { autoplay: Autoplay::BlockAudio, blocks_ads: true });
     // kWKWebsiteAutoplayPolicyAllow, -AllowWithoutSound and -Deny.
     let autoplay = match rules.autoplay {
@@ -693,13 +828,35 @@ extern "C" fn popup_seen(message: Ref, reply: Ref, _: Info) {
     wk!(WKCompletionListenerComplete(reply, answer.as_ref().map_or(null(), |answer| answer.0)));
 }
 
-type Called = Box<dyn FnOnce(Option<String>)>;
+type Called = Box<dyn FnOnce(Option<Value>)>;
 
 extern "C" fn called(result: Ref, _: Ref, done: *mut c_void) {
     // SAFETY: the pointer `View::call` made, which WebKit hands back exactly once.
     let done = unsafe { Box::from_raw(done.cast::<Called>()) };
-    let text = !result.is_null() && wk!(WKGetTypeID(result)) == wk!(WKStringGetTypeID());
-    done(text.then(|| text_of(result)));
+    done((!result.is_null()).then(|| value_of(result)));
+}
+
+/// What a script returned. WebKit leaves out what is null or undefined in a list or an object.
+fn value_of(object: Ref) -> Value {
+    let kind = wk!(WKGetTypeID(object));
+    let items = |list: Ref| (0..wk!(WKArrayGetSize(list))).map(move |at| wk!(WKArrayGetItemAtIndex(list, at)));
+    if kind == wk!(WKStringGetTypeID()) {
+        json!(text_of(object))
+    } else if kind == wk!(WKBooleanGetTypeID()) {
+        json!(wk!(WKBooleanGetValue(object)))
+    } else if kind == wk!(WKDoubleGetTypeID()) {
+        // JSON tells whole numbers from others, and JavaScript does not.
+        let number = wk!(WKDoubleGetValue(object));
+        if number.fract() == 0.0 && number.abs() < 9e15 { json!(number as i64) } else { json!(number) }
+    } else if kind == wk!(WKArrayGetTypeID()) {
+        items(object).map(value_of).collect()
+    } else if kind == wk!(WKDictionaryGetTypeID()) {
+        let keys = Owned(wk!(WKDictionaryCopyKeys(object)));
+        let entries = items(keys.0).map(|key| (text_of(key), value_of(wk!(WKDictionaryGetItemForKey(object, key)))));
+        Value::Object(entries.collect())
+    } else {
+        Value::Null
+    }
 }
 
 /// What our scripts are to do in every page.
@@ -713,15 +870,81 @@ pub struct Scripts<'a> {
     pub dark: Option<String>,
 }
 
+/// What is added to every page: scripts, style sheets, and rules for what it may load. Ordinary
+/// tabs have one of these, and private ones another that never has anything of an extension.
+struct Contents {
+    ordinary: Owned,
+    private: RefCell<Option<Owned>>,
+    /// The browser's own scripts and style sheets, for both.
+    ours: RefCell<Vec<extension::Piece>>,
+    /// What shows a button on the pages of the extension stores, for both.
+    store_button: RefCell<Option<extension::Piece>>,
+    /// The rule lists of the ad blocker, for both, and those of extensions.
+    lists: RefCell<Vec<RuleList>>,
+    extensions: RefCell<Vec<RuleList>>,
+}
+
+impl Contents {
+    /// What a page is given at first: the ways its scripts of ours reach the browser.
+    fn new_controller() -> Owned {
+        let content = Owned(wk!(WKUserContentControllerCreate()));
+        for (name, world, heard) in [(WORLD, WORLD, posted as extern "C" fn(Ref, Ref, Info)), (consent::HANDLER, consent::WORLD, popup_seen)] {
+            wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, string(name).0, string(world).0, heard, null()));
+        }
+        content
+    }
+
+    /// Calls `act` with what the ordinary pages have, and with what the private ones do, if there are any.
+    fn each(&self, act: impl Fn(Ref, bool)) {
+        act(self.ordinary.0, false);
+        if let Some(private) = &*self.private.borrow() {
+            act(private.0, true);
+        }
+    }
+
+    fn set_ours(&self, pieces: Vec<extension::Piece>) {
+        let before = self.ours.replace(pieces);
+        let now = self.ours.borrow();
+        self.each(|content, _| {
+            before.iter().for_each(|piece| piece.remove(content));
+            now.iter().for_each(|piece| piece.add(content));
+        });
+    }
+
+    /// Puts the rule lists to work as they are now, in the pages that are open too.
+    fn apply_lists(&self) {
+        let (lists, extensions) = (self.lists.borrow(), self.extensions.borrow());
+        self.each(|content, private| {
+            wk!(WKUserContentControllerRemoveAllUserContentFilters(content));
+            let extensions = extensions.iter().filter(|_| !private);
+            lists.iter().chain(extensions).for_each(|list| wk!(WKUserContentControllerAddUserContentFilter(content, list.0.0)));
+        });
+    }
+
+    fn add_private(&self) -> Ref {
+        let content = Self::new_controller();
+        if let Some(button) = &*self.store_button.borrow() {
+            extension::add_store_button(content.0, button);
+        }
+        self.ours.borrow().iter().for_each(|piece| piece.add(content.0));
+        let page = content.0;
+        self.private.replace(Some(content));
+        self.apply_lists();
+        page
+    }
+}
+
 /// What all pages share: cookies, caches and the pool of page processes.
 pub struct Engine {
     configuration: Owned,
+    /// The cookies and site data of ordinary tabs.
+    store: Owned,
     context: Owned,
     preferences: Owned,
     /// The same with cookies and site data that are only ever in memory, while there is a private window.
     private: RefCell<Option<Owned>>,
-    /// What is added to every page. A page that another one opens gets the same one.
-    content: Owned,
+    /// A page that another one opens gets the same as that one.
+    contents: Rc<Contents>,
 }
 
 impl Engine {
@@ -742,6 +965,9 @@ impl Engine {
 
         let context = Owned(wk!(WKContextConfigurationCreate()));
         let context = Owned(wk!(WKContextCreateWithConfiguration(context.0)));
+        let scheme = string(extension::SCHEME);
+        wk!(WKContextRegisterURLSchemeAsSecure(context.0, scheme.0));
+        wk!(WKContextRegisterURLSchemeAsCORSEnabled(context.0, scheme.0));
         let preferences = Owned(wk!(WKPreferencesCreate()));
         wk!(WKPreferencesSetMediaCapabilitiesEnabled(preferences.0, false)); // As WebKit's own sample does.
         wk!(WKPreferencesSetDeveloperExtrasEnabled(preferences.0, true));
@@ -749,21 +975,35 @@ impl Engine {
         wk!(WKPreferencesSetFullScreenEnabled(preferences.0, true));
         wk!(WKPreferencesSetAsynchronousSpellCheckingEnabled(preferences.0, true)); // Typing does not wait for it.
 
-        let content = Owned(wk!(WKUserContentControllerCreate()));
-        let configuration = Self::configure(&store, &context, &preferences, &content);
-        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, string(WORLD).0, string(WORLD).0, posted, null()));
-        let (handler, world) = (string(consent::HANDLER), string(consent::WORLD));
-        wk!(WKUserContentControllerAddScriptMessageHandlerInWorld(content.0, handler.0, world.0, popup_seen, null()));
-        Self { configuration, context, preferences, private: RefCell::default(), content }
+        let content = Contents::new_controller();
+        let configuration = Self::configure(&store, &context, &preferences, content.0);
+        // Private pages do not have it: extensions are not there for them.
+        extension::serve_files(&configuration);
+        let contents = Contents {
+            ordinary: content,
+            private: RefCell::default(),
+            ours: RefCell::default(),
+            store_button: RefCell::default(),
+            lists: RefCell::default(),
+            extensions: RefCell::default(),
+        };
+        Self { configuration, store, context, preferences, private: RefCell::default(), contents: Rc::new(contents) }
     }
 
-    fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: &Owned) -> Owned {
+    fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: Ref) -> Owned {
         let configuration = Owned(wk!(WKPageConfigurationCreate()));
         wk!(WKPageConfigurationSetWebsiteDataStore(configuration.0, store.0));
         wk!(WKPageConfigurationSetContext(configuration.0, context.0));
         wk!(WKPageConfigurationSetPreferences(configuration.0, preferences.0));
-        wk!(WKPageConfigurationSetUserContentController(configuration.0, content.0));
+        wk!(WKPageConfigurationSetUserContentController(configuration.0, content));
         configuration
+    }
+
+    /// Cookies and site data that are only ever in memory.
+    fn passing_store() -> Owned {
+        let store = Owned(wk!(WKWebsiteDataStoreCreateNonPersistentDataStore()));
+        wk!(WKWebsiteDataStoreEnableDefaultNetworkProxySettings(store.0));
+        store
     }
 
     fn configuration(&self, private: bool) -> Ref {
@@ -771,9 +1011,8 @@ impl Engine {
             return self.configuration.0;
         }
         self.private.borrow_mut().get_or_insert_with(|| {
-            let store = Owned(wk!(WKWebsiteDataStoreCreateNonPersistentDataStore()));
-            wk!(WKWebsiteDataStoreEnableDefaultNetworkProxySettings(store.0));
-            Self::configure(&store, &self.context, &self.preferences, &self.content)
+            let content = self.contents.add_private();
+            Self::configure(&Self::passing_store(), &self.context, &self.preferences, content)
         }).0
     }
 
@@ -785,61 +1024,62 @@ impl Engine {
     /// Forgets the cookies and site data of private windows. For when the last one has closed.
     pub fn forget_private(&self) {
         self.private.take();
+        self.contents.private.take();
     }
 
     /// Gives the documents that are made from now on our scripts. Not a page that is there already.
     pub fn set_scripts(&self, scripts: Scripts) {
-        wk!(WKUserContentControllerRemoveAllUserScripts(self.content.0));
-        let add = |source: &str, main_frame_only| {
-            let script = Owned(wk!(WKUserScriptCreateWithSource(string(source).0, AT_DOCUMENT_START, main_frame_only)));
-            wk!(WKUserContentControllerAddUserScript(self.content.0, script.0));
-        };
-        // A script added this way runs on every site, so it looks itself where it is.
-        add(include_str!("youtube.js"), true);
-        let icon = Owned(wk!(WKUserScriptCreateWithSourceInWorld(string(include_str!("icon.js")).0, AT_DOCUMENT_END, true, string(WORLD).0)));
-        wk!(WKUserContentControllerAddUserScript(self.content.0, icon.0));
+        use extension::Piece;
+        let mut ours = vec![
+            // A script added this way runs on every site, so it looks itself where it is.
+            Piece::script(include_str!("youtube.js"), AT_DOCUMENT_START, true, None),
+            Piece::script(include_str!("icon.js"), AT_DOCUMENT_END, true, Some(WORLD)),
+            // Finds login forms, in the page itself and not in what it embeds.
+            Piece::script(include_str!("../../src/page.js"), AT_DOCUMENT_END, true, Some(WORLD)),
+        ];
         if scripts.block_ads {
             let source = include_str!("../../src/youtube.js");
-            add(&format!("if (/(^|\\.)youtube(-nocookie)?\\.com$/.test(location.hostname)) {{\n{source}\n}}"), false);
+            let source = format!("if (/(^|\\.)youtube(-nocookie)?\\.com$/.test(location.hostname)) {{\n{source}\n}}");
+            ours.push(Piece::script(&source, AT_DOCUMENT_START, false, None));
         }
         if scripts.reject_cookies {
             // Every frame: some platforms show their pop-up in one of their own.
-            let source = string(&format!("if (/^https?:$/.test(location.protocol)) {}", consent::script()));
-            let script = Owned(wk!(WKUserScriptCreateWithSourceInWorld(source.0, AT_DOCUMENT_START, false, string(consent::WORLD).0)));
-            wk!(WKUserContentControllerAddUserScript(self.content.0, script.0));
+            let source = format!("if (/^https?:$/.test(location.protocol)) {}", consent::script());
+            ours.push(Piece::script(&source, AT_DOCUMENT_START, false, Some(consent::WORLD)));
         }
-        // Finds login forms, in the page itself and not in what it embeds.
-        let forms = string(include_str!("../../src/page.js"));
-        let forms = Owned(wk!(WKUserScriptCreateWithSourceInWorld(forms.0, AT_DOCUMENT_END, true, string(WORLD).0)));
-        wk!(WKUserContentControllerAddUserScript(self.content.0, forms.0));
         if let Some(protection) = scripts.protection {
-            add(protection, false);
+            ours.push(Piece::script(protection, AT_DOCUMENT_START, false, None));
         }
-        wk!(WKUserContentControllerRemoveAllUserStyleSheets(self.content.0));
         if let Some(dark) = scripts.dark {
             // Every frame, and before the page's first script: it is looked at before it is drawn.
-            let dark = Owned(wk!(WKUserScriptCreateWithSourceInWorld(string(&dark).0, AT_DOCUMENT_START, false, string(WORLD).0)));
-            wk!(WKUserContentControllerAddUserScript(self.content.0, dark.0));
-            wk!(WKUserContentControllerAddUserStyleSheet(self.content.0, string(r3dbrowser_core::dark::STYLE).0));
+            ours.push(Piece::script(&dark, AT_DOCUMENT_START, false, Some(WORLD)));
+            ours.push(Piece::sheet(r3dbrowser_core::dark::STYLE));
         }
+        self.contents.set_ours(ours);
     }
 
     /// The rule lists compiled into `folder`, to put to work in every page. Nothing with a build
     /// of WebKit that has content rule lists switched off, as WebKit's own for Windows has.
     pub fn rules(&self, folder: &Path) -> Option<Rules> {
         let store = Owned(wk!(WKUserContentExtensionStoreCreate(string(&folder.to_string_lossy()).0)));
-        (!store.0.is_null()).then(|| Rules { store, content: Owned(wk!(WKRetain(self.content.0))) })
+        (!store.0.is_null()).then(|| Rules { store, contents: self.contents.clone() })
     }
 }
 
 /// A compiled rule list. WebKit maps its file into memory and shares it with every page process.
 pub struct RuleList(Owned);
 
+impl Clone for RuleList {
+    fn clone(&self) -> Self {
+        Self(Owned::also(self.0.0))
+    }
+}
+
 /// Content rule lists, the engine of the ad blocker: what pages may not load or show, compiled by
 /// WebKit into a format of its own, one file a list.
 pub struct Rules {
     store: Owned,
-    content: Owned,
+    contents: Rc<Contents>,
 }
 
 type Found = Box<dyn FnOnce(Option<RuleList>)>;
@@ -869,12 +1109,16 @@ impl Rules {
         wk!(WKUserContentExtensionStoreLookup(self.store.0, string(name).0, Self::asked(done), found));
     }
 
-    /// Puts these lists and no others to work, in the pages that are open too.
+    /// Puts these lists and no others of the browser's to work, in the pages that are open too.
     pub fn set<'a>(&self, lists: impl IntoIterator<Item = &'a RuleList>) {
-        wk!(WKUserContentControllerRemoveAllUserContentFilters(self.content.0));
-        for list in lists {
-            wk!(WKUserContentControllerAddUserContentFilter(self.content.0, list.0.0));
-        }
+        self.contents.lists.replace(lists.into_iter().cloned().collect());
+        self.contents.apply_lists();
+    }
+
+    /// The same for those of extensions, which are not for private pages.
+    pub fn set_for_extensions(&self, lists: Vec<RuleList>) {
+        self.contents.extensions.replace(lists);
+        self.contents.apply_lists();
     }
 }
 
@@ -894,6 +1138,8 @@ pub struct View {
     view: Owned,
     page: Ref,
     id: usize,
+    /// A page is on its way or still arriving.
+    loading: Cell<bool>,
 }
 
 impl View {
@@ -919,11 +1165,11 @@ impl View {
             did_redirect: null(),
             did_fail_provisional: did_fail,
             did_commit,
-            did_finish: null(),
+            did_finish,
             did_fail,
             did_fail_in_subframe: null(),
             did_finish_document: null(),
-            did_same_document: null(),
+            did_same_document,
             rendering_progress: null(),
             can_authenticate: null(),
             did_receive_challenge,
@@ -976,7 +1222,24 @@ impl View {
         };
         wk!(WKPageSetFullScreenClientForTesting(page, &full_screen));
         wk!(WKViewSetIsInWindow(view.0, true));
-        Rc::new(Self { view, page, id })
+        let this = Rc::new(Self { view, page, id, loading: Cell::default() });
+        VIEWS.with_borrow_mut(|views| views.insert(id, Rc::downgrade(&this)));
+        this
+    }
+
+    /// From the start of a page to its end, without the moment `progress` lags behind.
+    pub fn is_loading(&self) -> bool {
+        self.loading.get()
+    }
+
+    /// The page with this `id`, if it is still there.
+    pub fn by_id(id: usize) -> Option<Rc<Self>> {
+        VIEWS.with_borrow(|views| views.get(&id)?.upgrade())
+    }
+
+    /// Tells this page from all others there were.
+    pub fn id(&self) -> usize {
+        self.id
     }
 
     pub fn window(&self) -> HWND {
@@ -1027,12 +1290,28 @@ impl View {
     /// Runs the body of a function in the page, in the world of our own scripts, with these texts as
     /// its arguments. `done` gets the text it returns, or `None` if it failed or returned something else.
     pub fn call(&self, body: &str, arguments: &[(&str, &str)], done: impl FnOnce(Option<String>) + 'static) {
+        self.call_in(Some(WORLD), body, arguments, done);
+    }
+
+    /// The same in any world, or in the page's own.
+    pub fn call_in(&self, world: Option<&str>, body: &str, arguments: &[(&str, &str)], done: impl FnOnce(Option<String>) + 'static) {
         let named = Owned(wk!(WKMutableDictionaryCreate()));
         for (name, value) in arguments {
             wk!(WKDictionarySetItem(named.0, string(name).0, string(value).0));
         }
+        let done = move |value: Option<Value>| done(value.and_then(|value| value.as_str().map(str::to_string)));
         let done = Box::into_raw(Box::new(Box::new(done) as Called)).cast();
-        wk!(WKPageCallAsyncJavaScriptInWorld(self.page, string(body).0, named.0, string(WORLD).0, done, called));
+        match world {
+            Some(world) => wk!(WKPageCallAsyncJavaScriptInWorld(self.page, string(body).0, named.0, string(world).0, done, called)),
+            None => wk!(WKPageCallAsyncJavaScriptWithoutUserGesture(self.page, string(body).0, named.0, null(), done, called)),
+        }
+    }
+
+    /// Runs a script in the page's own world, as if the page had it, and gives the value of its last
+    /// statement: `None` if it has none, or the script failed.
+    pub fn run_in_page(&self, script: &str, done: impl FnOnce(Option<Value>) + 'static) {
+        let done = Box::into_raw(Box::new(Box::new(done) as Called)).cast();
+        wk!(WKPageEvaluateJavaScriptInMainFrame(self.page, string(script).0, done, called));
     }
 
     /// Tells the page that it no longer fills the screen.
@@ -1048,6 +1327,19 @@ impl View {
     pub fn load(&self, uri: &str) {
         let url = Owned(wk!(WKURLCreateWithUTF8CString(c_text(uri).as_ptr())));
         wk!(WKPageLoadURL(self.page, url.0));
+    }
+
+    /// Asks for the page with these headers too.
+    pub fn load_with(&self, uri: &str, headers: &[(String, String)]) {
+        if headers.is_empty() {
+            return self.load(uri);
+        }
+        let url = Owned(wk!(WKURLCreateWithUTF8CString(c_text(uri).as_ptr())));
+        let mut request = Owned(wk!(WKURLRequestCreateWithWKURL(url.0)));
+        for (name, value) in headers {
+            request = Owned(wk!(WKURLRequestCopySettingHTTPHeaderField(request.0, string(name).0, string(value).0)));
+        }
+        wk!(WKPageLoadURLRequest(self.page, request.0));
     }
 
     /// What to `restore` in another view to have this page again.
@@ -1168,8 +1460,15 @@ impl View {
     }
 }
 
+impl PartialEq for View {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
 impl Drop for View {
     fn drop(&mut self) {
+        VIEWS.with_borrow_mut(|views| views.remove(&self.id));
         PAGES.with_borrow_mut(|pages| pages.remove(&self.page));
         let events = TABS.with_borrow_mut(|tabs| tabs.remove(&self.id));
         // WebKit leaves its window behind, and the next message to that one would crash. Destroying

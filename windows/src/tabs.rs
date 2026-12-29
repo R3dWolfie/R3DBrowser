@@ -27,6 +27,14 @@ pub struct TabMenu {
     tab: RefCell<Weak<Tab>>,
 }
 
+/// The menu that is open under one of these widgets.
+pub fn open_popover(widget: &gtk::Widget) -> Option<gtk::Popover> {
+    if let Some(popover) = widget.downcast_ref::<gtk::Popover>().filter(|popover| popover.is_mapped()) {
+        return Some(popover.clone());
+    }
+    std::iter::successors(widget.first_child(), |child| child.next_sibling()).find_map(|child| open_popover(&child))
+}
+
 impl Browser {
     pub fn connect_tabs(self: &Rc<Self>) {
         self.tabs.set_menu_model(Some(&self.tab_menu.model));
@@ -139,14 +147,8 @@ impl Browser {
 
     /// The menu of a tab, while it is open. libadwaita makes it, and gives no other way to it.
     pub fn open_tab_menu(&self) -> Option<gtk::Popover> {
-        fn find(widget: &gtk::Widget) -> Option<gtk::Popover> {
-            if let Some(popover) = widget.downcast_ref::<gtk::Popover>().filter(|popover| popover.is_mapped()) {
-                return Some(popover.clone());
-            }
-            std::iter::successors(widget.first_child(), |child| child.next_sibling()).find_map(|child| find(&child))
-        }
         self.tab_menu.tab.borrow().upgrade()?;
-        find(self.tab_bar())
+        open_popover(self.tab_bar())
     }
 
     fn fill_tab_menu(&self, tab: &Rc<Tab>) {
@@ -204,7 +206,7 @@ impl Browser {
     }
 
     /// All tabs, from left to right.
-    fn in_order(&self) -> Vec<Rc<Tab>> {
+    pub fn in_order(&self) -> Vec<Rc<Tab>> {
         (0..self.tabs.n_pages()).filter_map(|at| self.tab_of(&self.tabs.nth_page(at))).collect()
     }
 
@@ -220,7 +222,10 @@ impl Browser {
     pub fn duplicate_tab(self: &Rc<Self>) {
         let Some(tab) = self.target() else { return };
         let copy = self.add_tab(&tab.uri(), Some(tab.page()));
-        copy.copy_from(&tab);
+        match tab.extension() {
+            Some(owner) => copy.replace(&tab.uri(), Some(owner)),
+            None => copy.copy_from(&tab),
+        }
         self.tabs.set_selected_page(copy.page());
     }
 

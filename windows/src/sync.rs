@@ -338,7 +338,7 @@ mod tests {
             assert!(texts(two.window().upcast_ref()).contains(&word), "{word}: {:?}", texts(two.window().upcast_ref()));
 
             // The settings, with what there is here and nothing else.
-            settings_window::open(&two);
+            settings_window::open(&two, "general");
             let settings = gtk::Window::list_toplevels().into_iter().filter_map(|window| window.downcast::<adw::Window>().ok()).find(|window| window.title().as_deref() == Some("Settings")).unwrap();
             until("the settings show the account", || texts(settings.upcast_ref()).iter().any(|text| text == EMAIL)).await;
             let shown = texts(settings.upcast_ref());

@@ -1,11 +1,16 @@
 //! One tab: a blank page, a web page in a window of its own, or the reason a page did not load.
 use crate::browser::Browser;
 use crate::webkit::{Answer, Cancel, Events, Frame, Progress, Question, Ref, Session, SiteRules, View};
-use crate::{address, autofill, backdrop, dialogs};
+use crate::webkit::extension;
+use crate::webkit::Going;
+use crate::{address, autofill, backdrop, dialogs, extensions};
 use adw::prelude::*;
 use gtk::glib;
 use gtk::glib::clone;
+use r3dbrowser_core::extensions::navigation::Load;
+use r3dbrowser_core::extensions::pages::{self, Own};
 use r3dbrowser_core::settings::Autoplay;
+use crate::shared::Shared;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -13,6 +18,14 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
 
 pub struct Tab {
+    /// Tells it from all other tabs there were.
+    pub id: u32,
+    /// The extension whose own page it shows, if it does. Only the browser itself makes it one's.
+    owner: RefCell<Option<String>>,
+    /// What extensions put into the menu that was opened last on its page.
+    pub menu_choices: RefCell<extensions::Choices>,
+    /// Where its page last said that it is.
+    here: RefCell<String>,
     /// The window it is in.
     window: RefCell<Weak<Browser>>,
     /// What it remembers for filling in logins. Before `stack`, which its lists hang on.
@@ -50,7 +63,12 @@ impl Tab {
         stack.add_named(&area, Some("web"));
         stack.add_named(&error, Some("error"));
         stack.set_visible_child_name(if uri.is_empty() { "blank" } else { "web" });
+        thread_local!(static NEXT: Cell<u32> = const { Cell::new(1) });
         let tab = Rc::new(Self {
+            id: NEXT.replace(NEXT.get() + 1),
+            owner: RefCell::default(),
+            menu_choices: RefCell::default(),
+            here: RefCell::default(),
             window: RefCell::new(Rc::downgrade(browser)),
             forms: autofill::State::default(),
             page: OnceCell::new(),
@@ -131,6 +149,9 @@ impl Tab {
         if before.as_ref().is_some_and(|before| before.private) != browser.private {
             self.sleep();
             self.session.take();
+            if self.owner.take().is_some() {
+                self.make_blank(); // Extensions are not there in a private window.
+            }
         } else if let Some(view) = self.view() {
             view.move_to(browser.hwnd());
             self.place();
@@ -169,11 +190,53 @@ impl Tab {
         self.uri.borrow().is_empty()
     }
 
+    pub fn extension(&self) -> Option<String> {
+        self.owner.borrow().clone()
+    }
+
     pub fn load(self: &Rc<Self>, uri: &str) {
+        if self.owner.borrow().is_some() && *self.uri.borrow() == uri {
+            return self.show_own(); // Once more.
+        }
+        if self.owner.take().is_some() {
+            drop(self.view.take()); // An extension's page and an ordinary one have nothing in common.
+        }
         self.uri.replace(uri.into());
         self.session.take(); // That was another page.
-        let uri = uri.to_string();
-        self.show(move |view| view.load(&uri));
+        let (uri, window) = (uri.to_string(), self.window.borrow().clone());
+        self.show(move |view| match window.upgrade() {
+            Some(browser) => extensions::load(&browser, view, &uri),
+            None => view.load(&uri),
+        });
+    }
+
+    /// Has it show another address once it is looked at: in a page of its own for the extension
+    /// `owner`, or an ordinary one.
+    pub fn replace(&self, uri: &str, owner: Option<String>) {
+        drop(self.view.take());
+        self.close_list();
+        self.session.take();
+        self.failed.set(false);
+        self.edited.set(false);
+        self.owner.replace(owner);
+        self.uri.replace(uri.into());
+        self.stack.set_visible_child_name(if uri.is_empty() { "blank" } else { "web" });
+        self.changed();
+    }
+
+    /// Shows the page of the extension it belongs to.
+    fn show_own(self: &Rc<Self>) {
+        let Some(browser) = self.browser() else { return };
+        self.failed.set(false);
+        drop(self.view.take());
+        match pages::tab_page::<Shared>(&browser, self, &self.uri()) {
+            Some(view) => self.put(view, true),
+            None => {
+                self.owner.take(); // The extension is gone.
+                self.make_blank();
+            }
+        }
+        self.changed();
     }
 
     /// Shows a page, once the filters of an earlier run are at work, as on Linux.
@@ -183,11 +246,12 @@ impl Tab {
         let view = self.view().unwrap_or_else(|| {
             let view = View::new(browser.engine(), browser.private, browser.hwnd(), Rc::new(Link(Rc::downgrade(self))));
             self.put(view.clone(), true);
+            extensions::observe(&browser, self, &view);
             view
         });
         self.stack.set_visible_child_name("web");
         let view = Rc::downgrade(&view);
-        browser.once_filters_are_read(move || {
+        browser.once_pages_may_load(move || {
             if let Some(view) = view.upgrade() {
                 load(&view);
             }
@@ -197,6 +261,9 @@ impl Tab {
 
     /// Shows a page WebKit made, as for a link that opens a new tab.
     pub fn adopt(self: &Rc<Self>, view: Rc<View>) {
+        if let Some(browser) = self.browser() {
+            extensions::observe(&browser, self, &view);
+        }
         // It may never load anything: a script can write into it as it is.
         self.put(view, false);
     }
@@ -231,6 +298,9 @@ impl Tab {
         if self.view.borrow().is_some() || self.is_blank() {
             return;
         }
+        if self.owner.borrow().is_some() {
+            return self.show_own();
+        }
         match self.session.take() {
             Some(session) => self.show(move |view| view.restore(&session)),
             None => self.load(&self.uri()),
@@ -241,7 +311,7 @@ impl Tab {
     pub fn sleep(&self) {
         let Some(view) = self.view.take() else { return };
         self.close_list();
-        if !self.failed.take() {
+        if !self.failed.take() && self.owner.borrow().is_none() {
             self.session.replace(Some(view.session()));
         }
         self.edited.set(false);
@@ -253,6 +323,7 @@ impl Tab {
     /// Back to a blank tab.
     pub fn make_blank(&self) {
         drop(self.view.take());
+        self.owner.take();
         self.uri.take();
         self.session.take();
         self.failed.set(false);
@@ -401,26 +472,66 @@ impl Events for Link {
     }
 
     fn started(&self) {
-        self.with(|tab, _| {
+        self.with(|tab, browser| {
             tab.failed.set(false);
             tab.stack.set_visible_child_name("web");
             tab.changed();
+            extensions::loaded(&browser, &tab, Load::Started);
         });
     }
 
     fn arrived(&self) {
-        self.with(|tab, _| {
+        self.with(|tab, browser| {
             if let Some(view) = tab.view() {
                 backdrop::arrived(view.window());
+                tab.here.replace(view.shown());
             }
+            extensions::loaded(&browser, &tab, Load::Committed);
             tab.close_list(); // It was for a field of the page before.
             tab.edited.set(false);
             // Until the new page has said which icon is its own.
-            if let Some(browser) = tab.browser() {
-                let uri = tab.view().map(|view| view.uri()).unwrap_or_default();
-                tab.page().set_icon(browser.icons.of(&uri).as_ref());
+            let uri = tab.view().map(|view| view.uri()).unwrap_or_default();
+            tab.page().set_icon(browser.icons.of(&uri).as_ref());
+        });
+    }
+
+    fn finished(&self) {
+        self.with(|tab, browser| extensions::loaded(&browser, &tab, Load::Finished));
+    }
+
+    fn moved(&self) {
+        self.with(|tab, browser| {
+            let now = tab.view().map(|view| view.shown()).unwrap_or_default();
+            let before = tab.here.replace(now.clone());
+            if before != now && !before.is_empty() {
+                extensions::moved(&browser, &tab, &before, &now);
             }
         });
+    }
+
+    fn may_go(&self, to: &Going) -> bool {
+        let mut may = true;
+        self.with(|tab, browser| {
+            may = match tab.extension() {
+                Some(id) => to.whole_page && Own::allows(&id, to.uri),
+                None => extensions::may_go(&browser, &tab, to),
+            }
+        });
+        may
+    }
+
+    fn loads(&self, load: extension::Load) {
+        self.with(|tab, browser| extensions::loads(&browser, &tab, &load));
+    }
+
+    fn menu(&self, hit: &extension::Hit) -> Vec<extension::Line> {
+        let mut lines = vec![];
+        self.with(|tab, browser| lines = extensions::menu(&browser, &tab, hit));
+        lines
+    }
+
+    fn menu_chosen(&self, number: usize) {
+        self.with(|tab, browser| extensions::menu_chosen(&browser, &tab, number));
     }
 
     fn message(&self, origin: &str, text: &str) {
@@ -462,6 +573,7 @@ impl Events for Link {
                 }
             });
         }
+        self.with(|tab, browser| extensions::load_failed(&browser, &tab, uri));
         if code == CANCELLED {
             return self.changed();
         }
@@ -483,7 +595,11 @@ impl Events for Link {
 
     fn new_page(&self, configuration: Ref) -> Option<Rc<View>> {
         let mut made = None;
-        self.with(|tab, browser| made = Some(browser.adopt_page(configuration, tab.page())));
+        self.with(|tab, browser| {
+            if tab.extension().is_none() {
+                made = Some(browser.adopt_page(configuration, tab.page()));
+            }
+        });
         made
     }
 
@@ -547,7 +663,7 @@ impl Events for Link {
     }
 
     fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
-        let browser = self.0.upgrade()?.browser()?;
+        let browser = self.0.upgrade().filter(|tab| tab.extension().is_none())?.browser()?;
         let folder = browser.download_dir();
         std::fs::create_dir_all(&folder).ok()?;
         let path = address::free_path(&folder, &windows_name(suggested));

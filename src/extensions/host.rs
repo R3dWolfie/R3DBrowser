@@ -187,6 +187,7 @@ impl Host for App {
     type Filter = UserContentFilter;
     type Links = Links;
     type Place = Place;
+    type Room = ();
 
     const SYSTEM: System = System { version: env!("CARGO_PKG_VERSION"), os: "linux", keys: "linux", answers_in_text: false };
 
@@ -345,7 +346,9 @@ impl Host for App {
         gio::spawn_blocking(move || image.save_to_png_bytes().to_vec()).await.map_err(|_| anyhow::anyhow!("Snapshot failed"))
     }
 
-    fn own_page(self: &Rc<Self>, rt: &Rc<Runtime>, own: Own, _tab: Option<&Rc<Tab>>) -> Result<WebView> {
+    fn in_tab(_tab: &Rc<Tab>) {}
+
+    fn own_page(self: &Rc<Self>, rt: &Rc<Runtime>, own: Own, _room: ()) -> Result<WebView> {
         Ok(super::own_page(self, rt, own))
     }
 

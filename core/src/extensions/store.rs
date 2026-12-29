@@ -341,7 +341,7 @@ fn newer(new: &str, old: &str) -> bool {
 }
 
 /// Looks for new versions once a day while the browser runs.
-pub(super) fn keep_current<H: Host>(app: &Rc<H>) {
+pub fn keep_current<H: Host>(app: &Rc<H>) {
     let app = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         glib::timeout_future_seconds(60).await; // Let the tabs of the last session load first.

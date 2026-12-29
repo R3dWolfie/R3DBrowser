@@ -4,7 +4,14 @@
 (() => {
     let shown = "", state = null, host = null;
 
-    const ask = (what) => webkit.messageHandlers.r3dstore.postMessage(what);
+    const ask = async (what) => {
+        const answer = await webkit.messageHandlers.r3dstore.postMessage(what);
+        if (typeof answer !== "string") return answer;
+        // On Windows an answer is a text, as in the shim.
+        const {value, error} = JSON.parse(answer);
+        if (error !== undefined) throw Error(error);
+        return value;
+    };
     const el = (tag, text, style) => {
         const e = document.createElement(tag);
         e.textContent = text;

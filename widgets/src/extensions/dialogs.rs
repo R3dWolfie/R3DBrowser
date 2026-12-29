@@ -153,8 +153,52 @@ pub async fn ask_access(over: &Place, name: &str, lines: &[String]) -> bool {
     answer(dialog, over).await == "allow"
 }
 
+/// Tells why an extension was not added.
 pub async fn say_not_added(over: &Place, why: &str) {
     let dialog = adw::AlertDialog::builder().heading("Could Not Add Extension").body(why).build();
     dialog.add_response("ok", "OK");
     answer(dialog, over).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk::glib;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    fn find(widget: &gtk::Widget) -> Option<adw::AlertDialog> {
+        let itself = widget.downcast_ref::<adw::AlertDialog>().filter(|dialog| dialog.is_mapped()).cloned();
+        itself.or_else(|| std::iter::successors(widget.first_child(), |child| child.next_sibling()).find_map(|child| find(&child)))
+    }
+
+    /// As on Windows, where nothing can be laid over a page.
+    #[test]
+    #[ignore]
+    fn a_question_without_a_window_gets_its_own() {
+        adw::init().unwrap();
+        glib::MainContext::default().block_on(async {
+            for response in ["allow", "deny"] {
+                let done = Rc::new(Cell::new(None));
+                let task = glib::spawn_future_local({
+                    let done = done.clone();
+                    async move { done.set(Some(ask_access(&None, "Probe", &["Show notifications".into()]).await)) }
+                });
+                let mut dialog = None;
+                for _ in 0..100 {
+                    glib::timeout_future(Duration::from_millis(50)).await;
+                    dialog = gtk::Window::list_toplevels().iter().find_map(find);
+                    if dialog.is_some() {
+                        break;
+                    }
+                }
+                let dialog = dialog.expect("the question is shown");
+                assert!(dialog.body().contains("Probe wants to do the following.") && done.get().is_none());
+                dialog.set_close_response(response);
+                dialog.close();
+                task.await.unwrap();
+                assert_eq!(done.get(), Some(response == "allow"));
+            }
+        });
+    }
 }
