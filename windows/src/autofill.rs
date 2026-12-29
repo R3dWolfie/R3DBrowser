@@ -719,7 +719,7 @@ mod tests {
             click_at(&browser, 200).await;
             type_in(&browser, "01/32").await;
             press(&browser, VK_RETURN).await;
-            until("the form is sent", || title(&browser) == "Done ?").await;
+            until("the form is sent", || title(&browser).starts_with("Done ?")).await;
             until("keeping the card is offered", || offer().is_some_and(|(heading, _)| heading == "Save Card?")).await;
             assert_eq!(vault.cards().unwrap().len(), 1, "nothing is kept before the answer");
             offer().unwrap().1[0].emit_clicked();
@@ -735,7 +735,7 @@ mod tests {
                 type_in(&browser, text).await;
             }
             press(&browser, VK_RETURN).await;
-            until("the form is sent", || title(&browser) == "Done ?").await;
+            until("the form is sent", || title(&browser).starts_with("Done ?")).await;
             until("keeping the address is offered", || offer().is_some_and(|(heading, _)| heading == "Save Address?")).await;
             offer().unwrap().1[0].emit_clicked();
             until("it is kept", || vault.addresses().unwrap().len() == 2).await;

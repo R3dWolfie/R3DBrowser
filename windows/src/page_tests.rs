@@ -244,7 +244,7 @@ mod pip {
 mod reader {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
 
     const ARTICLE: &str = r#"<!doctype html><html lang="en"><head><title>How Ducks Sleep - The Pond</title>
 <meta property="og:site_name" content="The Pond"><meta name="author" content="Mallory Drake">
@@ -326,8 +326,14 @@ mod reader {
             browser.toggle_reader();
             until("reader view once more", || tab.reader().is_some_and(|reader| !reader.is_loading() && !reader.title().is_empty())).await;
             let reader = tab.reader().unwrap();
-            // A click that WebKit takes for the user's: only such a one leads anywhere.
-            ask_view(&reader, "document.getElementById('evil').click(); document.getElementById('next').click(); return ''").await;
+            ask_view(&reader, "document.getElementById('evil').click(); return ''").await;
+            // With the mouse: only a click of the user's leads anywhere.
+            let place = ask_view(&reader, "const link = document.getElementById('next'); link.scrollIntoView({ block: 'center' }); const box = link.getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2].map((at) => Math.round(at * devicePixelRatio)).join()").await;
+            let (x, y) = place.split_once(',').map(|(x, y)| (x.parse::<isize>().unwrap(), y.parse::<isize>().unwrap())).unwrap();
+            pause(300).await;
+            for (message, buttons) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+                unsafe { PostMessageW(reader.window(), message, buttons, y << 16 | x) };
+            }
             until("the link opens in the tab", || title(&browser) == "Next").await;
             until("reader view has closed", || tab.reader().is_none()).await;
             assert_eq!(tab.uri(), format!("{site}/next"));
@@ -635,7 +641,7 @@ mod kagi {
         let (_data, app, browser) = start();
         let site = serve(|path| match path {
             "/fr" => html(FRENCH),
-            "/summarizer/" => html("<!doctype html><title>Stand-in</title>A stand-in for kagi.com, for this test."),
+            path if path.starts_with("/summarizer/") => html("<!doctype html><title>Stand-in</title>A stand-in for kagi.com, for this test."),
             _ => html(ENGLISH),
         });
         // SAFETY: nothing else in this test reads or writes the environment at this point.
