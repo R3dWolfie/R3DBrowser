@@ -56,6 +56,50 @@ pub struct Cookie {
     pub same_site: SameSite,
 }
 
+impl Cookie {
+    /// Whether a request to this address carries it now, for an engine that only lists them all.
+    pub fn goes_to(&self, url: &url::Url) -> bool {
+        let (host, path) = (url.host_str().unwrap_or_default(), url.path());
+        let on_host = match self.domain.strip_prefix('.') {
+            Some(domain) => host == domain || host.ends_with(&self.domain),
+            None => host == self.domain,
+        };
+        let on_path = path.strip_prefix(&self.path).is_some_and(|rest| rest.is_empty() || self.path.ends_with('/') || rest.starts_with('/'));
+        on_host && on_path && (!self.secure || url.scheme() == "https") && !self.is_over()
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.expires.is_some_and(|time| time <= gio::glib::real_time() / 1_000_000)
+    }
+}
+
+#[test]
+fn cookies_go_where_they_belong() {
+    let cookie = |domain: &str, path: &str| Cookie {
+        name: "a".into(),
+        value: "b".into(),
+        domain: domain.into(),
+        path: path.into(),
+        expires: None,
+        http_only: false,
+        secure: false,
+        same_site: SameSite::Lax,
+    };
+    let goes = |cookie: &Cookie, uri: &str| cookie.goes_to(&url::Url::parse(uri).unwrap());
+    assert!(goes(&cookie("a.test", "/"), "http://a.test:8080/x?y"));
+    assert!(!goes(&cookie("a.test", "/"), "http://b.a.test/"), "only for its host");
+    for uri in ["https://a.test/", "https://b.a.test/x"] {
+        assert!(goes(&cookie(".a.test", "/"), uri), "{uri}");
+    }
+    assert!(!goes(&cookie(".a.test", "/"), "https://aa.test/"));
+    for (uri, is) in [("http://a.test/x", true), ("http://a.test/x/y", true), ("http://a.test/xy", false), ("http://a.test/", false)] {
+        assert_eq!(goes(&cookie("a.test", "/x"), uri), is, "{uri}");
+    }
+    let secure = Cookie { secure: true, ..cookie("a.test", "/") };
+    assert!(goes(&secure, "https://a.test/") && !goes(&secure, "http://a.test/"));
+    assert!(!goes(&Cookie { expires: Some(1), ..cookie("a.test", "/") }, "http://a.test/"), "it is over");
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SameSite {
     None,
@@ -235,7 +279,7 @@ pub trait Host: Sized + 'static {
     fn cookies(&self, uri: Option<&str>) -> impl Future<Output = Result<Vec<Cookie>>>;
     fn set_cookie(&self, cookie: &Cookie) -> impl Future<Output = Result<()>>;
     fn delete_cookie(&self, cookie: &Cookie) -> impl Future<Output = Result<()>>;
-    /// Calls `api::cookies_changed` whenever one changed, from now on. Asked for once.
+    /// Calls `api::cookies_changed` whenever one may have changed, from now on. Asked for once.
     fn watch_cookies(self: &Rc<Self>);
 
     // ---- For tests of the real extensions ----

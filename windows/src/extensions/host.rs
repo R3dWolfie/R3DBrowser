@@ -455,8 +455,10 @@ impl Host for Shared {
 
     async fn cookies(&self, uri: Option<&str>) -> Result<Vec<Cookie>> {
         let (sender, receiver) = oneshot::channel();
-        self.engine_now()?.cookies(uri, move |found| drop(sender.send(found)));
-        receiver.await.context("WebKit gave no cookies")
+        self.engine_now()?.cookies(move |found| drop(sender.send(found)));
+        let all = receiver.await.context("WebKit gave no cookies")?;
+        let url = uri.map(url::Url::parse).transpose()?;
+        Ok(all.into_iter().filter(|cookie| url.as_ref().map_or(!cookie.is_over(), |url| cookie.goes_to(url))).collect())
     }
 
     async fn set_cookie(&self, cookie: &Cookie) -> Result<()> {
@@ -471,15 +473,18 @@ impl Host for Shared {
         receiver.await.context("WebKit deleted no cookie")
     }
 
+    /// WebKit does not tell of changes where it uses curl, as on Windows, so they are looked for. That
+    /// costs something only while an extension listens.
     fn watch_cookies(self: &Rc<Self>) {
+        const EVERY: u32 = 3;
         let app = Rc::downgrade(self);
-        if let Ok(engine) = self.engine_now() {
-            engine.watch_cookies(move || {
-                if let Some(app) = app.upgrade() {
-                    api::cookies_changed(&app);
-                }
-            });
-        }
+        glib::timeout_add_seconds_local(EVERY, move || match app.upgrade() {
+            Some(app) => {
+                api::cookies_changed(&app);
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
     }
 }
 

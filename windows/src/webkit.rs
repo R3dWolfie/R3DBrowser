@@ -64,7 +64,6 @@ api! {
     WKHTTPCookieStoreGetCookies(Ref, Ref, *mut c_void, extern "C" fn(*const extension::RawCookie, usize, *mut c_void));
     WKHTTPCookieStoreSetCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
     WKHTTPCookieStoreDeleteCookie(Ref, *const extension::RawCookie, *mut c_void, extern "C" fn(*mut c_void));
-    WKHTTPCookieStoreObserveChanges(Ref, Info, extern "C" fn(Info));
     WKContextConfigurationCreate() -> Ref;
     WKContextCreateWithConfiguration(Ref) -> Ref;
     WKContextRegisterURLSchemeAsSecure(Ref, Ref);

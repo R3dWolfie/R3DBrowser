@@ -111,11 +111,10 @@ impl Popup {
         crate::wheel::hook(
             view.window(),
             Rc::new(move |key| {
-                let popup = weak.upgrade().filter(|_| key == VK_ESCAPE);
-                let ours = popup.is_some();
+                let Some(popup) = weak.upgrade().filter(|_| key == VK_ESCAPE) else { return false };
                 // Later: the key is still on its way through WebKit's window.
-                popup.into_iter().for_each(|popup| drop(glib::idle_add_local_once(move || popup.close())));
-                ours
+                glib::idle_add_local_once(move || popup.close());
+                true
             }),
             Rc::new(|| {}),
         );
@@ -171,14 +170,16 @@ impl Popup {
     }
 
     fn focus(&self) {
-        if let Some(view) = &*self.view.borrow() {
+        let view = self.view.borrow().clone(); // Ends the borrow: this tells other windows at once.
+        if let Some(view) = view {
             // SAFETY: the window lives as long as the view.
             unsafe { SetFocus(view.window()) };
         }
     }
 
     pub fn page_arrives(&self) {
-        if let Some(view) = &*self.view.borrow() {
+        let view = self.view.borrow().clone();
+        if let Some(view) = view {
             backdrop::arrived(view.window());
         }
     }

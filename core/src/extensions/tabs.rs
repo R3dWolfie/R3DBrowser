@@ -7,7 +7,10 @@ pub(super) fn window_info<H: Host>(window: &impl Window<H>) -> Value {
            "width":width,"height":height,"state":state})
 }
 
-pub fn find<H: Host>(app: &H, id: u32) -> Option<(Rc<H::Window>, Rc<H::Tab>)> {
+/// A tab and the window it is in.
+type Found<H> = (Rc<<H as Host>::Window>, Rc<<H as Host>::Tab>);
+
+pub fn find<H: Host>(app: &H, id: u32) -> Option<Found<H>> {
     for window in app.windows() {
         if let Some(tab) = window.tabs().into_iter().find(|tab| tab.id() == id && !tab.controlled()) {
             return Some((window, tab));
@@ -77,7 +80,7 @@ impl<H: Host> Runtime<H> {
     pub(super) async fn tabs(&self, app: &Rc<H>, method: &str, args: &Value) -> Result<Value> {
         let first = &args[0];
         let front = app.front().context("No window")?;
-        let resolve = |value: &Value| -> Result<(Rc<H::Window>, Rc<H::Tab>)> {
+        let resolve = |value: &Value| -> Result<Found<H>> {
             if value.is_null() {
                 return Ok((front.clone(), front.current().filter(|t| !t.controlled()).context("No active tab")?));
             }

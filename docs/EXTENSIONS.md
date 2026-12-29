@@ -40,6 +40,7 @@ The code in `core/src/extensions/` and the pages in `widgets/src/extensions/` ar
 - **Popups** have a small window of their own under the button, as large as their page and at most 800 by 600. It closes with Esc or when another window is used. **Options** open in a tab.
 - **Notifications** are shown in the browser's own line under the tabs, one at a time, and not by Windows.
 - **Pictures of a page** (`tabs.captureVisibleTab`) are refused: the C interface has no way to one.
+- **Cookies**: `cookies.onChanged` comes up to four seconds late. WebKit does not tell of changes where it uses curl, so they are looked for while an extension listens.
 - **`executeScript` in the extension's own world** evaluates each file by itself. What one declares with `const`, `let` or `class` at its top is not there for the next. Declared content scripts are not affected.
 - **A script that fails in the page's own world** (`world: "MAIN"` with files) counts as one that returned nothing: WebKit does not say.
 - **Where ads are allowed** on a site, the rules of extensions do not hold there either. WebKit's switch is for all rules.

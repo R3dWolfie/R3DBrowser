@@ -110,12 +110,13 @@ pub struct Message {
 }
 
 type Heard = Rc<dyn Fn(Message)>;
+type Serve = Rc<dyn Fn(Asked)>;
 
 thread_local! {
     static HANDLERS: RefCell<HashMap<usize, Heard>> = RefCell::default();
     /// What is done with a message from the script on the stores' pages.
     static STORE: RefCell<Option<Heard>> = RefCell::default();
-    static FILES: RefCell<Option<Rc<dyn Fn(Asked)>>> = RefCell::default();
+    static FILES: RefCell<Option<Serve>> = RefCell::default();
 }
 
 fn deliver(message: Ref, reply: Ref, heard: Option<Heard>) {
@@ -328,16 +329,6 @@ extern "C" fn cookie_done(done: *mut c_void) {
     done();
 }
 
-extern "C" fn cookies_changed(_: Info) {
-    if let Some(changed) = COOKIES.with_borrow(Clone::clone) {
-        changed();
-    }
-}
-
-thread_local! {
-    static COOKIES: RefCell<Option<Rc<dyn Fn()>>> = RefCell::default();
-}
-
 /// Calls `act` with a cookie as WebKit has it, and with what WebKit is to call once it is done.
 fn with_cookie(cookie: &Cookie, done: impl FnOnce() + 'static, act: impl FnOnce(&RawCookie, *mut c_void)) {
     let texts = [&cookie.name, &cookie.value, &cookie.domain, &cookie.path].map(|text| c_text(text));
@@ -364,10 +355,11 @@ impl Engine {
         wk!(WKWebsiteDataStoreGetHTTPCookieStore(self.store.0))
     }
 
-    /// The cookies a request to this address would carry, or all there are.
-    pub fn cookies(&self, uri: Option<&str>, done: impl FnOnce(Vec<Cookie>) + 'static) {
+    /// All there are, those that are over too. WebKit could be asked for those of one address, but its
+    /// part that uses curl, as on Windows, answers that with none.
+    pub fn cookies(&self, done: impl FnOnce(Vec<Cookie>) + 'static) {
         let done = Box::into_raw(Box::new(Box::new(done) as Cookies)).cast();
-        wk!(WKHTTPCookieStoreGetCookies(self.cookie_store(), string(uri.unwrap_or_default()).0, done, cookies_found));
+        wk!(WKHTTPCookieStoreGetCookies(self.cookie_store(), string("").0, done, cookies_found));
     }
 
     pub fn set_cookie(&self, cookie: &Cookie, done: impl FnOnce() + 'static) {
@@ -376,12 +368,6 @@ impl Engine {
 
     pub fn delete_cookie(&self, cookie: &Cookie, done: impl FnOnce() + 'static) {
         with_cookie(cookie, done, |raw, done| wk!(WKHTTPCookieStoreDeleteCookie(self.cookie_store(), raw, done, cookie_done)));
-    }
-
-    /// Calls `act` whenever some cookie changed, for as long as the program runs. For one call.
-    pub fn watch_cookies(&self, act: impl Fn() + 'static) {
-        COOKIES.with_borrow_mut(|changed| *changed = Some(Rc::new(act)));
-        wk!(WKHTTPCookieStoreObserveChanges(self.cookie_store(), null(), cookies_changed));
     }
 }
 

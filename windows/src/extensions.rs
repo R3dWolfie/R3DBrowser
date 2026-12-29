@@ -401,7 +401,10 @@ impl Events for Alone {
         let app = self.app.upgrade().filter(|_| self.popup.is_some());
         let rt = app.as_ref().and_then(|app| app.extensions.registry.active.borrow().get(&self.id).cloned());
         match (app.and_then(|app| app.front()), rt) {
-            (Some(window), Some(rt)) => drop(glib::idle_add_local_once(move || dialogs::ask(window.window(), &rt.name, question, answer))),
+            // Later: a window made while WebKit is still calling freezes the program.
+            (Some(window), Some(rt)) => {
+                glib::idle_add_local_once(move || dialogs::ask(window.window(), &rt.name, question, answer));
+            }
             _ => answer(None), // Nobody would know what a background page is asking about.
         }
     }

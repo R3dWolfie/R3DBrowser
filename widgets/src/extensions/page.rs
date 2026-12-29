@@ -294,10 +294,10 @@ pub fn page<H: Host>(app: &Rc<H>) -> adw::PreferencesPage {
                 let url = online.then(|| link.text().to_string());
                 add_group.set_sensitive(false);
                 glib::spawn_future_local(async move {
-                    if let Err(e) = add(&app, &list, url, dir).await {
-                        if list.root().is_some() {
-                            say_not_added(&over(&list), &format!("{e:#}")).await;
-                        }
+                    if let Err(e) = add(&app, &list, url, dir).await
+                        && list.root().is_some()
+                    {
+                        say_not_added(&over(&list), &format!("{e:#}")).await;
                     }
                     add_group.set_sensitive(true);
                 });

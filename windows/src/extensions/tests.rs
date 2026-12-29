@@ -225,6 +225,11 @@ fn extensions_run() {
         let set = format!("await browser.cookies.set({{name: 'probe', value: 'ok', url: '{site}/'}}); return (await browser.cookies.get({{name: 'probe', url: '{site}/'}})).value");
         assert_eq!(call(&background, &set).await, "ok");
         assert_eq!(js(&view, "document.cookie").await, "probe=ok");
+        let listen = "globalThis.changes = []; browser.cookies.onChanged.addListener(c => changes.push((c.removed ? '-' : '+') + c.cookie.name + '=' + c.cookie.value)); return 1";
+        call(&background, listen).await;
+        pause(1000).await; // It has to know how they were.
+        js(&view, "document.cookie = 'probe=new'").await;
+        shows("a cookie that changed", &background, "changes.join()", "-probe=ok,+probe=new").await;
         let gone = format!("await browser.cookies.remove({{name: 'probe', url: '{site}/'}}); return String(await browser.cookies.get({{name: 'probe', url: '{site}/'}}))");
         assert_eq!(call(&background, &gone).await, "null");
         assert!(call(&background, &format!("return (await browser.cookies.getAll({{url: '{}/'}})).length", site.replace("127.0.0.1", "localhost"))).await.contains("Missing host permission"));

@@ -124,6 +124,7 @@ fn observe(app: &Rc<App>, rt: &Rc<Runtime>, view: &WebView, id: u32) -> Vec<glib
     let mut signals = vec![];
     /// Runs the body with the extension and the browser, while there still are both.
     macro_rules! on {
+        (|$rt:ident, $app:ident $(, $arg:pat_param)*| $body:expr) => { on!({}, |$rt, $app $(, $arg)*| $body) };
         ($default:expr, |$rt:ident, $app:ident $(, $arg:pat_param)*| $body:expr) => {{
             let (weak, owner) = (Rc::downgrade(rt), Rc::downgrade(app));
             move |$($arg),*| {
@@ -134,7 +135,7 @@ fn observe(app: &Rc<App>, rt: &Rc<Runtime>, view: &WebView, id: u32) -> Vec<glib
     }
     if rt.has("webNavigation") {
         let previous = RefCell::new(view.uri().unwrap_or_default());
-        signals.push(view.connect_uri_notify(on!((), |rt, app, view| {
+        signals.push(view.connect_uri_notify(on!(|rt, app, view| {
             let Some(uri) = view.uri() else { return };
             let old = previous.replace(uri.clone());
             if view.is_loading() || old == uri || old.is_empty() {
@@ -148,11 +149,11 @@ fn observe(app: &Rc<App>, rt: &Rc<Runtime>, view: &WebView, id: u32) -> Vec<glib
         })));
     }
     if rt.has("webRequest") {
-        signals.push(view.connect_resource_load_started(on!((), |rt, app, view, resource, request| {
+        signals.push(view.connect_resource_load_started(on!(|rt, app, view, resource, request| {
             observe_request(&app, &rt, view, id, resource, request)
         })));
     }
-    signals.push(view.connect_load_changed(on!((), |rt, app, view, event| {
+    signals.push(view.connect_load_changed(on!(|rt, app, view, event| {
         let load = match event {
             LoadEvent::Started => Load::Started,
             LoadEvent::Committed => Load::Committed,
