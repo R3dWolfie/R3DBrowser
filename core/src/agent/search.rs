@@ -1,12 +1,15 @@
-use super::*;
+//! History and bookmarks for agents, which the user allows apart from the tabs.
+use super::{Host, untrusted, web};
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
 
-pub async fn search(app: &App, owner: u32, args: &Value) -> Result<Value> {
+pub async fn search<H: Host>(host: &H, owner: u32, args: &Value) -> Result<Value> {
     ensure!(
-        app.settings.borrow().agent_search && !headless(),
+        host.may_search(),
         "History and bookmark search is off. The user can allow it in Agent Control."
     );
-    let path = app.data_dir.join("browser.db");
+    let path = host.database();
     let history = args["source"] == "history";
     let query = args["query"].as_str().unwrap().trim().to_owned();
     ensure!(
@@ -19,10 +22,7 @@ pub async fn search(app: &App, owner: u32, args: &Value) -> Result<Value> {
     })
     .await
     .unwrap()?;
-    ensure!(
-        connected(app, owner) && app.settings.borrow().agent_search,
-        "Access revoked."
-    );
+    ensure!(host.connected(owner) && host.may_search(), "Access revoked.");
     Ok(untrusted(json!(matches)))
 }
 

@@ -1,5 +1,5 @@
 //! The stdio adapter owns one Unix connection. The browser assigns its identity.
-use super::{dispatch, protocol, release};
+use super::{Agents, protocol, release, shared};
 use crate::{app::App, settings::Settings};
 use adw::prelude::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::unix::{
     fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     net::{UnixListener, UnixStream},
@@ -24,8 +24,7 @@ use std::process::{Child, Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-const MAX_RESPONSE: usize = 48 * 1024 * 1024;
-const DISABLED: &str = "Enable Agent Control in the R3DBrowser menu, then retry.";
+use shared::{DISABLED, frame, size};
 const PRIORITY: glib::Priority = glib::Priority::DEFAULT;
 
 fn runtime() -> Result<PathBuf> {
@@ -66,19 +65,6 @@ fn bind(path: &Path) -> Result<UnixListener> {
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
-}
-
-fn frame(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + 4);
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(data);
-    out
-}
-
-fn size(header: [u8; 4], max: usize) -> Result<usize> {
-    let n = u32::from_be_bytes(header) as usize;
-    ensure!(n > 0 && n <= max, "Invalid browser frame length");
-    Ok(n)
 }
 
 pub struct Server {
@@ -217,14 +203,9 @@ async fn session(weak: &Weak<App>, conn: &gio::SocketConnection, id: u32) -> Res
         let params: Value = serde_json::from_slice(&read(&input, len).await?)?;
         let Some(app) = weak.upgrade() else { break };
         ensure!(super::connected(&app, id), "{DISABLED}");
-        let reply = match glib::future_with_timeout(Duration::from_secs(30), dispatch(&app, id, &mut selected, &params))
-            .await
-        {
-            Ok(Ok(value)) => value,
-            Ok(Err(e)) => protocol::error(&format!("{e:#}")),
-            Err(_) => protocol::error("Timed out. Check handle_dialog or take a new snapshot."),
-        };
-        drop(app);
+        let host = Agents(app);
+        let reply = shared::answer(&host, id, &mut selected, &params).await;
+        drop(host);
         let bytes = gio::spawn_blocking(move || frame(&serde_json::to_vec(&reply).unwrap()))
             .await
             .unwrap();
@@ -340,17 +321,12 @@ fn exchange(stream: &mut UnixStream, params: &Value) -> Result<Value> {
     );
     stream.set_read_timeout(Some(Duration::from_secs(40)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-    stream.write_all(&frame(&serde_json::to_vec(params)?))?;
-    let mut header = [0; 4];
-    stream.read_exact(&mut header)?;
-    let mut data = vec![0; size(header, MAX_RESPONSE)?];
-    stream.read_exact(&mut data)?;
-    Ok(serde_json::from_slice(&data)?)
+    shared::exchange(stream, params)
 }
 
 pub fn stdio(headless: bool) -> glib::ExitCode {
     let mut browser = None;
-    let result = protocol::serve(io::stdin().lock(), io::stdout().lock(), |params| {
+    let result = protocol::serve(io::stdin().lock(), io::stdout().lock(), env!("CARGO_PKG_VERSION"), |params| {
         if browser.is_none() {
             browser = Some(start(headless)?);
         }
@@ -384,8 +360,5 @@ mod tests {
         drop(listener);
         fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
         assert!(socket_path(dir.path()).is_err());
-        assert_eq!(frame(b"ok"), b"\0\0\0\x02ok");
-        assert!(size([255; 4], protocol::MAX_REQUEST).is_err());
-        assert!(size([0; 4], protocol::MAX_REQUEST).is_err());
     }
 }

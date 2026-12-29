@@ -491,6 +491,40 @@ pub fn text_on_pages<H: Host>(host: &Rc<H>, page: &adw::PreferencesPage, reader:
     group.add(&switch(host, "Check spelling", "Of what you type, in the languages your system is set to", |s| s.spell_check, |s, on| s.spell_check = on));
 }
 
+// ---- AI Agents ----
+
+/// The whole AI Agents page. `program` is how a terminal starts this browser, quoted for it.
+pub fn agents<H: Host>(host: &Rc<H>, frame: &Rc<Frame>, page: &adw::PreferencesPage, program: &str) {
+    let about = "Programs like Claude Code and Codex can open pages here, read them and click for you. \
+                 They use the sites you are signed in to, only in tabs they open or you share with them. \
+                 They never see saved passwords or private windows.";
+    let allow = group(page, "AI Agents", about);
+    allow.add(&switch(host, "Allow agents", "Any program running under your account can connect while this is on", |s| s.agent_control, |s, on| {
+        s.agent_control = on;
+        s.agent_search &= on;
+    }));
+    allow.add(&switch(host, "Search history and bookmarks", "Agents can look up addresses and titles you have visited", |s| s.agent_search, |s, on| s.agent_search = on));
+
+    let connect = group(page, "Connect an Agent", "Run one of these once in a terminal.");
+    for (name, command) in [
+        ("Claude Code", format!("claude mcp add r3dbrowser -- {program} --mcp")),
+        ("Codex", format!("codex mcp add r3dbrowser -- {program} --mcp")),
+    ] {
+        let row = adw::ActionRow::builder().title(name).subtitle(&command).subtitle_selectable(true).use_markup(false).build();
+        let copy = gtk::Button::builder().icon_name("edit-copy-symbolic").tooltip_text("Copy").valign(gtk::Align::Center).css_classes(["flat"]).build();
+        copy.connect_clicked(clone!(
+            #[weak]
+            frame,
+            move |button| {
+                button.clipboard().set_text(&command);
+                frame.toast("Copied");
+            }
+        ));
+        row.add_suffix(&copy);
+        connect.add(&row);
+    }
+}
+
 // ---- About ----
 
 pub fn crash_reports<H: Host>(host: &Rc<H>, page: &adw::PreferencesPage) {

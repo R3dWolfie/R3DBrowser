@@ -323,38 +323,10 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
 // ---- Agents and About ----
 
 fn agents(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
-    let app = &prefs.app;
     let page = adw::PreferencesPage::new();
-    let about = "Programs like Claude Code and Codex can open pages here, read them and click for you. \
-                 They use the sites you are signed in to, only in tabs they open or you share with them. \
-                 They never see saved passwords or private windows.";
-    let group = prefs.group(&page, "AI Agents", about);
-    group.add(&switch(app, "Allow agents", "Any program running under your account can connect while this is on", |s| s.agent_control, |s, on| {
-        s.agent_control = on;
-        s.agent_search &= on;
-    }));
-    group.add(&switch(app, "Search history and bookmarks", "Agents can look up addresses and titles you have visited", |s| s.agent_search, |s, on| s.agent_search = on));
-
-    let group = prefs.group(&page, "Connect an Agent", "Run one of these once in a terminal.");
     let program = std::env::current_exe().unwrap_or_default();
-    let program = gtk::glib::shell_quote(&program).to_string_lossy().into_owned();
-    for (name, command) in [
-        ("Claude Code", format!("claude mcp add r3dbrowser -- {program} --mcp")),
-        ("Codex", format!("codex mcp add r3dbrowser -- {program} --mcp")),
-    ] {
-        let row = adw::ActionRow::builder().title(name).subtitle(&command).subtitle_selectable(true).use_markup(false).build();
-        let copy = gtk::Button::builder().icon_name("edit-copy-symbolic").tooltip_text("Copy").valign(gtk::Align::Center).css_classes(["flat"]).build();
-        copy.connect_clicked(clone!(
-            #[weak]
-            prefs,
-            move |button| {
-                button.clipboard().set_text(&command);
-                prefs.toast("Copied");
-            }
-        ));
-        row.add_suffix(&copy);
-        group.add(&row);
-    }
+    // The page is the same in the Windows version.
+    groups::agents(&prefs.app, &prefs.frame, &page, &gtk::glib::shell_quote(&program).to_string_lossy());
     page
 }
 

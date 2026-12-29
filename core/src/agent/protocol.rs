@@ -1,4 +1,4 @@
-//! MCP stdio. Only validated tools/call parameters cross the browser socket.
+//! MCP stdio. Only validated tools/call parameters cross the browser socket, or on Windows its pipe.
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
@@ -183,7 +183,7 @@ pub fn error(message: &str) -> Value {
     json!({"isError":true,"content":[{"type":"text","text":message}]})
 }
 
-fn rpc(request: Value, call: &mut impl FnMut(&Value) -> Result<Value>) -> Option<Value> {
+fn rpc(request: Value, browser: &str, call: &mut impl FnMut(&Value) -> Result<Value>) -> Option<Value> {
     let id = &request["id"];
     let fail = |code: i32, message: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}});
     if request["jsonrpc"] != "2.0"
@@ -207,7 +207,7 @@ fn rpc(request: Value, call: &mut impl FnMut(&Value) -> Result<Value>) -> Option
         return Some(response);
     }
     let modern = method == "server/discover" || !version.is_null();
-    let info = json!({"name":"R3DBrowser","version":env!("CARGO_PKG_VERSION")});
+    let info = json!({"name":"R3DBrowser","version":browser});
     let mut result = match method {
         "server/discover" => json!({"supportedVersions":VERSIONS,"capabilities":{"tools":{}}}),
         "initialize" => {
@@ -242,9 +242,11 @@ fn rpc(request: Value, call: &mut impl FnMut(&Value) -> Result<Value>) -> Option
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
+/// Answers what a client writes, a line each, until its input ends. `version` is the browser's.
 pub fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
+    version: &str,
     mut call: impl FnMut(&Value) -> Result<Value>,
 ) -> Result<()> {
     let mut line = Vec::new();
@@ -264,7 +266,7 @@ pub fn serve(
             }
             json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request exceeds 1 MiB"}})
         } else if let Ok(request) = serde_json::from_slice(&line) {
-            let Some(response) = rpc(request, &mut call) else {
+            let Some(response) = rpc(request, version, &mut call) else {
                 continue;
             };
             response
@@ -292,7 +294,7 @@ bad
 "#,
         );
         let mut out = Vec::new();
-        serve(&input[..], &mut out, |_| panic!()).unwrap();
+        serve(&input[..], &mut out, "1.2.3", |_| panic!()).unwrap();
         let lines: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()
@@ -309,6 +311,7 @@ bad
         let request = |method: &str, params: Value| {
             rpc(
                 json!({"jsonrpc":"2.0","id":0,"method":method,"params":params}),
+                "1.2.3",
                 &mut |_| panic!(),
             )
             .unwrap()
@@ -337,5 +340,6 @@ bad
             request("tools/call", json!({"name":"click","arguments":{"ref":3}}))["error"]["code"],
             -32602
         );
+        assert_eq!(request("initialize", json!({"protocolVersion":VERSIONS[1]}))["result"]["serverInfo"]["version"], "1.2.3");
     }
 }
