@@ -1,6 +1,10 @@
 use super::*;
-use package::{Source, Staged};
+use r3dbrowser_core::extensions::package::{Source, Staged};
+use r3dbrowser_core::extensions::{api, deactivate, enable, events, install, remove, tabs};
+use r3dbrowser_widgets::extensions::{dialogs::site_dialog, toolbar::action_menu};
+use serde_json::json;
 use std::path::Path;
+use std::time::Duration;
 
 fn fixture(name: &str) -> Source {
     Source::Path(Path::new("tests/extensions").join(name))
@@ -266,7 +270,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     );
     until(&view, "document.documentElement.dataset.publicScript", "undefined:ok").await;
     let worlds = app.extensions.active.borrow()[&worlds_id].clone();
-    let page = worlds.page_view(&app, "options.html").unwrap();
+    let page = worlds.page_view(&app, "options.html", None).unwrap();
     until(&page, "document.title", "Optional access").await;
     let clear = "return await browser.notifications.clear('absent')";
     assert!(run(&page, clear).await.starts_with("error:"));
@@ -347,7 +351,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
             .await
             .parse::<u32>()
             .unwrap();
-    let owned = tabs::find(&app, own_id).unwrap().1;
+    let owned = tabs::find(&*app, own_id).unwrap().1;
     assert!(owned.view.borrow().is_none());
     browser.select(&owned);
     let page = browser.current_view().unwrap();
@@ -360,7 +364,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     );
     until(&browser.current_view().unwrap(), "location.hash", "#other").await;
     assert!(
-        app.extensions.running().iter().filter(|r| r.id != id).all(|r| !r.bindings.borrow().iter().any(|b| b
+        app.extensions.running().iter().filter(|r| r.id != id).all(|r| !r.links.bindings.borrow().iter().any(|b| b
             .view
             .upgrade()
             .as_ref()
@@ -380,7 +384,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     browser.new_tab();
     until(&browser.current_view().unwrap(), "document.title", "Answer 42").await;
     browser.close_tab();
-    browser.tab_view().set_selected_page(&tabs::find(&app, tab).unwrap().1.page);
+    browser.tab_view().set_selected_page(&tabs::find(&*app, tab).unwrap().1.page);
     let button = browser
         .extension_bar
         .observe_children()
@@ -406,7 +410,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     }
     assert!(rt.menu_call("contextMenus.update", &json!(["group",{"parentId":"option"}])).is_err());
     assert_eq!(run(&bg,"browser.contextMenus.onClicked.addListener(info=>globalThis.choice=info.menuItemId+':'+info.checked);return true").await,"true");
-    rt.action_menu(&browser, &button);
+    action_menu(&app, &browser, &rt, &button);
     let menu = button.last_child().and_downcast::<gtk::Popover>().unwrap();
     screenshot("action-menu").await;
     let rows = menu.child().unwrap();
@@ -472,7 +476,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     assert_eq!(run(&bg,"browser.windows.onCreated.addListener(w=>globalThis.opened=w.id); browser.windows.onRemoved.addListener(id=>globalThis.closedId=id);return true").await,"true");
     let extra = app.open_window(false);
     extra.window.present();
-    until(&bg, "globalThis.opened", &tabs::window_id(&extra).to_string()).await;
+    until(&bg, "globalThis.opened", &shared::Window::id(&*extra).to_string()).await;
     extra.window.close();
     until(&bg, "globalThis.closedId===opened", "true").await;
     let private = app.open_window(true);
@@ -516,7 +520,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     drop(options_view);
     browser.window.visible_dialog().unwrap().close();
     glib::timeout_future(Duration::from_millis(400)).await;
-    let (site, _) = crate::extensions_page::site_dialog(&rt.name);
+    let (site, _) = site_dialog(&rt.name);
     answer(&browser, "cancel");
     assert_eq!(site.choose_future(Some(&browser.window)).await, "cancel");
     crate::preferences::open(&browser, "extensions");
@@ -590,10 +594,10 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     enable(&app, &id, true).await;
     let restarted = app.extensions.active.borrow()[&id].clone();
     assert!(restarted.background.borrow().is_none());
-    let options = restarted.page_view(&app, "popup.html").unwrap();
+    let options = restarted.page_view(&app, "popup.html", None).unwrap();
     until(&options, "document.title", "Answer 42").await;
     assert_eq!(run(&options, "return Object.keys(await browser.storage.session.get()).length").await, "0");
-    assert!(tabs::find(&app, controlled.id).is_none());
+    assert!(tabs::find(&*app, controlled.id).is_none());
     assert_eq!(run(&options, "return (await browser.tabs.query({})).length").await, "1");
     assert_eq!(run(&options, "return (await browser.windows.getCurrent({populate:true})).tabs.length").await, "1");
     assert!(run(&options, "return await browser.tabs.executeScript({code:'true'})").await.starts_with("error:"));
@@ -602,7 +606,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     assert_eq!(js(&controlled_view, "JSON.stringify(document.documentElement.dataset)").await, "{}");
     assert!(restarted.allows("https://sub.example.org/"));
     assert!(!restarted.allows("https://another.example.org/"));
-    assert!(!restarted.bindings.borrow().iter().any(|b| b.tab == Some(controlled.id)));
+    assert!(!restarted.links.bindings.borrow().iter().any(|b| b.tab == Some(controlled.id)));
     browser.tab_view().close_page(&controlled.page);
     assert_eq!(run(&options, "return (await browser.scripting.getRegisteredContentScripts())[0].id").await, "ok");
     assert_eq!(run(&options, "return (await browser.declarativeNetRequest.getDynamicRules())[0].id").await, "2");
@@ -614,7 +618,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     let updated_bg = updated.background.borrow().clone().unwrap();
     until(&updated_bg, "globalThis.installed", "update").await;
     answer(&browser, "allow");
-    assert!(updated.grant_site(&app, &browser.window, "http://localhost").await.unwrap());
+    assert!(updated.grant_site(&app, &Some(browser.window.clone().upcast()), "http://localhost").await.unwrap());
     let granted_bg = updated.background.borrow().clone().unwrap();
     view.load_uri(&format!("{}/test", base.replace("127.0.0.1", "localhost")));
     until(&view, "location.hostname+':'+document.readyState", "localhost:complete").await;
@@ -626,7 +630,7 @@ async fn exercise(gtk_app: &adw::Application, data: &Path, base: String, hits: R
     remove(&app, &id).await.unwrap();
     assert!(!app.settings.borrow().extension_grants.contains_key(&id));
     assert!(!rt.dir.exists());
-    assert!(!api::storage_path(&app, &id).exists());
+    assert!(!api::storage_path(&*app, &id).exists());
     for active in app.extensions.running() {
         deactivate(&app, &active.id);
     }

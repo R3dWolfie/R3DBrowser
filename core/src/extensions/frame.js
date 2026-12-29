@@ -1,13 +1,20 @@
 // Only WebKit-matched subframes get a receiver. Keep the full API out of
 // otherwise untouched frames until a script actually needs it.
-function frame(handler) {
+function frame(handler, texts) {
     if (window === top) return;
     const random = crypto.getRandomValues(new Uint32Array(5));
     const id = 1 + random[0] % 2147483646;
     Object.defineProperty(globalThis,handler,{value:id});
     const key = id + ":" + random.slice(1).join("-");
     const bridge = webkit.messageHandlers[handler];
-    const send = (method,args=[]) => bridge.postMessage(JSON.stringify([key,method,args]));
+    // As in the shim.
+    const answered = answer => {
+        if (!texts) return answer;
+        const {value, error} = JSON.parse(answer);
+        if (error !== undefined) throw Error(error);
+        return value;
+    };
+    const send = async (method,args=[]) => answered(await bridge.postMessage(JSON.stringify([key,method,args])));
     async function start() {
         await send("frame",[location.href, parent === top]);
         for (;;) {

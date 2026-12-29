@@ -1,28 +1,16 @@
 use super::*;
 use package::{matches, strings};
 
-pub fn window_id(window: &Browser) -> u32 {
-    gtk::prelude::ApplicationWindowExt::id(&window.window)
+pub(super) fn window_info<H: Host>(window: &impl Window<H>) -> Value {
+    let (focused, width, height, state) = window.shape();
+    json!({"id":window.id(),"focused":focused,"incognito":false,"type":"normal",
+           "width":width,"height":height,"state":state})
 }
 
-pub(super) fn window_info(window: &Browser) -> Value {
-    let w = &window.window;
-    let state = if w.is_fullscreen() {
-        "fullscreen"
-    } else if w.is_maximized() {
-        "maximized"
-    } else {
-        "normal"
-    };
-    json!({"id":window_id(window),"focused":w.is_active(),"incognito":false,"type":"normal",
-           "width":w.width(),"height":w.height(),"state":state})
-}
-
-pub fn find(app: &App, id: u32) -> Option<(Rc<Browser>, Rc<Tab>)> {
-    for browser in normal(app) {
-        let tab = browser.tabs.borrow().iter().find(|tab| tab.id == id && !tab.controlled()).cloned();
-        if let Some(tab) = tab {
-            return Some((browser, tab));
+pub fn find<H: Host>(app: &H, id: u32) -> Option<(Rc<H::Window>, Rc<H::Tab>)> {
+    for window in app.windows() {
+        if let Some(tab) = window.tabs().into_iter().find(|tab| tab.id() == id && !tab.controlled()) {
+            return Some((window, tab));
         }
     }
     None
@@ -32,7 +20,7 @@ pub fn id(value: &Value) -> Result<u32> {
     Ok(value.as_u64().context("Invalid tab ID")?.try_into()?)
 }
 
-impl Runtime {
+impl<H: Host> Runtime<H> {
     fn address(&self, value: &Value) -> Result<String> {
         let raw = value.as_str().context("Invalid URL")?;
         if matches("<all_urls>", raw, false) {
@@ -47,14 +35,10 @@ impl Runtime {
         Ok(url.to_string())
     }
 
-    pub(super) fn own_tab(&self, app: &App, view: &WebView) -> Option<Value> {
-        for window in normal(app) {
-            let tabs = window.tabs.borrow().clone();
-            for tab in tabs {
-                if !tab.controlled()
-                    && tab.extension.borrow().as_ref() == Some(&self.id)
-                    && tab.view.borrow().as_ref() == Some(view)
-                {
+    pub(super) fn own_tab(&self, app: &H, page: &H::Page) -> Option<Value> {
+        for window in app.windows() {
+            for tab in window.tabs() {
+                if !tab.controlled() && tab.extension().as_ref() == Some(&self.id) && tab.page().as_ref() == Some(page) {
                     return Some(self.tab_info(&window, &tab));
                 }
             }
@@ -62,19 +46,19 @@ impl Runtime {
         None
     }
 
-    pub(super) fn access(&self, tab: &Tab) -> bool {
+    pub(super) fn access(&self, tab: &H::Tab) -> bool {
         let uri = tab.uri();
-        if tab.controlled() || tab.extension.borrow().is_some() {
+        if tab.controlled() || tab.extension().is_some() {
             return false;
         }
-        self.allows(&uri) || self.grant.borrow().as_ref().is_some_and(|(id, url)| *id == tab.id && url == &uri)
+        self.allows(&uri) || self.grant.borrow().as_ref().is_some_and(|(id, url)| *id == tab.id() && url == &uri)
     }
 
-    pub(super) fn tab_info(&self, window: &Browser, tab: &Tab) -> Value {
-        let view = tab.view.borrow().clone();
-        let mut info = json!({"id":tab.id,"windowId":window_id(window),"index":window.view_of(tab).page_position(&tab.page),
-            "incognito":false,"active":window.current().is_some_and(|t|t.id==tab.id),"pinned":tab.page.is_pinned(),
-            "discarded":view.is_none(),"status":if view.is_some_and(|v|v.is_loading()){"loading"}else{"complete"}});
+    pub(super) fn tab_info(&self, window: &H::Window, tab: &H::Tab) -> Value {
+        let page = tab.page();
+        let mut info = json!({"id":tab.id(),"windowId":window.id(),"index":window.position(tab),
+            "incognito":false,"active":window.current().is_some_and(|t|t.id()==tab.id()),"pinned":tab.pinned(),
+            "discarded":page.is_none(),"status":if page.is_some_and(|p|H::is_loading(&p)){"loading"}else{"complete"}});
         let uri = tab.uri();
         // onCreated may precede attaching the owned view. Keep packaged URLs
         // (including fragments and query strings) private to the owner.
@@ -85,19 +69,19 @@ impl Runtime {
         };
         if visible {
             info["url"] = json!(uri);
-            info["title"] = json!(tab.page.title().as_str());
+            info["title"] = json!(tab.title());
         }
         info
     }
 
-    pub(super) async fn tabs(&self, app: &Rc<App>, method: &str, args: &Value) -> Result<Value> {
+    pub(super) async fn tabs(&self, app: &Rc<H>, method: &str, args: &Value) -> Result<Value> {
         let first = &args[0];
-        let front = app.front();
-        let resolve = |value: &Value| -> Result<(Rc<Browser>, Rc<Tab>)> {
+        let front = app.front().context("No window")?;
+        let resolve = |value: &Value| -> Result<(Rc<H::Window>, Rc<H::Tab>)> {
             if value.is_null() {
                 return Ok((front.clone(), front.current().filter(|t| !t.controlled()).context("No active tab")?));
             }
-            find(app, id(value)?).context("Unknown tab")
+            find(&**app, id(value)?).context("Unknown tab")
         };
         match method {
             // There are no small windows for one page: what would be in one opens in tabs.
@@ -110,7 +94,7 @@ impl Runtime {
                     let props = json!([{"url": url, "active": first["focused"] != false}]);
                     tabs.push(Box::pin(self.tabs(app, "tabs.create", &props)).await?);
                 }
-                let mut window = window_info(&front);
+                let mut window = window_info(&*front);
                 window["tabs"] = json!(tabs);
                 Ok(window)
             }
@@ -118,10 +102,10 @@ impl Runtime {
                 let all = method == "windows.getAll";
                 let explicit = matches!(method, "windows.get" | "windows.update");
                 let opts = if explicit { &args[1] } else { first };
-                let target = if explicit && first != -2 { id(first)? } else { window_id(&front) };
+                let target = if explicit && first != -2 { id(first)? } else { front.id() };
                 let mut windows = vec![];
-                for w in normal(app) {
-                    if (!all && window_id(&w) != target)
+                for w in app.windows() {
+                    if (!all && w.id() != target)
                         || (opts["windowTypes"].is_array() && !strings(&opts["windowTypes"]).any(|s| s == "normal"))
                     {
                         continue;
@@ -134,26 +118,18 @@ impl Runtime {
                             "Unsupported window change"
                         );
                         match opts["state"].as_str() {
-                            Some("minimized") => w.window.minimize(),
-                            Some("maximized") => w.window.maximize(),
-                            Some("normal") => {
-                                w.window.unfullscreen();
-                                w.window.unmaximize();
-                                w.window.unminimize();
-                            }
-                            Some("fullscreen") => w.window.fullscreen(),
+                            Some(state @ ("minimized" | "maximized" | "normal" | "fullscreen")) => w.set_state(state),
                             Some(_) => bail!("Unsupported window state"),
                             None => (),
                         }
                         if opts["focused"] == true {
-                            w.window.present()
+                            w.present()
                         }
                     }
-                    let mut value = window_info(&w);
+                    let mut value = window_info(&*w);
                     if opts["populate"] == true {
-                        let tabs = w.tabs.borrow().clone();
                         let mut info: Vec<_> =
-                            tabs.iter().filter(|t| !t.controlled()).map(|t| self.tab_info(&w, t)).collect();
+                            w.tabs().iter().filter(|t| !t.controlled()).map(|t| self.tab_info(&w, t)).collect();
                         info.sort_by_key(|t| t["index"].as_i64());
                         value["tabs"] = json!(info);
                     }
@@ -168,9 +144,8 @@ impl Runtime {
                 ensure!(self.allows(&url), "Missing host permission");
                 let frame = json!({"frameId":0,"parentFrameId":-1,"url":url,"errorOccurred":false});
                 let mut frames = vec![frame];
-                let view = tab.view.borrow().clone();
-                if let Some(view) = view {
-                    frames.extend(self.bus.frames(tab.id, &view).into_iter().map(|(_, info)| info));
+                if let Some(page) = tab.page() {
+                    frames.extend(self.bus.frames(tab.id(), &page).into_iter().map(|(_, info)| info));
                 }
                 Ok(if method.ends_with("AllFrames") {
                     Value::Array(frames)
@@ -183,53 +158,41 @@ impl Runtime {
                     front.clone()
                 } else {
                     let target = id(first)?;
-                    normal(app).into_iter().find(|w| window_id(w) == target).context("Unknown window")?
+                    app.windows().into_iter().find(|w| w.id() == target).context("Unknown window")?
                 };
                 let options = if first.is_object() { first } else { &args[1] };
                 ensure!(options["format"].as_str().is_none_or(|f| f == "png"), "Only PNG is supported");
                 let tab = window.current().context("No active tab")?;
-                let view = tab.view.borrow().clone().context("No page")?;
+                let page = tab.page().context("No page")?;
                 let uri = tab.uri();
                 let allowed = || {
                     self.enabled.get()
                         && !tab.controlled()
-                        && !view.is_loading()
+                        && !H::is_loading(&page)
                         && tab.uri() == uri
                         && matches("<all_urls>", &uri, false)
-                        && window.current_view().as_ref() == Some(&view)
+                        && window.current().and_then(|tab| tab.page()).as_ref() == Some(&page)
                         && (self.hosts().iter().any(|s| s == "<all_urls>")
-                            || self.grant.borrow().as_ref().is_some_and(|(t, u)| *t == tab.id && *u == uri))
+                            || self.grant.borrow().as_ref().is_some_and(|(t, u)| *t == tab.id() && *u == uri))
                 };
                 ensure!(allowed(), "Capture requires all sites or activeTab");
-                let image =
-                    view.snapshot_future(webkit6::SnapshotRegion::Visible, webkit6::SnapshotOptions::empty()).await?;
+                let picture = H::picture(&page).await?;
                 ensure!(allowed(), "Document changed");
-                gio::spawn_blocking(move || -> Result<Value> {
-                    let bytes = image.save_to_png_bytes();
-                    ensure!(bytes.len() <= 8 * 1024 * 1024, "Snapshot too large");
-                    Ok(json!(format!("data:image/png;base64,{}", glib::base64_encode(&bytes))))
-                })
-                .await
-                .map_err(|_| anyhow::anyhow!("Snapshot failed"))?
+                ensure!(picture.len() <= 8 * 1024 * 1024, "Snapshot too large");
+                Ok(json!(format!("data:image/png;base64,{}", glib::base64_encode(&picture))))
             }
             "tabs.query" => {
                 let mut found = vec![];
-                for window in normal(app) {
+                for window in app.windows() {
                     if (first["currentWindow"] == true || first["lastFocusedWindow"] == true || first["windowId"] == -2)
                         && !Rc::ptr_eq(&front, &window)
                     {
                         continue;
                     }
-                    if first["windowId"].as_u64().is_some_and(|i| i != window_id(&window) as u64) {
+                    if first["windowId"].as_u64().is_some_and(|i| i != window.id() as u64) {
                         continue;
                     }
-                    let pages = window.tab_view();
-                    let tabs = window.tabs.borrow().clone();
-                    for i in 0..pages.n_pages() {
-                        let page = pages.nth_page(i);
-                        let Some(tab) = tabs.iter().find(|t| t.page == page && !t.controlled()) else {
-                            continue;
-                        };
+                    for tab in window.listed().iter().filter(|t| !t.controlled()) {
                         let info = self.tab_info(&window, tab);
                         if ["active", "index", "pinned", "status", "discarded"]
                             .iter()
@@ -263,26 +226,24 @@ impl Runtime {
                 let own = uri.is_some_and(|u| u.starts_with("r3dext://"));
                 let (window, tab) = if create {
                     let window = if let Some(w) = props.get("windowId") {
-                        normal(app).into_iter().find(|b| *w == window_id(b)).context("Unknown window")?
+                        app.windows().into_iter().find(|b| *w == b.id()).context("Unknown window")?
                     } else {
                         front.clone()
                     };
-                    let tab = window.add_tab(uri.unwrap_or(""), uri.unwrap_or(""), None);
+                    let tab = window.add_tab(uri.unwrap_or(""), uri.unwrap_or(""));
                     (window, tab)
                 } else {
                     resolve(if first.is_object() { &Value::Null } else { first })?
                 };
-                let previous = tab.extension.borrow().clone();
+                let previous = tab.extension();
                 if let Some(uri) = uri {
                     ensure!(previous.as_ref().is_none_or(|id| id == &self.id), "Another extension owns this tab");
                     if own || previous.is_some() {
                         window.replace_tab(&tab, uri, own.then(|| self.id.clone()));
                     } else if !create {
-                        let view = tab.view.borrow().clone();
-                        if let Some(view) = view {
-                            view.load_uri(uri);
-                        } else {
-                            window.replace_tab(&tab, uri, None);
+                        match tab.page() {
+                            Some(page) => H::load(&page, uri),
+                            None => window.replace_tab(&tab, uri, None),
                         }
                     }
                 }
@@ -290,14 +251,14 @@ impl Runtime {
                     window.show_tab(&tab);
                 }
                 if let Some(pin) = props["pinned"].as_bool() {
-                    window.view_of(&tab).set_page_pinned(&tab.page, pin);
+                    window.pin_tab(&tab, pin);
                 }
                 Ok(self.tab_info(&window, &tab))
             }
             "tabs.remove" => {
                 for item in first.as_array().map(|v| v.as_slice()).unwrap_or(std::slice::from_ref(first)) {
-                    let (window, tab) = find(app, id(item)?).context("Unknown tab")?;
-                    window.close(&tab);
+                    let (window, tab) = find(&**app, id(item)?).context("Unknown tab")?;
+                    window.close_tab(&tab);
                 }
                 Ok(Value::Null)
             }
@@ -320,10 +281,10 @@ impl Runtime {
         }
     }
 
-    async fn inject(&self, tab: &Tab, details: &Value, modern: bool, css: bool) -> Result<Value> {
+    async fn inject(&self, tab: &H::Tab, details: &Value, modern: bool, css: bool) -> Result<Value> {
         let uri = tab.uri();
         ensure!(self.access(tab) && matches("<all_urls>", &uri, false), "Missing host permission");
-        let view = tab.view.borrow().clone().context("Tab is asleep")?;
+        let page = tab.page().context("Tab is asleep")?;
         let main = details["world"] == "MAIN";
         ensure!(details["world"].is_null() || details["world"] == "ISOLATED" || main, "Unsupported script world");
         let target = if modern { &details["target"] } else { details };
@@ -380,9 +341,9 @@ impl Runtime {
         }
         ensure!(sources.len() > initial && sources.iter().all(|s| !s.contains('\0')), "No valid script or CSS");
         let valid =
-            || self.enabled.get() && self.access(tab) && tab.uri() == uri && tab.view.borrow().as_ref() == Some(&view);
+            || self.enabled.get() && self.access(tab) && tab.uri() == uri && tab.page().as_ref() == Some(&page);
         ensure!(valid(), "Access revoked");
-        let frames = if all || ids.iter().any(|i| *i != 0) { self.bus.frames(tab.id, &view) } else { vec![] };
+        let frames = if all || ids.iter().any(|i| *i != 0) { self.bus.frames(tab.id(), &page) } else { vec![] };
         ensure!(ids.iter().all(|i| *i == 0 || frames.iter().any(|(_, f)| f["frameId"] == *i)), "Unknown frame");
         let mut results = vec![];
         let item = |id: Value, value: Value| if modern { json!({"frameId":id,"result":value}) } else { value };
@@ -392,21 +353,10 @@ impl Runtime {
             let mut value = Value::Null;
             for (i, source) in sources.iter().enumerate() {
                 ensure!(valid(), "Access revoked");
-                let result = if func.is_some() && i + 1 == sources.len() {
-                    view.call_async_javascript_function_future(
-                        &format!("{guard}return await {source}"),
-                        None,
-                        world,
-                        None,
-                    )
-                    .await
+                value = if func.is_some() && i + 1 == sources.len() {
+                    H::call(&page, &format!("{guard}return await {source}"), world).await?
                 } else {
-                    view.evaluate_javascript_future(&format!("{guard}{source}"), world, None).await
-                };
-                value = match result {
-                    Ok(v) => v.to_json(0).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
-                    Err(e) if e.matches(webkit6::JavascriptError::InvalidResult) => Value::Null,
-                    Err(e) => return Err(e.into()),
+                    H::run(&page, &format!("{guard}{source}"), world).await?
                 };
             }
             results.push(item(json!(0), value));

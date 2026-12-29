@@ -2,8 +2,8 @@ use super::*;
 use package::strings;
 use std::path::PathBuf;
 
-pub fn storage_path(app: &App, id: &str) -> PathBuf {
-    app.data_dir.join("extension-storage").join(format!("{id}.json"))
+pub fn storage_path<H: Host>(app: &H, id: &str) -> PathBuf {
+    app.data_dir().join("extension-storage").join(format!("{id}.json"))
 }
 
 fn change(data: &mut Value, method: &str, arg: &Value) -> Result<(Value, Value)> {
@@ -60,7 +60,7 @@ fn change(data: &mut Value, method: &str, arg: &Value) -> Result<(Value, Value)>
     Ok((result, changes))
 }
 
-pub(super) struct Alarm {
+pub struct Alarm {
     details: Value,
     timer: glib::JoinHandle<()>,
 }
@@ -74,8 +74,8 @@ fn now() -> f64 {
     glib::real_time() as f64 / 1000.0
 }
 
-impl Runtime {
-    async fn storage(self: &Rc<Self>, app: &Rc<App>, method: &str, arg: &Value) -> Result<Value> {
+impl<H: Host> Runtime<H> {
+    async fn storage(self: &Rc<Self>, app: &Rc<H>, method: &str, arg: &Value) -> Result<Value> {
         ensure!(self.has("storage"), "Missing storage permission");
         let (area, op) = method.split_once('.').context("Invalid storage area")?;
         if method == "session.setAccessLevel" {
@@ -101,7 +101,7 @@ impl Runtime {
                 result
             }
             "local" | "sync" => {
-                let path = storage_path(app, &self.id);
+                let path = storage_path(&**app, &self.id);
                 let (arg, op) = (arg.clone(), op.to_owned());
                 gio::spawn_blocking(move || -> Result<_> {
                     let mut data = match std::fs::read(&path) {
@@ -136,7 +136,7 @@ impl Runtime {
         Ok(result)
     }
 
-    fn alarm(self: &Rc<Self>, app: &Rc<App>, method: &str, args: &Value) -> Result<Value> {
+    fn alarm(self: &Rc<Self>, app: &Rc<H>, method: &str, args: &Value) -> Result<Value> {
         ensure!(self.has("alarms"), "Missing alarms permission");
         let name = args[0].as_str().unwrap_or("").to_owned();
         match method {
@@ -191,13 +191,12 @@ impl Runtime {
         }
     }
 
-    async fn cookies(&self, app: &App, method: &str, details: &Value) -> Result<Value> {
+    async fn cookies(&self, app: &H, method: &str, details: &Value) -> Result<Value> {
         ensure!(self.has("cookies"), "Missing cookies permission");
         let uri = details["url"].as_str().context("Cookies require a URL")?;
         ensure!(self.allows(uri), "Missing host permission");
         let url = url::Url::parse(uri)?;
         let host = url.host_str().context("Missing host")?;
-        let manager = app.session.cookie_manager().context("No cookie manager")?;
         let name = details["name"].as_str();
         ensure!(name.is_some() || method == "cookies.getAll", "Missing name");
         if method == "cookies.set" {
@@ -216,18 +215,22 @@ impl Runtime {
             );
             let secure = details["secure"] == true;
             ensure!(!secure || url.scheme() == "https", "Secure cookie requires HTTPS");
-            let mut cookie = soup::Cookie::new(name, value, host, path, -1);
-            cookie.set_secure(secure);
-            cookie.set_http_only(details["httpOnly"] == true);
-            if let Some(t) = details["expirationDate"].as_f64() {
-                cookie.set_expires(&glib::DateTime::from_unix_utc(t as i64)?);
-            }
-            manager.add_cookie_future(&cookie).await?;
-            return Ok(cookie_json(&mut cookie));
+            let cookie = Cookie {
+                name: name.into(),
+                value: value.into(),
+                domain: host.into(),
+                path: path.into(),
+                expires: details["expirationDate"].as_f64().map(|t| t as i64),
+                http_only: details["httpOnly"] == true,
+                secure,
+                same_site: SameSite::Lax, // What a cookie that does not say is taken for.
+            };
+            app.set_cookie(&cookie).await?;
+            return Ok(cookie_json(&cookie));
         }
         let mut found = vec![];
-        for mut cookie in manager.cookies_future(url.as_str()).await? {
-            let details_json = cookie_json(&mut cookie);
+        for cookie in app.cookies(Some(url.as_str())).await? {
+            let details_json = cookie_json(&cookie);
             if ["name", "domain", "path", "secure", "session"]
                 .iter()
                 .any(|k| !details[k].is_null() && details[k] != details_json[k])
@@ -236,7 +239,7 @@ impl Runtime {
             }
             if method == "cookies.remove" {
                 ensure!(self.enabled.get() && details_json["domain"] == host, "Cannot remove a parent domain cookie");
-                manager.delete_cookie_future(&cookie).await?;
+                app.delete_cookie(&cookie).await?;
                 return Ok(json!({"url":uri,"name":name,"storeId":"0"}));
             }
             found.push(details_json);
@@ -248,47 +251,27 @@ impl Runtime {
         }
     }
 
-    fn notification(self: &Rc<Self>, app: &Rc<App>, id: &str, info: &Value) -> Result<gio::Notification> {
+    /// Shows a notification. A click on it comes back as `notice_clicked` with a token no page knows.
+    fn notification(&self, app: &Rc<H>, id: &str, info: &Value) -> Result<()> {
         ensure!(
             id.len() <= 512
                 && (self.notifications.borrow().len() < 128 || self.notifications.borrow().contains_key(id)),
             "Too many notifications"
         );
         let title = info["title"].as_str().context("Missing notification title")?;
-        let notification = gio::Notification::new(&format!("{} — {title}", self.name));
-        notification.set_body(info["message"].as_str());
-        if app.gtk.lookup_action("extension-notification").is_none() {
-            let action = gio::SimpleAction::new("extension-notification", Some(glib::VariantTy::STRING));
-            let weak = Rc::downgrade(app);
-            action.connect_activate(move |_, arg| {
-                let (Some(app), Some(token)) = (weak.upgrade(), arg.and_then(|s| s.str())) else { return };
-                for rt in app.extensions.running() {
-                    let id =
-                        rt.notifications.borrow().iter().find(|(_, value)| *value == token).map(|(id, _)| id.clone());
-                    if let Some(id) = id {
-                        rt.notifications.borrow_mut().remove(&id);
-                        if rt.has("notifications") {
-                            rt.event(&app, "notifications.onClicked", json!([id]));
-                        }
-                        break;
-                    }
-                }
-            });
-            app.gtk.add_action(&action);
-        }
         let token = glib::uuid_string_random().to_string();
-        notification.set_default_action_and_target_value("app.extension-notification", Some(&token.to_variant()));
+        app.notify(&format!("{}-{id}", self.id), &format!("{} — {title}", self.name), info["message"].as_str(), &token)?;
         self.notifications.borrow_mut().insert(id.to_owned(), token);
-        Ok(notification)
+        Ok(())
     }
 
-    pub(super) async fn call(self: &Rc<Self>, app: &Rc<App>, method: &str, args: &Value) -> Result<Value> {
+    pub(super) async fn call(self: &Rc<Self>, app: &Rc<H>, method: &str, args: &Value) -> Result<Value> {
         let first = &args[0];
         if let Some(op) = method.strip_prefix("storage.") {
             return self.storage(app, op, first).await;
         }
         if method.starts_with("declarativeNetRequest.") || method.ends_with("ContentScripts") {
-            return self.dynamic_call(app, method, first).await;
+            return self.dynamic_call(&**app, method, first).await;
         }
         if method.starts_with("windows.")
             || method.starts_with("webNavigation.")
@@ -298,7 +281,7 @@ impl Runtime {
             return self.tabs(app, method, args).await;
         }
         if method.starts_with("cookies.") {
-            return self.cookies(app, method, first).await;
+            return self.cookies(&**app, method, first).await;
         }
         if method.starts_with("contextMenus.") {
             return self.menu_call(method, args);
@@ -310,10 +293,10 @@ impl Runtime {
             return self.action_call(app, op, first);
         }
         match method {
-            "extension.isAllowedIncognitoAccess" => Ok(json!(app.settings.borrow().private_extensions.contains(&self.id))),
+            "extension.isAllowedIncognitoAccess" => Ok(json!(app.settings().private_extensions.contains(&self.id))),
             "browserSettings.homepage" => {
                 ensure!(self.has("browserSettings"), "Missing browserSettings permission");
-                Ok(json!({"value":app.settings.borrow().homepage,"levelOfControl":"not_controllable"}))
+                Ok(json!({"value":app.settings().homepage,"levelOfControl":"not_controllable"}))
             }
             "runtime.setUninstallURL" => {
                 let raw = first.as_str().context("Expected URL")?;
@@ -323,11 +306,11 @@ impl Runtime {
                 );
                 let _lock = self.local.lock().await;
                 ensure!(self.enabled.get(), "Disabled");
-                dynamic::save(storage_path(app, &self.id).with_extension("uninstall"), json!(raw)).await?;
+                dynamic::save(storage_path(&**app, &self.id).with_extension("uninstall"), json!(raw)).await?;
                 Ok(Value::Null)
             }
             "runtime.openOptionsPage" => {
-                self.options_page(app, &app.front().window)?;
+                app.show_options(self, None)?;
                 Ok(Value::Null)
             }
             "permissions.getAll" | "permissions.request" | "permissions.contains" | "permissions.remove" => {
@@ -335,30 +318,42 @@ impl Runtime {
             }
             "commands.getAll" => {
                 let commands=self.manifest["commands"].as_object().into_iter().flatten().map(|(name,cmd)|
-                    json!({"name":name,"description":cmd["description"],"shortcut":toolbar::shortcut(cmd)}));
+                    json!({"name":name,"description":cmd["description"],"shortcut":shortcut::<H>(cmd)}));
                 Ok(Value::Array(commands.collect()))
             }
             "notifications.create" | "notifications.clear" => {
-                ensure!(self.has("notifications") && app.gtk.application_id().is_some(), "Notifications unavailable");
+                ensure!(self.has("notifications"), "Notifications unavailable");
                 let id = first
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| glib::uuid_string_random().into());
-                let key = format!("{}-{id}", self.id);
                 if method == "notifications.clear" {
                     if self.notifications.borrow_mut().remove(&id).is_none() {
                         return Ok(json!(false));
                     }
-                    app.gtk.withdraw_notification(&key);
+                    app.withdraw(&format!("{}-{id}", self.id));
                     return Ok(json!(true));
                 }
                 let info = if first.is_object() { first } else { &args[1] };
-                let notification = self.notification(app, &id, info)?;
-                app.gtk.send_notification(Some(&key), &notification);
+                self.notification(app, &id, info)?;
                 Ok(json!(id))
             }
             _ => bail!("Unsupported extension API"),
+        }
+    }
+}
+
+/// The user clicked a notification that an extension had shown.
+pub fn notice_clicked<H: Host>(app: &Rc<H>, token: &str) {
+    for rt in app.extensions().running() {
+        let id = rt.notifications.borrow().iter().find(|(_, value)| *value == token).map(|(id, _)| id.clone());
+        if let Some(id) = id {
+            rt.notifications.borrow_mut().remove(&id);
+            if rt.has("notifications") {
+                rt.event(app, "notifications.onClicked", json!([id]));
+            }
+            break;
         }
     }
 }
@@ -374,12 +369,9 @@ pub struct CookieWatch {
     looking: Cell<bool>,
 }
 
-async fn all_cookies(app: &App) -> Option<HashMap<String, Value>> {
-    let cookies = app.session.cookie_manager()?.all_cookies_future().await.ok()?;
-    let entry = |mut cookie: soup::Cookie| {
-        let details = cookie_json(&mut cookie);
-        (format!("{}\n{}\n{}", details["domain"], details["path"], details["name"]), details)
-    };
+async fn all_cookies<H: Host>(app: &H) -> Option<HashMap<String, Value>> {
+    let cookies = app.cookies(None).await.ok()?;
+    let entry = |cookie: Cookie| (format!("{}\n{}\n{}", cookie.domain, cookie.path, cookie.name), cookie_json(&cookie));
     Some(cookies.into_iter().map(entry).collect())
 }
 
@@ -402,54 +394,52 @@ fn cookie_changes(old: &HashMap<String, Value>, new: &HashMap<String, Value>) ->
 }
 
 /// Starts telling extensions about cookies, now that one of them listens.
-pub(super) fn watch_cookies(app: &Rc<App>) {
-    let watch = &app.extensions.cookies;
-    if !watch.connected.replace(true)
-        && let Some(manager) = app.session.cookie_manager()
-    {
-        manager.connect_changed(glib::clone!(
-            #[weak]
-            app,
-            move |_| {
-                let watch = &app.extensions.cookies;
-                if watch.seen.borrow().is_none() || watch.looking.replace(true) {
-                    return;
-                }
-                glib::spawn_future_local(async move {
-                    // A page that loads sets many cookies in a row; they are looked at once.
-                    glib::timeout_future(Duration::from_millis(300)).await;
-                    let watch = &app.extensions.cookies;
-                    watch.looking.set(false);
-                    let listeners: Vec<_> = app.extensions.running().into_iter().filter(|rt| rt.hears("cookies.onChanged")).collect();
-                    if listeners.is_empty() {
-                        watch.seen.take();
-                        return;
-                    }
-                    let Some(new) = all_cookies(&app).await else { return };
-                    let Some(old) = watch.seen.replace(Some(new.clone())) else { return };
-                    for (removed, cookie, cause) in cookie_changes(&old, &new).into_iter().take(64) {
-                        let host = cookie["domain"].as_str().unwrap_or_default().trim_start_matches('.');
-                        let path = cookie["path"].as_str().unwrap_or("/");
-                        for rt in &listeners {
-                            if rt.has("cookies") && ["http", "https"].iter().any(|scheme| rt.allows(&format!("{scheme}://{host}{path}"))) {
-                                rt.tell("cookies.onChanged", json!([{"removed": removed, "cookie": cookie, "cause": cause}]));
-                            }
-                        }
-                    }
-                });
-            }
-        ));
+pub(super) fn watch_cookies<H: Host>(app: &Rc<H>) {
+    let watch = &app.extensions().cookies;
+    if !watch.connected.replace(true) {
+        app.watch_cookies();
     }
     if watch.seen.borrow().is_none() {
         let app = app.clone();
         glib::spawn_future_local(async move {
-            let cookies = all_cookies(&app).await;
-            let seen = &app.extensions.cookies.seen;
+            let cookies = all_cookies(&*app).await;
+            let seen = &app.extensions().cookies.seen;
             if seen.borrow().is_none() {
                 seen.replace(cookies);
             }
         });
     }
+}
+
+/// Some cookie changed, or several did.
+pub fn cookies_changed<H: Host>(app: &Rc<H>) {
+    let watch = &app.extensions().cookies;
+    if watch.seen.borrow().is_none() || watch.looking.replace(true) {
+        return;
+    }
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        // A page that loads sets many cookies in a row; they are looked at once.
+        glib::timeout_future(Duration::from_millis(300)).await;
+        let watch = &app.extensions().cookies;
+        watch.looking.set(false);
+        let listeners: Vec<_> = app.extensions().running().into_iter().filter(|rt| rt.hears("cookies.onChanged")).collect();
+        if listeners.is_empty() {
+            watch.seen.take();
+            return;
+        }
+        let Some(new) = all_cookies(&*app).await else { return };
+        let Some(old) = watch.seen.replace(Some(new.clone())) else { return };
+        for (removed, cookie, cause) in cookie_changes(&old, &new).into_iter().take(64) {
+            let host = cookie["domain"].as_str().unwrap_or_default().trim_start_matches('.');
+            let path = cookie["path"].as_str().unwrap_or("/");
+            for rt in &listeners {
+                if rt.has("cookies") && ["http", "https"].iter().any(|scheme| rt.allows(&format!("{scheme}://{host}{path}"))) {
+                    rt.tell("cookies.onChanged", json!([{"removed": removed, "cookie": cookie, "cause": cause}]));
+                }
+            }
+        }
+    });
 }
 
 #[test]
@@ -463,12 +453,10 @@ fn cookie_changes_are_told_apart() {
     assert!(cookie_changes(&new, &new).is_empty());
 }
 
-fn cookie_json(c: &mut soup::Cookie) -> Value {
-    let expires = c.expires().map(|t| t.to_unix());
-    let domain = c.domain().unwrap_or_default();
-    json!({"name":c.name().as_deref(),"value":c.value().as_deref(),"domain":domain.as_str(),"path":c.path().as_deref(),
-        "secure":c.is_secure(),"httpOnly":c.is_http_only(),"expirationDate":expires,"session":expires.is_none(),
-        "storeId":"0","hostOnly":!domain.starts_with('.')})
+fn cookie_json(c: &Cookie) -> Value {
+    json!({"name":c.name,"value":c.value,"domain":c.domain,"path":c.path,
+        "secure":c.secure,"httpOnly":c.http_only,"expirationDate":c.expires,"session":c.expires.is_none(),
+        "storeId":"0","hostOnly":!c.domain.starts_with('.')})
 }
 
 #[test]

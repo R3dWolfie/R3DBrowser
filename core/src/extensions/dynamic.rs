@@ -3,14 +3,26 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
-#[derive(Default)]
-pub(super) struct Dynamic {
+pub struct Dynamic<H: Host> {
     scripts: RefCell<Vec<Value>>,
     rules: RefCell<Vec<Value>>,
-    pub injection: RefCell<Injection>,
-    pub filter: RefCell<Option<UserContentFilter>>,
-    pub cancel: RefCell<Option<UserContentFilter>>,
+    pub injection: RefCell<Vec<H::Piece>>,
+    pub filter: RefCell<Option<H::Filter>>,
+    pub cancel: RefCell<Option<H::Filter>>,
     pub headers: RefCell<Vec<rules::Header>>,
+}
+
+impl<H: Host> Default for Dynamic<H> {
+    fn default() -> Self {
+        Self {
+            scripts: RefCell::default(),
+            rules: RefCell::default(),
+            injection: RefCell::default(),
+            filter: RefCell::default(),
+            cancel: RefCell::default(),
+            headers: RefCell::default(),
+        }
+    }
 }
 
 async fn read(path: PathBuf) -> Result<Value> {
@@ -19,7 +31,7 @@ async fn read(path: PathBuf) -> Result<Value> {
         .map_err(|_| anyhow::anyhow!("Cannot read extension state"))?
 }
 
-pub(super) async fn save(path: PathBuf, value: Value) -> Result<()> {
+pub async fn save(path: PathBuf, value: Value) -> Result<()> {
     gio::spawn_blocking(move || -> Result<()> {
         let parent = path.parent().unwrap();
         std::fs::create_dir_all(parent)?;
@@ -124,8 +136,8 @@ fn split(rules: &[Value], everywhere: bool) -> Result<(Option<Vec<u8>>, Vec<rule
     Ok((if converted.is_empty() { None } else { Some(serde_json::to_vec(&converted)?) }, headers))
 }
 
-impl Runtime {
-    pub(super) async fn restore_dynamic(&self, app: &App) {
+impl<H: Host> Runtime<H> {
+    pub(super) async fn restore_dynamic(&self, app: &H) {
         let file = api::storage_path(app, &self.id);
         if self.has("scripting")
             && let Ok(Value::Array(specs)) = read(file.with_extension("scripts")).await
@@ -139,19 +151,16 @@ impl Runtime {
         }
     }
 
-    async fn replace_rules(&self, app: &App, rules: Vec<Value>, persist: bool) -> Result<()> {
+    async fn replace_rules(&self, app: &H, rules: Vec<Value>, persist: bool) -> Result<()> {
         let (blocked, headers) = gio::spawn_blocking({
             let (rules, everywhere) = (rules.clone(), self.has("declarativeNetRequest"));
             move || split(&rules, everywhere)
         })
         .await
         .map_err(|_| anyhow::anyhow!("Cannot convert rules"))??;
-        let filter = if let Some(bytes) = blocked {
-            let dir = app.data_dir.join("extension-rules");
-            let store = webkit6::UserContentFilterStore::new(dir.to_str().unwrap());
-            Some(store.save_future(&format!("{}-dynamic", self.id), &glib::Bytes::from_owned(bytes)).await?)
-        } else {
-            None
+        let filter = match blocked {
+            Some(bytes) => Some(app.compile(&format!("{}-dynamic", self.id), bytes).await?),
+            None => None,
         };
         if persist {
             save(api::storage_path(app, &self.id).with_extension("rules"), json!(rules)).await?;
@@ -160,14 +169,12 @@ impl Runtime {
         self.dynamic.filter.replace(filter);
         self.dynamic.headers.replace(headers);
         if persist {
-            for window in normal(app) {
-                window.reapply_filters();
-            }
+            app.apply_filters();
         }
         Ok(())
     }
 
-    async fn replace_scripts(&self, app: &App, specs: Vec<Value>, persist: bool) -> Result<()> {
+    async fn replace_scripts(&self, app: &H, specs: Vec<Value>, persist: bool) -> Result<()> {
         ensure!(
             specs.len() <= 64
                 && specs.len() * (self.messages.to_string().len() + self.manifest.to_string().len() + 24000)
@@ -182,25 +189,19 @@ impl Runtime {
         for script in &scripts {
             ensure!(script.allow.iter().all(|p| self.covers(p)), "Missing host permission");
         }
-        let next = Injection::new(self, &scripts);
+        let next = self.pieces_of(&scripts);
         if persist {
             let saved = specs.iter().filter(|s| s["persistAcrossSessions"] != false).cloned().collect();
             save(api::storage_path(app, &self.id).with_extension("scripts"), Value::Array(saved)).await?;
         }
         let old = self.dynamic.injection.replace(next.clone());
         self.dynamic.scripts.replace(specs);
-        let views: Vec<_> =
-            self.bindings.borrow().iter().filter(|b| b.tab.is_some()).filter_map(|b| b.view.upgrade()).collect();
-        for view in views {
-            if let Some(manager) = view.user_content_manager() {
-                old.remove(&manager);
-                next.add(&manager);
-            }
-        }
+        app.remove(self, &old);
+        app.add(self, &next);
         Ok(())
     }
 
-    pub(super) async fn dynamic_call(&self, app: &App, method: &str, arg: &Value) -> Result<Value> {
+    pub async fn dynamic_call(&self, app: &H, method: &str, arg: &Value) -> Result<Value> {
         let _lock = self.local.lock().await;
         ensure!(self.enabled.get(), "Extension disabled");
         if method.starts_with("declarativeNetRequest.") {
@@ -276,13 +277,13 @@ fn reject_whole_invalid_batch() {
     assert!(split(std::slice::from_ref(&rule), false).is_err(), "would block on sites it has no access to");
     assert!(split(&[rule.clone(), rule.clone()], true).is_err());
     assert!(split(&[rule, json!({"id":2,"action":{"type":"redirect"}})], true).is_err());
-    let dir = Path::new("tests/extensions/probe");
+    let dir = Path::new(package::FIXTURE);
     let spec = json!({"matches":["https://example.org/*"],"js":["./first.js"],"excludeMatches":["invalid"]});
     assert!(load_scripts(dir, vec![spec]).is_err());
 }
 
-impl Runtime {
-    pub(super) async fn cancel_rules(&self, app: &App, filters: &Value) -> Result<Value> {
+impl<H: Host> Runtime<H> {
+    pub(super) async fn cancel_rules(&self, app: &H, filters: &Value) -> Result<Value> {
         ensure!(self.has("webRequest") && self.has("webRequestBlocking"), "Missing blocking permission");
         let _lock = self.local.lock().await;
         let hosts = self.hosts();
@@ -304,18 +305,13 @@ impl Runtime {
         })
         .await
         .map_err(|_| anyhow::anyhow!("Cannot convert filters"))??;
-        let next = if let Some(bytes) = bytes {
-            let dir = app.data_dir.join("extension-rules");
-            let store = webkit6::UserContentFilterStore::new(dir.to_str().unwrap());
-            Some(store.save_future(&format!("{}-cancel", self.id), &glib::Bytes::from_owned(bytes)).await?)
-        } else {
-            None
+        let next = match bytes {
+            Some(bytes) => Some(app.compile(&format!("{}-cancel", self.id), bytes).await?),
+            None => None,
         };
         ensure!(self.enabled.get(), "Extension disabled");
         self.dynamic.cancel.replace(next);
-        for w in normal(app) {
-            w.reapply_filters();
-        }
+        app.apply_filters();
         Ok(Value::Null)
     }
 }

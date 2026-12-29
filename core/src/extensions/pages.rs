@@ -1,10 +1,14 @@
+//! The files of extensions at `r3dext:` addresses, and the extensions' own pages: the background
+//! page, popups, options and tabs.
 use super::*;
-use webkit6::{NavigationPolicyDecision, PolicyDecisionType, URISchemeRequest, URISchemeResponse};
+
+/// The scheme of these addresses.
+pub const SCHEME: &str = "r3dext";
 
 const BACKGROUND: &str = "_generated_background_page.html";
 // WebKit enforces this on every fetch and redirect. Generate sources from validated
 // HTTP(S) schemes and hosts only. A manifest path must never become CSP syntax.
-fn network(package: &Runtime) -> Vec<String> {
+fn network<H: Host>(package: &Runtime<H>) -> Vec<String> {
     let mut origins = vec![];
     for pattern in package.hosts().iter().flat_map(|p| package::patterns(p)) {
         let (scheme, rest) = pattern.split_once("://").unwrap();
@@ -19,7 +23,7 @@ fn network(package: &Runtime) -> Vec<String> {
     origins
 }
 
-fn csp(package: &Runtime, own: bool) -> String {
+fn csp<H: Host>(package: &Runtime<H>, own: bool) -> String {
     let id = &package.id;
     let declared = &package.manifest["content_security_policy"];
     let scripts = declared.as_str().or_else(|| declared["extension_pages"].as_str()).unwrap_or_default();
@@ -46,48 +50,45 @@ fn csp(package: &Runtime, own: bool) -> String {
     policy
 }
 
-pub fn register(app: &Rc<App>) {
-    if let Some(security) = app.context.security_manager() {
-        security.register_uri_scheme_as_secure("r3dext");
-        security.register_uri_scheme_as_cors_enabled("r3dext");
-    }
-    let weak = Rc::downgrade(app);
-    app.context.register_uri_scheme("r3dext", move |request| {
-        let request = request.clone();
-        let app = weak.upgrade();
-        glib::spawn_future_local(async move {
-            if let Some(app) = app
-                && serve(&app, &request).await.is_ok()
-            {
-                return;
-            }
-            request.finish_error(&mut glib::Error::new(gio::IOErrorEnum::PermissionDenied, "Resource unavailable"));
-        });
-    });
+/// A page of an extension's own, for `Host::own_page` to make.
+pub struct Own {
+    pub uri: String,
+    /// Runs in the page before anything else, in its own world: the only pages that have it there.
+    pub shim: String,
+    pub csp: String,
+    /// Where it may read from without being asked back, as patterns.
+    pub reach: Vec<String>,
 }
 
-async fn serve(app: &App, request: &URISchemeRequest) -> Result<()> {
-    let uri = request.uri().context("Missing URI")?;
-    let url = url::Url::parse(&uri)?;
+impl Own {
+    /// Whether it may go to this address. Anywhere else is not the extension's own any more.
+    pub fn allows(id: &str, uri: &str) -> bool {
+        uri.strip_prefix(SCHEME).and_then(|rest| rest.strip_prefix("://")).and_then(|rest| rest.strip_prefix(id)).is_some_and(|rest| rest.starts_with('/'))
+    }
+}
+
+/// A file of an extension, for a page that may have it.
+pub struct Resource {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
+    pub headers: Vec<(&'static str, String)>,
+}
+
+/// Reads the file at an `r3dext:` address, for `page`. `origin` is who asks in it, if it is not
+/// the page itself.
+pub async fn resource<H: Host>(app: &Rc<H>, page: &H::Page, uri: &str, origin: Option<&str>) -> Result<Resource> {
+    let url = url::Url::parse(uri)?;
+    ensure!(url.scheme() == SCHEME, "Not an extension's address");
     let id = url.host_str().context("No extension")?;
     let path =
         glib::Uri::unescape_string(url.path().strip_prefix('/').unwrap_or(""), Some("/\\")).context("Invalid path")?;
     ensure!(package::safe(&path), "Invalid path");
-    let rt = app.extensions.active.borrow().get(id).cloned().context("Inactive")?;
-    let view = request.web_view().context("No view")?;
+    let rt = app.extensions().active.borrow().get(id).cloned().context("Inactive")?;
     // The URL alone never establishes ownership. A normal tab can navigate to a public resource.
-    let own = rt.bindings.borrow().iter().any(|b| b.tab.is_none() && b.view.upgrade().as_ref() == Some(&view));
-    let origin = request.http_headers().and_then(|headers| headers.one("Origin"));
+    let own = rt.owns(page);
     if !own {
-        ensure!(
-            normal(app).iter().any(|w| w
-                .tabs
-                .borrow()
-                .iter()
-                .any(|t| !t.controlled() && t.view.borrow().as_ref() == Some(&view)))
-                && rt.public(&path, &view.uri().unwrap_or_default(), origin.as_deref()),
-            "Private resource"
-        );
+        let normal = app.windows().iter().any(|w| w.tabs().iter().any(|t| !t.controlled() && t.page().as_ref() == Some(page)));
+        ensure!(normal && rt.public(&path, &H::address(page), origin), "Private resource");
     }
     let bytes = if path == BACKGROUND && own {
         rt.background_html()?.into_bytes()
@@ -112,26 +113,20 @@ async fn serve(app: &App, request: &URISchemeRequest) -> Result<()> {
         "txt" => "text/plain",
         _ => "application/octet-stream",
     };
-    let len = bytes.len() as i64;
-    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
-    let response = URISchemeResponse::new(&stream, len);
-    response.set_status(200, None);
-    response.set_content_type(mime);
-    let headers = soup::MessageHeaders::new(soup::MessageHeadersType::Response);
-    headers.append("Content-Security-Policy", &csp(&rt, own));
-    headers.append("Content-Type", mime);
-    headers.append("Cache-Control", "no-store");
-    headers.append("X-Content-Type-Options", "nosniff");
-    // Custom schemes may have opaque origins in WebKit. Permission was checked above,
-    // including for module imports and fetch() from a dedicated view.
-    headers.append("Access-Control-Allow-Origin", "*");
-    response.set_http_headers(headers);
-    request.finish_with_response(&response);
-    Ok(())
+    let headers = vec![
+        ("Content-Security-Policy", csp(&rt, own)),
+        ("Content-Type", mime.into()),
+        ("Cache-Control", "no-store".into()),
+        ("X-Content-Type-Options", "nosniff".into()),
+        // Custom schemes may have opaque origins in WebKit. Permission was checked above,
+        // including for module imports and fetch() from a dedicated view.
+        ("Access-Control-Allow-Origin", "*".into()),
+    ];
+    Ok(Resource { bytes, mime, headers })
 }
 
-impl Runtime {
-    pub(super) fn background_path(&self) -> Option<&str> {
+impl<H: Host> Runtime<H> {
+    pub fn background_path(&self) -> Option<&str> {
         let bg = &self.manifest["background"];
         bg["page"]
             .as_str()
@@ -152,89 +147,47 @@ impl Runtime {
         Ok(html)
     }
 
-    pub(super) fn page_view(self: &Rc<Self>, app: &Rc<App>, path: &str) -> Result<WebView> {
+    /// Opens one of the extension's own pages, for `tab` if one is to show it. Only these pages
+    /// have the bridge in their own world: no frames, remote scripts, other addresses or cookies
+    /// shared with the browser.
+    pub fn page_view(self: &Rc<Self>, app: &Rc<H>, path: &str, tab: Option<&Rc<H::Tab>>) -> Result<H::Page> {
         let path = package::relative(path);
         ensure!(self.enabled.get() && package::safe(path.split(['?', '#']).next().unwrap()), "Invalid extension page");
-        let uri = format!("r3dext://{}/{path}", self.id);
-        let manager = UserContentManager::new();
-        // Only dedicated views load packaged scripts into their default world. No frames,
-        // remote scripts, user navigation or network session shared with the browser.
-        manager.add_script(&UserScript::new(
-            &self.shim(true, self.background_path().map(package::relative) == Some(path)),
-            Frames::TopFrame,
-            Time::Start,
-            &[],
-            &[],
-        ));
-        let view = WebView::builder()
-            .web_context(&app.context)
-            .network_session(self.page_session.get_or_init(webkit6::NetworkSession::new_ephemeral))
-            .default_content_security_policy(csp(self, true))
-            .user_content_manager(&manager)
-            .build();
-        let allow: Vec<_> = network(self).into_iter().map(|o| format!("{o}/*")).collect();
-        if !allow.is_empty() {
-            view.set_cors_allowlist(&allow.iter().map(String::as_str).collect::<Vec<_>>());
-        }
-        let prefix = format!("r3dext://{}/", self.id);
-        view.connect_decide_policy(move |_, decision, kind| {
-            if kind == PolicyDecisionType::Response {
-                return false;
-            }
-            let allowed = kind == PolicyDecisionType::NavigationAction
-                && decision
-                    .downcast_ref::<NavigationPolicyDecision>()
-                    .and_then(|d| d.navigation_action())
-                    .and_then(|a| a.request())
-                    .and_then(|r| r.uri())
-                    .is_some_and(|u| u.starts_with(&prefix));
-            if !allowed {
-                decision.ignore();
-            }
-            !allowed
-        });
-        view.connect_permission_request(|_, request| {
-            request.deny();
-            true
-        });
-        self.bind(app, &view, None);
-        view.load_uri(&uri);
-        Ok(view)
+        let own = Own {
+            uri: format!("{SCHEME}://{}/{path}", self.id),
+            shim: self.shim(true, self.background_path().map(package::relative) == Some(path)),
+            csp: csp(self, true),
+            reach: network(self).into_iter().map(|o| format!("{o}/*")).collect(),
+        };
+        let page = app.own_page(self, own, tab)?;
+        let mut open = self.own.borrow_mut();
+        open.retain(|page| H::page(page).is_some());
+        open.push(H::weak(&page));
+        Ok(page)
     }
 
-    /// Shows the extension's options in the window that `parent` is in.
-    pub fn options_page(self: &Rc<Self>, app: &Rc<App>, parent: &impl IsA<gtk::Widget>) -> Result<()> {
-        let view = self.page_view(app, self.options().context("No options page")?)?;
-        let bar = adw::ToolbarView::builder().content(&view).build();
-        bar.add_top_bar(&adw::HeaderBar::new());
-        let dialog =
-            adw::Dialog::builder().title(&self.name).content_width(760).content_height(600).child(&bar).build();
-        dialog.present(Some(parent));
-        Ok(())
-    }
-
-    pub(super) async fn wake(self: &Rc<Self>, app: &Rc<App>) -> Result<()> {
+    pub async fn wake(self: &Rc<Self>, app: &Rc<H>) -> Result<()> {
         let Some(path) = self.background_path() else {
             return Ok(());
         };
         ensure!(self.enabled.get(), "Disabled");
         self.idle.set(Instant::now());
         if self.background.borrow().is_none() {
-            let view = self.page_view(app, path)?;
-            let started = view.downgrade();
+            let view = self.page_view(app, path, None)?;
+            let started = H::weak(&view);
             self.background.replace(Some(view));
             let (weak, owner) = (Rc::downgrade(self), Rc::downgrade(app));
             glib::timeout_add_seconds_local(10, move || {
                 if let Some(rt) = weak.upgrade()
                     && rt.enabled.get()
-                    && started.upgrade().is_some_and(|v| rt.background.borrow().as_ref() == Some(&v))
+                    && H::page(&started).is_some_and(|v| rt.background.borrow().as_ref() == Some(&v))
                 {
                     if rt.idle.get().elapsed() < Duration::from_secs(30) || rt.prompt.try_lock().is_none() {
                         return glib::ControlFlow::Continue;
                     }
                     rt.stop_background();
                     if let Some(app) = owner.upgrade() {
-                        app.spared(crate::app::SPARE_TAB);
+                        app.spared();
                     }
                 }
                 glib::ControlFlow::Break
@@ -264,49 +217,44 @@ impl Runtime {
         .await
     }
 
-    pub(super) fn stop_background(&self) {
+    pub fn stop_background(&self) {
         self.background_ready.set(false);
         if let Some(view) = self.background.take() {
             self.bus.prune(&view);
-            view.stop_loading();
+            H::stop(&view);
         }
     }
 }
 
 // Only native actions can mint an owned tab. Typed, linked and restored URLs
 // cannot opt into the page bridge, even when they point to the very same file.
-pub(crate) fn open_new_tab(browser: &Rc<Browser>, select: bool) -> bool {
-    if browser.private {
-        return false;
-    }
-    let Some(id) = browser.app.settings.borrow().new_tab_extension.clone() else { return false };
-    let rt = browser.app.extensions.active.borrow().get(&id).cloned();
+pub fn open_new_tab<H: Host>(app: &Rc<H>, window: &Rc<H::Window>, select: bool) -> bool {
+    let Some(id) = app.settings().new_tab_extension.clone() else { return false };
+    let rt = app.extensions().active.borrow().get(&id).cloned();
     let Some(rt) = rt else { return false };
     let Some(path) = rt.new_tab() else { return false };
-    let uri = format!("r3dext://{id}/{path}");
-    let tab = browser.add_tab(&uri, &rt.name, None);
-    browser.replace_tab(&tab, &uri, Some(id));
+    let uri = format!("{SCHEME}://{id}/{path}");
+    let tab = window.add_tab(&uri, &rt.name);
+    window.replace_tab(&tab, &uri, Some(id));
     if select {
-        browser.select(&tab);
+        window.show_tab(&tab);
     }
     true
 }
 
-pub(crate) fn tab_page(browser: &Rc<Browser>, tab: &Tab, uri: &str) -> Option<WebView> {
-    if browser.private || tab.controlled() {
-        return None;
-    }
-    let id = tab.extension.borrow().clone()?;
-    let rt = browser.app.extensions.active.borrow().get(&id).cloned()?;
-    let path = uri.strip_prefix(&format!("r3dext://{id}/"))?;
-    rt.page_view(&browser.app, path).ok()
+/// The page of a tab that belongs to an extension. None if it can have none any more.
+pub fn tab_page<H: Host>(app: &Rc<H>, tab: &Rc<H::Tab>, uri: &str) -> Option<H::Page> {
+    let id = tab.extension().filter(|_| !tab.controlled())?;
+    let rt = app.extensions().active.borrow().get(&id).cloned()?;
+    let path = uri.strip_prefix(&format!("{SCHEME}://{id}/"))?;
+    rt.page_view(app, path, Some(tab)).ok()
 }
 
-impl Runtime {
+impl<H: Host> Runtime<H> {
     // A site's script-src can reject custom-scheme script tags. Treat an isolated
     // script's explicit insertion of its own public JS like a MAIN injection.
-    pub(super) async fn public_script(&self, app: &App, view: &WebView, tab: u32, args: &Value) -> Result<Value> {
-        let uri = view.uri().context("No document")?;
+    pub(super) async fn public_script(&self, app: &H, page: &H::Page, tab: u32, args: &Value) -> Result<Value> {
+        let uri = H::address(page);
         let url = args[0].as_str().context("Missing URL")?;
         let path = url.strip_prefix(&format!("r3dext://{}/", self.id)).context("Foreign script")?;
         let origin = url::Url::parse(&uri)?.origin().ascii_serialization();
@@ -322,8 +270,8 @@ impl Runtime {
         ensure!(
             self.enabled.get()
                 && !target.controlled()
-                && target.view.borrow().as_ref() == Some(view)
-                && view.uri().as_ref() == Some(&uri),
+                && target.page().as_ref() == Some(page)
+                && H::address(page) == uri,
             "Document changed"
         );
         let script = format!(
@@ -340,10 +288,10 @@ impl Runtime {
                 else delete document.currentScript;
             }}
         }})()"#,
-            json!(uri.as_str()),
+            json!(uri),
             json!(url)
         );
-        view.evaluate_javascript_future(&script, None, None).await?;
+        H::run(page, &script, None).await?;
         Ok(Value::Null)
     }
 }

@@ -1,10 +1,17 @@
-function install({id, handler, manifest, messages, page, language, platform, version, background}) {
+function install({id, handler, manifest, messages, page, language, os, platform, version, background, texts}) {
     if (globalThis.browser?.runtime?.id === id) return;
     if (page && (manifest.browser_specific_settings?.gecko || manifest.applications?.gecko)) {
         // Firefox packages otherwise mistake WebKit for Safari and wait for its native companion.
         Object.defineProperty(navigator, "userAgent", {value: navigator.userAgent.split(" Safari/")[0] + " Firefox/140.0 R3DBrowser/" + version});
     }
-    const bridge = globalThis.webkit.messageHandlers[handler];
+    const native = globalThis.webkit.messageHandlers[handler];
+    // The C interface of WebKit answers with a text at most, and cannot say what went wrong.
+    const answered = answer => {
+        const {value, error} = JSON.parse(answer);
+        if (error !== undefined) throw Error(error);
+        return value;
+    };
+    const bridge = texts ? {postMessage: message => native.postMessage(message).then(answered)} : native;
     const token = () => Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
     const key = (window === top ? 0 : globalThis[handler] || 1 + crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646) + ":" + token();
     const send = async (method, args = []) => bridge.postMessage(JSON.stringify([key, method, args]));
@@ -235,7 +242,7 @@ function install({id, handler, manifest, messages, page, language, platform, ver
         if (!callback) return Promise.resolve(value);
         queueMicrotask(() => callback(value));
     }
-    runtime.getPlatformInfo = callback => localResult({os:"linux",arch:platform},callback);
+    runtime.getPlatformInfo = callback => localResult({os,arch:platform},callback);
     runtime.getBrowserInfo = callback => localResult({name:"R3DBrowser",vendor:"R3D",version},callback);
     const ext = {runtime,i18n,extension:{getURL:runtime.getURL,inIncognitoContext:false}};
     if (page) {

@@ -129,7 +129,7 @@ fn build(app: &Rc<App>) -> Rc<Prefs> {
         privacy::page(&prefs),
         password_manager::page(&prefs),
         r3dbrowser_widgets::sync::page(&prefs.app, &prefs.window),
-        crate::extensions_page::page(&prefs.app),
+        r3dbrowser_widgets::extensions::page(&prefs.app),
         crate::apps_page::page(&prefs),
         agents(&prefs),
         about(&prefs),

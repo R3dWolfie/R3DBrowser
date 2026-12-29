@@ -7,6 +7,7 @@ use crate::preferences::{self, Prefs, Removable};
 use crate::translate::{self, languages, name};
 use adw::prelude::*;
 use gtk::glib::{self, clone};
+use r3dbrowser_core::extensions::store::Place;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -210,8 +211,8 @@ impl Browser {
             Known::Missing => {
                 // Its pages are loaded again once it is added, and this tab is one of them.
                 tab.translate.waiting.replace(uri);
-                let place = extensions::store::Place::Mozilla(KAGI_PAGE.into());
-                match extensions::store::add(app, self.window.upcast_ref(), &place).await {
+                let place = Place::Mozilla(KAGI_PAGE.into());
+                match extensions::add(&self, &place).await {
                     Ok(true) => {
                         // A page that is kept as it is, for what was typed into it, loads nothing.
                         glib::timeout_future(std::time::Duration::from_millis(1500)).await;

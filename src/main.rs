@@ -12,7 +12,6 @@ mod default_browser;
 mod dialogs;
 mod downloads;
 mod extensions;
-mod extensions_page;
 mod favicons;
 mod fingerprint;
 mod footprint;

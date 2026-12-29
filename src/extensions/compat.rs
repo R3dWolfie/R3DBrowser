@@ -1,6 +1,11 @@
 //! Opt-in AMO smoke test. Run via scripts/extension-compat.sh only.
 use super::*;
+use anyhow::ensure;
+use r3dbrowser_core::extensions::package::{Source, Staged, strings};
+use r3dbrowser_core::extensions::{SHIM, deactivate, events, install};
+use serde_json::json;
 use std::path::Path;
+use std::time::Duration;
 
 // Capture diagnostics as they happen, including subframes and pages that later hang.
 // No API arguments, storage, field contents, or response bodies are collected.
@@ -28,7 +33,7 @@ pub(super) fn instrument(source: &str, config: Value) -> String {
 
 #[test]
 fn diagnostics_cover_the_live_shim() {
-    let source = include_str!("shim.js");
+    let source = SHIM;
     assert!(!source.contains("diagnostic"));
     let test = instrument(source, json!({}));
     for hook in ["record('rejected'", "record('listener'", "record(\"missing\"", "trace(ext)"] {
@@ -119,7 +124,7 @@ fn open_options(browser: &Rc<Browser>, rt: &Rc<Runtime>) -> Result<Option<WebVie
     if rt.options().is_none() {
         return Ok(None);
     }
-    rt.options_page(&browser.app, &browser.window)?;
+    browser.app.show_options(rt, None)?;
     let dialog = browser.window.visible_dialog().context("Options did not open")?;
     let bar = dialog.child().and_downcast::<adw::ToolbarView>().context("Missing options toolbar")?;
     Ok(Some(bar.content().and_downcast::<WebView>().context("No options view")?))
@@ -151,7 +156,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
     }
     let dir = data.to_owned();
     let path = std::env::var("R3D_XPI")?;
-    let staged = gio::spawn_blocking(move || Staged::prepare(&dir, package::Source::Path(path.into())))
+    let staged = gio::spawn_blocking(move || Staged::prepare(&dir, Source::Path(path.into())))
         .await
         .map_err(|_| anyhow::anyhow!("Package worker failed"))?
         .context("install")?;
@@ -165,7 +170,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
     if matches!(slug, "refined-github-" | "return-youtube-dislikes") {
         super::tests::answer(&browser, "allow");
         out["consent"] = if slug == "refined-github-" {
-            json!(rt.grant_site(&app, &browser.window, "https://refined-github.github.io").await?)
+            json!(rt.grant_site(&app, &Some(browser.window.clone().upcast()), "https://refined-github.github.io").await?)
         } else {
             rt.permissions(&app, "permissions.request", &json!({"data_collection":["browsingActivity"]})).await?
         };
@@ -186,7 +191,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
             _ => "",
         };
         if !seed.is_empty() {
-            let sender = rt.page_view(&app, rt.options().context("Probe needs an options page")?)?;
+            let sender = rt.page_view(&app, rt.options().context("Probe needs an options page")?, None)?;
             pause(1500).await;
             out["seed"] = eval(&sender, None, seed).await;
         }
@@ -379,7 +384,7 @@ async fn exercise(gtk: &adw::Application, data: &Path, slug: &str, out: &mut Val
         None => json!("not declared"),
     };
     if slug == "sponsorblock" {
-        let received = json!(package::strings(&out["background"]["events"]).any(|s| s == "received segments"));
+        let received = json!(strings(&out["background"]["events"]).any(|s| s == "received segments"));
         out["effect"] = received;
     }
     // A consent screen or network error is not evidence that a content script failed.

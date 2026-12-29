@@ -1559,6 +1559,8 @@ dependencies = [
  "argon2",
  "base64",
  "chacha20poly1305",
+ "futures-channel",
+ "futures-util",
  "getrandom",
  "gio",
  "glib",
@@ -1571,6 +1573,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+ "url",
+ "zip",
 ]
 
 [[package]]
@@ -1581,6 +1586,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "r3dbrowser-core",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! Everything up to activation runs on a worker. Only regular files ever enter the staging directory.
 use anyhow::{Context, Result, bail, ensure};
-use gtk::glib;
+use gio::glib;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -14,6 +14,10 @@ pub const ARCHIVE: u64 = 64 * MB;
 const TOTAL: u64 = 128 * MB;
 const FILE: u64 = 32 * MB;
 const COUNT: usize = 10_000;
+
+/// An extension to test with.
+#[cfg(test)]
+pub const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/extensions/probe");
 
 pub struct Package {
     pub id: String,
@@ -70,7 +74,7 @@ pub fn relative(path: &str) -> &str {
     path.trim_start_matches('/').trim_start_matches("./")
 }
 
-pub(super) fn text(dir: &Path, path: &str) -> Result<String> {
+pub fn text(dir: &Path, path: &str) -> Result<String> {
     let source = String::from_utf8(bytes(dir, relative(path))?)?;
     ensure!(!source.contains('\0'), "Invalid text in {path}");
     Ok(source)
@@ -548,8 +552,12 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let folder = data.path().join("source");
         fs::create_dir(&folder).unwrap();
-        std::os::unix::fs::symlink("/dev/null", folder.join("link")).unwrap();
-        assert!(Staged::prepare(data.path(), Source::Path(folder)).is_err());
+        // Windows lets only administrators make one.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/dev/null", folder.join("link")).unwrap();
+            assert!(Staged::prepare(data.path(), Source::Path(folder)).is_err());
+        }
         let mut limits = CopyLimit { count: 0, remaining: 16 };
         for path in ["../escape", "/absolute", "..\\file", "a/b/../../x", "C:/x", "./a", "a//b"] {
             assert!(!safe(path));
@@ -591,7 +599,7 @@ mod tests {
         ] {
             assert!(!matches(p, uri, true));
         }
-        let probe = Package::read(Path::new("tests/extensions/probe")).unwrap();
+        let probe = Package::read(Path::new(FIXTURE)).unwrap();
         assert_eq!(probe.name, "Page Probe");
         assert_eq!(probe.scripts.len(), 1);
         assert_eq!(probe.scripts[0].deny, ["http://127.0.0.1/excluded*"]);
@@ -603,7 +611,7 @@ mod tests {
 
     #[test]
     fn public_resources_are_explicit_and_scoped() {
-        let mut p = Package::read(Path::new("tests/extensions/legacy")).unwrap();
+        let mut p = Package::read(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/extensions/legacy"))).unwrap();
         assert!(p.public("images/photo.jpg", "https://example.org", None));
         assert!(!p.public("images/../manifest.json", "https://example.org", None));
         p.manifest["manifest_version"] = json!(3);

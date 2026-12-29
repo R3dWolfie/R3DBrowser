@@ -22,9 +22,8 @@ fn optional(p: &Package, key: &str) -> bool {
         && list.into_iter().any(|s| s == key)
 }
 
-pub(super) fn granted(app: &App, p: &Package) -> Grants {
-    app.settings
-        .borrow()
+pub(super) fn granted<H: Host>(app: &H, p: &Package) -> Grants {
+    app.settings()
         .extension_grants
         .get(&p.id)
         .into_iter()
@@ -49,16 +48,16 @@ fn describe(keys: &Grants) -> Value {
     result
 }
 
-pub(crate) fn category_name(category: &str) -> String {
+pub fn category_name(category: &str) -> String {
     category
         .chars()
         .flat_map(|c| if c.is_uppercase() { vec![' ', c.to_ascii_lowercase()] } else { vec![c] })
         .collect::<String>()
 }
 
-impl Runtime {
-    pub(crate) async fn reset_access(self: &Rc<Self>, app: &Rc<App>) {
-        let _lock = app.extensions.busy.lock().await;
+impl<H: Host> Runtime<H> {
+    pub async fn reset_access(self: &Rc<Self>, app: &Rc<H>) {
+        let _lock = app.extensions().busy.lock().await;
         let _storage = self.local.lock().await;
         if self.enabled.get() {
             app.change(|s| {
@@ -75,7 +74,7 @@ impl Runtime {
         hosts.extend(self.optional.borrow().iter().filter(|k| !patterns(k).is_empty()).cloned());
         hosts
     }
-    pub(super) fn allows(&self, uri: &str) -> bool {
+    pub fn allows(&self, uri: &str) -> bool {
         self.package.allows(uri) || self.optional.borrow().iter().any(|p| package::matches(p, uri, false))
     }
     pub(super) fn covers(&self, pattern: &str) -> bool {
@@ -85,16 +84,11 @@ impl Runtime {
         self.package.has(key) || self.optional.borrow().contains(key)
     }
 
-    pub(super) async fn permissions(self: &Rc<Self>, app: &Rc<App>, method: &str, arg: &Value) -> Result<Value> {
+    pub async fn permissions(self: &Rc<Self>, app: &Rc<H>, method: &str, arg: &Value) -> Result<Value> {
         self.permission_change(app, method, arg, None).await
     }
 
-    pub(crate) async fn grant_site(
-        self: &Rc<Self>,
-        app: &Rc<App>,
-        parent: &impl IsA<gtk::Widget>,
-        site: &str,
-    ) -> Result<bool> {
+    pub async fn grant_site(self: &Rc<Self>, app: &Rc<H>, place: &H::Place, site: &str) -> Result<bool> {
         let url = url::Url::parse(site)?;
         ensure!(
             matches!(url.scheme(), "https" | "http")
@@ -106,7 +100,7 @@ impl Runtime {
         let pattern = format!("{}/*", url.origin().ascii_serialization());
         ensure!(optional(self, &pattern), "This extension did not request access to that site");
         let answer = self
-            .permission_change(app, "permissions.request", &json!({"origins":[pattern]}), Some(parent.as_ref()))
+            .permission_change(app, "permissions.request", &json!({"origins":[pattern]}), Some(place))
             .await?;
         if answer == true && self.background.borrow().is_some() {
             self.stop_background();
@@ -117,10 +111,10 @@ impl Runtime {
 
     async fn permission_change(
         self: &Rc<Self>,
-        app: &Rc<App>,
+        app: &Rc<H>,
         method: &str,
         arg: &Value,
-        parent: Option<&gtk::Widget>,
+        place: Option<&H::Place>,
     ) -> Result<Value> {
         let mut current = self.optional.borrow().clone();
         current.extend(strings(&self.manifest["permissions"]).map(str::to_owned));
@@ -185,15 +179,7 @@ impl Runtime {
                     }
                 })
                 .collect::<Vec<_>>();
-            let dialog = adw::AlertDialog::builder()
-                .heading("Allow More Access?")
-                .body(format!("{} wants to do the following.\n\n{}", self.name, lines.join("\n")))
-                .close_response("deny")
-                .build();
-            dialog.add_response("deny", "Deny");
-            dialog.add_response("allow", "Allow");
-            let parent = parent.cloned().unwrap_or_else(|| app.front().window.clone().upcast());
-            if dialog.choose_future(Some(&parent)).await != "allow" {
+            if !app.ask_access(place, &self.name, &lines).await {
                 return Ok(json!(false));
             }
         }
@@ -212,7 +198,7 @@ impl Runtime {
         });
         self.optional.replace(granted);
         if !remove && keys.iter().any(|k| !patterns(k).is_empty()) {
-            self.update_hosts();
+            self.update_hosts(&**app);
         }
         self.event(app, if remove { "permissions.onRemoved" } else { "permissions.onAdded" }, json!([describe(&keys)]));
         // Existing documents have immutable network CSP. Revoke by retiring the
@@ -221,7 +207,7 @@ impl Runtime {
             let (app, rt) = (app.clone(), self.clone());
             glib::idle_add_local_once(move || {
                 glib::spawn_future_local(async move {
-                    let _lock = app.extensions.busy.lock().await;
+                    let _lock = app.extensions().busy.lock().await;
                     let _storage_lock = rt.local.lock().await;
                     if rt.enabled.get() {
                         deactivate(&app, &rt.id);
