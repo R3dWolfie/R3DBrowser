@@ -1,0 +1,1770 @@
+A page's process reaches the clipboard through the browser's process, and only as far as a page may.
+
+The sandbox (0027) keeps a page's process away from the clipboard, and the Windows port had it do all of its
+copying and pasting by itself. So nothing could be copied from a page or pasted into one. Now it asks the
+browser's process, as on the other systems, by the messages there are for it already. Everything that is copied
+goes in one message and takes the place of what was there; what can be named at all is a short list: text, HTML,
+an address, a picture, the mark for whole words and WebKit's own data. Files can only be read. A process none of
+whose pages can be seen reads nothing.
+
+On the way the Windows port learns what the others could:
+- HTML that is pasted by a page's script comes through, cleaned as elsewhere. It was always empty.
+- A picture on the clipboard is a file to a page that is pasted into, always as a PNG, whatever program put it
+  there, and is put into a text that can be formatted.
+- Files copied in the Explorer are files to the page they are pasted into. The network process is told which.
+- A copied picture is there as PNG with what is transparent, and as a bitmap for the programs that only know that;
+  so is one that a script writes.
+- A page is told the types there are, not always the same three.
+- The address of the page something was copied from is no longer written along with it.
+- What is dragged is not written over the clipboard. A drag has its own data, WebKit's own among it.
+- No window is left behind for each time something is copied or pasted.
+
+To try it: copy formatted text, a link and a picture from a page to WordPad and back, and to another page; take a
+picture of the screen (Win+Shift+S) and paste it into a page that takes pictures; copy two files in the Explorer
+and do the same.
+
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index b7ae542..c469283 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -74,6 +74,8 @@ list(APPEND WebCore_SOURCES
+     accessibility/win/AccessibilityObjectWin.cpp
+     accessibility/win/AccessibilityObjectWrapperWin.cpp
+ 
++    editing/glib/WebContentReaderGLib.cpp
++
+     editing/win/EditorWin.cpp
+ 
+     html/HTMLSelectElementWin.cpp
+@@ -181,6 +183,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     platform/win/BString.h
+     platform/win/BitmapInfo.h
+     platform/win/COMPtr.h
++    platform/win/ClipboardUtilitiesWin.h
+     platform/win/GDIUtilities.h
+     platform/win/HWndDC.h
+     platform/win/SearchPopupMenuDB.h
+diff --git a/Source/WebCore/dom/DataTransfer.cpp b/Source/WebCore/dom/DataTransfer.cpp
+index 6354f74..6406978 100644
+--- a/Source/WebCore/dom/DataTransfer.cpp
++++ b/Source/WebCore/dom/DataTransfer.cpp
+@@ -296,6 +296,10 @@ bool DataTransfer::allowsFileAccess() const
+     // File drag access is disabled until https://webkit.org/b/271957 is resolved for GTK/WPE ports.
+     // In-memory image paste does not access files on disk, so it is safe to allow.
+     return !forDrag() && m_pasteboard && m_pasteboard->fileContentState() == Pasteboard::FileContentState::InMemoryImage;
++#elif PLATFORM(WIN)
++    // Files only come from the browser's process: those another program has on the clipboard, or that are dragged
++    // in from one. A page can put none there itself, and none come with a drag that a page started.
++    return true;
+ #else
+     // Check https://webkit.org/b/271957 before allowing file access for your port.
+     return false;
+diff --git a/Source/WebCore/editing/WebContentReader.cpp b/Source/WebCore/editing/WebContentReader.cpp
+index 328140f..31012a1 100644
+--- a/Source/WebCore/editing/WebContentReader.cpp
++++ b/Source/WebCore/editing/WebContentReader.cpp
+@@ -54,7 +54,7 @@ MSOListQuirks FrameWebContentReader::msoListQuirksForMarkup() const
+     return contentOrigin().isNull() ? MSOListQuirks::CheckIfNeeded : MSOListQuirks::Disabled;
+ }
+ 
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+ bool WebContentReader::readFilePaths(const Vector<String>& paths)
+ {
+     if (paths.isEmpty() || !frame().document())
+diff --git a/Source/WebCore/editing/WebContentReader.h b/Source/WebCore/editing/WebContentReader.h
+index 0908411..b35b3ae 100644
+--- a/Source/WebCore/editing/WebContentReader.h
++++ b/Source/WebCore/editing/WebContentReader.h
+@@ -63,7 +63,7 @@ public:
+     WebContentReader(LocalFrame& frame, const SimpleRange& context, bool allowPlainText)
+         : FrameWebContentReader(frame)
+         , m_context(context)
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+         , m_allowPlainText(allowPlainText)
+ #endif
+     {
+@@ -77,7 +77,7 @@ public:
+     bool madeFragmentFromPlainText() const { return m_madeFragmentFromPlainText; }
+ 
+ private:
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+     bool readFilePath(const String&, PresentationSize preferredPresentationSize = { }, const String& contentType = { }) override;
+     bool readFilePaths(const Vector<String>&) override;
+     bool readHTML(const String&) override;
+@@ -94,7 +94,7 @@ private:
+ #endif
+ 
+     const SimpleRange m_context;
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+     const bool m_allowPlainText;
+ #endif
+ 
+@@ -112,7 +112,7 @@ public:
+     String takeMarkup() { return std::exchange(m_markup, { }); }
+ 
+ private:
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+     bool readFilePath(const String&, PresentationSize = { }, const String& = { }) override { return false; }
+     bool readFilePaths(const Vector<String>&) override { return false; }
+     bool readHTML(const String&) override;
+diff --git a/Source/WebCore/editing/glib/WebContentReaderGLib.cpp b/Source/WebCore/editing/glib/WebContentReaderGLib.cpp
+index 80c478d..2a4ba0c 100644
+--- a/Source/WebCore/editing/glib/WebContentReaderGLib.cpp
++++ b/Source/WebCore/editing/glib/WebContentReaderGLib.cpp
+@@ -26,7 +26,7 @@
+ #include "config.h"
+ #include "WebContentReader.h"
+ 
+-#if PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+ #include "Blob.h"
+ #include "BlobURL.h"
+ #include "DOMURL.h"
+@@ -111,4 +111,4 @@ bool WebContentMarkupReader::readHTML(const String& string)
+ 
+ } // namespace WebCore
+ 
+-#endif // PLATFORM(GTK) || PLATFORM(WPE)
++#endif // PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+diff --git a/Source/WebCore/editing/win/EditorWin.cpp b/Source/WebCore/editing/win/EditorWin.cpp
+index e48d614..960a7ea 100644
+--- a/Source/WebCore/editing/win/EditorWin.cpp
++++ b/Source/WebCore/editing/win/EditorWin.cpp
+@@ -27,19 +27,28 @@
+ #include "Editor.h"
+ 
+ #include "CachedImage.h"
+-#include "ClipboardUtilitiesWin.h"
+ #include "ContainerNodeInlines.h"
+ #include "DocumentFragment.h"
+ #include "DrawableImage.h"
++#include "ElementInlines.h"
+ #include "FrameDestructionObserverInlines.h"
+ #include "FrameSelection.h"
+ #include "LocalFrameInlines.h"
++#include "HTMLEmbedElement.h"
++#include "HTMLImageElement.h"
++#include "HTMLInputElement.h"
++#include "HTMLNames.h"
++#include "HTMLObjectElement.h"
+ #include "Pasteboard.h"
+ #include "Range.h"
+ #include "RenderImage.h"
+ #include "ShareableBitmap.h"
++#include "SVGElementTypeHelpers.h"
++#include "SVGImageElement.h"
+ #include "SimpleRange.h"
+-#include "windows.h"
++#include "WebContentReader.h"
++#include "XLinkNames.h"
++#include "markup.h"
+ 
+ namespace WebCore {
+ 
+@@ -50,7 +59,7 @@ void Editor::pasteWithPasteboard(Pasteboard* pasteboard, OptionSet<PasteOption>
+         return;
+ 
+     bool chosePlainText;
+-    auto fragment = pasteboard->documentFragment(*document().frame(), *range, options.contains(PasteOption::AllowPlainText), chosePlainText);
++    auto fragment = webContentFromPasteboard(*pasteboard, *range, options.contains(PasteOption::AllowPlainText), chosePlainText);
+ 
+     if (fragment && options.contains(PasteOption::AsQuotation))
+         quoteFragmentForPasting(*fragment);
+@@ -59,7 +68,18 @@ void Editor::pasteWithPasteboard(Pasteboard* pasteboard, OptionSet<PasteOption>
+         pasteAsFragment(fragment.releaseNonNull(), canSmartReplaceWithPasteboard(*pasteboard), chosePlainText, options.contains(PasteOption::IgnoreMailBlockquote) ? MailBlockquoteHandling::IgnoreBlockquote : MailBlockquoteHandling::RespectBlockquote);
+ }
+ 
+-void Editor::writeImageToPasteboard(Pasteboard& pasteboard, Element& imageElement, const URL&, const String&)
++static String elementURL(Element& element)
++{
++    if (is<HTMLImageElement>(element) || is<HTMLInputElement>(element))
++        return element.attributeWithoutSynchronization(HTMLNames::srcAttr);
++    if (is<SVGImageElement>(element))
++        return element.attributeWithoutSynchronization(XLinkNames::hrefAttr);
++    if (is<HTMLEmbedElement>(element) || is<HTMLObjectElement>(element))
++        return element.imageSourceURL();
++    return nullString();
++}
++
++void Editor::writeImageToPasteboard(Pasteboard& pasteboard, Element& imageElement, const URL&, const String& title)
+ {
+     CheckedPtr renderImage = dynamicDowncast<RenderImage>(imageElement.renderer());
+     if (!renderImage)
+@@ -71,6 +91,9 @@ void Editor::writeImageToPasteboard(Pasteboard& pasteboard, Element& imageElemen
+ 
+     PasteboardImage pasteboardImage;
+     pasteboardImage.bitmap = protect(drawableImage->image)->toShareableBitmap(drawableImage->descriptor);
++    pasteboardImage.url.url = imageElement.document().encodingParseURL(elementURL(imageElement));
++    pasteboardImage.url.title = title;
++    pasteboardImage.markup = serializeFragment(imageElement, SerializedNodes::SubtreeIncludingNode, nullptr, ResolveURLs::Yes);
+     pasteboard.write(WTF::move(pasteboardImage));
+ }
+ 
+@@ -82,27 +105,12 @@ void Editor::platformPasteFont()
+ {
+ }
+ 
+-template <typename PlatformDragData>
+-static RefPtr<DocumentFragment> createFragmentFromPlatformData(PlatformDragData& platformDragData, LocalFrame& frame)
+-{
+-    if (containsFilenames(&platformDragData)) {
+-        if (auto fragment = fragmentFromFilenames(frame.document(), &platformDragData))
+-            return fragment;
+-    }
+-
+-    if (containsHTML(&platformDragData)) {
+-        if (RefPtr<DocumentFragment> fragment = fragmentFromHTML(frame.document(), &platformDragData))
+-            return fragment;
+-    }
+-    return nullptr;
+-}
+-
+-RefPtr<DocumentFragment> Editor::webContentFromPasteboard(Pasteboard& pasteboard, const SimpleRange&, bool /*allowPlainText*/, bool& /*chosePlainText*/)
++RefPtr<DocumentFragment> Editor::webContentFromPasteboard(Pasteboard& pasteboard, const SimpleRange& context, bool allowPlainText, bool& chosePlainText)
+ {
+-    if (COMPtr<IDataObject> platformDragData = pasteboard.dataObject())
+-        return createFragmentFromPlatformData(*platformDragData, *document().frame());
+-
+-    return createFragmentFromPlatformData(pasteboard.dragDataMap(), *document().frame());
++    WebContentReader reader(*document().frame(), context, allowPlainText);
++    pasteboard.read(reader);
++    chosePlainText = reader.madeFragmentFromPlainText();
++    return reader.takeFragment();
+ }
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/DragData.h b/Source/WebCore/platform/DragData.h
+index def442b..0961bc4 100644
+--- a/Source/WebCore/platform/DragData.h
++++ b/Source/WebCore/platform/DragData.h
+@@ -95,7 +95,7 @@ public:
+     DragData() = default;
+ #if PLATFORM(WIN)
+     WEBCORE_EXPORT DragData(const DragDataMap&, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> = { }, std::optional<PageIdentifier> pageID = std::nullopt);
+-    const DragDataMap& dragDataMap();
++    const DragDataMap& dragDataMap() const LIFETIME_BOUND { return m_dragDataMap; }
+     void getDragFileDescriptorData(int& size, String& pathname);
+     void getDragFileContentData(int size, void* dataBlob);
+ #endif
+diff --git a/Source/WebCore/platform/Pasteboard.h b/Source/WebCore/platform/Pasteboard.h
+index 8f1f6b1..d099175 100644
+--- a/Source/WebCore/platform/Pasteboard.h
++++ b/Source/WebCore/platform/Pasteboard.h
+@@ -136,8 +136,9 @@ struct PasteboardImage {
+ #if PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+     RefPtr<ShareableBitmap> bitmap;
+ #endif
+-#if !PLATFORM(WIN)
+     PasteboardURL url;
++#if PLATFORM(WIN)
++    String markup;
+ #endif
+ #if !(PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN))
+     RefPtr<SharedBuffer> resourceData;
+@@ -164,7 +165,7 @@ class PasteboardWebContentReader {
+ public:
+     virtual ~PasteboardWebContentReader() = default;
+ 
+-#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
++#if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)
+     virtual bool readFilePath(const String&, PresentationSize preferredPresentationSize = { }, const String& contentType = { }) = 0;
+     virtual bool readFilePaths(const Vector<String>&) = 0;
+     virtual bool readHTML(const String&) = 0;
+@@ -272,7 +273,6 @@ public:
+ #endif
+ 
+ #if PLATFORM(WIN)
+-    RefPtr<DocumentFragment> documentFragment(LocalFrame&, const SimpleRange&, bool allowPlainText, bool& chosePlainText); // FIXME: Layering violation.
+     void writeSelection(const std::optional<SimpleRange>&, bool canSmartCopyOrDelete, LocalFrame&, ShouldSerializeSelectedTextForDataTransfer = DefaultSelectedTextType); // FIXME: Layering violation.
+ #endif
+ 
+@@ -357,7 +357,7 @@ private:
+ #endif
+ 
+ #if PLATFORM(WIN)
+-    void finishCreatingPasteboard();
++    RefPtr<SharedBuffer> readClipboardPicture();
+     void writeRangeToDataObject(const SimpleRange&, LocalFrame&); // FIXME: Layering violation.
+     void writeURLToDataObject(const URL&, const String&);
+     void writePlainTextToDataObject(const String&, SmartReplaceOption);
+@@ -396,7 +396,6 @@ private:
+     Vector<String> m_promisedFileMIMETypes;
+ 
+ #if PLATFORM(WIN)
+-    HWND m_owner;
+     COMPtr<IDataObject> m_dataObject;
+     COMPtr<WCDataObject> m_writableDataObject;
+     DragDataMap m_dragDataMap;
+diff --git a/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp b/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp
+index efcb751..8598188 100644
+--- a/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp
++++ b/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp
+@@ -48,6 +48,13 @@ UINT customDataClipboardFormat()
+     return format;
+ }
+ 
++UINT pngClipboardFormat()
++{
++    // The name browsers, Office and the Snipping Tool share for a picture as it is in a file.
++    static UINT format = ::RegisterClipboardFormat(L"PNG");
++    return format;
++}
++
+ FORMATETC* cfHDropFormat()
+ {
+     static FORMATETC urlFormat = {CF_HDROP, 0, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+@@ -364,6 +371,12 @@ FORMATETC* smartPasteFormat()
+     return &htmlFormat;
+ }
+ 
++FORMATETC* customDataFormat()
++{
++    static FORMATETC customDataFormat = { static_cast<CLIPFORMAT>(customDataClipboardFormat()), 0, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
++    return &customDataFormat;
++}
++
+ FORMATETC* fileDescriptorFormat()
+ {
+     static CLIPFORMAT cf = registerClipboardFormat(CFSTR_FILEDESCRIPTOR);
+@@ -587,6 +600,13 @@ String getCFHTML(const DragDataMap* dataMap)
+ {
+     String cfhtml;
+     getDataMapItem(dataMap, htmlFormat(), cfhtml);
++    return markupFromCFHTML(cfhtml);
++}
++
++String markupFromCFHTML(const String& cfhtml)
++{
++    if (cfhtml.isEmpty())
++        return { };
+     return extractMarkupFromCFHTML(cfhtml);
+ }
+ 
+@@ -716,25 +736,31 @@ void getUTF8Data(IDataObject* data, FORMATETC* format, Vector<String>& dataStrin
+     ReleaseStgMedium(&store);
+ }
+ 
++Vector<String> filenamesFromHDrop(HANDLE handle)
++{
++    Vector<String> filenames;
++    auto hdrop = static_cast<HDROP>(::GlobalLock(handle));
++    if (!hdrop)
++        return filenames;
++
++    // A path can be longer than MAX_PATH.
++    UINT fileCount = ::DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
++    for (UINT i = 0; i < fileCount; ++i) {
++        Vector<wchar_t> filename(::DragQueryFileW(hdrop, i, nullptr, 0) + 1);
++        if (::DragQueryFileW(hdrop, i, filename.mutableSpan().data(), filename.size()))
++            filenames.append(String(filename.span().data()));
++    }
++    ::GlobalUnlock(handle);
++    return filenames;
++}
++
+ void getHDropData(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
+ {
+     STGMEDIUM store;
+     if (FAILED(data->GetData(format, &store)))
+         return;
+ 
+-    HDROP hdrop = reinterpret_cast<HDROP>(GlobalLock(store.hGlobal));
+-    if (!hdrop)
+-        return;
+-
+-    WCHAR filename[MAX_PATH];
+-    UINT fileCount = DragQueryFileW(hdrop, 0xFFFFFFFF, 0, 0);
+-    for (UINT i = 0; i < fileCount; i++) {
+-        if (!DragQueryFileW(hdrop, i, filename, std::size(filename)))
+-            continue;
+-        dataStrings.append(filename);
+-    }
+-
+-    GlobalUnlock(store.hGlobal);
++    dataStrings.appendVector(filenamesFromHDrop(store.hGlobal));
+     ReleaseStgMedium(&store);
+ }
+ 
+@@ -770,6 +796,23 @@ void setUTF8Data(IDataObject* data, FORMATETC* format, const Vector<String>& dat
+     ::GlobalFree(medium.hGlobal);
+ }
+ 
++// Bytes travel in a string of as many characters, the way getStringData<char> reads them.
++void setBinaryData(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
++{
++    auto& string = dataStrings.first();
++    Vector<uint8_t> bytes(string.length(), [&](size_t i) {
++        return static_cast<uint8_t>(string[i]);
++    });
++
++    STGMEDIUM medium { };
++    medium.tymed = TYMED_HGLOBAL;
++    medium.hGlobal = createGlobalData(bytes.span());
++    if (!medium.hGlobal)
++        return;
++    data->SetData(format, &medium, FALSE);
++    ::GlobalFree(medium.hGlobal);
++}
++
+ void setHDropData(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
+ {
+     STGMEDIUM medium { };
+@@ -798,6 +841,7 @@ static const ClipboardFormatMap& getClipboardMap()
+         formatMap.add(texthtmlFormat()->cfFormat, new ClipboardDataItem(texthtmlFormat(), getStringData<char16_t>, setUTF16Data));
+         formatMap.add(plainTextFormat()->cfFormat,  new ClipboardDataItem(plainTextFormat(), getStringData<char>, setUTF8Data));
+         formatMap.add(plainTextWFormat()->cfFormat,  new ClipboardDataItem(plainTextWFormat(), getStringData<char16_t>, setUTF16Data));
++        formatMap.add(customDataFormat()->cfFormat, new ClipboardDataItem(customDataFormat(), getStringData<char>, setBinaryData));
+         formatMap.add(cfHDropFormat()->cfFormat,  new ClipboardDataItem(cfHDropFormat(), getHDropData, setHDropData));
+         formatMap.add(filenameFormat()->cfFormat,  new ClipboardDataItem(filenameFormat(), getStringData<char>, setUTF8Data));
+         formatMap.add(filenameWFormat()->cfFormat,  new ClipboardDataItem(filenameWFormat(), getStringData<char16_t>, setUTF16Data));
+diff --git a/Source/WebCore/platform/win/ClipboardUtilitiesWin.h b/Source/WebCore/platform/win/ClipboardUtilitiesWin.h
+index 970ce98..c3117f8 100644
+--- a/Source/WebCore/platform/win/ClipboardUtilitiesWin.h
++++ b/Source/WebCore/platform/win/ClipboardUtilitiesWin.h
+@@ -29,6 +29,7 @@
+ #include "DragData.h"
+ #include <windows.h>
+ #include <wtf/Forward.h>
++#include <wtf/text/ASCIILiteral.h>
+ 
+ namespace WebCore {
+ 
+@@ -36,6 +37,16 @@ class Document;
+ class DocumentFragment;
+ 
+ UINT customDataClipboardFormat();
++UINT pngClipboardFormat();
++
++// What a page's process puts on the clipboard, or asks of it, goes by the browser's process under these names
++// and the ordinary types. No other format of the clipboard can be reached.
++constexpr ASCIILiteral clipboardHTMLType = "HTML Format"_s; // With its header, as Windows has it.
++constexpr ASCIILiteral clipboardURLType = "UniformResourceLocatorW"_s; // The address, a new line, the title.
++constexpr ASCIILiteral clipboardSmartPasteType = "WebKit Smart Paste Format"_s;
++constexpr ASCIILiteral clipboardCustomDataType = "WebKit Custom Data Format"_s;
++constexpr ASCIILiteral clipboardBitmapType = "CF_DIB"_s;
++constexpr ASCIILiteral clipboardFilesType = "CF_HDROP"_s; // Only read: the paths, one on each line.
+ 
+ HGLOBAL createGlobalData(const String&);
+ HGLOBAL createGlobalData(const Vector<char>&);
+@@ -51,6 +62,7 @@ FORMATETC* filenameFormat();
+ FORMATETC* htmlFormat();
+ FORMATETC* cfHDropFormat();
+ FORMATETC* smartPasteFormat();
++FORMATETC* customDataFormat();
+ FORMATETC* fileDescriptorFormat();
+ FORMATETC* fileContentFormatZero();
+ 
+@@ -78,6 +90,9 @@ String getTextHTML(IDataObject*);
+ String getTextHTML(const DragDataMap*);
+ String getCFHTML(IDataObject*);
+ String getCFHTML(const DragDataMap*);
++String markupFromCFHTML(const String& cfhtml);
++
++Vector<String> filenamesFromHDrop(HANDLE);
+ 
+ void getClipboardData(IDataObject*, FORMATETC* fetc, Vector<String>& dataStrings);
+ void setClipboardData(IDataObject*, UINT format, const Vector<String>& dataStrings);
+diff --git a/Source/WebCore/platform/win/DragDataWin.cpp b/Source/WebCore/platform/win/DragDataWin.cpp
+index 0379437..7b93147 100644
+--- a/Source/WebCore/platform/win/DragDataWin.cpp
++++ b/Source/WebCore/platform/win/DragDataWin.cpp
+@@ -63,26 +63,6 @@ bool DragData::containsURL(FilenameConversionPolicy filenamePolicy) const
+         || (filenamePolicy == ConvertFilenames && (m_dragDataMap.contains(filenameWFormat()->cfFormat) || m_dragDataMap.contains(filenameFormat()->cfFormat)));
+ }
+ 
+-const DragDataMap& DragData::dragDataMap()
+-{
+-    if (!m_dragDataMap.isEmpty() || !m_platformDragData)
+-        return m_dragDataMap;
+-    // Enumerate clipboard content and load it in the map.
+-    COMPtr<IEnumFORMATETC> itr;
+-
+-    if (FAILED(m_platformDragData->EnumFormatEtc(DATADIR_GET, &itr)) || !itr)
+-        return m_dragDataMap;
+-
+-    FORMATETC dataFormat;
+-    while (itr->Next(1, &dataFormat, 0) == S_OK) {
+-        Vector<String> dataStrings;
+-        getClipboardData(m_platformDragData, &dataFormat, dataStrings);
+-        if (!dataStrings.isEmpty())
+-            m_dragDataMap.set(dataFormat.cfFormat, dataStrings); 
+-    }
+-    return m_dragDataMap;
+-}
+-
+ void DragData::getDragFileDescriptorData(int& size, String& pathname)
+ {
+     size = 0;
+diff --git a/Source/WebCore/platform/win/PasteboardWin.cpp b/Source/WebCore/platform/win/PasteboardWin.cpp
+index 359b9ee..27fabac 100644
+--- a/Source/WebCore/platform/win/PasteboardWin.cpp
++++ b/Source/WebCore/platform/win/PasteboardWin.cpp
+@@ -27,6 +27,7 @@
+ #include "config.h"
+ #include "Pasteboard.h"
+ 
++#include "BitmapImage.h"
+ #include "BitmapInfo.h"
+ #include "CachedImage.h"
+ #include "ClipboardUtilitiesWin.h"
+@@ -41,16 +42,22 @@
+ #include "HTMLParserIdioms.h"
+ #include "HWndDC.h"
+ #include "HitTestResult.h"
++#include "ImageBuffer.h"
++#include "ImageUtilities.h"
+ #include "LocalFrameInlines.h"
++#include "NativeImage.h"
+ #include "NotImplemented.h"
++#include "PasteboardCustomData.h"
+ #include "PasteboardStrategy.h"
++#include "PixelBuffer.h"
+ #include "PlatformStrategies.h"
+ #include "Range.h"
+ #include "RenderImage.h"
++#include "ShareableBitmap.h"
+ #include "SharedBuffer.h"
+ #include "SimpleRange.h"
+-#include "WebCoreInstanceHandle.h"
+ #include "markup.h"
++#include <array>
+ #include <pal/text/TextEncoding.h>
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/URL.h>
+@@ -67,45 +74,134 @@ namespace WebCore {
+ // We provide the IE clipboard types (URL and Text), and the clipboard types specified in the WHATWG Web Applications 1.0 draft
+ // see http://www.whatwg.org/specs/web-apps/current-work/ Section 6.3.5.3
+ 
+-static UINT HTMLClipboardFormat = 0;
+-static UINT BookmarkClipboardFormat = 0;
+-static UINT WebSmartPasteFormat = 0;
++// A page's process is kept away from the clipboard. What it puts there, and what it asks of it, goes by the
++// browser's process.
++static CheckedPtr<PasteboardStrategy> clipboard()
++{
++    return platformStrategies()->pasteboardStrategy();
++}
+ 
+-static LRESULT CALLBACK PasteboardOwnerWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
++static bool clipboardContains(const Pasteboard& pasteboard, const String& type)
+ {
+-    LRESULT lresult = 0;
+-
+-    switch (message) {
+-    case WM_RENDERFORMAT:
+-        // This message comes when SetClipboardData was sent a null data handle 
+-        // and now it's come time to put the data on the clipboard.
+-        break;
+-    case WM_RENDERALLFORMATS:
+-        // This message comes when SetClipboardData was sent a null data handle
+-        // and now this application is about to quit, so it must put data on 
+-        // the clipboard before it exits.
+-        break;
+-    case WM_DESTROY:
+-        break;
+-    case WM_DRAWCLIPBOARD:
+-        break;
+-    case WM_CHANGECBCHAIN:
+-        break;
+-    default:
+-        lresult = DefWindowProc(hWnd, message, wParam, lParam);
+-        break;
+-    }
+-    return lresult;
++    return clipboard()->containsStringSafeForDOMToReadForType(type, pasteboard.name(), pasteboard.context());
++}
++
++static String readClipboardString(const Pasteboard& pasteboard, const String& type)
++{
++    return clipboard()->readStringFromPasteboard(0, type, pasteboard.name(), pasteboard.context());
++}
++
++static RefPtr<SharedBuffer> readClipboardBuffer(const Pasteboard& pasteboard, const String& type)
++{
++    return clipboard()->readBufferFromPasteboard(std::nullopt, type, pasteboard.name(), pasteboard.context());
++}
++
++// It takes the place of everything that was there.
++static int64_t writeClipboard(const Pasteboard& pasteboard, const PasteboardCustomData& data)
++{
++    return clipboard()->writeCustomData({ data }, pasteboard.name(), pasteboard.context());
++}
++
++static Ref<SharedBuffer> bufferFromCFHTML(const Vector<char>& cfhtml)
++{
++    return SharedBuffer::create(byteCast<uint8_t>(cfhtml.span()));
++}
++
++static String clipboardURLString(const URL& url, const String& title)
++{
++    return makeString(url.string(), '\n', title);
++}
++
++// Says that a word was copied, so that it is set off by spaces where it is pasted.
++static Ref<SharedBuffer> smartPasteMark()
++{
++    static constexpr std::array<uint8_t, 1> mark { 1 };
++    return SharedBuffer::create(std::span<const uint8_t> { mark });
++}
++
++static RefPtr<ImageBuffer> decodeImage(Ref<SharedBuffer>&& data)
++{
++    auto image = BitmapImage::create();
++    image->setData(WTF::move(data), true);
++    if (image->size().isEmpty())
++        return nullptr;
++    RefPtr imageBuffer = ImageBuffer::create(image->size(), RenderingMode::Unaccelerated, RenderingPurpose::Unspecified, 1, ColorSpace::SRGB(), PixelFormat::BGRA8);
++    if (imageBuffer)
++        image->draw(imageBuffer->context());
++    return imageBuffer;
++}
++
++// A picture as the clipboard has it is a BMP file without the header of the file.
++static RefPtr<SharedBuffer> pngFromDIB(const SharedBuffer& dib)
++{
++    auto bytes = dib.span();
++    if (bytes.size() < sizeof(BITMAPINFOHEADER))
++        return nullptr;
++    BITMAPINFOHEADER info;
++    memcpySpan(asMutableByteSpan(info), bytes.first(sizeof(info)));
++
++    uint64_t pixels = info.biSize;
++    if (info.biSize == sizeof(BITMAPINFOHEADER) && info.biCompression == BI_BITFIELDS)
++        pixels += 3 * sizeof(DWORD);
++    uint64_t colors = info.biClrUsed;
++    if (!colors && info.biBitCount <= 8)
++        colors = uint64_t { 1 } << info.biBitCount;
++    pixels += colors * sizeof(RGBQUAD);
++    if (info.biSize < sizeof(BITMAPINFOHEADER) || pixels >= bytes.size() || bytes.size() > std::numeric_limits<DWORD>::max() - sizeof(BITMAPFILEHEADER))
++        return nullptr;
++
++    BITMAPFILEHEADER file { };
++    file.bfType = 0x4d42; // "BM"
++    file.bfSize = static_cast<DWORD>(sizeof(file) + bytes.size());
++    file.bfOffBits = static_cast<DWORD>(sizeof(file) + pixels);
++
++    Vector<uint8_t> bmp;
++    bmp.reserveInitialCapacity(file.bfSize);
++    bmp.append(asByteSpan(file));
++    bmp.append(bytes);
++
++    auto imageBuffer = decodeImage(SharedBuffer::create(WTF::move(bmp)));
++    if (!imageBuffer)
++        return nullptr;
++    auto png = encodeData(WTF::move(imageBuffer), "image/png"_s);
++    if (png.isEmpty())
++        return nullptr;
++    return SharedBuffer::create(WTF::move(png));
++}
++
++// For the programs that only know this one. Rows from the bottom up, blue first, each pixel four bytes.
++static RefPtr<SharedBuffer> dibFromRows(const IntSize& size, std::span<const uint8_t> source, size_t bytesPerRow)
++{
++    if (size.isEmpty())
++        return nullptr;
++    auto bitmapInfo = BitmapInfo::create(size);
++    auto& header = bitmapInfo.bmiHeader;
++    size_t rowLength = static_cast<size_t>(size.width()) * 4;
++    size_t height = size.height();
++
++    Vector<uint8_t> dib;
++    dib.reserveInitialCapacity(sizeof(header) + rowLength * height);
++    dib.append(asByteSpan(header));
++    for (size_t y = 0; y < height; ++y)
++        dib.append(source.subspan((height - 1 - y) * bytesPerRow, rowLength));
++    return SharedBuffer::create(WTF::move(dib));
++}
++
++static RefPtr<SharedBuffer> dibFromPNG(const SharedBuffer& png)
++{
++    auto imageBuffer = decodeImage(SharedBuffer::create(png.span()));
++    if (!imageBuffer)
++        return nullptr;
++    auto size = imageBuffer->truncatedLogicalSize();
++    RefPtr pixels = imageBuffer->getPixelBuffer({ AlphaPremultiplication::Unpremultiplied, PixelFormat::BGRA8, ColorSpace::SRGB() }, { { }, size });
++    if (!pixels)
++        return nullptr;
++    return dibFromRows(size, pixels->bytes(), static_cast<size_t>(size.width()) * 4);
+ }
+ 
+ std::unique_ptr<Pasteboard> Pasteboard::createForCopyAndPaste(std::unique_ptr<PasteboardContext>&& context)
+ {
+-    auto pasteboard = makeUnique<Pasteboard>(WTF::move(context));
+-    COMPtr<IDataObject> clipboardData;
+-    if (!SUCCEEDED(OleGetClipboard(&clipboardData)))
+-        clipboardData = 0;
+-    pasteboard->setExternalDataObject(clipboardData.get());
+-    return pasteboard;
++    return makeUnique<Pasteboard>(WTF::move(context));
+ }
+ 
+ #if ENABLE(DRAG_SUPPORT)
+@@ -121,28 +217,10 @@ std::unique_ptr<Pasteboard> Pasteboard::create(const DragData& dragData)
+ {
+     if (dragData.platformData())
+         return makeUnique<Pasteboard>(dragData.createPasteboardContext(), dragData.platformData());
+-    // FIXME: Should add a const overload of dragDataMap so we don't need a const_cast here.
+-    return makeUnique<Pasteboard>(dragData.createPasteboardContext(), const_cast<DragData&>(dragData).dragDataMap());
++    return makeUnique<Pasteboard>(dragData.createPasteboardContext(), dragData.dragDataMap());
+ }
+ #endif
+ 
+-void Pasteboard::finishCreatingPasteboard()
+-{
+-    WNDCLASS wc;
+-    memset(&wc, 0, sizeof(WNDCLASS));
+-    wc.lpfnWndProc    = PasteboardOwnerWndProc;
+-    wc.hInstance      = WebCore::instanceHandle();
+-    wc.lpszClassName  = L"PasteboardOwnerWindowClass";
+-    RegisterClass(&wc);
+-
+-    m_owner = ::CreateWindow(L"PasteboardOwnerWindowClass", L"PasteboardOwnerWindow", 0, 0, 0, 0, 0,
+-        HWND_MESSAGE, 0, 0, 0);
+-
+-    HTMLClipboardFormat = ::RegisterClipboardFormat(L"HTML Format");
+-    BookmarkClipboardFormat = ::RegisterClipboardFormat(L"UniformResourceLocatorW");
+-    WebSmartPasteFormat = ::RegisterClipboardFormat(L"WebKit Smart Paste Format");
+-}
+-
+ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context)
+     : m_context(WTF::move(context))
+     , m_dataObject(0)
+@@ -150,7 +228,6 @@ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context)
+     , m_forCopyAndPaste(true)
+     , m_changeCount(platformStrategies()->pasteboardStrategy()->changeCount(name()))
+ {
+-    finishCreatingPasteboard();
+ }
+ 
+ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context, IDataObject* dataObject)
+@@ -158,7 +235,6 @@ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context, IDataObject
+     , m_dataObject(dataObject)
+     , m_writableDataObject(0)
+ {
+-    finishCreatingPasteboard();
+ }
+ 
+ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context, WCDataObject* dataObject)
+@@ -166,7 +242,6 @@ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context, WCDataObjec
+     , m_dataObject(dataObject)
+     , m_writableDataObject(dataObject)
+ {
+-    finishCreatingPasteboard();
+ }
+ 
+ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context, const DragDataMap& dataMap)
+@@ -175,15 +250,22 @@ Pasteboard::Pasteboard(std::unique_ptr<PasteboardContext>&& context, const DragD
+     , m_writableDataObject(0)
+     , m_dragDataMap(dataMap)
+ {
+-    finishCreatingPasteboard();
+ }
+ 
+ void Pasteboard::clear()
+ {
+-    if (::OpenClipboard(m_owner)) {
+-        ::EmptyClipboard();
+-        ::CloseClipboard();
++    if (m_forCopyAndPaste) {
++        writeClipboard(*this, { });
++        return;
+     }
++
++    // A drag has its own data and leaves the clipboard alone.
++    if (!m_writableDataObject)
++        return;
++    COMPtr<WCDataObject> dataObject;
++    WCDataObject::createInstance(&dataObject);
++    m_writableDataObject = dataObject;
++    m_dataObject = dataObject.get();
+ }
+ 
+ enum ClipboardDataType { ClipboardDataTypeNone, ClipboardDataTypeURL, ClipboardDataTypeText, ClipboardDataTypeTextHTML };
+@@ -216,10 +298,15 @@ void Pasteboard::clear(const String& type)
+         m_writableDataObject->clearData(plainTextFormat()->cfFormat);
+         m_writableDataObject->clearData(plainTextWFormat()->cfFormat);
+     }
++    if (dataType == ClipboardDataTypeTextHTML)
++        m_writableDataObject->clearData(htmlFormat()->cfFormat);
+ }
+ 
+ bool Pasteboard::hasData()
+ {
++    if (m_forCopyAndPaste)
++        return !typesSafeForBindings({ }).isEmpty() || fileContentState() != FileContentState::NoFileOrImageData;
++
+     if (!m_dataObject && m_dragDataMap.isEmpty())
+         return false;
+ 
+@@ -250,25 +337,32 @@ static void addMIMETypesForFormat(OrderedHashSet<String>& results, const FORMATE
+         results.add("text/uri-list"_s);
+     if (format.cfFormat == plainTextWFormat()->cfFormat || format.cfFormat == plainTextFormat()->cfFormat)
+         results.add(textPlainContentTypeAtom());
++    if (format.cfFormat == htmlFormat()->cfFormat)
++        results.add(textHTMLContentTypeAtom());
+ }
+ 
+ std::optional<PasteboardCustomData> Pasteboard::readPasteboardCustomData()
+ {
+-    if (::IsClipboardFormatAvailable(customDataClipboardFormat()) && ::OpenClipboard(m_owner)) {
+-        if (HANDLE cbData = ::GetClipboardData(customDataClipboardFormat())) {
+-            size_t size = GlobalSize(cbData);
+-            auto data = static_cast<uint8_t*>(GlobalLock(cbData));
+-            auto customData = PasteboardCustomData::fromPersistenceDecoder({{ data, size }});
+-
+-            GlobalUnlock(cbData);
+-            ::CloseClipboard();
+-
+-            return customData;
+-        }
+-        ::CloseClipboard();
++    if (m_forCopyAndPaste) {
++        if (auto buffer = readClipboardBuffer(*this, clipboardCustomDataType))
++            return PasteboardCustomData::fromSharedBuffer(*buffer);
++        return std::nullopt;
+     }
+ 
+-    return std::nullopt;
++    // Each character stands for one byte, see setBinaryData().
++    Vector<String> strings;
++    if (m_dataObject)
++        getClipboardData(m_dataObject.get(), customDataFormat(), strings);
++    else
++        strings = m_dragDataMap.get(customDataFormat()->cfFormat);
++    if (strings.isEmpty())
++        return std::nullopt;
++
++    auto& string = strings.first();
++    Vector<uint8_t> bytes(string.length(), [&](size_t i) {
++        return static_cast<uint8_t>(string[i]);
++    });
++    return PasteboardCustomData::fromSharedBuffer(SharedBuffer::create(WTF::move(bytes)));
+ }
+ 
+ int64_t Pasteboard::changeCount() const
+@@ -281,6 +375,9 @@ int64_t Pasteboard::changeCount() const
+ 
+ Vector<String> Pasteboard::typesSafeForBindings(const String& origin)
+ {
++    if (m_forCopyAndPaste)
++        return clipboard()->typesSafeForDOMToReadAndWrite(name(), origin, context());
++
+     OrderedHashSet<String> domPasteboardTypes;
+ 
+     std::optional<PasteboardCustomData> customData = readPasteboardCustomData();
+@@ -290,15 +387,17 @@ Vector<String> Pasteboard::typesSafeForBindings(const String& origin)
+             domPasteboardTypes.add(type);
+     }
+ 
+-    domPasteboardTypes.add(textPlainContentTypeAtom());
+-    domPasteboardTypes.add("text/uri-list"_s);
+-    domPasteboardTypes.add(textHTMLContentTypeAtom());
++    for (auto& type : typesForLegacyUnsafeBindings())
++        domPasteboardTypes.add(type);
+ 
+     return copyToVector(domPasteboardTypes);
+ }
+ 
+ Vector<String> Pasteboard::typesForLegacyUnsafeBindings()
+ {
++    if (m_forCopyAndPaste)
++        return typesSafeForBindings({ });
++
+     OrderedHashSet<String> results;
+ 
+     if (!m_dataObject && m_dragDataMap.isEmpty())
+@@ -341,10 +440,23 @@ String Pasteboard::readOrigin()
+ 
+ String Pasteboard::readString(const String& type)
+ {
++    ClipboardDataType dataType = clipboardTypeFromMIMEType(type);
++
++    if (m_forCopyAndPaste) {
++        if (dataType == ClipboardDataTypeText)
++            return readClipboardString(*this, textPlainContentTypeAtom());
++        if (dataType == ClipboardDataTypeURL) {
++            auto lines = readClipboardString(*this, clipboardURLType).split('\n');
++            return lines.isEmpty() ? emptyString() : lines.first();
++        }
++        if (dataType == ClipboardDataTypeTextHTML)
++            return markupFromCFHTML(readClipboardString(*this, clipboardHTMLType));
++        return emptyString();
++    }
++
+     if (!m_dataObject && m_dragDataMap.isEmpty())
+         return emptyString();
+ 
+-    ClipboardDataType dataType = clipboardTypeFromMIMEType(type);
+     if (dataType == ClipboardDataTypeText)
+         return m_dataObject ? getPlainText(m_dataObject.get()) : getPlainText(&m_dragDataMap);
+     if (dataType == ClipboardDataTypeURL)
+@@ -369,52 +481,57 @@ String Pasteboard::readStringInCustomData(const String& type)
+     return { };
+ }
+ 
+-struct PasteboardFileCounter final : PasteboardFileReader {
+-    void readFilename(const String&) final { ++count; }
+-    void readBuffer(const String&, const String&, Ref<SharedBuffer>&&) final { ++count; }
+-
+-    unsigned count { 0 };
+-};
+-
+ Pasteboard::FileContentState Pasteboard::fileContentState()
+ {
+-    // FIXME: This implementation can be slightly more efficient by avoiding calls to DragQueryFileW.
+-    PasteboardFileCounter reader;
+-    read(reader);
+-    return reader.count ? FileContentState::MayContainFilePaths : FileContentState::NoFileOrImageData;
++    if (m_forCopyAndPaste) {
++        if (clipboardContains(*this, clipboardFilesType))
++            return FileContentState::MayContainFilePaths;
++        if (clipboardContains(*this, "image/png"_s) || clipboardContains(*this, clipboardBitmapType))
++            return FileContentState::InMemoryImage;
++        return FileContentState::NoFileOrImageData;
++    }
++
++    bool hasFiles = m_dataObject ? SUCCEEDED(m_dataObject->QueryGetData(cfHDropFormat())) : m_dragDataMap.contains(cfHDropFormat()->cfFormat);
++    return hasFiles ? FileContentState::MayContainFilePaths : FileContentState::NoFileOrImageData;
+ }
+ 
+ void Pasteboard::read(PasteboardFileReader& reader, std::optional<size_t>)
+ {
+-    if (m_dataObject) {
+-        STGMEDIUM medium;
+-        if (FAILED(m_dataObject->GetData(cfHDropFormat(), &medium)))
+-            return;
+-
+-        HDROP hdrop = reinterpret_cast<HDROP>(GlobalLock(medium.hGlobal));
+-        if (!hdrop)
++    if (m_forCopyAndPaste) {
++        auto filenames = readClipboardString(*this, clipboardFilesType);
++        if (!filenames.isEmpty()) {
++            for (auto& filename : filenames.split('\n'))
++                reader.readFilename(filename);
+             return;
+-
+-        WCHAR filename[MAX_PATH];
+-        UINT fileCount = DragQueryFileW(hdrop, 0xFFFFFFFF, 0, 0);
+-        for (UINT i = 0; i < fileCount; i++) {
+-            if (!DragQueryFileW(hdrop, i, filename, std::size(filename)))
+-                continue;
+-            reader.readFilename(filename);
+         }
+ 
+-        GlobalUnlock(medium.hGlobal);
+-        ReleaseStgMedium(&medium);
++        static constexpr auto type = "image/png"_s;
++        if (!reader.shouldReadBuffer(type))
++            return;
++        if (auto png = readClipboardPicture())
++            reader.readBuffer("image.png"_s, type, png.releaseNonNull());
+         return;
+     }
+-    auto list = m_dragDataMap.find(cfHDropFormat()->cfFormat);
+-    if (list == m_dragDataMap.end())
+-        return;
+ 
+-    for (auto& filename : list->value)
++    Vector<String> filenames;
++    if (m_dataObject)
++        getClipboardData(m_dataObject.get(), cfHDropFormat(), filenames);
++    else
++        filenames = m_dragDataMap.get(cfHDropFormat()->cfFormat);
++    for (auto& filename : filenames)
+         reader.readFilename(filename);
+ }
+ 
++// Always as a PNG, whatever the program that put it there wrote.
++RefPtr<SharedBuffer> Pasteboard::readClipboardPicture()
++{
++    if (auto png = readClipboardBuffer(*this, "image/png"_s); png && !png->isEmpty())
++        return png;
++    if (auto dib = readClipboardBuffer(*this, clipboardBitmapType))
++        return pngFromDIB(*dib);
++    return nullptr;
++}
++
+ static bool writeURL(WCDataObject *data, const URL& url, const String& passedTitle, bool withPlainText, bool withHTML)
+ {
+     ASSERT(data);
+@@ -481,7 +598,11 @@ void Pasteboard::writeString(const String& type, const String& data)
+ 
+         if (FAILED(m_writableDataObject->SetData(plainTextWFormat(), &medium, TRUE)))
+             ::GlobalFree(medium.hGlobal);
++        return;
+     }
++
++    if (winType == ClipboardDataTypeTextHTML)
++        writeMarkup(data);
+ }
+ 
+ #if ENABLE(DRAG_SUPPORT)
+@@ -501,7 +622,7 @@ void Pasteboard::writeRangeToDataObject(const SimpleRange& selectedRange, LocalF
+ 
+     Vector<char> data;
+     markupToCFHTML(serializePreservingVisualAppearance(selectedRange, nullptr, AnnotateForInterchange::Yes),
+-        selectedRange.start.container->document().url().string(), data);
++        emptyString(), data);
+     medium.hGlobal = createGlobalData(data);
+     if (medium.hGlobal && FAILED(m_writableDataObject->SetData(htmlFormat(), &medium, TRUE)))
+         ::GlobalFree(medium.hGlobal);
+@@ -520,43 +641,32 @@ void Pasteboard::writeRangeToDataObject(const SimpleRange& selectedRange, LocalF
+ 
+ void Pasteboard::writeSelection(const std::optional<SimpleRange>& selectedRange, bool canSmartCopyOrDelete, LocalFrame& frame, ShouldSerializeSelectedTextForDataTransfer shouldSerializeSelectedTextForDataTransfer)
+ {
+-    clear();
+-
+-    if (!selectedRange)
++    if (!selectedRange) {
++        clear();
+         return;
+-
+-    // Put CF_HTML format on the pasteboard 
+-    if (::OpenClipboard(m_owner)) {
+-        Vector<char> data;
+-        // FIXME: Use ResolveURLs::YesExcludingURLsForPrivacy.
+-        markupToCFHTML(serializePreservingVisualAppearance(frame.selection().selection()),
+-            selectedRange->start.container->document().url().string(), data);
+-        HGLOBAL cbData = createGlobalData(data);
+-        if (!::SetClipboardData(HTMLClipboardFormat, cbData))
+-            ::GlobalFree(cbData);
+-        ::CloseClipboard();
+-    }
+-    
+-    // Put plain string on the pasteboard. CF_UNICODETEXT covers CF_TEXT as well
+-    String str = shouldSerializeSelectedTextForDataTransfer == IncludeImageAltTextForDataTransfer ? frame.editor().selectedTextForDataTransfer() : frame.editor().selectedText();
+-    replaceNewlinesWithWindowsStyleNewlines(str);
+-    replaceNBSPWithSpace(str);
+-    if (::OpenClipboard(m_owner)) {
+-        HGLOBAL cbData = createGlobalData(str);
+-        if (!::SetClipboardData(CF_UNICODETEXT, cbData))
+-            ::GlobalFree(cbData);
+-        ::CloseClipboard();
+     }
+ 
+-    // enable smart-replacing later on by putting dummy data on the pasteboard
+-    if (canSmartCopyOrDelete) {
+-        if (::OpenClipboard(m_owner)) {
+-            ::SetClipboardData(WebSmartPasteFormat, 0);
+-            ::CloseClipboard();
+-        }
++    if (!m_forCopyAndPaste) {
++        clear();
++        writeRangeToDataObject(*selectedRange, frame);
++        return;
+     }
+ 
+-    writeRangeToDataObject(*selectedRange, frame);
++    Ref document = selectedRange->start.container->document();
++    Vector<char> cfhtml;
++    markupToCFHTML(serializePreservingVisualAppearance(frame.selection().selection(), ResolveURLs::YesExcludingURLsForPrivacy, SerializeComposedTree::Yes, IgnoreUserSelectNone::Yes), emptyString(), cfhtml);
++
++    String text = shouldSerializeSelectedTextForDataTransfer == IncludeImageAltTextForDataTransfer ? frame.editor().selectedTextForDataTransfer() : frame.editor().selectedText();
++    replaceNBSPWithSpace(text);
++
++    PasteboardCustomData data;
++    data.setOrigin(document->originIdentifierForPasteboard());
++    if (!cfhtml.isEmpty())
++        data.writeData(clipboardHTMLType, bufferFromCFHTML(cfhtml));
++    data.writeString(textPlainContentTypeAtom(), text);
++    if (canSmartCopyOrDelete)
++        data.writeData(clipboardSmartPasteType, smartPasteMark());
++    writeClipboard(*this, data);
+ }
+ 
+ void Pasteboard::writePlainTextToDataObject(const String& text, SmartReplaceOption)
+@@ -577,27 +687,17 @@ void Pasteboard::writePlainTextToDataObject(const String& text, SmartReplaceOpti
+ 
+ void Pasteboard::writePlainText(const String& text, SmartReplaceOption smartReplaceOption)
+ {
+-    clear();
+-
+-    // Put plain string on the pasteboard. CF_UNICODETEXT covers CF_TEXT as well
+-    String str = text;
+-    replaceNewlinesWithWindowsStyleNewlines(str);
+-    if (::OpenClipboard(m_owner)) {
+-        HGLOBAL cbData = createGlobalData(str);
+-        if (!::SetClipboardData(CF_UNICODETEXT, cbData))
+-            ::GlobalFree(cbData);
+-        ::CloseClipboard();
+-    }
+-
+-    // enable smart-replacing later on by putting dummy data on the pasteboard
+-    if (smartReplaceOption == CanSmartReplace) {
+-        if (::OpenClipboard(m_owner)) {
+-            ::SetClipboardData(WebSmartPasteFormat, 0);
+-            ::CloseClipboard();
+-        }
++    if (!m_forCopyAndPaste) {
++        clear();
++        writePlainTextToDataObject(text, smartReplaceOption);
++        return;
+     }
+ 
+-    writePlainTextToDataObject(text, smartReplaceOption);
++    PasteboardCustomData data;
++    data.writeString(textPlainContentTypeAtom(), text.isNull() ? emptyString() : text);
++    if (smartReplaceOption == CanSmartReplace)
++        data.writeData(clipboardSmartPasteType, smartPasteMark());
++    writeClipboard(*this, data);
+ }
+ 
+ static inline void pathRemoveBadFSCharacters(PWSTR psz, size_t length)
+@@ -759,8 +859,6 @@ void Pasteboard::write(const PasteboardURL& pasteboardURL)
+ {
+     ASSERT(!pasteboardURL.url.isEmpty());
+ 
+-    clear();
+-
+     String title(pasteboardURL.title);
+     if (title.isEmpty()) {
+         title = pasteboardURL.url.lastPathComponent().toString();
+@@ -768,33 +866,20 @@ void Pasteboard::write(const PasteboardURL& pasteboardURL)
+             title = pasteboardURL.url.host().toString();
+     }
+ 
+-    // write to clipboard in format com.apple.safari.bookmarkdata to be able to paste into the bookmarks view with appropriate title
+-    if (::OpenClipboard(m_owner)) {
+-        HGLOBAL cbData = createGlobalData(pasteboardURL.url, title);
+-        if (!::SetClipboardData(BookmarkClipboardFormat, cbData))
+-            ::GlobalFree(cbData);
+-        ::CloseClipboard();
++    if (!m_forCopyAndPaste) {
++        clear();
++        writeURLToDataObject(pasteboardURL.url, title);
++        return;
+     }
+ 
+-    // write to clipboard in format CF_HTML to be able to paste into contenteditable areas as a link
+-    if (::OpenClipboard(m_owner)) {
+-        Vector<char> data;
+-        markupToCFHTML(urlToMarkup(pasteboardURL.url, title), emptyString(), data);
+-        HGLOBAL cbData = createGlobalData(data);
+-        if (!::SetClipboardData(HTMLClipboardFormat, cbData))
+-            ::GlobalFree(cbData);
+-        ::CloseClipboard();
+-    }
++    Vector<char> cfhtml;
++    markupToCFHTML(urlToMarkup(pasteboardURL.url, title), emptyString(), cfhtml);
+ 
+-    // bare-bones CF_UNICODETEXT support
+-    if (::OpenClipboard(m_owner)) {
+-        HGLOBAL cbData = createGlobalData(pasteboardURL.url.string());
+-        if (!::SetClipboardData(CF_UNICODETEXT, cbData))
+-            ::GlobalFree(cbData);
+-        ::CloseClipboard();
+-    }
+-
+-    writeURLToDataObject(pasteboardURL.url, pasteboardURL.title);
++    PasteboardCustomData data;
++    data.writeString(clipboardURLType, clipboardURLString(pasteboardURL.url, title));
++    data.writeData(clipboardHTMLType, bufferFromCFHTML(cfhtml)); // A link, where text can be formatted.
++    data.writeString(textPlainContentTypeAtom(), pasteboardURL.url.string());
++    writeClipboard(*this, data);
+ }
+ 
+ void Pasteboard::writeTrustworthyWebURLsPboardType(const PasteboardURL&)
+@@ -803,88 +888,17 @@ void Pasteboard::writeTrustworthyWebURLsPboardType(const PasteboardURL&)
+ }
+ 
+ bool Pasteboard::canSmartReplace()
+-{ 
+-    return ::IsClipboardFormatAvailable(WebSmartPasteFormat);
++{
++    return m_forCopyAndPaste && clipboardContains(*this, clipboardSmartPasteType);
+ }
+ 
+ void Pasteboard::read(PasteboardPlainText& text, PlainTextURLReadingPolicy, std::optional<size_t> index)
+ {
+     if (index) {
+-        text.text = platformStrategies()->pasteboardStrategy()->readStringFromPasteboard(index.value_or(0), textPlainContentTypeAtom(), name(), context());
++        text.text = clipboard()->readStringFromPasteboard(*index, textPlainContentTypeAtom(), name(), context());
+         return;
+     }
+-
+-    if (::IsClipboardFormatAvailable(CF_UNICODETEXT) && ::OpenClipboard(m_owner)) {
+-        if (HANDLE cbData = ::GetClipboardData(CF_UNICODETEXT)) {
+-            text.text = static_cast<wchar_t*>(GlobalLock(cbData));
+-            GlobalUnlock(cbData);
+-            ::CloseClipboard();
+-            return;
+-        }
+-        ::CloseClipboard();
+-    }
+-
+-    if (::IsClipboardFormatAvailable(CF_TEXT) && ::OpenClipboard(m_owner)) {
+-        if (HANDLE cbData = ::GetClipboardData(CF_TEXT)) {
+-            // FIXME: This treats the characters as Latin-1, not UTF-8 or even Windows Latin-1. Is that the right encoding?
+-            text.text = String::fromLatin1(static_cast<char*>(GlobalLock(cbData)));
+-            GlobalUnlock(cbData);
+-            ::CloseClipboard();
+-            return;
+-        }
+-        ::CloseClipboard();
+-    }
+-}
+-
+-RefPtr<DocumentFragment> Pasteboard::documentFragment(LocalFrame& frame, const SimpleRange& context, bool allowPlainText, bool& chosePlainText)
+-{
+-    chosePlainText = false;
+-    
+-    if (::IsClipboardFormatAvailable(HTMLClipboardFormat) && ::OpenClipboard(m_owner)) {
+-        // get data off of clipboard
+-        HANDLE cbData = ::GetClipboardData(HTMLClipboardFormat);
+-        if (cbData) {
+-            std::span data { static_cast<uint8_t*>(GlobalLock(cbData)), ::GlobalSize(cbData) };
+-            String cfhtml(PAL::UTF8Encoding().decode(data));
+-            GlobalUnlock(cbData);
+-            ::CloseClipboard();
+-
+-            return fragmentFromCFHTML(frame.document(), cfhtml);
+-        } else 
+-            ::CloseClipboard();
+-    }
+-     
+-    if (allowPlainText && ::IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+-        chosePlainText = true;
+-        if (::OpenClipboard(m_owner)) {
+-            HANDLE cbData = ::GetClipboardData(CF_UNICODETEXT);
+-            if (cbData) {
+-                auto* buffer = static_cast<wchar_t*>(GlobalLock(cbData));
+-                String str(buffer);
+-                GlobalUnlock(cbData);
+-                ::CloseClipboard();
+-                return createFragmentFromText(context, str);
+-            } else 
+-                ::CloseClipboard();
+-        }
+-    }
+-
+-    if (allowPlainText && ::IsClipboardFormatAvailable(CF_TEXT)) {
+-        chosePlainText = true;
+-        if (::OpenClipboard(m_owner)) {
+-            HANDLE cbData = ::GetClipboardData(CF_TEXT);
+-            if (cbData) {
+-                char* buffer = static_cast<char*>(GlobalLock(cbData));
+-                auto str = String::fromLatin1(buffer);
+-                GlobalUnlock(cbData);
+-                ::CloseClipboard();
+-                return createFragmentFromText(context, str);
+-            } else
+-                ::CloseClipboard();
+-        }
+-    }
+-    
+-    return nullptr;
++    text.text = readString(textPlainContentTypeAtom());
+ }
+ 
+ void Pasteboard::setExternalDataObject(IDataObject *dataObject)
+@@ -1103,87 +1117,100 @@ void Pasteboard::write(const PasteboardWebContent&)
+ {
+ }
+ 
+-void Pasteboard::read(PasteboardWebContentReader&, WebContentReadingPolicy, std::optional<size_t>)
++void Pasteboard::read(PasteboardWebContentReader& reader, WebContentReadingPolicy policy, std::optional<size_t>)
+ {
+-}
++    reader.setContentOrigin(readOrigin());
+ 
+-void Pasteboard::write(PasteboardImage&& pasteboardImage)
+-{
+-    RefPtr bitmap = WTF::move(pasteboardImage.bitmap);
+-    if (!bitmap)
++    if (!m_forCopyAndPaste) {
++        auto markup = readString(textHTMLContentTypeAtom());
++        if (!markup.isEmpty() && reader.readHTML(markup))
++            return;
++        if (policy == WebContentReadingPolicy::OnlyRichTextTypes)
++            return;
++        auto text = readString(textPlainContentTypeAtom());
++        if (!text.isEmpty())
++            reader.readPlainText(text);
+         return;
++    }
+ 
+-    auto size = bitmap->size();
+-    BitmapInfo bitmapInfo = BitmapInfo::create(size);
+-    void* pixels = nullptr;
+-    auto hBitmap = adoptGDIObject(::CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &pixels, nullptr, 0));
+-    if (!hBitmap || !pixels)
++    if (clipboardContains(*this, clipboardHTMLType)) {
++        auto markup = readString(textHTMLContentTypeAtom());
++        if (!markup.isEmpty() && reader.readHTML(markup))
++            return;
++    }
++
++    if (policy == WebContentReadingPolicy::OnlyRichTextTypes)
+         return;
+ 
+-    size_t rowLength = size.width() * 4;
+-    auto destination = unsafeMakeSpan(static_cast<uint8_t*>(pixels), rowLength * size.height());
+-    auto source = bitmap->span();
+-    for (int y = 0; y < size.height(); ++y)
+-        memcpySpan(destination.subspan((size.height() - 1 - y) * rowLength, rowLength), source.subspan(y * bitmap->bytesPerRow(), rowLength));
++    if (auto png = readClipboardPicture(); png && reader.readImage(png.releaseNonNull(), "image/png"_s))
++        return;
+ 
+-    clear();
++    auto text = readString(textPlainContentTypeAtom());
++    if (!text.isNull())
++        reader.readPlainText(text);
++}
+ 
+-    if (::OpenClipboard(m_owner)) {
+-        ::SetClipboardData(CF_BITMAP, hBitmap.leak());
+-        ::CloseClipboard();
++void Pasteboard::write(PasteboardImage&& pasteboardImage)
++{
++    if (!m_forCopyAndPaste) {
++        clear();
++        if (!pasteboardImage.markup.isEmpty())
++            writeMarkup(pasteboardImage.markup);
++        if (!pasteboardImage.url.url.isEmpty())
++            writeURLToWritableDataObject(pasteboardImage.url.url, pasteboardImage.url.title);
++        return;
+     }
++
++    RefPtr bitmap = WTF::move(pasteboardImage.bitmap);
++    if (!bitmap)
++        return;
++
++    PasteboardCustomData data;
++    if (!pasteboardImage.markup.isEmpty())
++        data.writeString(textHTMLContentTypeAtom(), pasteboardImage.markup);
++    if (auto png = encodeData(bitmap->createNativeImage(), "image/png"_s); !png.isEmpty())
++        data.writeData("image/png"_s, SharedBuffer::create(WTF::move(png)));
++    if (auto dib = dibFromRows(bitmap->size(), bitmap->span(), bitmap->bytesPerRow()))
++        data.writeData(clipboardBitmapType, dib.releaseNonNull());
++    writeClipboard(*this, data);
+ }
+ 
+ void Pasteboard::write(const PasteboardBuffer&)
+ {
+ }
+ 
+-void Pasteboard::writeCustomData(const Vector<PasteboardCustomData>& data, PasteboardWriteType type)
++void Pasteboard::writeCustomData(const Vector<PasteboardCustomData>& data, PasteboardWriteType)
+ {
+     if (data.isEmpty() || data.size() > 1) {
+         // We don't support more than one custom item in the clipboard.
+         return;
+     }
+ 
+-    if (type == PasteboardWriteType::AsyncClipboard) {
+-        m_changeCount = platformStrategies()->pasteboardStrategy()->writeCustomData(data, name(), context());
+-        return;
+-    }
+-
+-    clear();
+-
+-    if (::OpenClipboard(m_owner)) {
+-        const auto& customData = data.first();
+-        customData.forEachPlatformStringOrBuffer([](auto& type, auto& stringOrBuffer) {
+-            if (!std::holds_alternative<String>(stringOrBuffer))
+-                return;
+-
+-            ClipboardDataType dataType = clipboardTypeFromMIMEType(type);
+-            String str = std::get<String>(stringOrBuffer);
+-            replaceNewlinesWithWindowsStyleNewlines(str);
+-            HGLOBAL cbData = createGlobalData(str);
+-
+-            if (dataType == ClipboardDataTypeText) {
+-                if (cbData && !::SetClipboardData(CF_UNICODETEXT, cbData))
+-                    ::GlobalFree(cbData);
+-            } else if (dataType == ClipboardDataTypeURL) {
+-                if (cbData && !::SetClipboardData(BookmarkClipboardFormat, cbData))
+-                    ::GlobalFree(cbData);
+-            } else if (dataType == ClipboardDataTypeTextHTML) {
+-                if (cbData && !::SetClipboardData(HTMLClipboardFormat, cbData))
+-                    ::GlobalFree(cbData);
+-            }
++    auto& customData = data.first();
++    if (!m_forCopyAndPaste) {
++        clear();
++        customData.forEachPlatformString([&](auto& type, auto& string) {
++            writeString(type, string);
+         });
+-
+-        if (customData.hasSameOriginCustomData() || !customData.origin().isEmpty()) {
+-            auto sharedBuffer = customData.createSharedBuffer();
+-            HGLOBAL cbData = createGlobalData(sharedBuffer->span());
+-            if (cbData && !::SetClipboardData(customDataClipboardFormat(), cbData))
+-                ::GlobalFree(cbData);
++        if (m_writableDataObject && (customData.hasSameOriginCustomData() || !customData.origin().isEmpty())) {
++            STGMEDIUM medium { };
++            medium.tymed = TYMED_HGLOBAL;
++            medium.hGlobal = createGlobalData(customData.createSharedBuffer()->span());
++            if (medium.hGlobal && FAILED(m_writableDataObject->SetData(customDataFormat(), &medium, TRUE)))
++                ::GlobalFree(medium.hGlobal);
+         }
++        return;
++    }
+ 
+-        ::CloseClipboard();
++    auto png = customData.readBuffer("image/png"_s);
++    RefPtr dib = png ? dibFromPNG(*png) : nullptr;
++    if (!dib) {
++        m_changeCount = writeClipboard(*this, customData);
++        return;
+     }
++    auto withBitmap = customData;
++    withBitmap.writeData(clipboardBitmapType, dib.releaseNonNull());
++    m_changeCount = writeClipboard(*this, withBitmap);
+ }
+ 
+ void Pasteboard::write(const Color&)
+diff --git a/Source/WebCore/platform/win/PlatformPasteboardWin.cpp b/Source/WebCore/platform/win/PlatformPasteboardWin.cpp
+index d3866f2..d3789fa 100644
+--- a/Source/WebCore/platform/win/PlatformPasteboardWin.cpp
++++ b/Source/WebCore/platform/win/PlatformPasteboardWin.cpp
+@@ -34,9 +34,11 @@
+ #include "PasteboardItemInfo.h"
+ #include "SharedBuffer.h"
+ #include "WebCoreInstanceHandle.h"
++#include <pal/text/TextEncoding.h>
+ #include <windows.h>
+ #include <wtf/ListHashSet.h>
+ #include <wtf/MainThread.h>
++#include <wtf/text/MakeString.h>
+ #include <wtf/text/WTFString.h>
+ 
+ namespace WebCore {
+@@ -58,6 +60,33 @@ static HWND clipboardOwner()
+     return owner;
+ }
+ 
++// Another program, a clipboard manager for one, may have the clipboard open for a moment.
++static bool openClipboard()
++{
++    for (unsigned attempt = 0; attempt < 10; ++attempt) {
++        if (::OpenClipboard(clipboardOwner()))
++            return true;
++        ::Sleep(5);
++    }
++    return false;
++}
++
++// The formats a page's process can name. 0 stands for one it cannot.
++static UINT clipboardFormatForType(const String& type)
++{
++    if (type == clipboardHTMLType)
++        return htmlFormat()->cfFormat;
++    if (type == clipboardURLType)
++        return urlWFormat()->cfFormat;
++    if (type == clipboardSmartPasteType)
++        return smartPasteFormat()->cfFormat;
++    if (type == clipboardBitmapType)
++        return CF_DIB;
++    if (type == "image/png"_s)
++        return pngClipboardFormat();
++    return 0;
++}
++
+ PlatformPasteboard::PlatformPasteboard(const String&)
+ {
+ }
+@@ -80,7 +109,7 @@ void PlatformPasteboard::getTypes(Vector<String>& types) const
+ 
+ static String readClipboardString(UINT format)
+ {
+-    if (!::IsClipboardFormatAvailable(format) || !::OpenClipboard(clipboardOwner()))
++    if (!::IsClipboardFormatAvailable(format) || !openClipboard())
+         return { };
+ 
+     String string;
+@@ -98,22 +127,59 @@ static String readClipboardString(UINT format)
+     return string;
+ }
+ 
+-std::optional<PasteboardCustomData> PlatformPasteboard::readCustomData() const
++static RefPtr<SharedBuffer> readClipboardBuffer(UINT format)
+ {
+-    if (!::IsClipboardFormatAvailable(customDataClipboardFormat()) || !::OpenClipboard(clipboardOwner()))
+-        return std::nullopt;
++    if (!format || !::IsClipboardFormatAvailable(format) || !openClipboard())
++        return nullptr;
+ 
+-    std::optional<PasteboardCustomData> customData;
+-    if (HANDLE data = ::GetClipboardData(customDataClipboardFormat())) {
+-        // Custom data is a serialized buffer rather than text, so it is read by length.
++    RefPtr<SharedBuffer> buffer;
++    if (HANDLE data = ::GetClipboardData(format)) {
+         auto size = ::GlobalSize(data);
+         if (auto* bytes = static_cast<const uint8_t*>(::GlobalLock(data))) {
+-            customData = PasteboardCustomData::fromPersistenceDecoder({ { bytes, size } });
++            buffer = SharedBuffer::create(unsafeMakeSpan(bytes, size));
+             ::GlobalUnlock(data);
+         }
+     }
+     ::CloseClipboard();
+-    return customData;
++    return buffer;
++}
++
++static Vector<String> readClipboardFilenames()
++{
++    if (!::IsClipboardFormatAvailable(CF_HDROP) || !openClipboard())
++        return { };
++
++    Vector<String> filenames;
++    if (HANDLE data = ::GetClipboardData(CF_HDROP))
++        filenames = filenamesFromHDrop(data);
++    ::CloseClipboard();
++    return filenames;
++}
++
++std::optional<PasteboardCustomData> PlatformPasteboard::readCustomData() const
++{
++    if (auto buffer = readClipboardBuffer(customDataClipboardFormat()))
++        return PasteboardCustomData::fromSharedBuffer(*buffer);
++    return std::nullopt;
++}
++
++RefPtr<SharedBuffer> PlatformPasteboard::readBuffer(std::optional<size_t> index, const String& type) const
++{
++    // The clipboard holds a single item.
++    if (index.value_or(0))
++        return nullptr;
++
++    if (type == clipboardCustomDataType)
++        return readClipboardBuffer(customDataClipboardFormat());
++    return readClipboardBuffer(clipboardFormatForType(type));
++}
++
++bool PlatformPasteboard::containsStringSafeForDOMToReadForType(const String& type) const
++{
++    if (type == clipboardFilesType)
++        return ::IsClipboardFormatAvailable(CF_HDROP);
++    auto format = clipboardFormatForType(type);
++    return format && ::IsClipboardFormatAvailable(format);
+ }
+ 
+ String PlatformPasteboard::readString(size_t index, const String& type) const
+@@ -122,6 +188,23 @@ String PlatformPasteboard::readString(size_t index, const String& type) const
+     if (index)
+         return { };
+ 
++    if (type == clipboardHTMLType) {
++        // UTF-8, with a header that tells the parts apart, and ending with a null.
++        auto buffer = readClipboardBuffer(htmlFormat()->cfFormat);
++        if (!buffer)
++            return { };
++        auto bytes = buffer->span();
++        while (!bytes.empty() && !bytes.back())
++            bytes = bytes.first(bytes.size() - 1);
++        return PAL::UTF8Encoding().decode(bytes);
++    }
++
++    if (type == clipboardURLType)
++        return readClipboardString(urlWFormat()->cfFormat);
++
++    if (type == clipboardFilesType)
++        return makeStringByJoining(readClipboardFilenames(), "\n"_s); // No path has a new line in it.
++
+     if (!type.startsWith(textPlainContentTypeAtom()))
+         return { };
+ 
+@@ -140,6 +223,10 @@ Vector<String> PlatformPasteboard::typesSafeForDOMToReadAndWrite(const String& o
+ 
+     if (::IsClipboardFormatAvailable(CF_UNICODETEXT) || ::IsClipboardFormatAvailable(CF_TEXT))
+         domTypes.add(textPlainContentTypeAtom());
++    if (::IsClipboardFormatAvailable(htmlFormat()->cfFormat))
++        domTypes.add(textHTMLContentTypeAtom());
++    if (::IsClipboardFormatAvailable(urlWFormat()->cfFormat))
++        domTypes.add("text/uri-list"_s);
+ 
+     return copyToVector(domTypes);
+ }
+@@ -175,40 +262,63 @@ int PlatformPasteboard::count() const
+     return types.isEmpty() ? 0 : 1;
+ }
+ 
+-// The caller is responsible for having opened the clipboard.
+-static void setClipboardData(UINT format, HGLOBAL data)
+-{
+-    if (!data)
+-        return;
+-    if (!::SetClipboardData(format, data))
+-        ::GlobalFree(data);
+-}
+ 
+ int64_t PlatformPasteboard::write(const PasteboardCustomData& data, PasteboardDataLifetime)
+ {
+-    String text;
++    Vector<std::pair<UINT, HGLOBAL>> items;
++    auto add = [&](UINT format, HGLOBAL global) {
++        if (global)
++            items.append({ format, global });
++    };
++
+     data.forEachPlatformStringOrBuffer([&](auto& type, auto& value) {
+-        if (type != textPlainContentTypeAtom() || !std::holds_alternative<String>(value))
++        if (std::holds_alternative<Ref<SharedBuffer>>(value)) {
++            if (auto format = clipboardFormatForType(type))
++                add(format, createGlobalData(std::get<Ref<SharedBuffer>>(value)->span()));
+             return;
+-        text = std::get<String>(value);
++        }
++
++        String string = std::get<String>(value);
++        if (type == textPlainContentTypeAtom()) {
++            replaceNewlinesWithWindowsStyleNewlines(string);
++            add(CF_UNICODETEXT, createGlobalData(string));
++        } else if (type == textHTMLContentTypeAtom()) {
++            Vector<char> cfhtml;
++            markupToCFHTML(string, emptyString(), cfhtml);
++            if (!cfhtml.isEmpty())
++                add(htmlFormat()->cfFormat, createGlobalData(cfhtml));
++        } else if (type == "text/uri-list"_s || type == clipboardURLType)
++            add(urlWFormat()->cfFormat, createGlobalData(string));
+     });
+-    if (text.isNull())
+-        return changeCount();
+ 
+-    // A failed write leaves the clipboard, and so its change count, alone.
+-    if (!::OpenClipboard(clipboardOwner()))
++    bool hasCustomData = data.hasSameOriginCustomData() || !data.origin().isEmpty();
++
++    // Something that has no place on the clipboard leaves it alone. Nothing at all empties it.
++    if (items.isEmpty() && !hasCustomData && data.hasData())
+         return changeCount();
+ 
+-    if (!::EmptyClipboard()) {
+-        ::CloseClipboard();
++    // A failed write leaves the clipboard, and so its change count, alone.
++    bool isOpen = openClipboard();
++    if (!isOpen || !::EmptyClipboard()) {
++        for (auto& item : items)
++            ::GlobalFree(item.second);
++        if (isOpen)
++            ::CloseClipboard();
+         return changeCount();
+     }
+ 
+-    replaceNewlinesWithWindowsStyleNewlines(text);
+-    setClipboardData(CF_UNICODETEXT, createGlobalData(text));
++    if (hasCustomData) {
++        // It remembers the types there were, for a page of the same origin. Windows's own names are not among them.
++        auto customData = data;
++        for (auto type : { clipboardHTMLType, clipboardURLType, clipboardSmartPasteType, clipboardBitmapType })
++            customData.clear(type);
++        add(customDataClipboardFormat(), createGlobalData(customData.createSharedBuffer()->span()));
++    }
+ 
+-    if (data.hasSameOriginCustomData() || !data.origin().isEmpty())
+-        setClipboardData(customDataClipboardFormat(), createGlobalData(data.createSharedBuffer()->span()));
++    for (auto& [format, global] : items) {
++        if (!::SetClipboardData(format, global))
++            ::GlobalFree(global);
++    }
+ 
+     ::CloseClipboard();
+ 
+diff --git a/Source/WebKit/UIProcess/WebPasteboardProxy.cpp b/Source/WebKit/UIProcess/WebPasteboardProxy.cpp
+index f2902df..f8eef34 100644
+--- a/Source/WebKit/UIProcess/WebPasteboardProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPasteboardProxy.cpp
+@@ -124,10 +124,12 @@ void WebPasteboardProxy::readStringFromPasteboard(IPC::Connection&, uint64_t, co
+ 
+ #endif // !USE(LIBWPE)
+ 
++#if !PLATFORM(WIN)
+ void WebPasteboardProxy::containsStringSafeForDOMToReadForType(IPC::Connection&, const String&, const String&, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(bool)>&& completionHandler)
+ {
+     completionHandler(false);
+ }
++#endif
+ 
+ void WebPasteboardProxy::containsURLStringSuitableForLoading(IPC::Connection&, const String&, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(bool)>&& completionHandler)
+ {
+diff --git a/Source/WebKit/UIProcess/win/WebPasteboardProxyWin.cpp b/Source/WebKit/UIProcess/win/WebPasteboardProxyWin.cpp
+index b435d0f..79c99c7 100644
+--- a/Source/WebKit/UIProcess/win/WebPasteboardProxyWin.cpp
++++ b/Source/WebKit/UIProcess/win/WebPasteboardProxyWin.cpp
+@@ -29,6 +29,12 @@
+ #if PLATFORM(WIN)
+ 
+ #include "Connection.h"
++#include "NetworkProcessMessages.h"
++#include "NetworkProcessProxy.h"
++#include "WebPageProxy.h"
++#include "WebProcessProxy.h"
++#include "WebsiteDataStore.h"
++#include <WebCore/ClipboardUtilitiesWin.h>
+ #include <WebCore/Pasteboard.h>
+ #include <WebCore/PasteboardCustomData.h>
+ #include <WebCore/PasteboardItemInfo.h>
+@@ -40,6 +46,19 @@ using namespace WebCore;
+ 
+ // The pasteboard name is unused because Windows has a single system clipboard.
+ 
++// Whether a page of this process can be seen. Nobody pastes into one that cannot, so a process that asks for what is
++// on the clipboard while all its pages are out of sight gets nothing.
++static bool showsPage(const RefPtr<WebProcessProxy>& process)
++{
++    if (!process)
++        return false;
++    for (Ref page : process->pages()) {
++        if (page->isViewVisible())
++            return true;
++    }
++    return false;
++}
++
+ void WebPasteboardProxy::getPasteboardChangeCount(IPC::Connection&, const String& pasteboardName, CompletionHandler<void(int64_t)>&& completionHandler)
+ {
+     completionHandler(PlatformPasteboard(pasteboardName).changeCount());
+@@ -70,9 +89,31 @@ void WebPasteboardProxy::getPasteboardItemsCount(IPC::Connection&, const String&
+     completionHandler(PlatformPasteboard(pasteboardName).count());
+ }
+ 
+-void WebPasteboardProxy::readStringFromPasteboard(IPC::Connection&, uint64_t index, const String& pasteboardType, const String& pasteboardName, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(String&&)>&& completionHandler)
++void WebPasteboardProxy::readStringFromPasteboard(IPC::Connection& connection, uint64_t index, const String& pasteboardType, const String& pasteboardName, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(String&&)>&& completionHandler)
++{
++    RefPtr process = webProcessProxyForConnection(connection);
++    if (!showsPage(process))
++        return completionHandler({ });
++
++    auto string = PlatformPasteboard(pasteboardName).readString(index, pasteboardType);
++    if (pasteboardType != clipboardFilesType || string.isEmpty())
++        return completionHandler(WTF::move(string));
++
++    // The files somebody copied and now pastes into the page are the page's to read, as after a file chooser.
++    auto filenames = string.split('\n');
++    for (auto& filename : filenames)
++        process->addPreviouslyApprovedFileURL(URL::fileURLWithFileSystemPath(filename));
++    RefPtr dataStore = process->websiteDataStore();
++    if (!dataStore)
++        return completionHandler({ });
++    protect(dataStore->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AllowFilesAccessFromWebProcess(process->coreProcessIdentifier(), filenames), [string = WTF::move(string), completionHandler = WTF::move(completionHandler)]() mutable {
++        completionHandler(WTF::move(string));
++    });
++}
++
++void WebPasteboardProxy::containsStringSafeForDOMToReadForType(IPC::Connection&, const String& pasteboardType, const String& pasteboardName, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(bool)>&& completionHandler)
+ {
+-    completionHandler(PlatformPasteboard(pasteboardName).readString(index, pasteboardType));
++    completionHandler(PlatformPasteboard(pasteboardName).containsStringSafeForDOMToReadForType(pasteboardType));
+ }
+ 
+ void WebPasteboardProxy::readURLFromPasteboard(IPC::Connection&, uint64_t, const String&, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(String&& url, String&& title)>&& completionHandler)
+@@ -80,9 +121,11 @@ void WebPasteboardProxy::readURLFromPasteboard(IPC::Connection&, uint64_t, const
+     completionHandler({ }, { });
+ }
+ 
+-void WebPasteboardProxy::readBufferFromPasteboard(IPC::Connection&, std::optional<uint64_t>, const String&, const String&, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(RefPtr<SharedBuffer>&&)>&& completionHandler)
++void WebPasteboardProxy::readBufferFromPasteboard(IPC::Connection& connection, std::optional<uint64_t> index, const String& pasteboardType, const String& pasteboardName, std::optional<WebPageProxyIdentifier>, CompletionHandler<void(RefPtr<SharedBuffer>&&)>&& completionHandler)
+ {
+-    completionHandler({ });
++    if (!showsPage(webProcessProxyForConnection(connection)))
++        return completionHandler({ });
++    completionHandler(PlatformPasteboard(pasteboardName).readBuffer(index, pasteboardType));
+ }
+ 
+ } // namespace WebKit

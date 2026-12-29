@@ -1,0 +1,1129 @@
+Things can be dragged into a page, out of it and about in it.
+
+WebKit's Windows port for more than one process never had this: a page was asked nothing when something was held
+over it, and a drag that it started went nowhere.
+
+Each view is a drop target now. While something is over it, the page is asked where it would go; Windows asks far
+more often than a page can answer, so the next question waits for the last answer. Of files a page only learns the
+names until they are dropped on it. Then it gets the paths, and the network process is told that it may read them.
+A file that nothing on the page takes is opened. Another program is never told to move: that would have it delete
+its own.
+
+What a page drags away goes to the browser's process with a picture, and that hands it to Windows: text, HTML, an
+address and the page's own data, and never a file. Windows runs a message loop of its own until the button is let
+go. WKViewSetDragCallback tells the application of its start and end, so that it can keep its other sources of
+events going.
+
+To try it: drag a file from the Explorer onto a page's drop zone, onto a file field, and beside both; drag a word
+within a text field; drag a link onto the tab strip and to the desktop; a sortable list; Escape in the middle.
+
+diff --git a/Source/WebCore/platform/DragData.h b/Source/WebCore/platform/DragData.h
+index 0961bc4..946b520 100644
+--- a/Source/WebCore/platform/DragData.h
++++ b/Source/WebCore/platform/DragData.h
+@@ -94,7 +94,7 @@ public:
+     // is initialized by the decoder and not in the constructor.
+     DragData() = default;
+ #if PLATFORM(WIN)
+-    WEBCORE_EXPORT DragData(const DragDataMap&, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> = { }, std::optional<PageIdentifier> pageID = std::nullopt);
++    WEBCORE_EXPORT DragData(const DragDataMap&, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> = { }, OptionSet<DragDestinationAction> = anyDragDestinationAction(), std::optional<PageIdentifier> pageID = std::nullopt);
+     const DragDataMap& dragDataMap() const LIFETIME_BOUND { return m_dragDataMap; }
+     void getDragFileDescriptorData(int& size, String& pathname);
+     void getDragFileContentData(int size, void* dataBlob);
+diff --git a/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp b/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp
+index 8598188..7d2775d 100644
+--- a/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp
++++ b/Source/WebCore/platform/win/ClipboardUtilitiesWin.cpp
+@@ -26,8 +26,10 @@
+ #include "config.h"
+ #include "ClipboardUtilitiesWin.h"
+ 
++#include "COMPtr.h"
+ #include "DocumentFragment.h"
+ #include "markup.h"
++#include <algorithm>
+ #include <pal/text/TextEncoding.h>
+ #include <shlobj.h>
+ #include <shlwapi.h>
+@@ -117,7 +119,10 @@ static bool getWebLocData(const DragDataMap* dataObject, String& url, String* ti
+     if (!dataObject->contains(cfHDropFormat()->cfFormat))
+         return false;
+ 
+-    wcscpy(filename, dataObject->get(cfHDropFormat()->cfFormat)[0].wideCharacters().span().data());
++    String path = dataObject->get(cfHDropFormat()->cfFormat)[0];
++    if (path.length() >= std::size(filename))
++        return false;
++    wcscpy(filename, path.wideCharacters().span().data());
+     if (_wcsicmp(PathFindExtensionW(filename), L".url"))
+         return false;    
+ 
+@@ -717,6 +722,8 @@ template<typename T> void getStringData(IDataObject* data, FORMATETC* format, Ve
+     if (FAILED(data->GetData(format, &store)))
+         return;
+     auto characters = unsafeMakeSpan(static_cast<const T*>(GlobalLock(store.hGlobal)), ::GlobalSize(store.hGlobal) / sizeof(T));
++    // The memory is often larger than the text in it, which ends with a null.
++    characters = characters.first(std::ranges::find(characters, T { 0 }) - characters.begin());
+     if constexpr (std::is_same_v<T, char>)
+         dataStrings.append(String::fromLatin1(characters));
+     else
+@@ -725,12 +732,24 @@ template<typename T> void getStringData(IDataObject* data, FORMATETC* format, Ve
+     ReleaseStgMedium(&store);
+ }
+ 
++// Bytes travel in a string of as many characters, see setBinaryData().
++void getBinaryData(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
++{
++    STGMEDIUM store;
++    if (FAILED(data->GetData(format, &store)))
++        return;
++    dataStrings.append(String::fromLatin1(unsafeMakeSpan(static_cast<const char*>(GlobalLock(store.hGlobal)), ::GlobalSize(store.hGlobal))));
++    GlobalUnlock(store.hGlobal);
++    ReleaseStgMedium(&store);
++}
++
+ void getUTF8Data(IDataObject* data, FORMATETC* format, Vector<String>& dataStrings)
+ {
+     STGMEDIUM store;
+     if (FAILED(data->GetData(format, &store)))
+         return;
+-    std::span bytes { static_cast<uint8_t*>(GlobalLock(store.hGlobal)), GlobalSize(store.hGlobal) };
++    auto bytes = unsafeMakeSpan(static_cast<const uint8_t*>(GlobalLock(store.hGlobal)), ::GlobalSize(store.hGlobal));
++    bytes = bytes.first(std::ranges::find(bytes, 0) - bytes.begin());
+     dataStrings.append(String(PAL::UTF8Encoding().decode(bytes)));
+     GlobalUnlock(store.hGlobal);
+     ReleaseStgMedium(&store);
+@@ -796,7 +815,7 @@ void setUTF8Data(IDataObject* data, FORMATETC* format, const Vector<String>& dat
+     ::GlobalFree(medium.hGlobal);
+ }
+ 
+-// Bytes travel in a string of as many characters, the way getStringData<char> reads them.
++// The other way round from getBinaryData().
+ void setBinaryData(IDataObject* data, FORMATETC* format, const Vector<String>& dataStrings)
+ {
+     auto& string = dataStrings.first();
+@@ -841,7 +860,7 @@ static const ClipboardFormatMap& getClipboardMap()
+         formatMap.add(texthtmlFormat()->cfFormat, new ClipboardDataItem(texthtmlFormat(), getStringData<char16_t>, setUTF16Data));
+         formatMap.add(plainTextFormat()->cfFormat,  new ClipboardDataItem(plainTextFormat(), getStringData<char>, setUTF8Data));
+         formatMap.add(plainTextWFormat()->cfFormat,  new ClipboardDataItem(plainTextWFormat(), getStringData<char16_t>, setUTF16Data));
+-        formatMap.add(customDataFormat()->cfFormat, new ClipboardDataItem(customDataFormat(), getStringData<char>, setBinaryData));
++        formatMap.add(customDataFormat()->cfFormat, new ClipboardDataItem(customDataFormat(), getBinaryData, setBinaryData));
+         formatMap.add(cfHDropFormat()->cfFormat,  new ClipboardDataItem(cfHDropFormat(), getHDropData, setHDropData));
+         formatMap.add(filenameFormat()->cfFormat,  new ClipboardDataItem(filenameFormat(), getStringData<char>, setUTF8Data));
+         formatMap.add(filenameWFormat()->cfFormat,  new ClipboardDataItem(filenameWFormat(), getStringData<char16_t>, setUTF16Data));
+@@ -869,4 +888,23 @@ void setClipboardData(IDataObject* dataObject, UINT format, const Vector<String>
+     found->value->setString(dataObject, found->value->format, dataStrings);
+ }
+ 
++DragDataMap dragDataMapFromDataObject(IDataObject* dataObject)
++{
++    DragDataMap map;
++    COMPtr<IEnumFORMATETC> formats;
++    if (!dataObject || FAILED(dataObject->EnumFormatEtc(DATADIR_GET, &formats)) || !formats)
++        return map;
++
++    FORMATETC format;
++    while (formats->Next(1, &format, nullptr) == S_OK) {
++        Vector<String> dataStrings;
++        getClipboardData(dataObject, &format, dataStrings);
++        if (!dataStrings.isEmpty())
++            map.set(format.cfFormat, WTF::move(dataStrings));
++        if (format.ptd)
++            ::CoTaskMemFree(format.ptd);
++    }
++    return map;
++}
++
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/win/ClipboardUtilitiesWin.h b/Source/WebCore/platform/win/ClipboardUtilitiesWin.h
+index c3117f8..ed7acaf 100644
+--- a/Source/WebCore/platform/win/ClipboardUtilitiesWin.h
++++ b/Source/WebCore/platform/win/ClipboardUtilitiesWin.h
+@@ -96,6 +96,9 @@ Vector<String> filenamesFromHDrop(HANDLE);
+ 
+ void getClipboardData(IDataObject*, FORMATETC* fetc, Vector<String>& dataStrings);
+ void setClipboardData(IDataObject*, UINT format, const Vector<String>& dataStrings);
++
++// Everything in a drag that a page can use, to be sent to its process.
++DragDataMap dragDataMapFromDataObject(IDataObject*);
+ void getFileDescriptorData(IDataObject*, int& size, String& pathname);
+ void getFileContentData(IDataObject*, int size, void* dataBlob);
+ void setFileDescriptorData(IDataObject*, int size, const String& pathname);
+diff --git a/Source/WebCore/platform/win/DragDataWin.cpp b/Source/WebCore/platform/win/DragDataWin.cpp
+index 7b93147..f87f726 100644
+--- a/Source/WebCore/platform/win/DragDataWin.cpp
++++ b/Source/WebCore/platform/win/DragDataWin.cpp
+@@ -40,12 +40,13 @@
+ 
+ namespace WebCore {
+ 
+-DragData::DragData(const DragDataMap& data, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> flags, std::optional<PageIdentifier> pageID)
++DragData::DragData(const DragDataMap& data, const IntPoint& clientPosition, const IntPoint& globalPosition, OptionSet<DragOperation> sourceOperationMask, OptionSet<DragApplicationFlags> flags, OptionSet<DragDestinationAction> destinationActionMask, std::optional<PageIdentifier> pageID)
+     : m_clientPosition(clientPosition)
+     , m_globalPosition(globalPosition)
+     , m_platformDragData(0)
+     , m_draggingSourceOperationMask(sourceOperationMask)
+     , m_applicationFlags(flags)
++    , m_dragDestinationActionMask(destinationActionMask)
+     , m_pageID(pageID)
+     , m_dragDataMap(data)
+ {
+@@ -89,7 +90,7 @@ bool DragData::containsFiles() const
+ unsigned DragData::numberOfFiles() const
+ {
+     if (!m_platformDragData)
+-        return 0;
++        return m_dragDataMap.get(cfHDropFormat()->cfFormat).size();
+ 
+     STGMEDIUM medium;
+     if (FAILED(m_platformDragData->GetData(cfHDropFormat(), &medium)))
+@@ -169,7 +170,7 @@ bool DragData::canSmartReplace() const
+ 
+ bool DragData::containsCompatibleContent(DraggingPurpose) const
+ {
+-    return containsPlainText() || containsURL()
++    return containsPlainText() || containsURL() || containsFiles()
+         || ((m_platformDragData) ? (containsHTML(m_platformDragData) || containsFilenames(m_platformDragData))
+             : (containsHTML(&m_dragDataMap) || containsFilenames(&m_dragDataMap)))
+         || containsColor();
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 725c2bc..f78ba45 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -65,6 +65,7 @@ list(APPEND WebKit_SOURCES
+     UIProcess/win/WebPopupMenuProxyWin.cpp
+     UIProcess/win/WebProcessPoolWin.cpp
+     UIProcess/win/WebView.cpp
++    UIProcess/win/WebViewDrag.cpp
+ 
+     WebProcess/GPU/media/win/VideoLayerRemoteWin.cpp
+ 
+@@ -75,6 +76,7 @@ list(APPEND WebKit_SOURCES
+ 
+     WebProcess/MediaCache/WebMediaKeyStorageManager.cpp
+ 
++    WebProcess/WebCoreSupport/win/WebDragClientWin.cpp
+     WebProcess/WebCoreSupport/win/WebPopupMenuWin.cpp
+ 
+     WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphics.cpp
+diff --git a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+index 5b0a63e..114616e 100644
+--- a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
++++ b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+@@ -1970,6 +1970,9 @@ class WebCore::AuthenticationChallenge {
+ class WebCore::DragData {
+ #if PLATFORM(COCOA)
+     String pasteboardName();
++#endif
++#if PLATFORM(WIN)
++    HashMap<unsigned, Vector<String>> dragDataMap();
+ #endif
+     WebCore::IntPoint clientPosition();
+     WebCore::IntPoint globalPosition();
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKView.cpp b/Source/WebKit/UIProcess/API/C/win/WKView.cpp
+index 13788d7..79db1e7 100644
+--- a/Source/WebKit/UIProcess/API/C/win/WKView.cpp
++++ b/Source/WebKit/UIProcess/API/C/win/WKView.cpp
+@@ -72,3 +72,16 @@ void WKViewSetScrollOffsetOnNextResize(WKViewRef viewRef, WKSize scrollOffset)
+ {
+     toImpl(viewRef)->setScrollOffsetOnNextResize(toIntSize(scrollOffset));
+ }
++
++void WKViewSetDragCallback(WKViewRef viewRef, WKViewDragCallback callback, const void* clientInfo)
++{
++#if ENABLE(DRAG_SUPPORT)
++    if (!callback) {
++        toImpl(viewRef)->setDragCallback({ });
++        return;
++    }
++    toImpl(viewRef)->setDragCallback([viewRef, callback, clientInfo](bool isDragging) {
++        callback(viewRef, isDragging, clientInfo);
++    });
++#endif
++}
+diff --git a/Source/WebKit/UIProcess/API/C/win/WKView.h b/Source/WebKit/UIProcess/API/C/win/WKView.h
+index a59a8a2..c387819 100644
+--- a/Source/WebKit/UIProcess/API/C/win/WKView.h
++++ b/Source/WebKit/UIProcess/API/C/win/WKView.h
+@@ -44,6 +44,11 @@ WK_EXPORT void WKViewSetIsInWindow(WKViewRef view, bool isInWindow);
+ WK_EXPORT void WKViewSetUsesOffscreenRendering(WKViewRef view, bool enabled);
+ WK_EXPORT void WKViewSetScrollOffsetOnNextResize(WKViewRef view, WKSize scrollOffset);
+ 
++// While something of the page is dragged, Windows runs a message loop of its own. An application with other sources
++// of events than messages hears of its start and its end.
++typedef void (*WKViewDragCallback)(WKViewRef view, bool isDragging, const void* clientInfo);
++WK_EXPORT void WKViewSetDragCallback(WKViewRef view, WKViewDragCallback callback, const void* clientInfo);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index c6a3f20..e6d2691 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -2046,6 +2046,9 @@ public:
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+     void startDrag(WebCore::SelectionData&&, OptionSet<WebCore::DragOperation>, std::optional<WebCore::ShareableBitmapHandle>&& dragImage, WebCore::IntPoint&& dragImageHotspot);
+ #endif
++#if PLATFORM(WIN)
++    void startDrag(HashMap<unsigned, Vector<String>>&&, OptionSet<WebCore::DragOperation>, std::optional<WebCore::ShareableBitmapHandle>&& dragImage, WebCore::IntPoint&& dragImageHotspot);
++#endif
+ #if ENABLE(MODEL_PROCESS)
+     void modelDragEnded(const WebCore::NodeIdentifier);
+ #endif
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.messages.in b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+index b849636..412ba88 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.messages.in
++++ b/Source/WebKit/UIProcess/WebPageProxy.messages.in
+@@ -372,6 +372,10 @@ messages -> WebPageProxy {
+     StartDrag(WebCore::SelectionData selectionData, OptionSet<WebCore::DragOperation> dragOperationMask, std::optional<WebCore::ShareableBitmapHandle> dragImage, WebCore::IntPoint dragImageHotspot)
+ #endif
+ 
++#if PLATFORM(WIN) && ENABLE(DRAG_SUPPORT)
++    StartDrag(HashMap<unsigned, Vector<String>> dragData, OptionSet<WebCore::DragOperation> dragOperationMask, std::optional<WebCore::ShareableBitmapHandle> dragImage, WebCore::IntPoint dragImageHotspot)
++#endif
++
+ #if PLATFORM(IOS_FAMILY) && ENABLE(DRAG_SUPPORT)
+     WillReceiveEditDragSnapshot()
+     DidReceiveEditDragSnapshot(RefPtr<WebCore::TextIndicator> textIndicator)
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.cpp b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+index 04bfe9c..eeb9fad 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.cpp
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.cpp
+@@ -223,6 +223,18 @@ void PageClientImpl::pageClosed()
+     notImplemented();
+ }
+ 
++#if ENABLE(DRAG_SUPPORT)
++void PageClientImpl::startPageDrag(HashMap<unsigned, Vector<String>>&& data, OptionSet<DragOperation> operations, RefPtr<ShareableBitmap>&& image, const IntPoint& hotspot)
++{
++    m_view.startDrag(WTF::move(data), operations, WTF::move(image), hotspot);
++}
++
++void PageClientImpl::didPerformDragControllerAction()
++{
++    m_view.didPerformDragControllerAction();
++}
++#endif
++
+ void PageClientImpl::preferencesDidChange()
+ {
+     notImplemented();
+diff --git a/Source/WebKit/UIProcess/win/PageClientImpl.h b/Source/WebKit/UIProcess/win/PageClientImpl.h
+index 839bc9b..dd6e484 100644
+--- a/Source/WebKit/UIProcess/win/PageClientImpl.h
++++ b/Source/WebKit/UIProcess/win/PageClientImpl.h
+@@ -61,6 +61,9 @@ public:
+     PageClientImpl(WebView&);
+ 
+     HWND viewWidget();
++#if ENABLE(DRAG_SUPPORT)
++    void startPageDrag(HashMap<unsigned, Vector<String>>&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&&, const WebCore::IntPoint& hotspot);
++#endif
+ private:
+     // PageClient
+     Ref<DrawingAreaProxy> createDrawingAreaProxy(WebProcessProxy&) override;
+@@ -75,6 +78,9 @@ private:
+     void processDidExit() override;
+     void didRelaunchProcess() override;
+     void pageClosed() override;
++#if ENABLE(DRAG_SUPPORT)
++    void didPerformDragControllerAction() override;
++#endif
+     void preferencesDidChange() override;
+     void toolTipChanged(const WTF::String&, const WTF::String&) override;
+     void setCursor(const WebCore::Cursor&) override;
+diff --git a/Source/WebKit/UIProcess/win/WebPageProxyWin.cpp b/Source/WebKit/UIProcess/win/WebPageProxyWin.cpp
+index b5788f2..23ed98d 100644
+--- a/Source/WebKit/UIProcess/win/WebPageProxyWin.cpp
++++ b/Source/WebKit/UIProcess/win/WebPageProxyWin.cpp
+@@ -30,6 +30,7 @@
+ #include "NativeWebKeyboardEvent.h"
+ #include "PageClientImpl.h"
+ #include "WebPageProxyInternals.h"
++#include <WebCore/ShareableBitmap.h>
+ #include <WebCore/SearchPopupMenuDB.h>
+ #include <WebCore/UserAgent.h>
+ 
+@@ -71,6 +72,15 @@ void WebPageProxy::didUpdateEditorState(const EditorState&, const EditorState&)
+ {
+ }
+ 
++#if ENABLE(DRAG_SUPPORT)
++void WebPageProxy::startDrag(HashMap<unsigned, Vector<String>>&& dragData, OptionSet<WebCore::DragOperation> dragOperationMask, std::optional<WebCore::ShareableBitmapHandle>&& dragImageHandle, WebCore::IntPoint&& dragImageHotspot)
++{
++    RefPtr dragImage = dragImageHandle ? WebCore::ShareableBitmap::create(WTF::move(*dragImageHandle)) : nullptr;
++    if (RefPtr pageClient = this->pageClient())
++        static_cast<PageClientImpl&>(*pageClient).startPageDrag(WTF::move(dragData), dragOperationMask, WTF::move(dragImage), dragImageHotspot);
++}
++#endif
++
+ #if USE(GRAPHICS_LAYER_TEXTURE_MAPPER) || USE(GRAPHICS_LAYER_WC)
+ uint64_t WebPageProxy::viewWidget()
+ {
+diff --git a/Source/WebKit/UIProcess/win/WebView.cpp b/Source/WebKit/UIProcess/win/WebView.cpp
+index 157fd44..14ad09f 100644
+--- a/Source/WebKit/UIProcess/win/WebView.cpp
++++ b/Source/WebKit/UIProcess/win/WebView.cpp
+@@ -37,6 +37,7 @@
+ #include "WebContextMenuProxyWin.h"
+ #include "WebEditCommandProxy.h"
+ #include "WebEventFactory.h"
++#include "WebViewDrag.h"
+ #include "WebKitDLL.h"
+ #include "WebPageGroup.h"
+ #include "WebPageProxy.h"
+@@ -262,6 +263,10 @@ WebView::WebView(RECT rect, const API::PageConfiguration& configuration, HWND pa
+     // we could do on demand to save resources.
+     initializeToolTipWindow();
+ 
++#if ENABLE(DRAG_SUPPORT)
++    registerDropTarget();
++#endif
++
+     // Initialize the top level parent window and register it with the WindowMessageBroadcaster.
+     windowAncestryDidChange();
+ }
+@@ -803,6 +808,9 @@ void WebView::close()
+ 
+ void WebView::closeInternal()
+ {
++#if ENABLE(DRAG_SUPPORT)
++    revokeDropTarget();
++#endif
+     m_window = 0;
+     setParentWindow(0);
+     m_page->close();
+diff --git a/Source/WebKit/UIProcess/win/WebView.h b/Source/WebKit/UIProcess/win/WebView.h
+index c1f10eb..fe07561 100644
+--- a/Source/WebKit/UIProcess/win/WebView.h
++++ b/Source/WebKit/UIProcess/win/WebView.h
+@@ -31,17 +31,24 @@
+ #include "WKView.h"
+ #include "WebPageProxy.h"
+ #include <WebCore/COMPtr.h>
++#include <WebCore/DragActions.h>
+ #include <WebCore/WindowMessageListener.h>
++#include <oleidl.h>
+ #include <wtf/Forward.h>
++#include <wtf/Function.h>
++#include <wtf/HashMap.h>
+ #include <wtf/RefPtr.h>
+ 
+ namespace WebCore {
++class IntPoint;
+ class IntSize;
++class ShareableBitmap;
+ }
+ 
+ namespace WebKit {
+ 
+ class DrawingAreaProxy;
++class WebViewDropTarget;
+ 
+ class WebView
+     : public API::ObjectImpl<API::Object::Type::View>
+@@ -81,6 +88,14 @@ public:
+ 
+     void close();
+ 
++#if ENABLE(DRAG_SUPPORT)
++    // Something of the page is dragged. The mouse belongs to Windows until it is dropped, and the callback hears of
++    // the start and the end: the calls in between come from within Windows's loop, not the application's.
++    void startDrag(HashMap<unsigned, Vector<String>>&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&&, const WebCore::IntPoint& hotspot);
++    void didPerformDragControllerAction();
++    void setDragCallback(Function<void(bool isDragging)>&& callback) { m_dragCallback = WTF::move(callback); }
++#endif
++
+ private:
+     WebView(RECT, const API::PageConfiguration&, HWND parentWindow);
+ 
+@@ -134,6 +149,15 @@ private:
+ 
+     virtual HWND nativeWindow();
+ 
++#if ENABLE(DRAG_SUPPORT)
++    void registerDropTarget();
++    void revokeDropTarget();
++    void runDrag(HashMap<unsigned, Vector<String>>&&, OptionSet<WebCore::DragOperation>, RefPtr<WebCore::ShareableBitmap>&&, const WebCore::IntPoint& hotspot);
++
++    COMPtr<WebViewDropTarget> m_dropTarget;
++    Function<void(bool)> m_dragCallback;
++#endif
++
+     // WebCore::WindowMessageListener
+     virtual void windowReceivedMessage(HWND, UINT message, WPARAM, LPARAM);
+ 
+diff --git a/Source/WebKit/UIProcess/win/WebViewDrag.cpp b/Source/WebKit/UIProcess/win/WebViewDrag.cpp
+new file mode 100644
+index 0000000..8a3a3b4
+--- /dev/null
++++ b/Source/WebKit/UIProcess/win/WebViewDrag.cpp
+@@ -0,0 +1,470 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "WebViewDrag.h"
++
++#if ENABLE(DRAG_SUPPORT)
++
++#include "APINavigation.h"
++#include "NetworkProcessMessages.h"
++#include "NetworkProcessProxy.h"
++#include "SandboxExtension.h"
++#include "WebPageProxy.h"
++#include "WebProcessProxy.h"
++#include "WebView.h"
++#include "WebsiteDataStore.h"
++#include <WebCore/BitmapInfo.h>
++#include <WebCore/ClipboardUtilitiesWin.h>
++#include <WebCore/ShareableBitmap.h>
++#include <WebCore/WCDataObject.h>
++#include <shlobj.h>
++#include <wtf/FileSystem.h>
++#include <wtf/RunLoop.h>
++#include <wtf/StdLibExtras.h>
++#include <wtf/win/GDIObject.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++// CLSID_DragDropHelper, which is in the headers for some versions of Windows only.
++static constexpr CLSID dragDropHelperID { 0x4657278a, 0x411b, 0x11d2, { 0x83, 0x9a, 0x00, 0xc0, 0x4f, 0xd9, 0x18, 0xd0 } };
++
++// There is one mouse, and so one drag at a time. This one was started by a page of this browser.
++static bool isDraggingFromPage = false;
++
++static OptionSet<DragOperation> operationsFromEffect(DWORD effect)
++{
++    OptionSet<DragOperation> operations;
++    if (effect & DROPEFFECT_COPY)
++        operations.add(DragOperation::Copy);
++    if (effect & DROPEFFECT_MOVE)
++        operations.add(DragOperation::Move);
++    if (effect & DROPEFFECT_LINK)
++        operations.add(DragOperation::Link);
++    return operations;
++}
++
++static DWORD effectFromOperations(OptionSet<DragOperation> operations)
++{
++    DWORD effect = DROPEFFECT_NONE;
++    if (operations.containsAny({ DragOperation::Copy, DragOperation::Generic }))
++        effect |= DROPEFFECT_COPY;
++    if (operations.contains(DragOperation::Move))
++        effect |= DROPEFFECT_MOVE;
++    if (operations.contains(DragOperation::Link))
++        effect |= DROPEFFECT_LINK;
++    return effect;
++}
++
++static IntPoint scaledPoint(POINT point, float scaleFactor)
++{
++    return { clampTo<int>(point.x / scaleFactor), clampTo<int>(point.y / scaleFactor) };
++}
++
++COMPtr<WebViewDropTarget> WebViewDropTarget::create(WebView& view)
++{
++    return adoptCOM(new WebViewDropTarget(view));
++}
++
++WebViewDropTarget::WebViewDropTarget(WebView& view)
++    : m_view(&view)
++{
++    // Shows the picture that comes with a drag. Without it there is only the cursor.
++    ::CoCreateInstance(dragDropHelperID, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IDropTargetHelper), reinterpret_cast<void**>(&m_helper));
++}
++
++HRESULT WebViewDropTarget::QueryInterface(REFIID riid, void** result)
++{
++    if (!result)
++        return E_POINTER;
++    *result = nullptr;
++    if (!::IsEqualIID(riid, IID_IUnknown) && !::IsEqualIID(riid, IID_IDropTarget))
++        return E_NOINTERFACE;
++    *result = static_cast<IDropTarget*>(this);
++    AddRef();
++    return S_OK;
++}
++
++ULONG WebViewDropTarget::AddRef()
++{
++    return ::InterlockedIncrement(&m_ref);
++}
++
++ULONG WebViewDropTarget::Release()
++{
++    auto count = ::InterlockedDecrement(&m_ref);
++    if (!count)
++        delete this;
++    return count;
++}
++
++auto WebViewDropTarget::position(DWORD keyState, POINTL point, DWORD allowedEffects) const -> Position
++{
++    POINT screen { point.x, point.y };
++    POINT client = screen;
++    ::ScreenToClient(m_view->window(), &client);
++    float scaleFactor = m_view->page()->intrinsicDeviceScaleFactor();
++    return { scaledPoint(client, scaleFactor), scaledPoint(screen, scaleFactor), operationsFromEffect(allowedEffects), !!(keyState & MK_CONTROL) };
++}
++
++DragData WebViewDropTarget::dragData(const Position& position, const DragDataMap& data) const
++{
++    OptionSet<DragApplicationFlags> flags;
++    if (position.isCopyKeyDown)
++        flags.add(DragApplicationFlags::IsCopyKeyDown);
++    return { data, position.client, position.global, position.operations, flags };
++}
++
++// What the page made of the last position it answered for.
++DWORD WebViewDropTarget::effect(DWORD allowedEffects) const
++{
++    auto operation = m_view->page()->currentDragOperation();
++    // A file nobody on the page wants is opened, as in other browsers.
++    DWORD wanted = operation ? effectFromOperations(*operation) : m_files.isEmpty() ? DROPEFFECT_NONE : DROPEFFECT_COPY;
++
++    // To move is to have the other program delete its own, files among them. That is never what is meant here.
++    if (!m_isFromPage && wanted == DROPEFFECT_MOVE)
++        wanted = DROPEFFECT_COPY;
++    if (wanted & allowedEffects)
++        return wanted & allowedEffects;
++    if (wanted && !m_isFromPage && (allowedEffects & DROPEFFECT_LINK))
++        return DROPEFFECT_LINK;
++    return DROPEFFECT_NONE;
++}
++
++void WebViewDropTarget::forget()
++{
++    m_data.clear();
++    m_files.clear();
++    m_nextPosition = std::nullopt;
++    m_isWaitingForPage = false;
++}
++
++HRESULT WebViewDropTarget::DragEnter(IDataObject* dataObject, DWORD keyState, POINTL point, DWORD* effect)
++{
++    if (!effect)
++        return E_POINTER;
++    auto allowedEffects = std::exchange(*effect, DROPEFFECT_NONE);
++    if (!m_view || !m_view->page())
++        return S_OK;
++
++    forget();
++    m_isFromPage = isDraggingFromPage;
++    m_data = dragDataMapFromDataObject(dataObject);
++    m_data.remove(filenameWFormat()->cfFormat);
++    m_data.remove(filenameFormat()->cfFormat);
++    auto files = m_data.take(cfHDropFormat()->cfFormat);
++    if (!m_isFromPage && !files.isEmpty()) {
++        // Until it is dropped on it, a page only learns what the file is called, not where it is.
++        m_data.set(cfHDropFormat()->cfFormat, files.map([](auto& path) {
++            return String { FileSystem::pathFileName(path.impl()) };
++        }));
++        m_files = WTF::move(files);
++    }
++
++    m_view->page()->resetCurrentDragInformation();
++    m_position = position(keyState, point, allowedEffects);
++    m_isWaitingForPage = true;
++    auto data = dragData(m_position, m_data);
++    protect(m_view->page())->dragEntered(data);
++
++    *effect = this->effect(allowedEffects);
++    if (m_helper) {
++        POINT screen { point.x, point.y };
++        m_helper->DragEnter(m_view->window(), dataObject, &screen, *effect);
++    }
++    return S_OK;
++}
++
++HRESULT WebViewDropTarget::DragOver(DWORD keyState, POINTL point, DWORD* effect)
++{
++    if (!effect)
++        return E_POINTER;
++    auto allowedEffects = std::exchange(*effect, DROPEFFECT_NONE);
++    if (!m_view || !m_view->page())
++        return S_OK;
++
++    // Windows asks far more often than a page can answer.
++    m_nextPosition = position(keyState, point, allowedEffects);
++    if (!m_isWaitingForPage)
++        didPerformDragControllerAction();
++
++    *effect = this->effect(allowedEffects);
++    if (m_helper) {
++        POINT screen { point.x, point.y };
++        m_helper->DragOver(&screen, *effect);
++    }
++    return S_OK;
++}
++
++void WebViewDropTarget::didPerformDragControllerAction()
++{
++    m_isWaitingForPage = false;
++    auto next = std::exchange(m_nextPosition, std::nullopt);
++    if (!next || !m_view || !m_view->page())
++        return;
++    m_position = *next;
++    m_isWaitingForPage = true;
++    auto data = dragData(m_position, m_data);
++    protect(m_view->page())->dragUpdated(data);
++}
++
++HRESULT WebViewDropTarget::DragLeave()
++{
++    if (m_helper)
++        m_helper->DragLeave();
++    if (m_view && m_view->page()) {
++        auto data = dragData(m_position, m_data);
++        RefPtr page = m_view->page();
++        page->dragExited(data);
++        page->resetCurrentDragInformation();
++    }
++    forget();
++    return S_OK;
++}
++
++HRESULT WebViewDropTarget::Drop(IDataObject* dataObject, DWORD keyState, POINTL point, DWORD* effect)
++{
++    if (!effect)
++        return E_POINTER;
++    auto allowedEffects = std::exchange(*effect, DROPEFFECT_NONE);
++    if (!m_view || !m_view->page())
++        return S_OK;
++
++    *effect = this->effect(allowedEffects);
++    if (m_helper) {
++        POINT screen { point.x, point.y };
++        m_helper->Drop(dataObject, &screen, *effect);
++    }
++
++    auto dropPosition = position(keyState, point, allowedEffects);
++    auto files = std::exchange(m_files, { });
++    auto exitData = dragData(dropPosition, m_data);
++    if (!files.isEmpty())
++        m_data.set(cfHDropFormat()->cfFormat, files);
++    auto dropData = dragData(dropPosition, m_data);
++    forget();
++
++    // The page may still be busy with the last position.
++    RefPtr page = m_view->page();
++    page->doAfterProcessingAllPendingDragUpdates([page, exitData = WTF::move(exitData), dropData = WTF::move(dropData), files = WTF::move(files)]() mutable {
++        if (!page->hasRunningProcess())
++            return;
++
++        if (!page->currentDragOperation()) {
++            page->dragExited(exitData);
++            page->resetCurrentDragInformation();
++            if (!files.isEmpty())
++                page->loadFile(URL::fileURLWithFileSystemPath(files.first()).string(), { });
++            return;
++        }
++
++        if (files.isEmpty()) {
++            page->performDragOperation(dropData, { }, { }, { });
++            return;
++        }
++
++        // These are the page's to read now, as after a file chooser.
++        auto names = files;
++        dropData.setFileNames(names);
++        auto processID = page->legacyMainFrameProcess().coreProcessIdentifier();
++        protect(protect(page->websiteDataStore())->networkProcess())->sendWithAsyncReply(Messages::NetworkProcess::AllowFilesAccessFromWebProcess(processID, files), [page, dropData = WTF::move(dropData)]() mutable {
++            page->performDragOperation(dropData, { }, { }, { });
++        });
++    });
++    return S_OK;
++}
++
++// Holds on for as long as the button does.
++class DropSource final : public IDropSource {
++public:
++    explicit DropSource(WebView& view)
++        : m_view(view)
++    {
++    }
++
++    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** result) final
++    {
++        if (!result)
++            return E_POINTER;
++        *result = nullptr;
++        if (!::IsEqualIID(riid, IID_IUnknown) && !::IsEqualIID(riid, IID_IDropSource))
++            return E_NOINTERFACE;
++        *result = static_cast<IDropSource*>(this);
++        AddRef();
++        return S_OK;
++    }
++
++    ULONG STDMETHODCALLTYPE AddRef() final { return ::InterlockedIncrement(&m_ref); }
++
++    ULONG STDMETHODCALLTYPE Release() final
++    {
++        auto count = ::InterlockedDecrement(&m_ref);
++        if (!count)
++            delete this;
++        return count;
++    }
++
++    HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL isEscapePressed, DWORD keyState) final
++    {
++        // The page can go away in the middle of it.
++        if (isEscapePressed || !m_view->window())
++            return DRAGDROP_S_CANCEL;
++        return keyState & (MK_LBUTTON | MK_RBUTTON) ? S_OK : DRAGDROP_S_DROP;
++    }
++
++    HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) final { return DRAGDROP_S_USEDEFAULTCURSORS; }
++
++private:
++    ~DropSource() = default;
++
++    const Ref<WebView> m_view;
++    long m_ref { 1 };
++};
++
++static void setDragImage(IDataObject* dataObject, ShareableBitmap& image, const IntPoint& hotspot)
++{
++    COMPtr<IDragSourceHelper> helper;
++    if (FAILED(::CoCreateInstance(dragDropHelperID, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IDragSourceHelper), reinterpret_cast<void**>(&helper))))
++        return;
++
++    auto size = image.size();
++    auto bitmapInfo = BitmapInfo::createBottomUp(size); // Which stands for a first row at the top.
++    void* pixels = nullptr;
++    auto bitmap = adoptGDIObject(::CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &pixels, nullptr, 0));
++    if (!bitmap || !pixels)
++        return;
++    size_t rowLength = static_cast<size_t>(size.width()) * 4;
++    auto destination = unsafeMakeSpan(static_cast<uint8_t*>(pixels), rowLength * size.height());
++    auto source = image.span();
++    for (int y = 0; y < size.height(); ++y)
++        memcpySpan(destination.subspan(y * rowLength, rowLength), source.subspan(y * image.bytesPerRow(), rowLength));
++
++    SHDRAGIMAGE dragImage { };
++    dragImage.sizeDragImage = { size.width(), size.height() };
++    dragImage.ptOffset = { std::clamp(hotspot.x(), 0, size.width()), std::clamp(hotspot.y(), 0, size.height()) };
++    dragImage.hbmpDragImage = bitmap.get();
++    dragImage.crColorKey = CLR_NONE;
++    if (SUCCEEDED(helper->InitializeFromBitmap(&dragImage, dataObject)))
++        [[maybe_unused]] auto taken = bitmap.leak(); // It is the helper's now.
++}
++
++void WebView::startDrag(HashMap<unsigned, Vector<String>>&& data, OptionSet<DragOperation> operations, RefPtr<ShareableBitmap>&& image, const IntPoint& hotspot)
++{
++    // Windows only comes back when the drag is over, so not within the message that asked for it.
++    RunLoop::mainSingleton().dispatch([protectedThis = Ref { *this }, data = WTF::move(data), operations, image = WTF::move(image), hotspot]() mutable {
++        protectedThis->runDrag(WTF::move(data), operations, WTF::move(image), hotspot);
++    });
++}
++
++void WebView::runDrag(HashMap<unsigned, Vector<String>>&& data, OptionSet<DragOperation> operations, RefPtr<ShareableBitmap>&& image, const IntPoint& hotspot)
++{
++    if (!m_window || !m_page)
++        return;
++
++    RefPtr page = m_page.get();
++    page->didStartDrag();
++
++    auto end = [&](OptionSet<DragOperation> operation) {
++        if (!m_window)
++            return;
++        POINT screen { };
++        ::GetCursorPos(&screen);
++        POINT client = screen;
++        ::ScreenToClient(m_window, &client);
++        float scaleFactor = page->intrinsicDeviceScaleFactor();
++        // After the drop, when it was dropped on this page.
++        page->doAfterProcessingAllPendingDragUpdates([page, client = scaledPoint(client, scaleFactor), global = scaledPoint(screen, scaleFactor), operation] {
++            page->dragEnded(client, global, operation);
++        });
++    };
++
++    // The button may be up again by now, and then nothing would end the drag.
++    bool isButtonDown = ::GetKeyState(VK_LBUTTON) < 0 || ::GetKeyState(VK_RBUTTON) < 0;
++    if (isDraggingFromPage || !isButtonDown)
++        return end({ });
++
++    // A page names neither files nor formats of other programs.
++    DragDataMap allowedData;
++    for (auto* format : { htmlFormat(), plainTextWFormat(), urlWFormat(), customDataFormat() }) {
++        if (auto strings = data.take(format->cfFormat); !strings.isEmpty())
++            allowedData.set(format->cfFormat, WTF::move(strings));
++    }
++
++    COMPtr<WCDataObject> dataObject;
++    WCDataObject::createInstance(&dataObject, allowedData);
++    if (image)
++        setDragImage(dataObject.get(), *image, hotspot);
++
++    auto allowedEffects = effectFromOperations(operations);
++    if (!allowedEffects)
++        allowedEffects = DROPEFFECT_COPY;
++
++    ::ReleaseCapture();
++    isDraggingFromPage = true;
++    if (m_dragCallback)
++        m_dragCallback(true);
++
++    auto dropSource = adoptCOM(new DropSource(*this));
++    DWORD effect = DROPEFFECT_NONE;
++    auto result = ::DoDragDrop(dataObject.get(), dropSource.get(), allowedEffects, &effect);
++
++    isDraggingFromPage = false;
++    if (m_dragCallback)
++        m_dragCallback(false);
++    end(result == DRAGDROP_S_DROP ? operationsFromEffect(effect) : OptionSet<DragOperation> { });
++}
++
++void WebView::didPerformDragControllerAction()
++{
++    if (m_dropTarget)
++        m_dropTarget->didPerformDragControllerAction();
++}
++
++void WebView::registerDropTarget()
++{
++    // GTK has done so too, but nothing here depends on that.
++    static auto isInitialized = SUCCEEDED(::OleInitialize(nullptr));
++    if (!isInitialized)
++        return;
++    m_dropTarget = WebViewDropTarget::create(*this);
++    if (FAILED(::RegisterDragDrop(m_window, m_dropTarget.get()))) {
++        m_dropTarget->viewWillClose();
++        m_dropTarget = nullptr;
++    }
++}
++
++void WebView::revokeDropTarget()
++{
++    if (!m_dropTarget)
++        return;
++    ::RevokeDragDrop(m_window);
++    m_dropTarget->viewWillClose();
++    m_dropTarget = nullptr;
++}
++
++} // namespace WebKit
++
++#endif // ENABLE(DRAG_SUPPORT)
+diff --git a/Source/WebKit/UIProcess/win/WebViewDrag.h b/Source/WebKit/UIProcess/win/WebViewDrag.h
+new file mode 100644
+index 0000000..93bbe72
+--- /dev/null
++++ b/Source/WebKit/UIProcess/win/WebViewDrag.h
+@@ -0,0 +1,88 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(DRAG_SUPPORT)
++
++#include <WebCore/COMPtr.h>
++#include <WebCore/DragData.h>
++#include <WebCore/IntPoint.h>
++#include <optional>
++#include <shobjidl.h>
++
++namespace WebKit {
++
++class WebView;
++
++// What is dragged over the page, from another program or from a page.
++class WebViewDropTarget final : public IDropTarget {
++public:
++    static COMPtr<WebViewDropTarget> create(WebView&);
++
++    void viewWillClose() { m_view = nullptr; }
++    void didPerformDragControllerAction();
++
++    // IUnknown
++    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) final;
++    ULONG STDMETHODCALLTYPE AddRef() final;
++    ULONG STDMETHODCALLTYPE Release() final;
++
++    // IDropTarget
++    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject*, DWORD keyState, POINTL, DWORD* effect) final;
++    HRESULT STDMETHODCALLTYPE DragOver(DWORD keyState, POINTL, DWORD* effect) final;
++    HRESULT STDMETHODCALLTYPE DragLeave() final;
++    HRESULT STDMETHODCALLTYPE Drop(IDataObject*, DWORD keyState, POINTL, DWORD* effect) final;
++
++private:
++    struct Position {
++        WebCore::IntPoint client;
++        WebCore::IntPoint global;
++        OptionSet<WebCore::DragOperation> operations;
++        bool isCopyKeyDown { false };
++    };
++
++    explicit WebViewDropTarget(WebView&);
++    ~WebViewDropTarget() = default;
++
++    Position position(DWORD keyState, POINTL, DWORD allowedEffects) const;
++    WebCore::DragData dragData(const Position&, const WebCore::DragDataMap&) const;
++    DWORD effect(DWORD allowedEffects) const;
++    void forget();
++
++    WebView* m_view;
++    COMPtr<IDropTargetHelper> m_helper;
++    long m_ref { 1 };
++
++    WebCore::DragDataMap m_data;
++    Vector<String> m_files;
++    Position m_position;
++    std::optional<Position> m_nextPosition;
++    bool m_isWaitingForPage { false };
++    bool m_isFromPage { false };
++};
++
++} // namespace WebKit
++
++#endif // ENABLE(DRAG_SUPPORT)
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/WebDragClient.cpp b/Source/WebKit/WebProcess/WebCoreSupport/WebDragClient.cpp
+index b3f2fc8..7e34067 100644
+--- a/Source/WebKit/WebProcess/WebCoreSupport/WebDragClient.cpp
++++ b/Source/WebKit/WebProcess/WebCoreSupport/WebDragClient.cpp
+@@ -53,7 +53,7 @@ OptionSet<DragSourceAction> WebDragClient::dragSourceActionMaskForPoint(const In
+     return m_page.get()->allowedDragSourceActions();
+ }
+ 
+-#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE)
++#if !PLATFORM(COCOA) && !PLATFORM(GTK) && !PLATFORM(WPE) && !PLATFORM(WIN)
+ void WebDragClient::startDrag(DragItem, DataTransfer&, Frame&, const std::optional<NodeIdentifier>&)
+ {
+ }
+diff --git a/Source/WebKit/WebProcess/WebCoreSupport/win/WebDragClientWin.cpp b/Source/WebKit/WebProcess/WebCoreSupport/win/WebDragClientWin.cpp
+new file mode 100644
+index 0000000..23422fe
+--- /dev/null
++++ b/Source/WebKit/WebProcess/WebCoreSupport/win/WebDragClientWin.cpp
+@@ -0,0 +1,85 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "WebDragClient.h"
++
++#if ENABLE(DRAG_SUPPORT)
++
++#include "MessageSenderInlines.h"
++#include "WebPage.h"
++#include "WebPageProxyMessages.h"
++#include <WebCore/COMPtr.h>
++#include <WebCore/ClipboardUtilitiesWin.h>
++#include <WebCore/DataTransfer.h>
++#include <WebCore/DragItem.h>
++#include <WebCore/GraphicsContext.h>
++#include <WebCore/Pasteboard.h>
++#include <WebCore/ShareableBitmap.h>
++#include <WebCore/WCDataObject.h>
++
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <skia/core/SkCanvas.h>
++#include <skia/core/SkImage.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++
++namespace WebKit {
++using namespace WebCore;
++
++void WebDragClient::didConcludeEditDrag()
++{
++}
++
++static std::optional<ShareableBitmap::Handle> createHandle(SkImage* image)
++{
++    if (!image)
++        return std::nullopt;
++    RefPtr bitmap = ShareableBitmap::create({ IntSize { image->width(), image->height() } });
++    if (!bitmap)
++        return std::nullopt;
++    auto context = bitmap->createGraphicsContext();
++    if (!context)
++        return std::nullopt;
++    context->platformContext()->drawImage(image, 0, 0);
++    return bitmap->createHandle();
++}
++
++void WebDragClient::startDrag(DragItem dragItem, DataTransfer& dataTransfer, Frame&, const std::optional<NodeIdentifier>&)
++{
++    auto dataObject = dataTransfer.pasteboard().writableDataObject();
++    RefPtr page = m_page.get();
++    if (!dataObject || !page)
++        return;
++
++    // A drag goes on without its picture.
++    auto hotspot = dragItem.eventPositionInContentCoordinates - dragItem.dragLocationInContentCoordinates;
++    hotspot.scale(page->deviceScaleFactor());
++
++    page->willStartDrag();
++    page->send(Messages::WebPageProxy::StartDrag(dragDataMapFromDataObject(dataObject.get()), dataTransfer.sourceOperationMask(), createHandle(dragItem.image.platformImage().get()), IntPoint { hotspot }));
++}
++
++} // namespace WebKit
++
++#endif // ENABLE(DRAG_SUPPORT)
