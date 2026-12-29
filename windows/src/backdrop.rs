@@ -9,11 +9,11 @@ use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint,
-    GdiFlush, HDC, PAINTSTRUCT, SRCCOPY, SelectObject, StretchDIBits,
+    GdiFlush, GetDC, HDC, ReleaseDC, PAINTSTRUCT, SRCCOPY, SelectObject, StretchDIBits,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetClientRect, SetWindowLongPtrW, WM_NCDESTROY, WM_NCPAINT, WM_PAINT, WM_PRINTCLIENT,
-    WM_SHOWWINDOW, WM_SIZE, WNDPROC,
+    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, GetClientRect, IsWindowVisible, KillTimer, SetTimer, SetWindowLongPtrW, WM_NCDESTROY, WM_NCPAINT, WM_PAINT,
+    WM_PRINTCLIENT, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WNDPROC,
 };
 
 const OPAQUE: u32 = 0xff << 24;
@@ -36,7 +36,13 @@ struct State {
     lost: bool,
     /// Has the page drawn again.
     redraw: Rc<dyn Fn()>,
+    /// Width and height.
+    size: (i32, i32),
 }
+
+/// Any number WebKit and wheel.rs do not use for timers of theirs, and how long a size has to last.
+const SETTLED: usize = 0x5234;
+const SETTLES_IN: u32 = 400;
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<usize, State>> = RefCell::default();
@@ -50,7 +56,7 @@ pub fn lay(window: HWND, empty: bool, redraw: impl Fn() + 'static) {
     let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     // SAFETY: what Windows gave as the window procedure is one.
     let inner = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
-    let state = State { inner, color: OPAQUE, empty, arrived: false, pictured: false, lost: false, redraw: Rc::new(redraw) };
+    let state = State { inner, color: OPAQUE, empty, arrived: false, pictured: false, lost: false, redraw: Rc::new(redraw), size: (0, 0) };
     WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), state));
 }
 
@@ -143,7 +149,38 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             }
             0
         }
-        WM_SIZE | WM_SHOWWINDOW => {
+        WM_SIZE => {
+            let (width, height) = ((lparam & 0xffff) as i32, (lparam >> 16 & 0xffff) as i32);
+            change(window, |state| (state.pictured, state.size) = (false, (width, height)));
+            let done = pass(message, wparam, lparam);
+            // One sees through what is new of the window until WebKit has painted there.
+            // SAFETY: the window exists, and gets back what it lent.
+            unsafe {
+                let to = GetDC(window);
+                let (right, bottom) = (state.size.0.min(width), state.size.1.min(height));
+                for area in [RECT { left: right, top: 0, right: width, bottom: height }, RECT { left: 0, top: bottom, right, bottom: height }] {
+                    if area.right > area.left && area.bottom > area.top {
+                        fill(to, area, state.color);
+                    }
+                }
+                ReleaseDC(window, to);
+                // Of two sizes shortly after each other WebKit may draw only the first.
+                SetTimer(window, SETTLED, SETTLES_IN, None);
+            }
+            done
+        }
+        WM_TIMER if wparam == SETTLED => {
+            // SAFETY: as above.
+            let shown = unsafe {
+                KillTimer(window, SETTLED);
+                IsWindowVisible(window) != 0
+            };
+            if shown {
+                (state.redraw)();
+            }
+            0
+        }
+        WM_SHOWWINDOW => {
             change(window, |state| state.pictured = false);
             pass(message, wparam, lparam)
         }
