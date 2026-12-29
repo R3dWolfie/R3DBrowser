@@ -898,8 +898,7 @@ pub async fn housekeeping(state: Arc<State>, backups: std::path::PathBuf) {
             let folder = backups.clone();
             // Through a connection of its own: the copy takes a while, and requests go on meanwhile.
             let written = tokio::task::spawn_blocking(move || {
-                use std::os::unix::fs::DirBuilderExt;
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(|e| e.to_string())?;
+                db::private_dir(&folder).map_err(|e| e.to_string())?;
                 let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
                 db.busy_timeout(Duration::from_secs(30)).map_err(|e| e.to_string())?;
                 db::backup(&db, &today).map_err(|e| e.to_string())?;
@@ -918,8 +917,8 @@ pub async fn housekeeping(state: Arc<State>, backups: std::path::PathBuf) {
 
 /// Removes the backups made on or before `last`, a date. Their names sort by date.
 fn prune(backups: &std::path::Path, last: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(backups, std::fs::Permissions::from_mode(0o700));
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(backups, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     let last = format!("r3dsync-{last}.db");
     for entry in std::fs::read_dir(backups).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();

@@ -202,7 +202,24 @@ pub fn crashes(db: &Connection, since: i64) -> Result<Vec<Crashes>> {
     found.collect()
 }
 
+/// Creates a folder that only its owner can look into.
+#[cfg(unix)]
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// The server runs on Linux. On Windows it is only built to test the browser against.
+#[cfg(not(unix))]
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+#[cfg(not(unix))]
+pub fn private(_path: &Path) {}
+
 /// Makes a file readable by its owner only, along with what SQLite keeps next to it.
+#[cfg(unix)]
 pub fn private(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     for suffix in ["", "-wal", "-shm"] {

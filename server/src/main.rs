@@ -50,8 +50,7 @@ async fn main() -> Result<(), String> {
     // Where SQLite puts what does not fit in memory while it makes an index or the file anew.
     // The container's own file system is read-only, so the Dockerfile names a folder in the data.
     if let Some(temporary) = setting("SQLITE_TMPDIR") {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&temporary).map_err(|e| format!("{temporary}: {e}"))?;
+        db::private_dir(temporary.as_ref()).map_err(|e| format!("{temporary}: {e}"))?;
     }
     let database = db::open(&data.join("r3dsync.db")).map_err(|e| e.to_string())?;
     if std::env::args().nth(1).as_deref() == Some("crashes") {
@@ -87,6 +86,9 @@ async fn main() -> Result<(), String> {
     let listen = setting("R3DSYNC_LISTEN").unwrap_or_else(|| "127.0.0.1:8787".into());
     let listener = tokio::net::TcpListener::bind(&listen).await.map_err(|e| format!("{listen}: {e}"))?;
     println!("r3dsync {} listening on {}", env!("CARGO_PKG_VERSION"), listener.local_addr().map_err(|e| e.to_string())?);
+    #[cfg(not(unix))]
+    let stop = async { drop(tokio::signal::ctrl_c().await) };
+    #[cfg(unix)]
     let stop = async {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("a signal handler");
         tokio::select! {

@@ -5,70 +5,32 @@
 use super::account::{self, Unlock};
 use super::{api::Api, devices, keyring, other_devices, run, signed_in};
 use crate::app::App;
+use crate::history::Places;
 use crate::passwords::{self, Entry, Login};
+use crate::settings::Settings;
+use crate::store::Store;
 use crate::testing;
 use crate::wallet::{self, Address, Card};
 use gtk::glib;
 use gtk::prelude::*;
+use r3dbrowser_core::sync::Host;
+use r3dbrowser_core::sync::collections::Logins;
 use r3dbrowser_core::sync::crypto::{self, Recovery};
+use r3dbrowser_core::sync::merge::Kind;
+use r3dbrowser_core::sync::secrets::Secrets;
 use r3dbrowser_widgets::sync::dialogs;
 use serde_json::Value;
+use server::{EMAIL, Server};
+use std::cell::{Ref, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::rc::Rc;
 
-const EMAIL: &str = "wolf@example.com";
+#[path = "../../server/testing.rs"]
+mod server;
+
 const SITE: &str = "https://shop.test";
-
-/// The sync server, with emails written to a file. Stopped when dropped.
-struct Server {
-    process: Child,
-    mail: PathBuf,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-}
-
-impl Server {
-    fn start(dir: &Path) -> Self {
-        use std::io::{BufRead, BufReader};
-        let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("server");
-        let program = server.join("target/debug/r3dsync");
-        if !program.exists() {
-            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-            let built = Command::new(cargo).arg("build").current_dir(&server).env_remove("CARGO_TARGET_DIR").status().unwrap();
-            assert!(built.success(), "could not build the sync server");
-        }
-        let mail = dir.join("mail.jsonl");
-        let mut process = Command::new(program)
-            .env("R3DSYNC_LISTEN", "127.0.0.1:0")
-            .env("R3DSYNC_DATA", dir.join("server"))
-            .env("R3DSYNC_MAIL_CAPTURE", &mail)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // It says where it listens; the rest of what it prints is drained so it never blocks.
-        let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
-        let address = lines.find_map(|line| line.ok()?.split_once("listening on ").map(|(_, address)| address.to_string())).expect("the server started");
-        std::thread::spawn(move || lines.for_each(drop));
-        // SAFETY: nothing else in this test reads or writes the environment at this point.
-        unsafe { std::env::set_var("R3DBROWSER_SYNC_SERVER", format!("http://{address}")) };
-        Self { process, mail }
-    }
-
-    /// The code in the newest email whose subject has `subject` in it.
-    fn code(&self, subject: &str) -> String {
-        let mails = std::fs::read_to_string(&self.mail).unwrap_or_default();
-        let mut mails = mails.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
-        let mail = mails.rfind(|m| m["to"] == EMAIL && m["subject"].as_str().unwrap().contains(subject)).expect("an email with a code");
-        let text = mail["text"].as_str().unwrap();
-        text.lines().find(|line| line.starts_with("    ")).unwrap().chars().filter(char::is_ascii_digit).collect()
-    }
-}
 
 /// Runs a step on the second device and waits for it.
 fn second_device(dir: &Path, step: &str, password: &str) {
@@ -642,4 +604,283 @@ async fn screenshots(app: &Rc<App>, dir: &str, state: &str) {
         testing::pause(200).await;
     }
     app.change(|s| s.scheme = Scheme::Dark);
+}
+
+/// A version of the browser with only the kinds that every version has, as the one for Windows is.
+/// Its secrets and logins are in memory; its requests go to the real server.
+struct Little {
+    data: tempfile::TempDir,
+    settings: RefCell<Settings>,
+    sync: super::Sync,
+    store: Store,
+    places: Rc<Places>,
+    secrets: RefCell<Option<Secrets>>,
+    logins: RefCell<BTreeMap<String, String>>,
+    /// The username of a login whose password does not open.
+    locked: RefCell<Option<String>>,
+    said: RefCell<Vec<String>>,
+    /// The tabs that arrived, or none if there is no window for them.
+    arrived: RefCell<Option<Vec<String>>>,
+}
+
+impl Little {
+    fn new() -> Rc<Self> {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("browser.db");
+        let store = Store::open(&file).unwrap();
+        Rc::new(Self {
+            places: Places::new(&file).unwrap(),
+            store,
+            data,
+            settings: RefCell::default(),
+            sync: Default::default(),
+            secrets: RefCell::default(),
+            logins: RefCell::default(),
+            locked: RefCell::default(),
+            said: RefCell::default(),
+            arrived: RefCell::default(),
+        })
+    }
+
+    async fn sync_twice(self: &Rc<Self>) {
+        testing::until("the sync under way to end", || !self.sync.running.get()).await;
+        run(self).await.unwrap();
+        run(self).await.unwrap();
+    }
+}
+
+impl Host for Little {
+    type Client = super::api::Http;
+    const KINDS: &'static [Kind] = Kind::EVERYWHERE;
+
+    fn sync(&self) -> &super::Sync {
+        &self.sync
+    }
+
+    fn data_dir(&self) -> &Path {
+        self.data.path()
+    }
+
+    fn settings(&self) -> Ref<'_, Settings> {
+        self.settings.borrow()
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut Settings)) {
+        edit(&mut self.settings.borrow_mut());
+    }
+
+    fn places(&self) -> &Rc<Places> {
+        &self.places
+    }
+
+    fn toast(&self, text: &str) {
+        self.said.borrow_mut().push(text.into());
+    }
+
+    async fn load_secrets(&self) -> anyhow::Result<Option<Secrets>> {
+        Ok(self.secrets.borrow().clone())
+    }
+
+    async fn save_secrets(&self, secrets: &Secrets) -> anyhow::Result<()> {
+        self.secrets.replace(Some(secrets.clone()));
+        Ok(())
+    }
+
+    async fn clear_secrets(&self) -> anyhow::Result<()> {
+        self.secrets.take();
+        Ok(())
+    }
+
+    async fn logins(&self) -> anyhow::Result<Logins> {
+        let locked = self.locked.borrow().clone();
+        let (locked, open): (Vec<_>, Vec<_>) = self.logins.borrow().clone().into_iter().partition(|login| Some(&login.0) == locked.as_ref());
+        Ok(Logins {
+            open: open.into_iter().map(|(username, password)| Login { origin: SITE.into(), username, password }).collect(),
+            locked: locked.into_iter().map(|(username, _)| Entry { origin: SITE.into(), username }).collect(),
+        })
+    }
+
+    async fn change_logins(&self, changes: Vec<(Entry, Option<String>)>) -> anyhow::Result<()> {
+        for (entry, password) in changes {
+            self.locked.borrow_mut().take_if(|locked| *locked == entry.username);
+            match password {
+                Some(password) => self.logins.borrow_mut().insert(entry.username, password),
+                None => self.logins.borrow_mut().remove(&entry.username),
+            };
+        }
+        Ok(())
+    }
+
+    fn open_tabs(&self) -> Vec<(String, String)> {
+        vec![("https://little.test/".into(), "Open on Little".into())]
+    }
+
+    fn can_show_tabs(&self) -> bool {
+        self.arrived.borrow().is_some()
+    }
+
+    fn show_tabs(self: &Rc<Self>, tabs: &[(String, devices::SentTab)], _left: usize) {
+        self.arrived.borrow_mut().as_mut().unwrap().extend(tabs.iter().map(|(_, tab)| tab.url.clone()));
+    }
+}
+
+impl r3dbrowser_widgets::sync::Host for Little {
+    const WHAT: &'static str = "bookmarks, history, passwords and tabs";
+
+    fn copy_secret(&self, _button: &gtk::Button, _secret: &str) -> bool {
+        false
+    }
+}
+
+/// What the server has of the kinds the little version lacks, to the last byte.
+async fn on_server_of_others() -> Vec<Value> {
+    let (api, token) = (Api::new(), keyring::load().await.unwrap().unwrap().token);
+    let mut all = vec![];
+    for name in ["cards", "addresses", "passkeys"] {
+        let answer = api.get(&format!("/v1/sync/{name}"), Some(&token)).await.unwrap();
+        let records = answer["records"].as_array().unwrap().clone();
+        assert!(!records.is_empty() && records.iter().all(|r| r["deleted"] == false), "{name}: {records:?}");
+        all.extend(records);
+    }
+    all
+}
+
+/// The one thing that must never happen: what a version of the browser does not have is missing
+/// in it, but was not deleted there. `scripts/headless.sh 300 cargo test -- --ignored --exact
+/// sync::tests::a_version_without_cards_leaves_them_alone --nocapture`. With `SHOTS` set to a
+/// folder, pictures of its Sync page go there.
+#[gtk::test]
+#[ignore]
+fn a_version_without_cards_leaves_them_alone() {
+    use adw::prelude::*;
+    assert_eq!(std::env::var("SECRET_BACKEND").as_deref(), Ok("file"), "refusing to touch a real keyring");
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    const PASSWORD: &str = "moon howl seven pines";
+    glib::MainContext::default().block_on(async {
+        let app = testing::app(&dir.path().join("first")).await;
+        account::sign_up_start(&app, EMAIL).await.unwrap();
+        account::sign_up_finish(&app, EMAIL, PASSWORD, &server.code("R3D code")).await.unwrap();
+        sync(&app).await;
+        app.store.toggle_bookmark("https://first.test/", "First").unwrap();
+        save_login("hunter2").await;
+        crate::passkeys::save(&passkey()).await.unwrap();
+        wallet::save_card(&Card { name: "Red Wolf".into(), number: "4111111111111111".into(), month: 4, year: 2031, ..Default::default() }).await.unwrap();
+        wallet::save_address(&address()).await.unwrap();
+        sync(&app).await;
+        let before = on_server_of_others().await;
+        let mine = async |before: &Vec<Value>| {
+            assert!(on_server_of_others().await == *before, "the other version touched what it does not have");
+            sync(&app).await;
+            assert_eq!(wallet::cards().await.unwrap().len(), 1);
+            assert_eq!(wallet::addresses().await.unwrap().len(), 1);
+            assert!(crate::passkeys::load(&passkey().id).await.unwrap().is_some());
+        };
+
+        // It takes what it has a place for, and sends its own.
+        let little = Little::new();
+        account::sign_in(&little, EMAIL, PASSWORD).await.unwrap();
+        little.sync_twice().await;
+        assert!(little.store.is_bookmarked("https://first.test/"));
+        assert_eq!(little.logins.borrow().get("wolf").map(String::as_str), Some("hunter2"));
+        little.store.toggle_bookmark("https://little.test/", "Little").unwrap();
+        little.logins.borrow_mut().insert("little".into(), "from-little".into());
+        little.sync_twice().await;
+        mine(&before).await;
+        assert!(app.store.is_bookmarked("https://little.test/"));
+        assert_eq!(password("little").await.as_deref(), Some("from-little"));
+        assert_eq!(other_devices(&app)[0].1, [("https://little.test/".to_string(), "Open on Little".to_string())]);
+
+        // One it has and cannot open is not deleted either. One it does delete is.
+        little.locked.replace(Some("wolf".into()));
+        little.logins.borrow_mut().remove("little");
+        little.sync_twice().await;
+        mine(&before).await;
+        assert_eq!((password("wolf").await.as_deref(), password("little").await), (Some("hunter2"), None));
+
+        // The server forgets everything and is filled again by both: still nothing is missing.
+        account::reset_start(&app, EMAIL).await.unwrap();
+        let ticket = account::reset_check(&app, EMAIL, &server.code("reset code")).await.unwrap();
+        account::reset_finish(&app, ticket, "river stone nine owls", None).await.unwrap().unwrap();
+        sync(&app).await;
+        let before = on_server_of_others().await;
+        assert!(run(&little).await.is_err() && !signed_in(&little));
+        assert!(little.secrets.borrow().is_none() && !little.data.path().join("sync.db").exists());
+        account::sign_in(&little, EMAIL, "river stone nine owls").await.unwrap();
+        little.sync_twice().await;
+        assert!(on_server_of_others().await == before);
+
+        // What it keeps of the session does not open any more: it is signed out, says so, and
+        // deletes nothing. Signed in again, it gets the password back that it could not open.
+        assert!(little.locked.borrow().is_none(), "signing in again mended the login");
+        little.locked.replace(Some("wolf".into()));
+        little.secrets.take();
+        little.said.take();
+        assert!(run(&little).await.is_err() && !signed_in(&little));
+        assert_eq!(little.said.borrow()[..], ["Sync was signed out on this computer. Sign in again in Settings."]);
+        assert!(on_server_of_others().await == before);
+        sync(&app).await;
+        assert_eq!(password("wolf").await.as_deref(), Some("hunter2"));
+        account::sign_in(&little, EMAIL, "river stone nine owls").await.unwrap();
+        little.sync_twice().await;
+        assert!(little.locked.borrow().is_none() && little.logins.borrow()["wolf"] == "hunter2");
+
+        // Without a window to show it in, a tab that is sent waits on the server.
+        devices::refresh_now(&app).await.unwrap();
+        let target = devices::others(&app).into_iter().find(|d| d.id == little.settings.borrow().sync_session).unwrap();
+        devices::send(&app, &target.id, &[(FROM_FIRST.into(), "Sent From First".into())]).await.unwrap();
+        testing::pause(4500).await;
+        assert_eq!(sent_tabs_waiting().await.0, 1);
+        account::sign_out(&little).await;
+        little.arrived.replace(Some(vec![]));
+        assert!(little.secrets.borrow().is_none() && !little.data.path().join("sync.db").exists());
+        assert!(on_server_of_others().await == before, "signing out touched what it does not have");
+
+        // The page, as such a version shows it: no passkey to sign in with, no switch for what it lacks.
+        let window = adw::Window::builder().title("Settings").default_width(640).default_height(720).build();
+        let toolbar = adw::ToolbarView::builder().content(&r3dbrowser_widgets::sync::page(&little, &window)).build();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        window.set_content(Some(&toolbar));
+        window.present();
+        testing::shot("little-signed-out").await;
+        let form = dialogs::sign_in(&little, window.upcast_ref());
+        testing::pause(300).await;
+        assert!(texts(window.upcast_ref()).iter().any(|text| text == "Forgot password?"));
+        assert!(!texts(window.upcast_ref()).iter().any(|text| text.contains("passkey")));
+        testing::shot("little-sign-in").await;
+        form.dialog.force_close();
+        // Closing the window does not take the recovery key away before the user has it.
+        let key = dialogs::show_recovery(&little, window.upcast_ref(), &Recovery([7; 32]));
+        testing::pause(300).await;
+        window.close();
+        testing::pause(300).await;
+        assert!(window.is_visible() && window.visible_dialog().as_ref() == Some(&key));
+        key.force_close();
+        account::sign_in(&little, EMAIL, "river stone nine owls").await.unwrap();
+        little.sync_twice().await;
+        testing::pause(600).await;
+        let shown = texts(window.upcast_ref());
+        for there in ["What Syncs", "Bookmarks", "Passwords", "Open tabs", "Change Password", "Sign Out"] {
+            assert!(shown.iter().any(|text| text == there), "no {there} in {shown:?}");
+        }
+        for missing in ["Payment cards", "Addresses", "Passkeys", "Add a Passkey"] {
+            assert!(!shown.iter().any(|text| text == missing), "{missing} is offered");
+        }
+        testing::shot("little-signed-in").await;
+        window.close();
+        account::sign_out(&little).await;
+        mine(&before).await;
+    });
+    drop(server);
+}
+
+/// The texts of all labels under a widget.
+fn texts(under: &gtk::Widget) -> Vec<String> {
+    let mut texts = vec![];
+    let mut widgets = vec![under.clone()];
+    while let Some(widget) = widgets.pop() {
+        widgets.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling()));
+        texts.extend(widget.downcast_ref::<gtk::Label>().filter(|l| l.is_mapped()).map(|l| l.label().to_string()));
+    }
+    texts
 }
