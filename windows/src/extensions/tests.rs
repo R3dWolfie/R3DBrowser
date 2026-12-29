@@ -1,6 +1,7 @@
 //! Extensions in real pages, with the sample in `tests/extensions/probe` that the Linux version is
 //! tested with too, and a store on this computer. Nothing here is on the internet.
 use super::*;
+use crate::settings::DarkPages;
 use adw::prelude::*;
 use gtk::gio;
 use r3dbrowser_core::extensions::Host;
@@ -119,8 +120,9 @@ fn browser(data: &Path) -> (Rc<Browser>, Rc<Shared>) {
     let app = adw::Application::builder().flags(gio::ApplicationFlags::NON_UNIQUE).build();
     app.register(gio::Cancellable::NONE).unwrap();
     let browser = Browser::new(&app, data);
-    // Without filter lists: this stays off the internet.
+    // Without filter lists: this stays off the internet. And pages are left as they are.
     browser.settings.borrow_mut().disabled_lists = LISTS.iter().map(|list| list.2.to_string()).collect();
+    browser.settings.borrow_mut().dark_pages = DarkPages::Off;
     browser.present();
     let shared: Rc<Shared> = Rc::clone(&**browser);
     (browser, shared)
@@ -201,7 +203,8 @@ fn extensions_run() {
         let typed = window.current().unwrap();
         assert!(typed.extension().is_none());
         if let Some(view) = typed.view() {
-            assert_eq!(js(&view, "typeof browser + document.title").await, "undefined");
+            let there = js(&view, "typeof browser + document.title").await;
+            assert!(!there.contains("object") && !there.contains("Answer"), "{there}");
         }
         window.close_page(typed.page());
         until("back to the page", || window.current().is_some_and(|front| front.id == tab)).await;

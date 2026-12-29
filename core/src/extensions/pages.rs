@@ -302,3 +302,11 @@ impl<H: Host> Runtime<H> {
         Ok(Value::Null)
     }
 }
+
+#[test]
+fn an_own_page_goes_nowhere_else() {
+    assert!(Own::allows("abc", "r3dext://abc/popup.html#x"));
+    for uri in ["r3dext://abcd/popup.html", "r3dext://abc", "r3dext://abc.evil.test/", "https://abc/", "r3dextra://abc/", "about:blank", ""] {
+        assert!(!Own::allows("abc", uri), "{uri}");
+    }
+}
