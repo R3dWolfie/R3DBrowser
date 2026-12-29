@@ -27,8 +27,7 @@ fn items(browser: &Rc<Browser>) -> (Vec<Item>, Vec<What>) {
         whats.push(what);
     };
     // Those without words of their own are for a menu or a button alone.
-    // Vertical tabs are a switch of the settings as well, and so not in the table of commands.
-    for name in commands().chain(["vertical-tabs"]).filter(|name| *name != "command-palette" && browser.has_command(name)) {
+    for name in commands().filter(|name| *name != "command-palette" && browser.has_command(name)) {
         let title = r3dbrowser_core::commands::label(name);
         if !title.is_empty() {
             let hint = keys_of(&browser.settings.borrow(), name).first().and_then(|keys| shortcut_label(keys)).unwrap_or_default();

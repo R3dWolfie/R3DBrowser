@@ -1,6 +1,6 @@
 //! Every command by name, with what people read for it and its default shortcuts. Each version of
 //! the browser has a table of its own that says what a command runs; this one keeps the names,
-//! words and keys the same in all of them. A version need not have every command.
+//! words and keys the same in all of them. Each version has every command; tests see to it.
 
 pub struct Command {
     pub name: &'static str,

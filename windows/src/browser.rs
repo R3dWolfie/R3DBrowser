@@ -106,6 +106,9 @@ const ACTIONS: &[Action] = &[
     action("reader-view", &["<Ctrl><Alt>r"], |b| b.toggle_reader()),
     action("translate-page", &[], |b| b.translate_page()),
     action("summarize-kagi", &["<Ctrl><Alt>k"], |b| b.summarize_page()),
+    action("send-tab-to-device", &[], |b| b.choose_device()),
+    // A switch of the settings takes over the name in the window: this is for the keys and the palette.
+    action("vertical-tabs", &[], |b| drop(WidgetExt::activate_action(&b.window, "win.vertical-tabs", None))),
     action("qr-code", &[], |b| b.show_qr_code()),
     action("save-page", &["<Ctrl>s"], |b| b.save_page()),
     action("screenshot", &["<Ctrl><Shift>s"], |b| b.screenshot()),

@@ -57,6 +57,13 @@ impl r3dbrowser_widgets::shortcuts::Host for Shared {
 mod tests {
     use super::*;
 
+    /// Linux and Windows have the same features: a command of the one is a command of the other.
+    #[test]
+    fn every_command_is_there() {
+        let missing: Vec<&str> = COMMANDS.iter().map(|command| command.name).filter(|name| !crate::browser::actions().any(|action| action.0 == *name)).collect();
+        assert!(missing.is_empty(), "Linux has these and Windows does not: {missing:?}");
+    }
+
     #[test]
     fn commands_have_the_keys_of_every_version() {
         for (name, own) in crate::browser::actions() {

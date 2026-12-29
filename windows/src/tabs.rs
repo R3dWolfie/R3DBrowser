@@ -289,6 +289,12 @@ impl Browser {
         if devices.is_empty() {
             return sending;
         }
+        sending.append_submenu(Some("Send Tab to Device"), &Self::list_of(&devices));
+        sending
+    }
+
+    /// These devices, each to send the tab to.
+    fn list_of(devices: &[devices::Device]) -> gio::Menu {
         let to = gio::Menu::new();
         for device in devices {
             // An underscore would underline the letter after it.
@@ -296,8 +302,41 @@ impl Browser {
             item.set_action_and_target_value(Some("win.send-tab"), Some(&device.id.to_variant()));
             to.append_item(&item);
         }
-        sending.append_submenu(Some("Send Tab to Device"), &to);
-        sending
+        to
+    }
+
+    /// Lists the account's other devices, to send the tab in front to one.
+    pub fn choose_device(self: &Rc<Self>) {
+        let Some(tab) = self.current() else { return };
+        if self.private {
+            return self.notify("Private windows send no tabs", None);
+        }
+        if !devices::sendable(&tab.uri()) {
+            return self.notify("Only web pages can be sent", None);
+        }
+        if !r3dbrowser_core::sync::signed_in::<Shared>(self) {
+            return self.notify("Sign in to sync in Settings to send tabs to your other computers", None);
+        }
+        let devices = devices::others::<Shared>(self);
+        if devices.is_empty() {
+            return self.notify("No other device is signed in to your account", None);
+        }
+        let menu = gio::Menu::new();
+        menu.append_section(Some("Send Tab to Device"), &Self::list_of(&devices));
+        // A window of its own, under the buttons of the toolbar.
+        let popover = gtk::PopoverMenu::from_model(Some(&menu));
+        popover.set_parent(&self.tools.bar);
+        popover.connect_closed(clone!(
+            #[weak(rename_to = this)]
+            self,
+            move |popover| {
+                let popover = popover.clone();
+                glib::idle_add_local_once(move || popover.unparent());
+                this.settle_keyboard();
+            }
+        ));
+        self.take_keyboard();
+        popover.popup();
     }
 
     pub fn fill_tab_menu(&self, tab: &Rc<Tab>) {
