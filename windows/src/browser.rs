@@ -1044,6 +1044,9 @@ impl Browser {
         let Some(tab) = self.current().filter(|_| self.window.is_mapped()) else { return };
         let another = !self.front.borrow().ptr_eq(&Rc::downgrade(&tab));
         let left = self.front.borrow().upgrade();
+        if let Some(left) = &left {
+            left.take_picture(|| {});
+        }
         self.tab_left(left, &tab);
         self.note_front(&tab);
         for other in self.all.borrow().iter() {

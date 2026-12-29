@@ -67,6 +67,7 @@ pub fn css() -> String {
         .tab-card.selected { background: var(--ink-200); box-shadow: inset 0 0 0 2px var(--red-500); }
         .tab-card.grouped { box-shadow: inset 0 3px var(--group); }
         .tab-card.asleep { opacity: 0.6; }
+        .tab-picture { border-radius: 8px; background: var(--ink-0); }
         .tab-overview-bar { padding: 12px 18px 0 18px; }
         .workspace-button { margin: 0 2px; }\n";
     OWN.to_string() + &groups::css()

@@ -698,3 +698,40 @@ mod popups {
         passed("windows_nobody_asked_for_are_held_back_and_offered");
     }
 }
+
+mod overview {
+    use super::*;
+
+    /// A tab that is left keeps a small picture of its page, which its card in the overview shows.
+    /// If the second part fails, WebKit draws no picture of a page whose window is hidden: then the
+    /// picture has to be taken before the tab is left.
+    #[test]
+    #[ignore]
+    fn a_tab_that_is_left_keeps_a_picture_of_its_page() {
+        let (_data, app, browser) = start();
+        let site = serve(|path| html(&format!("<!doctype html><title>{path}</title><body style='margin:0;background:rgb(0,160,0)'>")));
+        glib::MainContext::default().block_on(async {
+            go(&browser, &format!("{site}/green"), "/green").await;
+            let tab = browser.current().unwrap();
+            assert!(tab.picture.borrow().is_none());
+            // Asked for while the page is in front.
+            let done = Rc::new(std::cell::Cell::new(false));
+            let said = done.clone();
+            tab.take_picture(move || said.set(true));
+            until("WebKit draws the page small", || done.get()).await;
+            let picture = tab.picture.take().expect("there is a picture of the page in front");
+            println!("the picture is {} by {}", picture.width(), picture.height());
+            assert!(picture.width() <= 480 && picture.width() >= 200 && picture.height() > 50);
+            let mut pixels = vec![0u8; (picture.width() * picture.height() * 4) as usize];
+            picture.download(&mut pixels, picture.width() as usize * 4);
+            let middle = ((picture.height() / 2 * picture.width() + picture.width() / 2) * 4) as usize;
+            assert_eq!(&pixels[middle..middle + 3], &[0, 160, 0], "blue, green, red of a green page");
+
+            // And by itself, when another tab comes to the front.
+            browser.open(&format!("{site}/other"), true);
+            until("the tab that was left has its picture", || tab.picture.borrow().is_some()).await;
+            app.quit();
+        });
+        passed("a_tab_that_is_left_keeps_a_picture_of_its_page");
+    }
+}

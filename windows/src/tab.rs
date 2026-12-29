@@ -59,6 +59,8 @@ pub struct Tab {
     recorded: RefCell<String>,
     /// Its video is in a small window of its own, and its page with it.
     pub pip: RefCell<Option<crate::pip::Pip>>,
+    /// A small picture of its page as it was when the tab was last left, for the tab overview.
+    pub picture: RefCell<Option<gtk::gdk::Texture>>,
     /// The article of its page, while reader view is open.
     pub reader: RefCell<Option<crate::reader::Reader>>,
     /// Whether its page looks like an article, once that is known.
@@ -112,6 +114,7 @@ impl Tab {
             queued: Cell::default(),
             recorded: RefCell::default(),
             pip: RefCell::default(),
+            picture: RefCell::default(),
             reader: RefCell::default(),
             readerable: Cell::default(),
             refused: RefCell::default(),
