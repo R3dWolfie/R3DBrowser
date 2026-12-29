@@ -63,6 +63,8 @@ What R3DBrowser adds, with a script at the start of every document and frame
   own site and nothing else. So a site reads the same answers all session, which is what keeps
   pages working; another site reads others; and after a restart all are new. Frames get the
   seed of the site around them. Each container and each private window has seeds of its own.
+  (On Windows the private windows that are open together share seeds of their own, new with the
+  first of them; containers there do not have their own yet and read what ordinary tabs read.)
 - Flat colour, empty space and silence stay exact, and so does anything smaller than 256
   pixels: they are the same on every computer, and pages that look a thing up by its exact
   colour, as maps do for what is under the mouse, depend on them.

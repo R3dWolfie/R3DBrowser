@@ -366,6 +366,18 @@ impl Engine {
         with_cookie(cookie, done, |raw, done| wk!(WKHTTPCookieStoreSetCookie(self.cookie_store(), raw, done, cookie_done)));
     }
 
+    /// The cookies of a container, by its store (`container_store`).
+    pub fn cookies_of(&self, store: Ref, done: impl FnOnce(Vec<Cookie>) + 'static) {
+        let done = Box::into_raw(Box::new(Box::new(done) as Cookies)).cast();
+        let cookies = wk!(WKWebsiteDataStoreGetHTTPCookieStore(store));
+        wk!(WKHTTPCookieStoreGetCookies(cookies, string("").0, done, cookies_found));
+    }
+
+    pub fn delete_cookie_of(&self, store: Ref, cookie: &Cookie, done: impl FnOnce() + 'static) {
+        let cookies = wk!(WKWebsiteDataStoreGetHTTPCookieStore(store));
+        with_cookie(cookie, done, |raw, done| wk!(WKHTTPCookieStoreDeleteCookie(cookies, raw, done, cookie_done)));
+    }
+
     pub fn delete_cookie(&self, cookie: &Cookie, done: impl FnOnce() + 'static) {
         with_cookie(cookie, done, |raw, done| wk!(WKHTTPCookieStoreDeleteCookie(self.cookie_store(), raw, done, cookie_done)));
     }

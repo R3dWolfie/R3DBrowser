@@ -862,11 +862,21 @@ impl Browser {
         Some(if exempt.is_empty() { script.as_str().into() } else { fingerprint::except(script, &exempt).into() })
     }
 
-    fn scripts(&self) -> Scripts<'_> {
+    /// The same for private windows, with a key of their own that lasts while one of them is open.
+    fn private_protection(&self) -> Option<std::borrow::Cow<'_, str>> {
+        if !self.protects() {
+            return None;
+        }
+        let script = self.accounts_of_all().private_seeds.borrow_mut().get_or_insert_with(fingerprint::script).clone();
+        let exempt = fingerprint::exempt(&self.settings.borrow());
+        Some(if exempt.is_empty() { script.into() } else { fingerprint::except(&script, &exempt).into() })
+    }
+
+    pub fn scripts(&self) -> Scripts<'_> {
         let settings = self.settings.borrow();
         let dark = r3dbrowser_core::dark::shared_script(&settings, adw::StyleManager::default().is_dark());
         let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
-        Scripts { protection: self.protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark, passkeys }
+        Scripts { protection: self.protection(), private_protection: self.private_protection(), block_ads: settings.block_ads, reject_cookies: settings.reject_cookies, dark, passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded
@@ -1014,7 +1024,12 @@ impl Browser {
         let tab = self.add_tab("", Some(parent)); // In the container of the tab that opened it.
         let view = View::for_page(configuration, self.hwnd(), Rc::new(Link(Rc::downgrade(&tab))));
         tab.adopt(view.clone());
-        self.tabs.set_selected_page(tab.page());
+        // A tab of a workspace that is not on screen opened it: it goes there, and stays behind.
+        let elsewhere = self.tab_of(parent).filter(|opener| !self.in_view(opener)).map(|opener| opener.more.workspace.get());
+        match elsewhere {
+            Some(workspace) => self.move_to_workspace(&[tab], workspace),
+            None => self.tabs.set_selected_page(tab.page()),
+        }
         view
     }
 

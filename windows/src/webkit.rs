@@ -981,6 +981,8 @@ fn value_of(object: Ref) -> Value {
 pub struct Scripts<'a> {
     /// The script of fingerprint.rs, if sites are to be kept from recognising this computer.
     pub protection: Option<std::borrow::Cow<'a, str>>,
+    /// The same with a key of its own, for private pages.
+    pub private_protection: Option<std::borrow::Cow<'a, str>>,
     /// Take YouTube's ads out of what its player is given: they come from where its videos do.
     pub block_ads: bool,
     pub reject_cookies: bool,
@@ -999,6 +1001,9 @@ struct Contents {
     agent: RefCell<Option<Owned>>,
     /// The browser's own scripts and style sheets, for both.
     ours: RefCell<Vec<extension::Piece>>,
+    /// What keeps sites from recognising this computer: for ordinary pages, and for private ones,
+    /// which are somebody else as far as a site can tell.
+    seeds: RefCell<(Option<extension::Piece>, Option<extension::Piece>)>,
     /// What shows a button on the pages of the extension stores, for both.
     store_button: RefCell<Option<extension::Piece>>,
     /// The rule lists of the ad blocker, for both, and those of extensions.
@@ -1036,6 +1041,22 @@ impl Contents {
         });
     }
 
+    fn set_seeds(&self, ordinary: Option<extension::Piece>, private: Option<extension::Piece>) {
+        let before = self.seeds.replace((ordinary, private));
+        let now = self.seeds.borrow();
+        let swap = |content: Ref, before: &Option<extension::Piece>, now: &Option<extension::Piece>| {
+            before.iter().for_each(|piece| piece.remove(content));
+            now.iter().for_each(|piece| piece.add(content));
+        };
+        swap(self.ordinary.0, &before.0, &now.0);
+        if let Some(agent) = &*self.agent.borrow() {
+            swap(agent.0, &before.0, &now.0);
+        }
+        if let Some(private) = &*self.private.borrow() {
+            swap(private.0, &before.1, &now.1);
+        }
+    }
+
     /// Puts the rule lists to work as they are now, in the pages that are open too.
     fn apply_lists(&self) {
         let (lists, extensions) = (self.lists.borrow(), self.extensions.borrow());
@@ -1052,6 +1073,7 @@ impl Contents {
             extension::add_store_button(content.0, button);
         }
         self.ours.borrow().iter().for_each(|piece| piece.add(content.0));
+        self.seeds.borrow().1.iter().for_each(|piece| piece.add(content.0));
         let page = content.0;
         self.private.replace(Some(content));
         self.apply_lists();
@@ -1118,6 +1140,7 @@ impl Engine {
             private: RefCell::default(),
             agent: RefCell::default(),
             ours: RefCell::default(),
+            seeds: RefCell::default(),
             store_button: RefCell::default(),
             lists: RefCell::default(),
             extensions: RefCell::default(),
@@ -1194,7 +1217,11 @@ impl Engine {
 
     /// Forgets every cookie, and what sites keep in the browser beside them.
     pub fn clear_site_data(&self) {
-        let store = self.store.0;
+        self.clear_site_data_of(self.store.0);
+    }
+
+    /// The same for the cookies and site data of a container (`container_store`).
+    pub fn clear_site_data_of(&self, store: Ref) {
         let cookies = wk!(WKWebsiteDataStoreGetHTTPCookieStore(store));
         wk!(WKHTTPCookieStoreDeleteAllCookies(cookies, std::ptr::null_mut(), done));
         wk!(WKWebsiteDataStoreRemoveLocalStorage(store, std::ptr::null_mut(), done));
@@ -1205,8 +1232,12 @@ impl Engine {
 
     /// Forgets the files kept so that pages load faster the next time.
     pub fn clear_cache(&self) {
-        wk!(WKWebsiteDataStoreRemoveNetworkCache(self.store.0, std::ptr::null_mut(), done));
-        wk!(WKWebsiteDataStoreRemoveMemoryCaches(self.store.0, std::ptr::null_mut(), done));
+        self.clear_cache_of(self.store.0);
+    }
+
+    pub fn clear_cache_of(&self, store: Ref) {
+        wk!(WKWebsiteDataStoreRemoveNetworkCache(store, std::ptr::null_mut(), done));
+        wk!(WKWebsiteDataStoreRemoveMemoryCaches(store, std::ptr::null_mut(), done));
     }
 
     /// Checks what is typed in these languages, like "en-US,de-DE", or not at all.
@@ -1247,9 +1278,8 @@ impl Engine {
             let source = format!("if (/^https?:$/.test(location.protocol)) {}", consent::script());
             ours.push(Piece::script(&source, AT_DOCUMENT_START, false, Some(consent::WORLD)));
         }
-        if let Some(protection) = scripts.protection {
-            ours.push(Piece::script(&protection, AT_DOCUMENT_START, false, None));
-        }
+        let seeds = |script: Option<std::borrow::Cow<str>>| script.map(|script| Piece::script(&script, AT_DOCUMENT_START, false, None));
+        self.contents.set_seeds(seeds(scripts.protection), seeds(scripts.private_protection));
         if let Some(dark) = scripts.dark {
             // Every frame, and before the page's first script: it is looked at before it is drawn.
             ours.push(Piece::script(&dark, AT_DOCUMENT_START, false, Some(WORLD)));

@@ -31,6 +31,9 @@ pub struct OfWindow {
 
 #[derive(Default)]
 pub struct OfBrowser {
+    /// The script that keeps sites from recognising this computer in private windows: made when
+    /// the first of them opens, with a key of its own.
+    pub private_seeds: RefCell<Option<String>>,
     /// Read when a container is first asked for.
     pub containers: OnceCell<List>,
     /// The pipe for agents, and who is connected to it.

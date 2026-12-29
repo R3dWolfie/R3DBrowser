@@ -33,6 +33,13 @@ impl Engine {
         made.1.0
     }
 
+    /// The cookies and site data of a container, opened if it was not used in this run: for
+    /// clearing them. Lent for as long as the container is not deleted.
+    pub fn container_store(&self, id: u32, data: &Path) -> Ref {
+        self.container(id, data);
+        self.containers.0.borrow().get(&id).map_or(null(), |made| made.0.0)
+    }
+
     /// A container's cookies are taken or refused as everyone's are. Said with every new page,
     /// as for ordinary ones, and when the setting changes.
     pub(super) fn tell_container_about_cookies(&self, id: u32) {

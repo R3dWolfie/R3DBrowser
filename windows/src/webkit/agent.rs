@@ -21,6 +21,7 @@ impl Contents {
         extension::Piece::script(GUARD, AT_DOCUMENT_START, false, Some(DRIVER)).add(content.0);
         extension::Piece::script(CONSOLE, AT_DOCUMENT_START, true, None).add(content.0);
         self.ours.borrow().iter().for_each(|piece| piece.add(content.0));
+        self.seeds.borrow().0.iter().for_each(|piece| piece.add(content.0));
         let page = content.0;
         self.agent.replace(Some(content));
         self.apply_lists();

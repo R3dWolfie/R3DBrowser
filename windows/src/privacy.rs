@@ -33,7 +33,7 @@ pub fn clear(browser: &Rc<Browser>, what: Clear) -> Result<()> {
         _ if !what.cookies => {}
         None => engine.clear_site_data(),
         Some(_) => {
-            let this = Rc::downgrade(browser);
+            let (this, hosts) = (Rc::downgrade(browser), hosts.clone());
             engine.cookies(move |cookies| {
                 let Some(browser) = this.upgrade() else { return };
                 for cookie in cookies.iter().filter(|cookie| cookie_of(&cookie.domain, &hosts)) {
@@ -44,6 +44,36 @@ pub fn clear(browser: &Rc<Browser>, what: Clear) -> Result<()> {
     }
     if what.cache {
         engine.clear_cache();
+    }
+    // The containers that keep anything, likewise: each has cookies and a cache of its own.
+    for container in browser.containers().all() {
+        let folder = browser.containers().dirs(container.id).0;
+        if !folder.exists() {
+            continue;
+        }
+        let store = engine.container_store(container.id, &folder);
+        if store.is_null() {
+            continue;
+        }
+        match what.seconds {
+            _ if !what.cookies => {}
+            None => engine.clear_site_data_of(store),
+            Some(_) => {
+                let (this, hosts, id) = (Rc::downgrade(browser), hosts.clone(), container.id);
+                engine.cookies_of(store, move |cookies| {
+                    let Some(browser) = this.upgrade() else { return };
+                    // Asked for again: the container may have been deleted meanwhile.
+                    let Some(folder) = browser.containers().get(id).map(|_| browser.containers().dirs(id).0).filter(|folder| folder.exists()) else { return };
+                    let store = browser.engine().container_store(id, &folder);
+                    for cookie in cookies.iter().filter(|cookie| cookie_of(&cookie.domain, &hosts)) {
+                        browser.engine().delete_cookie_of(store, cookie, || {});
+                    }
+                });
+            }
+        }
+        if what.cache {
+            engine.clear_cache_of(store);
+        }
     }
     if what.history {
         browser.store.clear_history(since)?; // And the searches made since then.

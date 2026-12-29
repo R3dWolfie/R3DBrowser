@@ -342,7 +342,26 @@ impl Browser {
 
     // ---- Menus ----
 
+    /// What the whole browser keeps for accounts.rs. `accounts` alone is this window's.
+    pub fn accounts_of_all(&self) -> &crate::accounts::OfBrowser {
+        let shared: &Shared = self;
+        &shared.accounts
+    }
+
+    /// The first private window of a row opens: sites are to read something else there than in the
+    /// ordinary ones, and than in the private windows before.
+    fn renew_private_seeds(&self) {
+        let others = self.windows.borrow().iter().filter(|window| window.private && window.id != self.id).count();
+        if self.private && others == 0 {
+            self.accounts_of_all().private_seeds.take();
+            if let Some(engine) = self.engine.get() {
+                engine.set_scripts(self.scripts());
+            }
+        }
+    }
+
     pub fn connect_containers(self: &Rc<Self>) {
+        self.renew_private_seeds();
         self.connect_group_menu();
         self.tabs.connect_selected_page_notify(clone!(
             #[weak(rename_to = this)]
