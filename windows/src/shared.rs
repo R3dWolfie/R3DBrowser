@@ -95,6 +95,7 @@ pub struct KeptWindow {
 
 impl Shared {
     pub fn open(data: &Path) -> Rc<Self> {
+        crate::texts::watch();
         let file = data.join("browser.db");
         let opened = Store::open(&file).and_then(|store| Ok((store, Places::new(&file)?)));
         let (store, places) = opened.unwrap_or_else(|why| {

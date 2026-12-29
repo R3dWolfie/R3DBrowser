@@ -58,6 +58,7 @@ mod tab;
 mod tab_groups;
 mod tabs;
 mod tasks;
+mod texts;
 mod translate;
 mod update;
 mod wallet;

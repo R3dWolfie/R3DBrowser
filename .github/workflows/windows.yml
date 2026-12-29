@@ -247,6 +247,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture light_pages_are_darkened
+      - name: Test that text fields outlive their windows
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture fields_outlive_their_windows
       - name: Test that a freeze is noted
         working-directory: windows
         timeout-minutes: 5
