@@ -1,0 +1,35 @@
+A film that is to be repeated is, also when it comes from the network bit by bit.
+
+To repeat a film without a gap, the player asks for its next round while the last one is still shown. The parts of
+GStreamer that take a file apart only do that when they read it from the disk, as an MP4 is after a while. WebM
+stays in memory: there the request is refused, nothing took note of it, and the player waited for ever for a next
+round. Every WebM film with "loop" stood still at its end. Now it is repeated the plain way after such a refusal.
+
+To try it: a page with a WebM film of two seconds, muted, autoplay and loop. "currentTime" goes round.
+
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index e251715..5244ea9 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -744,7 +744,12 @@ void MediaPlayerPrivateGStreamer::primeInitialSegmentSeek()
+     // replaying the opening of the clip.
+     m_initialSegmentSeekDone = true;
+     m_isInitialPrimingSeekPending = true;
+-    doSeek(SeekTarget { playbackPosition() }, m_playbackRate, true);
++    // A demuxer that is fed from the network, rather than reading from a file on disk, refuses this. No
++    // SEGMENT_DONE comes then but the end of the stream, after which only the ordinary way back to the start works.
++    if (!doSeek(SeekTarget { playbackPosition() }, m_playbackRate, true)) {
++        GST_DEBUG_OBJECT(pipeline(), "Segment seeks are not supported by this media, looping by ordinary seeks");
++        m_isSegmentSeekAllowed = false;
++    }
+     m_isInitialPrimingSeekPending = false;
+ }
+ 
+@@ -761,6 +766,7 @@ void MediaPlayerPrivateGStreamer::queueLoopIteration()
+     }
+ 
+     GST_WARNING_OBJECT(pipeline(), "Queueing the next loop iteration failed");
++    m_isSegmentSeekAllowed = false;
+     didEnd();
+ }
+ 
