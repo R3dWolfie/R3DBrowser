@@ -181,7 +181,7 @@ pub struct Browser {
     /// Counts the notes, so that each is only hidden by its own timer.
     notes: Cell<u32>,
     /// Addresses of closed tabs, the last one at the end.
-    pub closed: RefCell<Vec<String>>,
+    pub closed: RefCell<Vec<(String, Option<u32>)>>,
     /// There is a print dialog, or something is being printed.
     pub printing: Cell<bool>,
     /// Whether the page in front is still loading.
@@ -914,10 +914,16 @@ impl Browser {
     /// Opens an address in a new tab. An empty one is for a blank tab, or the page of the extension
     /// that has new tabs.
     pub fn open(self: &Rc<Self>, uri: &str, select: bool) {
-        if uri.is_empty() && extensions::open_new_tab(self, select) {
+        if uri.is_empty() && self.workspace_container().is_none() && extensions::open_new_tab(self, select) {
             return;
         }
+        self.open_in(self.workspace_container(), uri, select);
+    }
+
+    /// The same, in a container if one is given.
+    pub fn open_in(self: &Rc<Self>, container: Option<u32>, uri: &str, select: bool) {
         let tab = self.add_tab(uri, None);
+        self.set_container(&tab, container);
         if select {
             self.tabs.set_selected_page(tab.page());
         }
@@ -933,8 +939,7 @@ impl Browser {
 
     /// A tab for a page that another page opened.
     pub fn adopt_page(self: &Rc<Self>, configuration: Ref, parent: &adw::TabPage) -> Rc<View> {
-        let tab = self.add_tab("", Some(parent));
-        tab.accounts.container.set(self.tab_of(parent).and_then(|opener| opener.accounts.container.get()));
+        let tab = self.add_tab("", Some(parent)); // In the container of the tab that opened it.
         let view = View::for_page(configuration, self.hwnd(), Rc::new(Link(Rc::downgrade(&tab))));
         tab.adopt(view.clone());
         self.tabs.set_selected_page(tab.page());

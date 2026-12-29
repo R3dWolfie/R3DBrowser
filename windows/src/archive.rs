@@ -62,7 +62,7 @@ impl Browser {
         for (tab, uri) in tabs.iter().zip(&uris) {
             // What is on screen stays too: it is the one being used.
             let kept = tab.page().is_pinned() || tab.edited.get() || self.on_screen(tab);
-            twins.push(Twin { uri, container: None, used: tab.more.used.get(), kept });
+            twins.push(Twin { uri, container: tab.accounts.container.get(), used: tab.more.used.get(), kept });
         }
         let close: Vec<Rc<Tab>> = tidy::duplicates(&twins).into_iter().map(|at| tabs[at].clone()).collect();
         if close.is_empty() {
@@ -81,7 +81,7 @@ impl Browser {
         let kept_awake = self.settings.borrow().never_sleeps(&address::host(&uri));
         // Closing would lose what was typed, and an extension's tab is not ours to close.
         let in_use = tab.edited.get() || tab.extension().is_some();
-        self.private || uri.is_empty() || tab.page().is_pinned() || self.on_screen(tab) || busy || kept_awake || in_use
+        !self.normal() || uri.is_empty() || tab.page().is_pinned() || self.on_screen(tab) || busy || kept_awake || in_use
     }
 
     /// Closes the tabs not used for `after` seconds into the archive. `now` is the archive's
@@ -94,7 +94,7 @@ impl Browser {
         let mut archived = 0;
         for tab in due.iter().map(|at| &tabs[*at]) {
             let (uri, title) = (tab.uri(), tab.page().title());
-            let stored = self.store.archive(&uri, &title, None, tab.more.workspace.get(), history::now(), tidy::ARCHIVE_SIZE);
+            let stored = self.store.archive(&uri, &title, tab.accounts.container.get(), tab.more.workspace.get(), history::now(), tidy::ARCHIVE_SIZE);
             // A tab that could not be noted stays open.
             if stored.is_ok() {
                 let listed = self.closed.borrow().len();
@@ -107,23 +107,21 @@ impl Browser {
         archived
     }
 
-    /// Opens an archived tab again where it was, in its workspace, and takes it out of the
-    /// archive. A private window has no workspaces, so its tabs come back in a normal one.
+    /// Opens an archived tab again where it was, in its workspace and container, and takes it out
+    /// of the archive. A private window has neither, so its tabs come back in a normal one.
     pub fn reopen_archived(self: &Rc<Self>, id: i64) {
         let Some(tab) = self.store.unarchive(id) else { return };
-        let window = if self.private { self.front_window().unwrap_or_else(|| self.open_window(false)) } else { self.clone() };
+        let window = if self.normal() { self.clone() } else { self.front().unwrap_or_else(|| self.open_window(false)) };
         window.show_workspace(tab.workspace);
         // In the new tab in front, if there is one: a workspace that was left empty has just got one.
-        match window.current().filter(|front| front.is_blank()) {
-            Some(blank) => blank.load(&tab.url),
-            None => window.open(&tab.url, true),
+        match window.current().filter(|front| front.is_blank() && front.view().is_none() && front.extension().is_none()) {
+            Some(blank) => {
+                window.set_container(&blank, tab.container);
+                blank.load(&tab.url);
+            }
+            None => window.open_in(tab.container, &tab.url, true),
         }
         window.present();
-    }
-
-    /// The window used last that is not private.
-    fn front_window(&self) -> Option<Rc<Browser>> {
-        self.windows.borrow().iter().rev().find(|window| !window.private).cloned()
     }
 }
 
@@ -166,6 +164,7 @@ fn row(browser: &Rc<Browser>, tab: &Archived, list: &gtk::ListBox, window: &adw:
     let mut detail = vec![shown.clone(), tidy::ago(tab.archived, history::now())];
     // Where it was says something only when there is more than one place.
     detail.extend(browser.workspaces.get(tab.workspace).filter(|_| browser.workspaces.all().len() > 1).map(|workspace| workspace.label().to_string()));
+    detail.extend(tab.container.and_then(|id| browser.containers().get(id)).map(|container| container.label().to_string()));
     let address = gtk::Label::builder().label(detail.join(" · ")).xalign(0.0).ellipsize(pango::EllipsizeMode::Middle).css_classes(["address"]).build();
     let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
     text.append(&name);

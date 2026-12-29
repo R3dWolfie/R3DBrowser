@@ -180,6 +180,7 @@ impl Browser {
             let marks = &self.accounts.containers;
             marks.used.set(marks.used.get() || container.is_some());
             self.mark_soon();
+            self.mark_row(tab);
             self.show_container();
             self.save_soon();
         }
@@ -227,13 +228,15 @@ impl Browser {
         if self.accounts.containers.used.get() {
             self.mark_soon();
             self.show_container();
+            let tabs = self.all.borrow().clone();
+            tabs.iter().for_each(|tab| self.mark_row(tab));
         }
     }
 
     // ---- What shows a tab's container ----
 
     /// Sets the lines on the tabs of the tab bar in a moment.
-    fn mark_soon(self: &Rc<Self>) {
+    pub fn mark_soon(self: &Rc<Self>) {
         let marks = &self.accounts.containers;
         if !marks.used.get() || marks.queued.replace(true) {
             return;
@@ -523,7 +526,7 @@ impl Browser {
     }
 
     /// "Reopen in Container" for the tab menu.
-    fn add_container_menu(&self, tab: &Tab, menu: &gio::Menu) {
+    pub fn add_container_menu(&self, tab: &Tab, menu: &gio::Menu) {
         if self.private || tab.extension().is_some() {
             return;
         }

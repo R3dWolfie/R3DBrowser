@@ -203,12 +203,15 @@ impl Browser {
         self.windows.borrow().iter().find(|window| std::ptr::eq(&***window, self)).cloned()
     }
 
-    /// A tab was added to this window: it is in the workspace on screen, and in the group of the
-    /// tab it was opened from.
-    pub fn born(&self, tab: &Rc<Tab>, parent: Option<&adw::TabPage>) {
+    /// A tab was added to this window: it is in the workspace on screen, and in the group and the
+    /// container of the tab it was opened from.
+    pub fn born(self: &Rc<Self>, tab: &Rc<Tab>, parent: Option<&adw::TabPage>) {
         tab.more.workspace.set(self.workspace());
         tab.more.used.set(self.now());
-        let group = parent.and_then(|parent| self.tab_of(parent)).filter(|parent| self.in_view(parent)).and_then(|parent| parent.more.group.get());
+        let parent = parent.and_then(|parent| self.tab_of(parent));
+        // A tab opened from a tab in a container stays in it.
+        self.set_container(tab, parent.as_ref().and_then(|parent| parent.accounts.container.get()));
+        let group = parent.filter(|parent| self.in_view(parent)).and_then(|parent| parent.more.group.get());
         tab.more.group.set(group);
         if group.is_some() {
             self.mark_tab(tab);
@@ -221,7 +224,7 @@ impl Browser {
         let Some(tab) = self.tab_of(page) else { return };
         self.split_closing(&tab);
         if !tab.is_blank() && tab.extension().is_none() {
-            self.closed.borrow_mut().push(tab.uri());
+            self.closed.borrow_mut().push((tab.uri(), tab.accounts.container.get()));
         }
     }
 

@@ -245,6 +245,7 @@ impl Browser {
             glib::idle_add_local_once(move || {
                 this.mark_splits();
                 this.show_selection();
+                this.mark_soon();
             });
         }));
     }
@@ -304,6 +305,8 @@ impl Browser {
             let settings = self.settings.borrow();
             (settings.vertical_tabs, settings.sidebar_collapsed, settings.sidebar_width)
         };
+        // An app has no tabs to lay out. Its bar shows by itself while a page has opened another.
+        let vertical = vertical && !self.is_app();
         let full = self.layout.full.get();
         let strip = self.strip();
         // Whichever is not shown is cut off from the tabs, so it costs nothing with many of them.
@@ -332,6 +335,13 @@ impl Browser {
         self.save_settings();
         let windows = self.windows.borrow().clone();
         windows.iter().for_each(|window| window.apply_tab_layout());
+    }
+
+    /// This window has become the window of an app, before its page is there: it has no
+    /// workspaces, and its tabs are never at the side.
+    pub fn laid_out_as_app(self: &Rc<Self>) {
+        self.leave_workspaces();
+        self.apply_tab_layout();
     }
 
     pub fn toggle_sidebar(self: &Rc<Self>) {
@@ -373,6 +383,7 @@ impl Browser {
         }
         self.tab_menu.set_tab(Some(&tab));
         self.fill_tab_menu(&tab);
+        self.add_container_menu(&tab, self.tab_menu.model());
         let parts = self.parts();
         let point = gtk::graphene::Point::new(x as f32, y as f32);
         let point = widget.compute_point(&parts.sidebar.root, &point).unwrap_or(point);
@@ -407,7 +418,7 @@ impl Host for Browser {
             picked: self.in_selection(&tab),
             group: tab.more.group.get().and_then(|id| Browser::group(self, id)).map(|group| group.0),
             split: self.split_side(&tab).map(|side| (side, self.on_screen(&tab))),
-            container: None,
+            container: self.container_of(&tab).map(|container| container.class()),
         }
     }
 
@@ -420,7 +431,7 @@ impl Host for Browser {
     }
 
     fn has_workspaces(&self) -> bool {
-        !self.private
+        self.normal()
     }
 
     fn toggle_group_collapsed(&self, id: u32) {
@@ -615,9 +626,17 @@ mod tests {
             browser.show_workspace(work.id);
             assert_eq!((browser.tabs.n_pages(), browser.workspace()), (1, work.id));
             until("the tab that moved is in front of its workspace", || is_front(&tabs[1]) && shown(&tabs[1]) && !shown(&tabs[3])).await;
-            let fifth = browser.add_tab(&format!("{site}/5"), None);
+            // Its new tabs open in the container it has, and a tab opened from one of them stays there.
+            let personal = browser.containers().all()[0].id;
+            browser.workspaces.edit(work.id, |work| work.container = Some(personal)).unwrap();
+            browser.open(&format!("{site}/5"), false);
+            let fifth = browser.all.borrow().last().unwrap().clone();
             fifth.page().set_title("Tab /5");
-            assert_eq!(fifth.more.workspace.get(), work.id);
+            assert_eq!((fifth.more.workspace.get(), fifth.accounts.container.get()), (work.id, Some(personal)));
+            let beside = browser.add_tab("", Some(fifth.page()));
+            assert_eq!(beside.accounts.container.get(), Some(personal));
+            browser.close_page(beside.page());
+            until("the tab opened beside it is closed", || browser.tabs.n_pages() == 2).await;
             run("next-workspace");
             until("the first workspace is back as it was", || titles(&browser) == "2 0 3" && is_front(&tabs[3]) && shown(&tabs[3]) && !shown(&tabs[1])).await;
             assert_eq!(browser.all_pages().len(), 5);
@@ -628,7 +647,7 @@ mod tests {
             assert_eq!(paths, ["/2", "/0", "/3", "/1", "/5"]);
             assert_eq!((kept.front, kept.groups.len(), kept.groups[0].name.as_str()), (2, 1, "Work"));
             assert!(kept.tabs[..3].iter().all(|tab| tab.group == Some(group) && tab.workspace == browser.workspace()));
-            assert_eq!(kept.tabs[3..].iter().map(|tab| (tab.workspace == work.id, tab.front, tab.group)).collect::<Vec<_>>(), [(true, true, None), (true, false, None)]);
+            assert_eq!(kept.tabs[3..].iter().map(|tab| (tab.workspace == work.id, tab.front, tab.group, tab.container)).collect::<Vec<_>>(), [(true, true, None, None), (true, false, None, Some(personal))]);
             browser.save_tabs();
             let saved = browser.saved_tabs();
             assert_eq!((saved.len(), saved[0].tabs.len(), saved[0].tabs[3].workspace, saved[0].groups.len()), (1, 5, work.id, 1));
@@ -666,7 +685,11 @@ mod tests {
             let was_at_work = list.iter().find(|tab| tab.workspace == work.id && tab.url.ends_with("/1")).unwrap();
             browser.reopen_archived(was_at_work.id);
             until("an archived tab comes back in its workspace", || browser.workspace() == work.id && front().uri().ends_with("/1") && shown(&front())).await;
-            assert_eq!(browser.store.archived().unwrap().len(), 3);
+            let was_personal = browser.store.archived().unwrap().into_iter().find(|tab| tab.url.ends_with("/5")).unwrap();
+            assert_eq!(was_personal.container, Some(personal));
+            browser.reopen_archived(was_personal.id);
+            until("and one that was in a container comes back in it", || front().uri().ends_with("/5") && front().accounts.container.get() == Some(personal)).await;
+            assert_eq!(browser.store.archived().unwrap().len(), 2);
         });
         println!("tabs_are_laid_out_grouped_and_kept passed");
         std::process::exit(0); // WebKit does not let its thread, here the test's own, come to an end.

@@ -52,6 +52,14 @@ impl Browser {
         }
     }
 
+    /// Shows a tab's row in the sidebar as the tab is now, after a change that the tab's page
+    /// knows nothing of, such as its container.
+    pub fn mark_row(&self, tab: &Tab) {
+        if let (Some(sidebar), true) = (self.sidebar(), tab.has_page()) {
+            sidebar.update(tab.page());
+        }
+    }
+
     /// Starts a group with the targeted tabs and asks for its name.
     pub fn new_group(self: &Rc<Self>) {
         let tabs = self.targets();

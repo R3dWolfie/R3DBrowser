@@ -69,6 +69,16 @@ impl Browser {
         self.layout.spaces.current.get()
     }
 
+    /// The container that new tabs of the workspace on screen open in.
+    pub fn workspace_container(&self) -> Option<u32> {
+        self.workspaces.get(self.workspace())?.container
+    }
+
+    /// For a window that turns out to be an app's, which has no workspaces. It has no tab yet.
+    pub fn leave_workspaces(&self) {
+        self.layout.spaces.current.set(NONE);
+    }
+
     /// Whether a tab is in the workspace on screen, and so in the window's tab view.
     pub fn in_view(&self, tab: &Tab) -> bool {
         tab.more.workspace.get() == self.workspace()
@@ -235,7 +245,7 @@ impl Browser {
 
     /// Shows the tabs of another workspace. Those of the one left stay as they are.
     pub fn show_workspace(self: &Rc<Self>, workspace: u32) {
-        if self.private || workspace == self.workspace() || self.workspaces.get(workspace).is_none() {
+        if !self.normal() || workspace == self.workspace() || self.workspaces.get(workspace).is_none() {
             return;
         }
         self.leave_overview();
@@ -251,17 +261,17 @@ impl Browser {
 
     /// The workspace a window starts in, before it has a tab: the one of the window used last.
     fn start_workspace(&self) -> u32 {
-        if self.private {
+        if !self.normal() {
             return NONE;
         }
         let windows = self.windows.borrow();
-        let other = windows.iter().rev().find(|window| !window.private && !std::ptr::eq(&***window, self));
+        let other = windows.iter().rev().find(|window| window.normal() && !std::ptr::eq(&***window, self));
         other.map(|window| window.workspace()).filter(|id| self.workspaces.get(*id).is_some()).unwrap_or_else(|| self.workspaces.first())
     }
 
     /// Puts a window whose tabs are about to be restored into the workspace it was in.
     pub fn restore_workspace(&self, workspace: u32) {
-        if !self.private && self.tabs.n_pages() == 0 && self.workspaces.get(workspace).is_some() {
+        if self.normal() && self.tabs.n_pages() == 0 && self.workspaces.get(workspace).is_some() {
             self.layout.spaces.current.set(workspace);
         }
     }
@@ -269,7 +279,7 @@ impl Browser {
     /// The workspace a saved tab belongs in: its own, or the first one if that was deleted since.
     pub fn workspace_for(&self, saved: u32) -> u32 {
         match self.workspaces.get(saved) {
-            _ if self.private => NONE,
+            _ if !self.normal() => NONE,
             Some(_) => saved,
             None => self.workspaces.first(),
         }
@@ -302,7 +312,7 @@ impl Browser {
 
     /// Moves tabs to another workspace of this window, where they are the last ones.
     pub fn move_to_workspace(self: &Rc<Self>, tabs: &[Rc<Tab>], workspace: u32) {
-        let Some(to) = self.workspaces.get(workspace).filter(|_| !self.private) else { return };
+        let Some(to) = self.workspaces.get(workspace).filter(|_| self.normal()) else { return };
         let tabs: Vec<_> = tabs.iter().filter(|tab| self.in_view(tab) && workspace != self.workspace()).cloned().collect();
         if tabs.is_empty() {
             return;
@@ -341,7 +351,7 @@ impl Browser {
 
     /// A workspace is being deleted: its tabs here move to `keep`, or close.
     fn workspace_deleted(self: &Rc<Self>, workspace: u32, keep: Option<u32>) {
-        if self.private {
+        if !self.normal() {
             return;
         }
         if self.workspace() == workspace {
@@ -391,7 +401,7 @@ impl Browser {
         if let Some(sidebar) = self.sidebar() {
             sidebar.show_workspaces(&all, self.workspace());
         }
-        let wanted = !self.private && all.len() > 1;
+        let wanted = self.normal() && all.len() > 1;
         if wanted && self.layout.spaces.button.borrow().is_none() {
             let Some(header) = self.window().content().and_then(|content| find::<adw::HeaderBar>(&content)) else { return };
             let button = gtk::MenuButton::builder().css_classes(["flat", "workspace-button"]).build();
@@ -473,7 +483,7 @@ impl Browser {
     /// "Move to Workspace" for a tab's menu, if there is another workspace.
     pub fn add_workspace_menu(&self, menu: &gio::Menu, label: &str) {
         let others = gio::Menu::new();
-        for workspace in self.workspaces.all().iter().filter(|workspace| workspace.id != self.workspace() && !self.private) {
+        for workspace in self.workspaces.all().iter().filter(|workspace| workspace.id != self.workspace() && self.normal()) {
             let item = gio::MenuItem::new(Some(&workspace.label().replace('_', "__")), None);
             item.set_action_and_target_value(Some("win.move-to-workspace"), Some(&workspace.id.to_variant()));
             others.append_item(&item);
@@ -499,6 +509,9 @@ impl Browser {
         if self.private {
             return self.notify("Private windows have no workspaces", None);
         }
+        if !self.normal() {
+            return;
+        }
         match self.workspaces.add("") {
             Ok(workspace) => {
                 self.workspaces_changed();
@@ -512,7 +525,7 @@ impl Browser {
     /// The window for a workspace's name, picture and colour, and for deleting it. A window of
     /// its own: nothing drawn in the browser's window shows above a page.
     pub fn edit_workspace(self: &Rc<Self>, id: u32) {
-        let Some(workspace) = self.workspaces.get(id).filter(|_| !self.private) else { return };
+        let Some(workspace) = self.workspaces.get(id).filter(|_| self.normal()) else { return };
         let this = Rc::downgrade(self);
         let change = move |edit: &dyn Fn(&mut Workspace)| {
             let Some(this) = this.upgrade() else { return };
@@ -522,8 +535,32 @@ impl Browser {
             this.workspaces_changed();
         };
 
-        let editor = editors::workspace(&workspace, self.workspaces.all().len() < 2, move |edit| change(edit));
+        let change = Rc::new(change);
+        let editor = editors::workspace(&workspace, self.workspaces.all().len() < 2, clone!(
+            #[strong]
+            change,
+            move |edit| change(edit)
+        ));
         let (name, delete) = (editor.name, editor.delete);
+
+        // Where its new tabs open.
+        let containers = self.containers().all();
+        let mut names = vec!["No container".to_string()];
+        names.extend(containers.iter().map(|container| container.label().to_string()));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let at = workspace.container.and_then(|id| containers.iter().position(|container| container.id == id)).map_or(0, |at| at + 1);
+        let container = adw::ComboRow::builder().title("New tabs open in").model(&gtk::StringList::new(&names)).selected(at as u32).build();
+        container.connect_selected_notify(clone!(
+            #[strong]
+            change,
+            move |row| {
+                let chosen = (row.selected() as usize).checked_sub(1).and_then(|at| containers.get(at)).map(|container| container.id);
+                change(&|workspace| workspace.container = chosen);
+            }
+        ));
+        let tabs = adw::PreferencesGroup::new();
+        tabs.add(&container);
+        editor.content.insert_child_after(&tabs, Some(&editor.colors));
         let window = adw::Window::builder().transient_for(self.window()).modal(true).title("Workspace").default_width(400).resizable(false).content(&editor.root).build();
         closes_on_escape(&window);
 

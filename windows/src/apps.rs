@@ -490,6 +490,7 @@ impl Browser {
         let url = app.url.clone();
         self.accounts.app.replace(Some(app));
         self.accounts.app_title.replace(Some(title));
+        self.laid_out_as_app();
         self.open(&url, true);
     }
 

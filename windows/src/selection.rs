@@ -126,14 +126,15 @@ impl Browser {
         self.layout.closed_together.set((after, after.saturating_sub(before)));
     }
 
-    /// Reopens the tab closed last, or all of them if several were closed at once. Only the last
-    /// one loads now; the others do when they are looked at.
+    /// Reopens the tab closed last, or all of them if several were closed at once, each in the
+    /// container it was in. Only the last one loads now; the others do when they are looked at.
     pub fn reopen_closed(self: &Rc<Self>) {
         let (after, count) = self.layout.closed_together.take();
         let length = self.closed.borrow().len();
         let together = if count < 2 || length != after { 1 } else { count };
         let closed = self.closed.borrow_mut().split_off(length.saturating_sub(together));
-        let tabs: Vec<_> = closed.iter().map(|uri| self.add_tab(uri, None)).collect();
+        let tabs: Vec<_> = closed.iter().map(|(uri, _)| self.add_tab(uri, None)).collect();
+        tabs.iter().zip(&closed).for_each(|(tab, closed)| self.set_container(tab, closed.1));
         if let Some(last) = tabs.last() {
             self.select(last);
         }

@@ -179,6 +179,11 @@ impl Tab {
         self.page.set(page).expect("a tab has one page");
     }
 
+    /// Whether it is in a window yet.
+    pub fn has_page(&self) -> bool {
+        self.page.get().is_some()
+    }
+
     pub fn page(&self) -> &adw::TabPage {
         self.page.get().expect("set as soon as the tab is in the window")
     }
