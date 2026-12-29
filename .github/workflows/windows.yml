@@ -135,6 +135,12 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture cards_and_addresses_are_saved_and_filled
+      - name: Test that containers keep their cookies apart
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture containers_keep_their_cookies_apart
       - name: Build the sync server
         # As it is on Linux, for the next test alone. Nothing of it gets into the installer.
         working-directory: server

@@ -169,7 +169,7 @@ impl Browser {
         chip.root.set_visible(state.0.is_some());
         let mut room = 0;
         if let Some(container) = &state.0 {
-            chip.image.set_paintable(Some(&container.picture()));
+            chip.image.set_paintable(Some(&crate::containers::paintable(container)));
             chip.label.set_text(container.label());
             chip.root.add_css_class(&container.class());
             chip.root.set_tooltip_text(Some(&format!("This tab is in the container “{}”", container.label())));
@@ -313,7 +313,7 @@ impl Browser {
             gtk::Button::builder().child(&line).css_classes(["flat", "menu-item"]).build()
         };
         for container in self.app.containers.all() {
-            let button = entry(&container.image(16), container.label());
+            let button = entry(&crate::containers::image(&container, 16), container.label());
             button.set_tooltip_text(Some(&format!("New tab in {}", container.label())));
             let close = close.clone();
             button.connect_clicked(clone!(

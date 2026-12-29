@@ -147,6 +147,8 @@ pub struct Browser {
     pub tab_menu: TabMenu,
     /// Nothing done in this window is remembered.
     pub private: bool,
+    /// What shows containers, and what else accounts.rs keeps for a window.
+    pub accounts: crate::accounts::OfWindow,
     shared: Rc<Shared>,
     bar: Rc<UrlBar<Browser>>,
     /// The bookmarks as the menu lists them, and what is open on the account's other devices.
@@ -327,6 +329,7 @@ impl Browser {
             front: RefCell::default(),
             tab_menu: TabMenu::default(),
             private,
+            accounts: Default::default(),
             shared,
             bar,
             bookmarks,
@@ -353,6 +356,7 @@ impl Browser {
         browser.apply_theme();
         browser.connect(app);
         browser.connect_tabs();
+        browser.connect_containers();
         browser.connect_downloads();
         extensions::show_buttons(&browser);
         extensions::window_event(&browser, "windows.onCreated");
@@ -705,7 +709,7 @@ impl Browser {
         const OWN: &str = "banner > revealer > widget { background: var(--ink-200); color: var(--ink-800); }
             .page-area { color: var(--window-bg-color); }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
-        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN));
+        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::containers::css()));
         self.apply_dark_pages();
     }
 
@@ -915,6 +919,7 @@ impl Browser {
     /// A tab for a page that another page opened.
     pub fn adopt_page(self: &Rc<Self>, configuration: Ref, parent: &adw::TabPage) -> Rc<View> {
         let tab = self.add_tab("", Some(parent));
+        tab.accounts.container.set(self.tab_of(parent).and_then(|opener| opener.accounts.container.get()));
         let view = View::for_page(configuration, self.hwnd(), Rc::new(Link(Rc::downgrade(&tab))));
         tab.adopt(view.clone());
         self.tabs.set_selected_page(tab.page());
@@ -1510,6 +1515,7 @@ impl Browser {
         for kept in tabs {
             // It loads once it is looked at; until then the title is all there is to show.
             let tab = self.add_tab(&kept.uri, None);
+            self.set_container(&tab, kept.container);
             tab.page().set_title(&kept.title);
             self.tabs.set_page_pinned(tab.page(), kept.pinned);
         }
@@ -1524,7 +1530,7 @@ impl Browser {
         let pages = (0..self.tabs.n_pages()).map(|at| self.tabs.nth_page(at));
         let tabs: Vec<_> = pages.filter_map(|page| self.tab_of(&page)).filter(|tab| !tab.is_blank() && tab.extension().is_none()).collect();
         let front = self.current().and_then(|now| tabs.iter().position(|tab| Rc::ptr_eq(tab, &now))).unwrap_or(0);
-        let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned() };
+        let keep = |tab: &Rc<Tab>| Kept { uri: tab.uri(), title: tab.page().title().into(), pinned: tab.page().is_pinned(), container: tab.accounts.container.get() };
         (tabs.iter().map(keep).collect(), front as i32)
     }
 

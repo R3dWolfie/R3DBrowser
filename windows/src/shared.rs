@@ -24,6 +24,8 @@ pub struct Shared {
     pub store: Store,
     pub places: Rc<Places>,
     pub vault: OnceCell<Vault>,
+    /// The containers, and what else accounts.rs keeps for the whole browser.
+    pub accounts: crate::accounts::OfBrowser,
     /// Empty while no account is signed in.
     pub sync: crate::sync::Sync,
     pub engine: OnceCell<Engine>,
@@ -57,6 +59,8 @@ pub struct Kept {
     pub uri: String,
     pub title: String,
     pub pinned: bool,
+    /// The number of its container, if it is in one.
+    pub container: Option<u32>,
 }
 
 /// A window as it is kept: its tabs, and which one was in front.
@@ -79,6 +83,7 @@ impl Shared {
             store,
             places,
             vault: OnceCell::new(),
+            accounts: Default::default(),
             sync: Default::default(),
             engine: OnceCell::new(),
             extensions: Default::default(),
@@ -187,7 +192,7 @@ impl Shared {
 }
 
 fn written(windows: &[KeptWindow]) -> String {
-    let tab = |tab: &Kept| json!([tab.uri, tab.title, tab.pinned]);
+    let tab = |tab: &Kept| json!([tab.uri, tab.title, tab.pinned, tab.container]);
     let window = |(tabs, front): &KeptWindow| json!([tabs.iter().map(tab).collect::<Vec<_>>(), front]);
     json!({"windows": windows.iter().map(window).collect::<Vec<_>>()}).to_string()
 }
@@ -197,7 +202,7 @@ fn read(text: &str) -> Vec<KeptWindow> {
     let saved: Value = serde_json::from_str(text).unwrap_or_default();
     let windows = saved["windows"].as_array().cloned().unwrap_or_else(|| vec![saved]);
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    let tab = |tab: &Value| Kept { uri: text(&tab[0]), title: text(&tab[1]), pinned: tab[2] == true };
+    let tab = |tab: &Value| Kept { uri: text(&tab[0]), title: text(&tab[1]), pinned: tab[2] == true, container: tab[3].as_u64().map(|id| id as u32) };
     let window = |window: &Value| {
         let tabs: Vec<Kept> = window[0].as_array().into_iter().flatten().map(tab).filter(|tab| !tab.uri.is_empty()).collect();
         (tabs, window[1].as_i64().unwrap_or(0) as i32)
@@ -213,10 +218,11 @@ mod tests {
     fn windows_are_kept_and_old_files_understood() {
         let old = read(r#"[[["https://a.test/","A"],["https://b.test/","B"]],1]"#);
         assert_eq!((old.len(), old[0].1, old[0].0[1].title.as_str(), old[0].0[1].pinned), (1, 1, "B", false));
-        let kept = |uri: &str, pinned| Kept { uri: uri.into(), title: "T".into(), pinned };
+        let kept = |uri: &str, pinned| Kept { uri: uri.into(), title: "T".into(), pinned, container: pinned.then_some(3) };
         let two = read(&written(&[(vec![kept("https://a.test/", true)], 0), (vec![kept("https://b.test/", false), kept("https://c.test/", false)], 1)]));
         assert_eq!(two.iter().map(|(tabs, front)| (tabs.len(), *front)).collect::<Vec<_>>(), [(1, 0), (2, 1)]);
         assert!(two[0].0[0].pinned && !two[1].0[0].pinned);
+        assert_eq!((two[0].0[0].container, two[1].0[0].container, old[0].0[0].container), (Some(3), None, None));
         for broken in ["", "{}", "null", "[]", "[[],0]", r#"{"windows":[]}"#, r#"{"windows":[[[],0]]}"#, "[[[1,2]],\"x\"]"] {
             assert!(read(broken).is_empty(), "{broken}");
         }

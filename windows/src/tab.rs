@@ -30,6 +30,8 @@ pub struct Tab {
     window: RefCell<Weak<Browser>>,
     /// What it remembers for filling in logins. Before `stack`, which its lists hang on.
     pub forms: autofill::State,
+    /// Its container, and what else accounts.rs keeps for a tab.
+    pub accounts: crate::accounts::OfTab,
     page: OnceCell<adw::TabPage>,
     pub stack: gtk::Stack,
     /// Empty; marks where in the window WebKit's own window belongs.
@@ -71,6 +73,7 @@ impl Tab {
             here: RefCell::default(),
             window: RefCell::new(Rc::downgrade(browser)),
             forms: autofill::State::default(),
+            accounts: Default::default(),
             page: OnceCell::new(),
             stack,
             area,
@@ -244,7 +247,7 @@ impl Tab {
         self.failed.set(false);
         let Some(browser) = self.browser() else { return };
         let view = self.view().unwrap_or_else(|| {
-            let view = View::new(browser.engine(), browser.private, browser.hwnd(), Rc::new(Link(Rc::downgrade(self))));
+            let view = browser.view_for(self, Rc::new(Link(Rc::downgrade(self))));
             self.put(view.clone(), true);
             extensions::observe(&browser, self, &view);
             view

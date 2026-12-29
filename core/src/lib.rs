@@ -4,6 +4,7 @@ pub mod address;
 pub mod autoplay;
 pub mod calls;
 pub mod consent;
+pub mod containers;
 pub mod crash;
 pub mod dark;
 pub mod elsewhere;

@@ -256,6 +256,8 @@ macro_rules! wk {
 pub mod extension;
 #[path = "webkit/sandbox.rs"]
 mod sandbox;
+#[path = "webkit/containers.rs"]
+mod containers;
 
 /// Has pages run in a container. What they load is WebKit, and GStreamer with its plugins.
 fn shut_in(folder: &Path) -> Result<(), String> {
@@ -1003,6 +1005,8 @@ pub struct Engine {
     preferences: Owned,
     /// The same with cookies and site data that are only ever in memory, while there is a private window.
     private: RefCell<Option<Owned>>,
+    /// The same with cookies and site data of their own, for the tabs of containers.
+    containers: containers::Stores,
     /// A page that another one opens gets the same as that one.
     contents: Rc<Contents>,
 }
@@ -1047,7 +1051,7 @@ impl Engine {
             lists: RefCell::default(),
             extensions: RefCell::default(),
         };
-        Self { configuration, store, context, preferences, private: RefCell::default(), contents: Rc::new(contents) }
+        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), contents: Rc::new(contents) }
     }
 
     fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: Ref) -> Owned {

@@ -143,6 +143,9 @@ pub fn open(browser: &Rc<Browser>, page_name: &str) {
         move |_| r3dbrowser_widgets::history_view::clear(&browser, || {})
     ));
     page.add(&privacy);
+    if !browser.private {
+        page.add(&crate::containers::settings_group(browser, &window));
+    }
 
     let memory = group("Memory");
     let now = SLEEP.iter().position(|time| time.1 == settings.sleep_minutes).unwrap_or(0);
