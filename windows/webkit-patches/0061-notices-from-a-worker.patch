@@ -1,0 +1,25 @@
+Sites can show notices from their service worker, as with WebKitGTK.
+
+Notices are built for Windows, but not ServiceWorkerRegistration.showNotification, getNotifications and the events
+notificationclick and notificationclose: they have a switch of their own, ENABLE_NOTIFICATION_EVENT, which is on for
+Cocoa, GTK and WPE and off for the others. Many sites use nothing else, as new Notification() does not exist in
+Chrome on Android. The code is the same on all systems; its preference, NotificationEventEnabled, follows the switch.
+
+Such a notice belongs to no page. It comes to the provider of WKNotificationManagerGetSharedServiceWorkerNotificationManager,
+which the browser sets.
+
+diff --git a/Source/WTF/wtf/PlatformEnableWin.h b/Source/WTF/wtf/PlatformEnableWin.h
+index 6159673..23baddc 100644
+--- a/Source/WTF/wtf/PlatformEnableWin.h
++++ b/Source/WTF/wtf/PlatformEnableWin.h
+@@ -44,6 +44,10 @@
+ #define ENABLE_GEOLOCATION 1
+ #endif
+ 
++#if !defined(ENABLE_NOTIFICATION_EVENT) && ENABLE(NOTIFICATIONS)
++#define ENABLE_NOTIFICATION_EVENT 1
++#endif
++
+ #if !defined(ENABLE_OPENTYPE_MATH)
+ #define ENABLE_OPENTYPE_MATH 1
+ #endif
