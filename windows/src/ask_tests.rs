@@ -187,7 +187,9 @@ fn sites_show_notices() {
 
         ask_page(&browser, "notice('Last', ''); return ''").await;
         until("one more is out", || notices::out() == ["Last"]).await;
-        browser.close_page(first.page());
+        let page = first.page().clone();
+        drop(first); // Its page is there as long as somebody holds on to it.
+        browser.close_page(&page);
         until("it goes with its page", || notices::out().is_empty()).await;
         pause(300).await;
         app.quit();
