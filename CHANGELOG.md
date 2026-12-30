@@ -5,7 +5,9 @@ release whose number is higher than its own.
 
 ## 0.4.0 (30 December 2026)
 
-Windows and Linux match with this version. What the Linux version had and the Windows version did not:
+The Windows version catches up with this one: it has nearly all that the Linux version has. Not there yet: video
+calls, camera, microphone, location and notifications for sites, game controllers, sending whole folders to a
+site, and AI agents without a window. Netflix and others that need a licence open in another browser. New there:
 
 - Windows: tabs down the side, tab groups, workspaces, split view, several tabs selected at once, an overview of
   all tabs with pictures, tabs put away when they were not used for long, and a hint at tabs that are open twice.
