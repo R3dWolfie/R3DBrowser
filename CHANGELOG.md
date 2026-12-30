@@ -28,6 +28,7 @@ Windows and Linux match with this version. What the Linux version had and the Wi
 - Windows: pictures and files can be pasted into pages, and formatted text keeps its looks.
 - Windows: the menu of a right click in a page is the browser's own: open a link in a tab, a window or a private one,
   send it to another device, search with your search engine, copy a picture's address. It is dark in a dark theme.
+  The menu key and Shift+F10 open it, too.
 - Windows: the middle button or Ctrl opens a link in a tab behind, Shift in a window. The side buttons of a mouse and
   two fingers on a touchpad go back and forward.
 - Windows: bookmarks and history come along when you import from another browser.

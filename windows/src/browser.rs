@@ -23,10 +23,11 @@ use std::cell::{Cell, OnceCell, Ref as Borrowed, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, ReleaseCapture, SetFocus, VK_ESCAPE};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, ReleaseCapture, SetFocus, VK_APPS, VK_ESCAPE, VK_F10};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, MSG, SetForegroundWindow, SetWindowLongPtrW, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CLIPCHILDREN,
+    GWL_STYLE, GetClientRect, GetWindowLongPtrW, MSG, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, WM_KEYDOWN, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WS_CLIPCHILDREN,
 };
 
 struct Action {
@@ -1443,6 +1444,10 @@ impl Browser {
         if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
             return;
         }
+        let menu = message.wParam == usize::from(VK_APPS) || (message.wParam == usize::from(VK_F10) && keys::held(message.lParam) == gdk::ModifierType::SHIFT_MASK);
+        if menu {
+            return self.page_menu_by_key();
+        }
         let display = WidgetExt::display(&self.window);
         let with = |held| display.translate_key(message.wParam as u32, held, 0).map(|(key, ..)| key);
         let Some(key) = with(gdk::ModifierType::empty()) else { return };
@@ -1460,6 +1465,36 @@ impl Browser {
                 toolbar::press::<Shared>(&this, &this, key, held);
             });
         }
+    }
+
+    /// The menu of the page by the keyboard: a right click on what is selected or has the focus.
+    fn page_menu_by_key(&self) {
+        let Some(view) = self.current().filter(|tab| !tab.failed()).and_then(|tab| tab.front_view()) else { return };
+        // As shares of the page, whatever its zoom.
+        let place = "let left = 0, top = 0, inside = window, focused = document.activeElement;
+            for (let frame; (frame = focused?.contentWindow) && focused.contentDocument; focused = focused.contentDocument.activeElement, inside = frame) {
+                const box = focused.getBoundingClientRect(); left += box.left; top += box.top;
+            }
+            const selected = inside.getSelection();
+            const box = /^(INPUT|TEXTAREA|SELECT)$/.test(focused?.tagName) || !selected?.rangeCount || selected.isCollapsed
+                ? (focused && focused !== inside.document.body ? focused.getBoundingClientRect() : { left: 8, top: 8, width: 0, height: 0 })
+                : selected.getRangeAt(0).getClientRects()[0] ?? { left: 8, top: 8, width: 0, height: 0 };
+            const share = (at, size) => Math.min(Math.max(at / size, 0.001), 0.999);
+            return share(left + box.left + Math.min(8, box.width / 2), innerWidth) + ' ' + share(top + box.top + box.height / 2, innerHeight)";
+        let window = view.window();
+        view.call(place, &[], move |said| {
+            let Some(said) = said else { return };
+            let mut shares = said.split(' ').filter_map(|share| share.parse::<f64>().ok());
+            let (Some(across), Some(down)) = (shares.next(), shares.next()) else { return };
+            // SAFETY: the messages carry only numbers, and to a window that is gone they do nothing.
+            unsafe {
+                let mut size: RECT = std::mem::zeroed();
+                GetClientRect(window, &mut size);
+                let (x, y) = ((across * f64::from(size.right)) as LPARAM, (down * f64::from(size.bottom)) as LPARAM);
+                PostMessageW(window, WM_RBUTTONDOWN, 2, y << 16 | x); // MK_RBUTTON
+                PostMessageW(window, WM_RBUTTONUP, 0, y << 16 | x);
+            }
+        });
     }
 
     /// A line that an extension wants the user to see.
