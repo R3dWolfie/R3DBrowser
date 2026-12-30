@@ -4,7 +4,7 @@ use crate::browser::Browser;
 use crate::covers;
 use crate::tab::Tab;
 use crate::webkit::extension::{self, Stage};
-use crate::webkit::{Answer, Cancel, Events, Frame, Going, Progress, Question, Ref, SiteRules, Unverified, View};
+use crate::webkit::{Answer, Cancel, Events, FilesWanted, Frame, Going, Progress, Question, Ref, SignIn, SiteRules, Unverified, View};
 use anyhow::{Context, Result};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -262,6 +262,66 @@ impl Events for Watch {
         self.inner.left_full_screen();
     }
 
+    fn broke_off(&self) {
+        self.inner.broke_off();
+    }
+
+    fn ended(&self) {
+        self.grant.settled();
+        self.grant.control.load_failed();
+        self.inner.ended();
+    }
+
+    fn over_link(&self, link: Option<&str>) {
+        self.inner.over_link(link);
+    }
+
+    fn swiped(&self, forward: bool) {
+        self.inner.swiped(forward);
+    }
+
+    fn found(&self, count: u32) {
+        self.inner.found(count);
+    }
+
+    /// The agent answers this as it does any other question of the page.
+    fn may_leave(&self, answer: Box<dyn FnOnce(bool)>) {
+        let question = Question::Confirm("Leave this page? What was typed there may be lost.".into());
+        self.grant.control.asked(Asked::new(question, Box::new(move |leave| answer(leave.is_some()))));
+    }
+
+    // What only the user can answer, or fill in: with nobody there it is refused.
+
+    fn asks(&self, asked: crate::webkit::asks::Asked) {
+        if !super::headless() {
+            self.inner.asks(asked);
+        }
+    }
+
+    fn sign_in(&self, to: SignIn) {
+        if !super::headless() {
+            self.inner.sign_in(to);
+        }
+    }
+
+    fn choose_files(&self, wanted: FilesWanted, answer: Box<dyn FnOnce(Vec<PathBuf>)>) {
+        if super::headless() { answer(vec![]) } else { self.inner.choose_files(wanted, answer) }
+    }
+
+    fn picker(&self, request: &str) {
+        if !super::headless() {
+            self.inner.picker(request);
+        }
+    }
+
+    fn gets_files(&self) -> bool {
+        self.inner.gets_files()
+    }
+
+    fn not_gotten(&self, why: &str) {
+        self.inner.not_gotten(why);
+    }
+
     fn download(&self, from: &str, suggested: &str, size: i64, cancel: Cancel) -> Option<(PathBuf, Rc<dyn Progress>)> {
         self.inner.download(from, suggested, size, cancel)
     }
@@ -336,5 +396,24 @@ impl shared::Page for Driven {
         let (said, heard) = futures_channel::oneshot::channel();
         self.view.call_in(Some(world), body, &[("request", &request)], move |answer| drop(said.send(answer)));
         heard.await.ok().flatten().context("The script gave no answer")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// What is left out here would be missing in a tab that an agent drives, and nobody would be told:
+    /// `Events` has an answer of its own for most of it.
+    #[test]
+    fn everything_a_page_tells_is_passed_on() {
+        let methods = |source: &str, start: &str| -> Vec<String> {
+            let body = source.split_once(start).expect(start).1.split_once("\n}\n").unwrap().0;
+            let named = body.lines().filter_map(|line| line.strip_prefix("    fn "));
+            named.map(|line| line.split('(').next().unwrap().to_string()).collect()
+        };
+        let source = |text: &str| text.replace("\r\n", "\n");
+        let told = methods(&source(include_str!("../webkit.rs")), "pub trait Events {");
+        let passed = methods(&source(include_str!("driver.rs")), "impl Events for Watch {");
+        let missing: Vec<_> = told.iter().filter(|name| !passed.contains(name)).collect();
+        assert!(told.len() > 30 && missing.is_empty(), "not passed on: {missing:?}");
     }
 }

@@ -4,7 +4,7 @@
 //! That interface changes without notice, so check them again when the build changes.
 use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char, c_int, c_longlong, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
@@ -197,6 +197,7 @@ api! {
     WKProtectionSpaceGetIsProxy(Ref) -> bool;
     WKProtectionSpaceGetReceivesCredentialSecurely(Ref) -> bool;
     WKOpenPanelParametersGetAllowsMultipleFiles(Ref) -> bool;
+    WKOpenPanelParametersGetAllowsDirectories(Ref) -> bool;
     WKOpenPanelParametersCopyAcceptedMIMETypes(Ref) -> Ref;
     WKOpenPanelParametersCopyAcceptedFileExtensions(Ref) -> Ref;
     WKOpenPanelResultListenerCancel(Ref);
@@ -270,6 +271,38 @@ api! {
     WKPageRunJavaScriptAlertResultListenerCall(Ref);
     WKPageRunJavaScriptConfirmResultListenerCall(Ref, bool);
     WKPageRunJavaScriptPromptResultListenerCall(Ref, Ref);
+    WKContextGetGeolocationManager(Ref) -> Ref;
+    WKGeolocationManagerSetProvider(Ref, *const c_void);
+    WKGeolocationManagerProviderDidChangePosition(Ref, Ref);
+    WKGeolocationManagerProviderDidFailToDeterminePosition(Ref);
+    WKGeolocationPositionCreate_b(f64, f64, f64, f64, bool, f64, bool, f64, bool, f64, bool, f64) -> Ref;
+    WKGeolocationPermissionRequestAllow(Ref);
+    WKGeolocationPermissionRequestDeny(Ref);
+    WKContextGetNotificationManager(Ref) -> Ref;
+    WKNotificationManagerGetSharedServiceWorkerNotificationManager() -> Ref;
+    WKNotificationManagerSetProvider(Ref, *const c_void);
+    WKNotificationManagerProviderDidShowNotification(Ref, u64);
+    WKNotificationManagerProviderDidClickNotification(Ref, u64);
+    WKNotificationManagerProviderDidCloseNotifications(Ref, Ref);
+    WKNotificationGetID(Ref) -> u64;
+    WKNotificationGetSecurityOrigin(Ref) -> Ref;
+    WKNotificationCopyTitle(Ref) -> Ref;
+    WKNotificationCopyBody(Ref) -> Ref;
+    WKNotificationCopyTag(Ref) -> Ref;
+    WKNotificationPermissionRequestAllow(Ref);
+    WKNotificationPermissionRequestDeny(Ref);
+    WKUInt64Create(u64) -> Ref;
+    WKUInt64GetValue(Ref) -> u64;
+    WKUserMediaPermissionRequestAllow(Ref, Ref, Ref);
+    WKUserMediaPermissionRequestDeny(Ref, u32);
+    WKUserMediaPermissionRequestRequiresCameraCapture(Ref) -> bool;
+    WKUserMediaPermissionRequestRequiresMicrophoneCapture(Ref) -> bool;
+    WKUserMediaPermissionRequestRequiresDisplayCapture(Ref) -> bool;
+    WKUserMediaPermissionRequestAudioDeviceUIDs(Ref) -> Ref;
+    WKUserMediaPermissionRequestVideoDeviceUIDs(Ref) -> Ref;
+    WKPageRequestStorageAccessConfirmResultListenerCall(Ref, bool);
+    WKQueryPermissionResultCallbackCompleteWithPrompt(Ref);
+    WKPageTryClose(Ref) -> bool;
 }
 
 static API: OnceLock<Api> = OnceLock::new();
@@ -278,7 +311,15 @@ static API: OnceLock<Api> = OnceLock::new();
 struct Newer {
     /// `WKWebsiteDataStoreAcceptCertificateForHost`, of our patch `0045`.
     accept_certificate: Option<unsafe extern "C" fn(Ref, Ref, *const u8, usize)>,
+    /// `WKPageStopMediaCapture`, of our patch `0060`.
+    stop_capture: Option<unsafe extern "C" fn(Ref)>,
+    /// `WKPageDrawPrintedPagesToPDF`, of our patch `0067`.
+    draw_pdf: Option<DrawPdf>,
 }
+
+/// Page, frame, the part of a sheet that is printed on, the margins around it from the top clockwise, the
+/// ranges of pages and how many there are, and who gets the file.
+type DrawPdf = unsafe extern "C" fn(Ref, Ref, PrintInfo, f32, f32, f32, f32, *const u32, usize, extern "C" fn(*const u8, usize, *mut c_void), *mut c_void);
 
 static NEWER: OnceLock<Newer> = OnceLock::new();
 
@@ -296,7 +337,11 @@ pub fn load(folder: &Path) -> Result<(), String> {
     let api = unsafe { Api::find(&library) }?;
     // SAFETY: the signature is that of `WKExtensionSupport.h`, where the function is there at all.
     let accept_certificate = unsafe { library.get(b"WKWebsiteDataStoreAcceptCertificateForHost\0") }.ok().map(|found| *found);
-    let _ = NEWER.set(Newer { accept_certificate });
+    // SAFETY: likewise, and `WKPagePrivate.h`.
+    let stop_capture = unsafe { library.get(b"WKPageStopMediaCapture\0") }.ok().map(|found| *found);
+    // SAFETY: the same.
+    let draw_pdf = unsafe { library.get(b"WKPageDrawPrintedPagesToPDF\0") }.ok().map(|found| *found);
+    let _ = NEWER.set(Newer { accept_certificate, stop_capture, draw_pdf });
     std::mem::forget(library); // WebKit's threads cannot be stopped, so it is never unloaded.
     API.set(api).map_err(|_| String::from("WebKit is already loaded"))?;
     // Without it pages are shown all the same, as they were before there was one.
@@ -331,6 +376,8 @@ mod agent;
 mod certificates;
 #[path = "webkit/containers.rs"]
 mod containers;
+#[path = "webkit/asks.rs"]
+pub mod asks;
 
 /// Has pages run in a container. What they load is WebKit, and GStreamer with its plugins.
 fn shut_in(folder: &Path) -> Result<(), String> {
@@ -437,21 +484,27 @@ struct UiClient {
     window_frame: extern "C" fn(Ref, Info) -> Rect,
     v0_after_frame: [Unused; 5],
     choose_files: extern "C" fn(Ref, Ref, Ref, Ref, Info),
-    v0_after_files: [Unused; 5],
+    asks_location: extern "C" fn(Ref, Ref, Ref, Ref, Info),
+    v0_after_location: [Unused; 4],
     print_frame: extern "C" fn(Ref, Ref, Info),
     v0_after_print: [Unused; 3],
     v1_before_over: [Unused; 2],
     mouse_over: extern "C" fn(Ref, Ref, u32, Ref, Info),
-    v1_after_over: [Unused; 9],
+    asks_notifications: extern "C" fn(Ref, Ref, Ref, Info),
+    v1_after_notifications: [Unused; 8],
     playing_audio_changed: extern "C" fn(Ref, Info),
-    v5_after_audio: [Unused; 6],
+    asks_capture: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
+    v5_after_capture: [Unused; 5],
     create_new_page: extern "C" fn(Ref, Ref, Ref, Ref, Info) -> Ref,
     run_alert: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
     run_confirm: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
     run_prompt: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Ref, Info),
     v6_after_prompt: Unused,
     before_unload: extern "C" fn(Ref, Ref, Ref, Ref, Info),
-    v7_to_v13: [Unused; 9],
+    v7_to_v11: [Unused; 7],
+    asks_cookies: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
+    v13_to_v17: [Unused; 4],
+    asks_state: extern "C" fn(Ref, Ref, Ref),
 }
 
 /// `WKPageFindClientV0`.
@@ -576,6 +629,8 @@ pub trait Events {
     }
     /// A site, or a proxy, wants a name and a password. Without an answer it gets none.
     fn sign_in(&self, _to: SignIn) {}
+    /// The page wants something that the user has to allow.
+    fn asks(&self, _asked: asks::Asked) {}
     /// A field for files was clicked.
     fn choose_files(&self, _wanted: FilesWanted, answer: Box<dyn FnOnce(Vec<PathBuf>)>) {
         answer(vec![]);
@@ -621,9 +676,9 @@ pub trait Events {
 }
 
 /// By their names in `UnifiedWebPreferences.yaml`: what WebKitGTK has on there and the Windows port off.
-/// Left out are those that need code which is built for neither, or for Linux alone: a canvas in a worker,
-/// whole folders for a site, cameras, and scrolling on a thread of its own.
-const ON: [&str; 27] = [
+/// Left out are those that need code which is built for neither, or for Linux alone, as scrolling on a thread of its
+/// own does. Whole folders for a site (`0064`) and canvases in workers (`0065`) are on in WebKit itself.
+const ON: [&str; 28] = [
     "EventHandlerDrivenSmoothKeyboardScrollingEnabled", // Space and the arrow keys glide, as the wheel does.
     "TabsToLinks",                                      // The Tab key goes to links too.
     "ShouldPrintBackgrounds",
@@ -651,7 +706,12 @@ const ON: [&str; 27] = [
     "CoreMathMLEnabled",
     "CSSFontVariantEmojiEnabled",
     "CSSTextTransformMathAutoEnabled",
+    "MediaDevicesEnabled", // Cameras and microphones, if this WebKit was built with them.
 ];
+
+/// The same the other way round. The screen is captured through a service of Linux desktops: here a page
+/// would ask the user for it and then get nothing.
+const OFF: [&str; 1] = ["ScreenCaptureEnabled"];
 
 /// An address a page is about to go to.
 pub struct Going<'a> {
@@ -728,6 +788,8 @@ impl Drop for SignIn {
 /// What a page takes into a field for files.
 pub struct FilesWanted {
     pub several: bool,
+    /// Whole folders, with everything in them, and no single files.
+    pub folders: bool,
     /// Such as "image/*" and "application/pdf".
     pub types: Vec<String>,
     /// Such as "docx", without a dot.
@@ -845,8 +907,29 @@ extern "C" fn sheet_drawn(pixels: *const u8, stride: u32, done: *mut c_void) {
     done(image.map(|image| (image, stride)));
 }
 
+/// Holds on to a world for as long as this program runs. WebKit gives up one that nobody holds, and does so
+/// right after a script has run there: what the script set a timer for then never comes.
+fn keep_world(name: &str) {
+    thread_local!(static KEPT: RefCell<HashSet<String>> = RefCell::default());
+    if KEPT.with_borrow_mut(|kept| !kept.contains(name) && kept.insert(name.into())) {
+        // A script holds its world. This one is never given to a page.
+        std::mem::forget(Owned(wk!(WKUserScriptCreateWithSourceInWorld(string("").0, AT_DOCUMENT_START, true, string(name).0))));
+    }
+}
+
+/// The bytes of a PDF, if it was made.
+type Pdf = Box<dyn FnOnce(Option<Vec<u8>>)>;
+
+extern "C" fn pdf_drawn(bytes: *const u8, length: usize, done: *mut c_void) {
+    // SAFETY: the pointer `View::pdf` made, which WebKit hands back exactly once, and as many bytes as it says.
+    let done = *unsafe { Box::from_raw(done.cast::<Pdf>()) };
+    done((!bytes.is_null() && length > 0).then(|| unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()));
+}
+
+/// Sound, or what the page uses of the camera and the like.
 extern "C" fn playing_audio_changed(_: Ref, info: Info) {
     changed(info);
+    asks::look_again(info);
 }
 
 /// Notes whether the page is loading, before anyone is told of it.
@@ -952,6 +1035,7 @@ extern "C" fn choose_files(_: Ref, _: Ref, parameters: Ref, listener: Ref, info:
     };
     let wanted = FilesWanted {
         several: wk!(WKOpenPanelParametersGetAllowsMultipleFiles(parameters)),
+        folders: wk!(WKOpenPanelParametersGetAllowsDirectories(parameters)),
         types: texts(wk!(WKOpenPanelParametersCopyAcceptedMIMETypes(parameters))),
         extensions: texts(wk!(WKOpenPanelParametersCopyAcceptedFileExtensions(parameters))).into_iter().map(|end| end.trim_start_matches('.').to_string()).collect(),
     };
@@ -1588,6 +1672,7 @@ impl Engine {
 
         let context = Owned(wk!(WKContextConfigurationCreate()));
         let context = Owned(wk!(WKContextCreateWithConfiguration(context.0)));
+        asks::serve(context.0);
         let scheme = string(extension::SCHEME);
         wk!(WKContextRegisterURLSchemeAsSecure(context.0, scheme.0));
         wk!(WKContextRegisterURLSchemeAsCORSEnabled(context.0, scheme.0));
@@ -1597,6 +1682,9 @@ impl Engine {
         // What WebKitGTK switches on and the Windows port does not, though the code is there.
         for feature in ON {
             wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, true, string(feature).0));
+        }
+        for feature in OFF {
+            wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, false, string(feature).0));
         }
         // Every window a page wants comes to `Events::new_page`, which holds back those nobody asked
         // for and says so. Off, WebKit would drop them without a word.
@@ -1649,6 +1737,12 @@ impl Engine {
             let content = content.unwrap_or_else(|| self.contents.add_private());
             Self::configure(&Self::passing_store(), &self.context, &self.preferences, content)
         }).0
+    }
+
+    /// Switches one of WebKit's own switches, by its name, for pages that are opened from then on.
+    #[cfg(test)]
+    pub fn pretend(&self, feature: &str, on: bool) {
+        wk!(WKPreferencesSetBoolValueForKeyForTesting(self.preferences.0, on, string(feature).0));
     }
 
     /// The size of text on pages that choose none, in pixels, and the smallest any page may show:
@@ -1917,7 +2011,7 @@ impl View {
         };
         wk!(WKPageSetPageNavigationClient(page, &navigation));
         let ui = UiClient {
-            version: 13,
+            version: 18,
             info,
             create_new_page_v0: null(),
             show_page: null(),
@@ -1932,21 +2026,27 @@ impl View {
             choose_files,
             #[cfg(test)]
             choose_files: chosen::choose,
-            v0_after_files: [null(); 5],
+            asks_location: asks::location,
+            v0_after_location: [null(); 4],
             print_frame,
             v0_after_print: [null(); 3],
             v1_before_over: [null(); 2],
             mouse_over,
-            v1_after_over: [null(); 9],
+            asks_notifications: asks::notifications,
+            v1_after_notifications: [null(); 8],
             playing_audio_changed,
-            v5_after_audio: [null(); 6],
+            asks_capture: asks::capture,
+            v5_after_capture: [null(); 5],
             create_new_page,
             run_alert,
             run_confirm,
             run_prompt,
             v6_after_prompt: null(),
             before_unload,
-            v7_to_v13: [null(); 9],
+            v7_to_v11: [null(); 7],
+            asks_cookies: asks::cookies,
+            v13_to_v17: [null(); 4],
+            asks_state: asks::state,
         };
         wk!(WKPageSetPageUIClient(page, &ui));
         wk!(WKPageSetPageFindClient(page, &FindClient { version: 0, info, found: matches, not_found: no_match, counted: matches }));
@@ -2063,6 +2163,7 @@ impl View {
         }
         let done = move |value: Option<Value>| done(value.and_then(|value| value.as_str().map(str::to_string)));
         let done = Box::into_raw(Box::new(Box::new(done) as Called)).cast();
+        world.into_iter().for_each(keep_world);
         match world {
             Some(world) => wk!(WKPageCallAsyncJavaScriptInWorld(self.page, string(body).0, named.0, string(world).0, done, called)),
             None => wk!(WKPageCallAsyncJavaScriptWithoutUserGesture(self.page, string(body).0, named.0, null(), done, called)),
@@ -2072,6 +2173,7 @@ impl View {
     /// Runs a script in a world, or in the page's own as if the page had it. What it declares stays
     /// there for the next one. Gives the value of its last statement, or why it failed.
     pub fn run_in(&self, world: Option<&str>, script: &str, done: impl FnOnce(Result<Value, String>) + 'static) {
+        world.into_iter().for_each(keep_world);
         let done = Box::into_raw(Box::new(Box::new(done) as Ran)).cast();
         wk!(WKPageEvaluateJavaScriptInWorld(self.page, string(script).0, string(world.unwrap_or_default()).0, done, ran));
     }
@@ -2128,6 +2230,12 @@ impl View {
     }
 
     /// What somebody could do from the page's process, and how many pages had no sandbox so far.
+    /// Asks the page whether it may be closed. Whether it may at once. If not, it closes later, also when it never answers.
+    #[cfg(test)]
+    pub fn try_close(&self) -> bool {
+        wk!(WKPageTryClose(self.page))
+    }
+
     #[cfg(test)]
     pub fn trespass(&self, file: &Path) -> (Vec<&'static str>, u32) {
         (sandbox::trespass(wk!(WKPageGetProcessIdentifier(self.page)), file), wk!(WKPageSandboxCountLeftOut()))
@@ -2150,6 +2258,20 @@ impl View {
         wk!(WKPageDrawPrintedPage(self.page, frame.0.0, PrintInfo::of(paper), number, width, height, sheet_drawn, done));
     }
 
+    /// Puts printed pages into a PDF in which text is text. A sheet is what is printed on, width and
+    /// height, and the margins around it, from the top clockwise, in points. Of `ranges` each is the
+    /// first page and the last, from 0, and none are all pages. `done` gets nothing if that leaves no
+    /// page. As with `lay_out`, the page stays laid out for paper until `end_printing`. Returns
+    /// false, and calls nobody, with a WebKit that cannot do it.
+    pub fn pdf(&self, frame: &Frame, area: (f64, f64), [top, right, bottom, left]: [f64; 4], ranges: &[(u32, u32)], done: impl FnOnce(Option<Vec<u8>>) + 'static) -> bool {
+        let Some(draw) = newer().draw_pdf else { return false };
+        let numbers: Vec<u32> = ranges.iter().flat_map(|(first, last)| [*first, *last]).collect();
+        let done = Box::into_raw(Box::new(Box::new(done) as Pdf)).cast();
+        // SAFETY: page and frame are alive, WebKit copies the numbers before it returns, and `done` is for `pdf_drawn`.
+        unsafe { draw(self.page, frame.0.0, PrintInfo::of(area), top as f32, right as f32, bottom as f32, left as f32, numbers.as_ptr(), ranges.len(), pdf_drawn, done) };
+        true
+    }
+
     pub fn end_printing(&self) {
         wk!(WKPageEndPrinting(self.page));
     }
@@ -2160,8 +2282,7 @@ impl View {
 
     /// Whether the page listens, watches, or shows the screen to someone.
     pub fn captures(&self) -> bool {
-        const DEVICES: u32 = 0b11_1111_1100; // kWKMediaHasActiveAudioCaptureDevice and those after it.
-        wk!(WKPageGetMediaState(self.page)) & DEVICES != 0
+        self.in_use() != Default::default()
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -2282,9 +2403,16 @@ pub mod chosen {
 
     thread_local! {
         static FILE: RefCell<String> = RefCell::default();
+        static FOLDERS: Cell<bool> = const { Cell::new(false) };
     }
 
-    pub extern "C" fn choose(_: Ref, _: Ref, _: Ref, listener: Ref, _: Info) {
+    /// Whether the page asked for folders the last time.
+    pub fn asked_for_folders() -> bool {
+        FOLDERS.get()
+    }
+
+    pub extern "C" fn choose(_: Ref, _: Ref, parameters: Ref, listener: Ref, _: Info) {
+        FOLDERS.set(wk!(WKOpenPanelParametersGetAllowsDirectories(parameters)));
         let file = Owned(wk!(WKURLCreateWithUTF8CString(c_text(&FILE.with_borrow(String::clone)).as_ptr())));
         let (files, types) = (Owned(wk!(WKMutableArrayCreate())), Owned(wk!(WKMutableArrayCreate())));
         wk!(WKArrayAppendItem(files.0, file.0));
@@ -2294,8 +2422,12 @@ pub mod chosen {
     impl View {
         /// Has the page ask for a file, as if the user had clicked on its field, and gives it one.
         pub fn choose(&self, file: &str) {
+            self.choose_by("const field = document.createElement('input'); field.type = 'file'; field.id = 'chosen'; document.body.append(field); field.click();", file);
+        }
+
+        /// The same with any script that has the page ask.
+        pub fn choose_by(&self, ask: &str, file: &str) {
             FILE.set(file.into());
-            let ask = "const field = document.createElement('input'); field.type = 'file'; field.id = 'chosen'; document.body.append(field); field.click();";
             let done = Box::into_raw(Box::new(Box::new(|_| {}) as Called)).cast();
             let named = Owned(wk!(WKMutableDictionaryCreate()));
             wk!(WKPageCallAsyncJavaScript(self.page, string(ask).0, named.0, null(), done, called));
@@ -2332,7 +2464,10 @@ mod tests {
         assert_eq!(offset_of!(UiClient, create_new_page), (1 + 58) * word);
         assert_eq!(offset_of!(UiClient, run_prompt), (1 + 61) * word);
         assert_eq!((offset_of!(UiClient, mouse_over), offset_of!(UiClient, before_unload)), ((1 + 41) * word, (1 + 63) * word));
-        assert_eq!(size_of::<UiClient>(), (1 + 73) * word); // Version 13 ends with slot 72.
+        assert_eq!((offset_of!(UiClient, asks_location), offset_of!(UiClient, asks_notifications)), ((1 + 30) * word, (1 + 42) * word));
+        assert_eq!((offset_of!(UiClient, asks_capture), offset_of!(UiClient, asks_cookies)), ((1 + 52) * word, (1 + 71) * word));
+        assert_eq!(offset_of!(UiClient, asks_state), (1 + 76) * word);
+        assert_eq!(size_of::<UiClient>(), (1 + 77) * word); // Version 18 ends with slot 76.
         assert_eq!(offset_of!(NavigationClient, did_receive_challenge), (2 + 14) * word);
         assert_eq!(size_of::<NavigationClient>(), (2 + 27) * word);
         assert_eq!(size_of::<StateClient>(), (2 + 21) * word);

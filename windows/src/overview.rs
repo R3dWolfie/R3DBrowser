@@ -165,10 +165,13 @@ fn card(browser: &Rc<Browser>, tab: &Rc<Tab>) -> gtk::Widget {
         open.add_css_class(&group.class());
         open.set_tooltip_text(Some(&format!("{} ({})", page.title(), group.label())));
     }
-    // What the strip shows beside a title too: that it makes sound or is muted, and that it is pinned.
+    // What the strip shows beside a title too: that it uses the camera, makes sound or is muted, and that it is pinned.
     let marks = gtk::Box::builder().spacing(4).halign(gtk::Align::Start).valign(gtk::Align::Start).margin_top(6).margin_start(6).build();
     if page.is_pinned() {
         marks.append(&gtk::Image::builder().icon_name("view-pin-symbolic").tooltip_text("Pinned").build());
+    }
+    if let Some(icon) = info.in_use.icon() {
+        marks.append(&gtk::Image::builder().icon_name(icon).tooltip_text(info.in_use.words()).css_classes(["in-use"]).build());
     }
     if tab.is_muted() || tab.view().is_some_and(|view| view.plays_sound()) {
         let sound = gtk::Button::builder().icon_name(if tab.is_muted() { "audio-volume-muted-symbolic" } else { "audio-volume-high-symbolic" }).css_classes(["flat", "circular"]).build();

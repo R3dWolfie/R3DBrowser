@@ -1,0 +1,889 @@
+Pages get game controllers on Windows, as they do on the other systems (Gamepad API).
+
+The port had the API switched off and nothing behind it. Now the browser's process reads controllers through XInput:
+those of the Xbox and all that say they are one, up to four, with both sticks, all seventeen buttons, the triggers as
+far as they are pressed, and rumble. A page's process is in a sandbox (0027) and hears of it from the browser's, by the
+messages there are for it already. The dead zone of a stick is left to the page, as elsewhere.
+
+Only the page in front gets anything, the one that is seen in the window the user works in; of two side by side, the
+one with the keyboard. Controllers are read only while that page uses them: every 8 ms with one attached and twice a
+second without. That happens on a thread of its own, since Windows can take long to say that there is none. A page is
+told of a controller that was there before only once a button is pressed or a stick moved, and at once of a new one.
+
+The browser runs GLib's message loop and not WebKit's own, and RunLoop::Timer goes off in the latter only. So none is
+used for this. (This is so for every such timer in the browser's process: they have never gone off.)
+
+XInputGetStateEx, the hundredth function of xinput1_4.dll, tells of the button in the middle as well. Without it that
+button is never pressed.
+
+ENABLE_GAMEPAD is an option CMake remembers in a build tree that is kept: windows/build-webkit.py names it, too.
+
+To try it: a page such as hardwaretester.com/gamepad with an Xbox controller. Press A; pull the trigger half way; plug
+it out and in; go to another tab and to another program, where nothing may be read; the button for vibration.
+
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 20297af98..182d76869 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -48,6 +48,9 @@ list(APPEND WebKit_SOURCES
+ 
+     UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp
+ 
++    UIProcess/Gamepad/win/GamepadProviderWin.cpp
++    UIProcess/Gamepad/win/UIGamepadProviderWin.cpp
++
+     UIProcess/Inspector/win/InspectorResourceURLSchemeHandler.cpp
+     UIProcess/Inspector/win/WebInspectorUIProxyWin.cpp
+ 
+diff --git a/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp b/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp
+index f25202b1a..7d1c9ae60 100644
+--- a/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp
++++ b/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp
+@@ -259,7 +259,7 @@ bool defaultUnloadEventEnabled()
+ #if ENABLE(GAMEPAD)
+ bool defaultGamepadVibrationActuatorEnabled()
+ {
+-#if HAVE(WIDE_GAMECONTROLLER_SUPPORT) || ENABLE(WPE_PLATFORM) || PLATFORM(GTK)
++#if HAVE(WIDE_GAMECONTROLLER_SUPPORT) || ENABLE(WPE_PLATFORM) || PLATFORM(GTK) || PLATFORM(WIN)
+     return true;
+ #else
+     return false;
+diff --git a/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.cpp b/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.cpp
+index 3747e103b..437b0304c 100644
+--- a/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.cpp
++++ b/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.cpp
+@@ -100,7 +100,15 @@ void UIGamepadProvider::scheduleGamepadStateSync()
+         return;
+     }
+ 
++#if PLATFORM(WIN)
++    // The timer goes off only where WebKit's own message loop runs, which not every application has. It is there to
++    // send no more than that many updates, and GamepadProviderWin does not read more.
++    RunLoop::mainSingleton().dispatch([] {
++        UIGamepadProvider::singleton().gamepadSyncTimerFired();
++    });
++#else
+     m_gamepadSyncTimer.startOneShot(maximumGamepadUpdateInterval);
++#endif
+ }
+ 
+ void UIGamepadProvider::platformGamepadConnected(PlatformGamepad& gamepad, EventMakesGamepadsVisible eventVisibility)
+@@ -186,6 +194,14 @@ void UIGamepadProvider::processPoolStoppedUsingGamepads(WebProcessPool& pool)
+         platformStopMonitoringInput();
+ }
+ 
++#if PLATFORM(WIN)
++void UIGamepadProvider::processStartedUsingGamepads()
++{
++    if (m_isMonitoringGamepads)
++        platformStartMonitoringInput();
++}
++#endif
++
+ void UIGamepadProvider::viewBecameActive(WebPageProxy& page)
+ {
+     if (!m_processPoolsUsingGamepads.contains(page.configuration().processPool()))
+@@ -251,7 +267,7 @@ Vector<std::optional<GamepadData>> UIGamepadProvider::snapshotGamepads()
+     });
+ }
+ 
+-#if !PLATFORM(COCOA) && !(USE(MANETTE) && OS(LINUX)) && !USE(LIBWPE) && !ENABLE(WPE_PLATFORM)
++#if !PLATFORM(COCOA) && !(USE(MANETTE) && OS(LINUX)) && !USE(LIBWPE) && !ENABLE(WPE_PLATFORM) && !PLATFORM(WIN)
+ 
+ void UIGamepadProvider::platformSetDefaultGamepadProvider()
+ {
+@@ -272,7 +288,7 @@ void UIGamepadProvider::platformStartMonitoringInput()
+ {
+ }
+ 
+-#endif // !PLATFORM(COCOA) && !(USE(MANETTE) && OS(LINUX)) && !USE(LIBWPE) && !ENABLE(WPE_PLATFORM)
++#endif // !PLATFORM(COCOA) && !(USE(MANETTE) && OS(LINUX)) && !USE(LIBWPE) && !ENABLE(WPE_PLATFORM) && !PLATFORM(WIN)
+ 
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.h b/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.h
+index 8e30f66d8..bafdfd433 100644
+--- a/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.h
++++ b/Source/WebKit/UIProcess/Gamepad/UIGamepadProvider.h
+@@ -50,6 +50,9 @@ public:
+ 
+     void processPoolStartedUsingGamepads(WebProcessPool&);
+     void processPoolStoppedUsingGamepads(WebProcessPool&);
++#if PLATFORM(WIN)
++    void processStartedUsingGamepads();
++#endif
+ 
+     void viewBecameActive(WebPageProxy&);
+     void viewBecameInactive(WebPageProxy&);
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
+new file mode 100644
+index 000000000..033ab5510
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
+@@ -0,0 +1,469 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "GamepadProviderWin.h"
++
++#if ENABLE(GAMEPAD)
++
++#include "APIPageConfiguration.h"
++#include "UIGamepadProvider.h"
++#include "WebPageProxy.h"
++#include "WebProcessPool.h"
++#include "WebProcessProxy.h"
++#include <WebCore/GamepadEffectParameters.h>
++#include <WebCore/GamepadProviderClient.h>
++#include <WebCore/PlatformGamepad.h>
++#include <WebCore/SharedGamepadValue.h>
++#include <algorithm>
++#include <cmath>
++#include <windows.h>
++#include <xinput.h>
++#include <wtf/CompletionHandler.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/RunLoop.h>
++#include <wtf/TZoneMallocInlines.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++// As often as WebKit hands anything of a gamepad on to a page (maximumGamepadUpdateInterval in UIGamepadProvider.cpp).
++static constexpr Seconds readingInterval { 8_ms };
++// Asking for a controller that is not there takes Windows long, which is why one place is asked for at a time.
++static constexpr Seconds searchInterval { 500_ms };
++
++struct GamepadReading {
++    bool wasAsked { false };
++    bool isConnected { false };
++    XINPUT_STATE state { };
++};
++
++namespace {
++
++struct XInput {
++    using GetStateFunction = DWORD (WINAPI*)(DWORD, XINPUT_STATE*);
++    using SetStateFunction = DWORD (WINAPI*)(DWORD, XINPUT_VIBRATION*);
++
++    GetStateFunction getState { nullptr };
++    SetStateFunction setState { nullptr };
++
++    XInput()
++    {
++        // The first is part of Windows since 8, the second since Vista. The one of the DirectX of old is not looked for.
++        HMODULE library = ::LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
++        if (library) {
++            // XInputGetStateEx, which has a number and no name, also tells of the button in the middle.
++            getState = reinterpret_cast<GetStateFunction>(::GetProcAddress(library, MAKEINTRESOURCEA(100)));
++        } else
++            library = ::LoadLibraryExW(L"xinput9_1_0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
++        if (!library)
++            return;
++        if (!getState)
++            getState = reinterpret_cast<GetStateFunction>(::GetProcAddress(library, "XInputGetState"));
++        setState = reinterpret_cast<SetStateFunction>(::GetProcAddress(library, "XInputSetState"));
++    }
++};
++
++// XInputGetStateEx writes four bytes more than XInputGetState.
++struct ExtendedState {
++    XINPUT_STATE state { };
++    DWORD reserved { 0 };
++};
++
++} // namespace
++
++// Only on the queue.
++static const XInput& xInput()
++{
++    static NeverDestroyed<XInput> functions;
++    return functions.get();
++}
++
++static constexpr WORD guideButton = 0x0400;
++
++// The places of the buttons in https://www.w3.org/TR/gamepad/#dfn-standard-gamepad. The two triggers have no bit.
++static constexpr std::array<WORD, 17> buttonBits {
++    XINPUT_GAMEPAD_A,
++    XINPUT_GAMEPAD_B,
++    XINPUT_GAMEPAD_X,
++    XINPUT_GAMEPAD_Y,
++    XINPUT_GAMEPAD_LEFT_SHOULDER,
++    XINPUT_GAMEPAD_RIGHT_SHOULDER,
++    0,
++    0,
++    XINPUT_GAMEPAD_BACK,
++    XINPUT_GAMEPAD_START,
++    XINPUT_GAMEPAD_LEFT_THUMB,
++    XINPUT_GAMEPAD_RIGHT_THUMB,
++    XINPUT_GAMEPAD_DPAD_UP,
++    XINPUT_GAMEPAD_DPAD_DOWN,
++    XINPUT_GAMEPAD_DPAD_LEFT,
++    XINPUT_GAMEPAD_DPAD_RIGHT,
++    guideButton,
++};
++static constexpr size_t leftTrigger = 6;
++static constexpr size_t rightTrigger = 7;
++
++class PlatformGamepadWin final : public PlatformGamepad {
++    WTF_MAKE_TZONE_ALLOCATED(PlatformGamepadWin);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PlatformGamepadWin);
++public:
++    PlatformGamepadWin(unsigned controller, unsigned index, const XINPUT_STATE&);
++    virtual ~PlatformGamepadWin();
++
++    enum class Change : uint8_t { None, Some, ByTheUser };
++    Change update(const XINPUT_STATE&);
++
++    void playEffect(GamepadHapticEffectType, const GamepadEffectParameters&, CompletionHandler<void(bool)>&&) final;
++    void stopEffects(CompletionHandler<void()>&&) final;
++
++private:
++    const Vector<SharedGamepadValue>& axisValues() const LIFETIME_BOUND final { return m_axisValues; }
++    const Vector<SharedGamepadValue>& buttonValues() const LIFETIME_BOUND final { return m_buttonValues; }
++
++    Change set(const XINPUT_GAMEPAD&);
++    void setMotors(double strong, double weak);
++    void answerEffect(bool wasPlayed);
++
++    unsigned m_controller;
++    DWORD m_packetNumber;
++    Vector<SharedGamepadValue> m_axisValues;
++    Vector<SharedGamepadValue> m_buttonValues;
++    CompletionHandler<void(bool)> m_effectCompletionHandler;
++    // Counts them, so that what was to follow on one that was stopped does not come about.
++    unsigned m_effect { 0 };
++};
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(PlatformGamepadWin);
++
++PlatformGamepadWin::PlatformGamepadWin(unsigned controller, unsigned index, const XINPUT_STATE& state)
++    : PlatformGamepad(index)
++    , m_controller(controller)
++    , m_packetNumber(state.dwPacketNumber)
++    , m_axisValues(4)
++    , m_buttonValues(buttonBits.size())
++{
++    m_connectTime = MonotonicTime::now();
++    // XInput tells no names. This is what sites know from other browsers on Windows, and go by.
++    m_id = "Xbox 360 Controller (XInput STANDARD GAMEPAD)"_s;
++    m_mapping = "standard"_s;
++    m_supportedEffectTypes.add(GamepadHapticEffectType::DualRumble);
++    set(state.Gamepad);
++}
++
++PlatformGamepadWin::~PlatformGamepadWin()
++{
++    if (m_effectCompletionHandler)
++        stopEffects([] { });
++}
++
++auto PlatformGamepadWin::update(const XINPUT_STATE& state) -> Change
++{
++    if (std::exchange(m_packetNumber, state.dwPacketNumber) == state.dwPacketNumber)
++        return Change::None;
++    return set(state.Gamepad);
++}
++
++auto PlatformGamepadWin::set(const XINPUT_GAMEPAD& state) -> Change
++{
++    m_lastUpdateTime = MonotonicTime::now();
++
++    // A stick never lies quite still. What the page makes of that is its own affair, but it does not show it a gamepad.
++    bool isByTheUser = state.wButtons || state.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD || state.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
++
++    for (size_t i = 0; i < buttonBits.size(); ++i)
++        m_buttonValues[i].setValue(state.wButtons & buttonBits[i] ? 1 : 0);
++    m_buttonValues[leftTrigger].setValue(state.bLeftTrigger / 255.);
++    m_buttonValues[rightTrigger].setValue(state.bRightTrigger / 255.);
++
++    auto setAxis = [&](size_t axis, SHORT position, double direction) {
++        double value = position / (position < 0 ? 32768. : 32767.);
++        m_axisValues[axis].setValue(position ? value * direction : 0);
++        isByTheUser |= std::abs(value) > 0.5;
++    };
++    // Up is more for XInput, and less for a page.
++    setAxis(0, state.sThumbLX, 1);
++    setAxis(1, state.sThumbLY, -1);
++    setAxis(2, state.sThumbRX, 1);
++    setAxis(3, state.sThumbRY, -1);
++
++    return isByTheUser ? Change::ByTheUser : Change::Some;
++}
++
++void PlatformGamepadWin::playEffect(GamepadHapticEffectType type, const GamepadEffectParameters& parameters, CompletionHandler<void(bool)>&& completionHandler)
++{
++    if (!m_supportedEffectTypes.contains(type))
++        return completionHandler(false);
++
++    if (m_effectCompletionHandler)
++        stopEffects([] { });
++    m_effectCompletionHandler = WTF::move(completionHandler);
++
++    // The page's process keeps to these limits, too, but it is not to be relied on.
++    auto limited = [](double milliseconds) {
++        return milliseconds > 0 ? std::min(Seconds::fromMilliseconds(milliseconds), GamepadEffectParameters::maximumDuration) : 0_s;
++    };
++    GamepadProviderWin::dispatchAfter(limited(parameters.startDelay), [weakThis = WeakPtr { *this }, effect = m_effect, strong = parameters.strongMagnitude, weak = parameters.weakMagnitude, duration = limited(parameters.duration)] {
++        CheckedPtr gamepad = weakThis.get();
++        if (!gamepad || gamepad->m_effect != effect)
++            return;
++        gamepad->setMotors(strong, weak);
++        GamepadProviderWin::dispatchAfter(duration, [weakThis, effect] {
++            CheckedPtr gamepad = weakThis.get();
++            if (!gamepad || gamepad->m_effect != effect)
++                return;
++            gamepad->setMotors(0, 0);
++            gamepad->answerEffect(true);
++        });
++    });
++}
++
++void PlatformGamepadWin::stopEffects(CompletionHandler<void()>&& completionHandler)
++{
++    ++m_effect;
++    answerEffect(false);
++    setMotors(0, 0);
++    completionHandler();
++}
++
++void PlatformGamepadWin::answerEffect(bool wasPlayed)
++{
++    if (auto completionHandler = std::exchange(m_effectCompletionHandler, { }))
++        completionHandler(wasPlayed);
++}
++
++void PlatformGamepadWin::setMotors(double strong, double weak)
++{
++    auto speed = [](double magnitude) -> WORD {
++        return magnitude > 0 ? static_cast<WORD>(std::min(magnitude, 1.) * 0xFFFF) : 0;
++    };
++    GamepadProviderWin::singleton().dispatchToQueue([controller = m_controller, left = speed(strong), right = speed(weak)] {
++        XINPUT_VIBRATION vibration { left, right };
++        if (auto setState = xInput().setState)
++            setState(controller, &vibration);
++    });
++}
++
++GamepadProviderWin& GamepadProviderWin::singleton()
++{
++    static NeverDestroyed<GamepadProviderWin> provider;
++    return provider;
++}
++
++GamepadProviderWin::GamepadProviderWin() = default;
++
++GamepadProviderWin::~GamepadProviderWin() = default;
++
++WorkQueue& GamepadProviderWin::queue()
++{
++    // Not made before a page uses gamepads. Most never do.
++    if (!m_queue)
++        m_queue = WorkQueue::create("Gamepads"_s);
++    return *m_queue;
++}
++
++void GamepadProviderWin::dispatchToQueue(Function<void()>&& function)
++{
++    queue().dispatch(WTF::move(function));
++}
++
++void GamepadProviderWin::dispatchAfter(Seconds delay, Function<void()>&& function)
++{
++    singleton().queue().dispatchAfter(delay, [function = WTF::move(function)]() mutable {
++        RunLoop::mainSingleton().dispatch(WTF::move(function));
++    });
++}
++
++void GamepadProviderWin::startMonitoringGamepads(GamepadProviderClient& client)
++{
++    ASSERT(!m_clients.contains(client));
++    m_clients.add(client);
++    startMonitoringInput();
++}
++
++void GamepadProviderWin::stopMonitoringGamepads(GamepadProviderClient& client)
++{
++    ASSERT(m_clients.contains(client));
++    m_clients.remove(client);
++    if (!m_clients.computeIsEmpty())
++        return;
++
++    m_gamepadVector.clear();
++    for (auto& gamepad : m_gamepads)
++        gamepad = nullptr;
++    m_hasReadAll = false;
++}
++
++void GamepadProviderWin::startMonitoringInput()
++{
++    if (m_isReading || m_clients.computeIsEmpty())
++        return;
++
++    read(allControllers, 0_s);
++}
++
++void GamepadProviderWin::read(unsigned controllers, Seconds delay)
++{
++    ASSERT(!m_isReading);
++    m_isReading = true;
++    queue().dispatchAfter(delay, [controllers] {
++        std::array<GamepadReading, maximumControllers> readings;
++        for (unsigned i = 0; i < maximumControllers; ++i) {
++            if (!(controllers & (1 << i)))
++                continue;
++            readings[i].wasAsked = true;
++            ExtendedState extended;
++            if (auto getState = xInput().getState)
++                readings[i].isConnected = getState(i, &extended.state) == ERROR_SUCCESS;
++            readings[i].state = extended.state;
++        }
++        RunLoop::mainSingleton().dispatch([readings] {
++            GamepadProviderWin::singleton().didRead(readings);
++        });
++    });
++}
++
++void GamepadProviderWin::didRead(std::span<const GamepadReading> readings)
++{
++    m_isReading = false;
++    if (m_clients.computeIsEmpty())
++        return;
++
++    auto change = PlatformGamepadWin::Change::None;
++    for (unsigned i = 0; i < maximumControllers; ++i) {
++        auto& reading = readings[i];
++        if (!reading.wasAsked)
++            continue;
++        if (!reading.isConnected)
++            disconnect(i);
++        else if (auto& gamepad = m_gamepads[i])
++            change = std::max(change, gamepad->update(reading.state));
++        else
++            connect(reading, i);
++    }
++    m_hasReadAll = true;
++
++    if (change == PlatformGamepadWin::Change::ByTheUser)
++        setShouldMakeGamepadsVisibile();
++    if (change != PlatformGamepadWin::Change::None)
++        dispatchPlatformGamepadInputActivity();
++
++    readNext();
++}
++
++// Whether the page the user has in front of them uses gamepads.
++static bool isInputWanted()
++{
++    RefPtr page = UIGamepadProvider::singleton().platformWebPageProxyForGamepadInput();
++    if (!page)
++        return false;
++
++    bool isWanted = false;
++    Ref processPool = page->configuration().processPool();
++    page->forEachWebContentProcess([&](auto& process, auto) {
++        isWanted |= processPool->processUsesGamepads(process);
++    });
++    return isWanted;
++}
++
++void GamepadProviderWin::readNext()
++{
++    // It goes on when startMonitoringInput() is called again.
++    if (!isInputWanted())
++        return;
++
++    unsigned controllers = 0;
++    for (unsigned i = 0; i < maximumControllers; ++i) {
++        if (m_gamepads[i])
++            controllers |= 1 << i;
++    }
++    auto delay = controllers ? readingInterval : searchInterval;
++
++    auto now = MonotonicTime::now();
++    if (now + delay >= m_nextSearchTime) {
++        m_nextSearchTime = now + delay + searchInterval;
++        for (unsigned i = 0; i < maximumControllers; ++i) {
++            unsigned controller = m_nextControllerToSearch;
++            m_nextControllerToSearch = (controller + 1) % maximumControllers;
++            if (m_gamepads[controller])
++                continue;
++            controllers |= 1 << controller;
++            break;
++        }
++    }
++
++    read(controllers, delay);
++}
++
++void GamepadProviderWin::connect(const GamepadReading& reading, unsigned controller)
++{
++    // Pages count them in the order they came, without gaps.
++    unsigned index = 0;
++    while (index < m_gamepadVector.size() && m_gamepadVector[index])
++        ++index;
++    if (m_gamepadVector.size() <= index)
++        m_gamepadVector.grow(index + 1);
++
++    m_gamepads[controller] = makeUnique<PlatformGamepadWin>(controller, index, reading.state);
++    m_gamepadVector[index] = m_gamepads[controller].get();
++
++    // A page hears of one that was there before only once it is used.
++    auto eventVisibility = m_hasReadAll ? EventMakesGamepadsVisible::Yes : EventMakesGamepadsVisible::No;
++    for (Ref client : m_clients)
++        client->platformGamepadConnected(*m_gamepads[controller], eventVisibility);
++}
++
++void GamepadProviderWin::disconnect(unsigned controller)
++{
++    auto gamepad = std::exchange(m_gamepads[controller], nullptr);
++    if (!gamepad)
++        return;
++
++    gamepad->stopEffects([] { });
++    m_gamepadVector[gamepad->index()] = nullptr;
++    for (Ref client : m_clients)
++        client->platformGamepadDisconnected(*gamepad);
++}
++
++void GamepadProviderWin::playEffect(unsigned gamepadIndex, const String& gamepadID, GamepadHapticEffectType type, const GamepadEffectParameters& parameters, CompletionHandler<void(bool)>&& completionHandler)
++{
++    CheckedPtr gamepad = gamepadIndex < m_gamepadVector.size() ? m_gamepadVector[gamepadIndex].get() : nullptr;
++    if (!gamepad || gamepad->id() != gamepadID)
++        return completionHandler(false);
++
++    gamepad->playEffect(type, parameters, WTF::move(completionHandler));
++}
++
++void GamepadProviderWin::stopEffects(unsigned gamepadIndex, const String& gamepadID, CompletionHandler<void()>&& completionHandler)
++{
++    CheckedPtr gamepad = gamepadIndex < m_gamepadVector.size() ? m_gamepadVector[gamepadIndex].get() : nullptr;
++    if (!gamepad || gamepad->id() != gamepadID)
++        return completionHandler();
++
++    gamepad->stopEffects(WTF::move(completionHandler));
++}
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
+new file mode 100644
+index 000000000..5f01d4e1f
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
+@@ -0,0 +1,97 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(GAMEPAD)
++
++#include <WebCore/GamepadProvider.h>
++#include <array>
++#include <span>
++#include <wtf/Function.h>
++#include <wtf/MonotonicTime.h>
++#include <wtf/Vector.h>
++#include <wtf/WeakPtr.h>
++#include <wtf/WorkQueue.h>
++
++namespace WebKit {
++
++class PlatformGamepadWin;
++struct GamepadReading;
++
++// Controllers through XInput: those of the Xbox, and all that say they are one. There is nothing to wait for with
++// XInput, only to ask. So it is asked, on a thread of its own, for as long as the page in front uses gamepads and no
++// longer: every 8 ms with a controller, and twice a second without one.
++//
++// No RunLoop::Timer is used here. They go off only in RunLoop::run(), and an application may well run a message loop of
++// its own in place of that. What is dispatched to the run loop arrives in both.
++class GamepadProviderWin final : public WebCore::GamepadProvider {
++    WTF_MAKE_NONCOPYABLE(GamepadProviderWin);
++    friend class NeverDestroyed<GamepadProviderWin>;
++public:
++    static GamepadProviderWin& singleton();
++    virtual ~GamepadProviderWin();
++
++    // The page in front may have begun to use gamepads, or a page that uses them may have come to the front. When that
++    // is over is noticed here.
++    void startMonitoringInput();
++
++    // XInput is only called there.
++    void dispatchToQueue(Function<void()>&&);
++    // On the main thread.
++    static void dispatchAfter(Seconds, Function<void()>&&);
++
++private:
++    GamepadProviderWin();
++
++    WorkQueue& queue();
++
++    void startMonitoringGamepads(WebCore::GamepadProviderClient&) final;
++    void stopMonitoringGamepads(WebCore::GamepadProviderClient&) final;
++    const Vector<WeakPtr<WebCore::PlatformGamepad>>& platformGamepads() LIFETIME_BOUND final { return m_gamepadVector; }
++    void playEffect(unsigned, const String&, WebCore::GamepadHapticEffectType, const WebCore::GamepadEffectParameters&, CompletionHandler<void(bool)>&&) final;
++    void stopEffects(unsigned, const String&, CompletionHandler<void()>&&) final;
++
++    // XInput has four places for controllers. One bit stands for each.
++    static constexpr unsigned maximumControllers = 4;
++    static constexpr unsigned allControllers = (1 << maximumControllers) - 1;
++
++    void read(unsigned controllers, Seconds delay);
++    void didRead(std::span<const GamepadReading>);
++    void readNext();
++    void connect(const GamepadReading&, unsigned controller);
++    void disconnect(unsigned controller);
++
++    RefPtr<WorkQueue> m_queue;
++    std::array<std::unique_ptr<PlatformGamepadWin>, maximumControllers> m_gamepads;
++    Vector<WeakPtr<WebCore::PlatformGamepad>> m_gamepadVector;
++    MonotonicTime m_nextSearchTime;
++    unsigned m_nextControllerToSearch { 0 };
++    bool m_isReading { false };
++    bool m_hasReadAll { false };
++};
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/UIGamepadProviderWin.cpp b/Source/WebKit/UIProcess/Gamepad/win/UIGamepadProviderWin.cpp
+new file mode 100644
+index 000000000..3424dc4c5
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/UIGamepadProviderWin.cpp
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "UIGamepadProvider.h"
++
++#if ENABLE(GAMEPAD)
++
++#include "GamepadProviderWin.h"
++#include "WebPageProxy.h"
++#include "WebView.h"
++
++namespace WebKit {
++using namespace WebCore;
++
++void UIGamepadProvider::platformSetDefaultGamepadProvider()
++{
++    if (GamepadProvider::singleton().isMockGamepadProvider())
++        return;
++
++    GamepadProvider::setSharedProvider(GamepadProviderWin::singleton());
++}
++
++WebPageProxy* UIGamepadProvider::platformWebPageProxyForGamepadInput()
++{
++    return WebView::pageForGamepadInput();
++}
++
++void UIGamepadProvider::platformStopMonitoringInput()
++{
++    // The provider looks before each reading whether anybody wants it, and stops by itself.
++}
++
++void UIGamepadProvider::platformStartMonitoringInput()
++{
++    GamepadProviderWin::singleton().startMonitoringInput();
++}
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)
+diff --git a/Source/WebKit/UIProcess/WebProcessPool.cpp b/Source/WebKit/UIProcess/WebProcessPool.cpp
+index 6e30b2235..20e32b38a 100644
+--- a/Source/WebKit/UIProcess/WebProcessPool.cpp
++++ b/Source/WebKit/UIProcess/WebProcessPool.cpp
+@@ -2311,6 +2311,11 @@ void WebProcessPool::startedUsingGamepads(IPC::Connection& connection)
+     m_processesUsingGamepads.add(*proxy);
+ 
+     proxy->send(Messages::WebProcess::SetInitialGamepads(UIGamepadProvider::singleton().snapshotGamepads()), 0);
++
++#if PLATFORM(WIN)
++    // Controllers are read only while the page in front wants it, and this may be the process of that page.
++    UIGamepadProvider::singleton().processStartedUsingGamepads();
++#endif
+ }
+ 
+ void WebProcessPool::stoppedUsingGamepads(IPC::Connection& connection, CompletionHandler<void()>&& completionHandler)
+diff --git a/Source/WebKit/UIProcess/win/WebView.cpp b/Source/WebKit/UIProcess/win/WebView.cpp
+index 178f65e0f..d0c50cca6 100644
+--- a/Source/WebKit/UIProcess/win/WebView.cpp
++++ b/Source/WebKit/UIProcess/win/WebView.cpp
+@@ -33,6 +33,7 @@
+ #include "NativeWebKeyboardEvent.h"
+ #include "NativeWebMouseEvent.h"
+ #include "NativeWebWheelEvent.h"
++#include "UIGamepadProvider.h"
+ #include "WKAPICast.h"
+ #include "WebContextMenuProxyWin.h"
+ #include "WebEditCommandProxy.h"
+@@ -54,6 +55,7 @@
+ #include <WebCore/WindowMessageBroadcaster.h>
+ #include <array>
+ #include <commctrl.h>
++#include <string_view>
+ #include <wtf/FileSystem.h>
+ #include <wtf/SetForScope.h>
+ #include <wtf/SoftLinking.h>
+@@ -652,6 +654,7 @@ LRESULT WebView::onWindowPositionChangedEvent(HWND, UINT, WPARAM, LPARAM lParam,
+ LRESULT WebView::onSetFocusEvent(HWND, UINT, WPARAM, LPARAM lParam, bool& handled)
+ {
+     m_page->activityStateDidChange(ActivityState::IsFocused);
++    updateGamepadInput();
+     handled = true;
+     return 0;
+ }
+@@ -741,8 +744,44 @@ LRESULT WebView::onMenuCommand(HWND hWnd, UINT message, WPARAM wParam, LPARAM lP
+ void WebView::updateActiveState()
+ {
+     m_page->activityStateDidChange(ActivityState::WindowIsActive);
++    updateGamepadInput();
+ }
+ 
++void WebView::updateGamepadInput()
++{
++#if ENABLE(GAMEPAD)
++    // Also comes here once the window is shown, which is what a change of tabs is.
++    if (m_page == pageForGamepadInput())
++        UIGamepadProvider::singleton().viewBecameActive(*m_page);
++#endif
++}
++
++#if ENABLE(GAMEPAD)
++WebPageProxy* WebView::pageForGamepadInput()
++{
++    // There is none while another program is in front.
++    HWND activeWindow = ::GetActiveWindow();
++    if (!activeWindow)
++        return nullptr;
++
++    WebView* found = nullptr;
++    ::EnumChildWindows(activeWindow, [](HWND window, LPARAM parameter) -> BOOL {
++        std::array<WCHAR, 64> name;
++        int length = ::GetClassNameW(window, name.data(), name.size());
++        if (std::wstring_view(name.data(), length) != kWebKit2WebViewWindowClassName || !::IsWindowVisible(window))
++            return TRUE;
++
++        auto*& found = *reinterpret_cast<WebView**>(parameter);
++        auto* webView = fromWindow(window);
++        bool isFocused = webView && webView->isFocused();
++        if (!found || isFocused)
++            found = webView;
++        return !isFocused;
++    }, reinterpret_cast<LPARAM>(&found));
++    return found ? found->page() : nullptr;
++}
++#endif
++
+ void WebView::updateActiveStateSoon()
+ {
+     // This function is called while processing the WM_NCACTIVATE message.
+diff --git a/Source/WebKit/UIProcess/win/WebView.h b/Source/WebKit/UIProcess/win/WebView.h
+index 13d2d2642..7090671a8 100644
+--- a/Source/WebKit/UIProcess/win/WebView.h
++++ b/Source/WebKit/UIProcess/win/WebView.h
+@@ -90,6 +90,11 @@ public:
+ 
+     static WebView* fromWindow(HWND);
+ 
++#if ENABLE(GAMEPAD)
++    // The page that is seen in the window the user works in. Of several there, the one with the keyboard.
++    static WebPageProxy* pageForGamepadInput();
++#endif
++
+     // What the application shows for a field of the page (WebPickersWin.h). The answer gets what was chosen, or a null
+     // string when the application closed it.
+     using PickerAnswer = Function<void(const String& value)>;
+@@ -136,6 +141,7 @@ private:
+ 
+     void updateActiveState();
+     void updateActiveStateSoon();
++    void updateGamepadInput();
+ 
+     void initializeToolTipWindow();
+ 
+diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
+index 48a7fa371..fa6c68cb1 100644
+--- a/Source/cmake/OptionsWin.cmake
++++ b/Source/cmake/OptionsWin.cmake
+@@ -73,7 +73,7 @@ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_DEVICE_ORIENTATION PUBLIC OFF)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_DRAG_SUPPORT PUBLIC ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_FTL_JIT PUBLIC ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_FULLSCREEN_API PUBLIC ON)
+-WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_GAMEPAD PUBLIC OFF)
++WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_GAMEPAD PUBLIC ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_GEOLOCATION PUBLIC ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_LAYOUT_TESTS PUBLIC ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_MATHML PUBLIC ON)

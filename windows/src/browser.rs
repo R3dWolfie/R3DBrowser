@@ -100,6 +100,7 @@ const ACTIONS: &[Action] = &[
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
+    action("save-pdf", &[], |b| b.save_pdf()),
     action("install-app", &[], |b| b.install_app()),
     action("dark-site", &["<Ctrl><Alt>d"], |b| b.toggle_dark_site()),
     action("sync-now", &[], |b| b.sync_now()),
@@ -834,6 +835,8 @@ impl Browser {
         self.engine.get_or_init(|| {
             let engine = Engine::new(&self.data.join("webkit"));
             extensions::attach(self, &engine);
+            crate::location::attach();
+            crate::notices::attach(self);
             engine.set_scripts(self.scripts());
             self.restore_certificates(&engine);
             let settings = self.settings.borrow();
@@ -846,7 +849,10 @@ impl Browser {
                     this.notify(&format!("Could not set up the ad blocker: {why}"), None);
                 }
             };
-            if let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed) {
+            // Not for an agent's own browser: it would fetch and compile the lists at every start. As on Linux.
+            if !crate::agent::headless()
+                && let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed)
+            {
                 if settings.https_only {
                     blocker.set_https_only(true);
                 }
@@ -1860,6 +1866,11 @@ impl Host for Browser {
 
     fn toggle_bookmark(self: &Rc<Self>) {
         Browser::toggle_bookmark(self);
+    }
+
+    fn in_use(self: &Rc<Self>) -> (r3dbrowser_core::permissions::InUse, Option<Box<dyn Fn()>>) {
+        let Some(view) = self.current().and_then(|tab| tab.view()) else { return Default::default() };
+        (view.in_use(), view.stops_capture().map(|stop| Box::new(stop) as Box<dyn Fn()>))
     }
 
     fn identity_rows(self: &Rc<Self>, uri: &str, security: Security, content: &gtk::Box, popover: &gtk::Popover) {

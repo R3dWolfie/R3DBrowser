@@ -38,6 +38,7 @@ mod elsewhere;
 mod errors;
 mod gestures;
 mod panels;
+mod pdf;
 mod reader;
 pub use reader::SIZES as READER_SIZES;
 mod screenshot;
@@ -831,6 +832,9 @@ impl Browser {
             this.refresh()
         }));
         view.connect_is_playing_audio_notify(on!(|this, tab, _| this.tab_changed(&tab)));
+        view.connect_camera_capture_state_notify(on!(|this, tab, _| this.tab_changed(&tab)));
+        view.connect_microphone_capture_state_notify(on!(|this, tab, _| this.tab_changed(&tab)));
+        view.connect_display_capture_state_notify(on!(|this, tab, _| this.tab_changed(&tab)));
         view.connect_load_changed(on!(|this, tab, view, event| {
             match event {
                 LoadEvent::Started => {

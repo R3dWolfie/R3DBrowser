@@ -842,7 +842,16 @@ PDFs are `0018`. WebKit brings PDF.js and shows a PDF with it on Linux; the opti
 that for Windows too, and the patch finds its files, which `build-webkit.py` puts into
 `WebKit.resources/pdfjs`. Printing is `0019`: WebKit lays a page out for paper everywhere, but for Windows it
 had no way to draw the sheets. The browser asks for them one by one, as images of up to 300 dots per inch
-(`windows/src/print.rs`), so text in a printed PDF file cannot be selected.
+(`windows/src/print.rs`), so text in a PDF that is printed, as with "Microsoft Print to PDF", cannot be selected.
+
+Save as PDF makes the file in another way, `0067`: the page's process has Skia draw the printed pages into a PDF, as it
+does for WebKitGTK, and hands the file over in one piece (`windows/src/pdf.rs`). Skia's code for PDFs was in the build
+all along. `0068` has HarfBuzz take the glyphs that are used out of each font: without it whole fonts go into the file,
+and those that share a file (`.ttc`: Cambria, Yu Gothic, Microsoft YaHei) cannot be read by the programs that show it.
+`harfbuzz-subset.dll` came with vcpkg's HarfBuzz before, and nothing used it. GTK has loaded its own library of that name
+before WebKit is loaded into the browser's process; both have to have the five functions Skia calls. `0069` makes links
+in the PDF, which WebKitGTK's have not got. A message that carries shared memory or other bytes has to be
+listed in `Scripts/webkit/opaque_ipc_types.tracking.in`, or WebKit's build ends while it writes the code for its messages.
 
 Certificates are `0017`. curl gives LibreSSL the roots that are in Windows' store, and a new Windows
 has some two dozen; the rest of those it trusts come from Microsoft when Windows itself checks a chain.
@@ -881,6 +890,66 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0056`: a page could stand still for good after its tab was left and shown again on a busy computer, and clicks were
   lost with it, as the mouse waits for the page's next picture. The fault was in our own `0008`: a page that takes every
   second update was left out once and never served again. 0.3.0 has it.
+- `0060`: the browser can end what a page records (`WKPageStopMediaCapture`), for the button behind the lock. With an
+  engine without it there is only the icon that says so.
+- `0061`: sites can show notices from their service worker (`ENABLE_NOTIFICATION_EVENT`), which GTK has on. All else that
+  notices and the location take was there, but for the two ends outside of WebKit: `windows/src/notices.rs` shows
+  the notices and `windows/src/location.rs` asks Windows for the place.
+- `0063`: game controllers through XInput, read by the browser's process, on a thread of its own, and only while the page
+  in front uses them (`GamepadProviderWin`). Sites know them by the name other browsers on Windows give. With no
+  controller at hand, `cargo test -- --ignored pages_find_controllers` tells only that the functions are there;
+  `a_controller_in_your_hand` is for somebody who has one.
+- `0064`: whole folders for fields with `webkitdirectory`, and dropped ones. A page's process sees no files, so the network
+  process lists them for it, and only what the user gave the page. `windows/src/requests.rs` offers folders then.
+- `0065`: `OffscreenCanvas`, in workers too. Such a canvas is painted with the page, and gets its pictures through the
+  page's main thread one at a time. WebGL is there on the page and not in workers, as in WebKitGTK.
+- `0066`: the controllers of the PlayStation 4 and 5, through Raw Input, without rumble. The ones of the Switch would take
+  more: by cable they send nothing until they are talked to, and by Bluetooth their sticks have to be measured first.
+
+- `0062`: WebKit's own timers (`RunLoop::Timer`) go off in the browser's process. They are looked at in `RunLoop::run()`, and
+  GTK's loop runs in its place, so none ever had: what WebKit does there after a time (ending processes it keeps for
+  later, telling that a page does not answer, taking back the right to a camera) did not happen.
+
+### Cameras, microphones and recording
+
+`0057` and `0058`, with the options `ENABLE_MEDIA_STREAM` and `ENABLE_MEDIA_RECORDER`. WebRTC stays off, as `docs/CALLS.md`
+says why.
+
+**Who opens the devices.** A page's process is in an AppContainer without capabilities, and Windows gives such a process
+neither a camera nor a microphone. Giving the container the capabilities `webcam` and `microphone` would let every page's
+process reach them once it was taken over, without the question. So the graphics process opens them, as on the Mac, and
+hands on what comes out (`GPUProcess/win/RemoteMediaCaptureProxy.cpp`, `WebProcess/GPU/win/RemoteMediaCapture.cpp`):
+
+- The browser asks the graphics process which devices there are. A page's process is not told of any, nor what they
+  are called, until the person has said yes. On Linux it is the page's process that looks.
+- After a yes the browser tells the graphics process so, for that page's process and for camera and microphone apart
+  (`updateCaptureAccess`, which is WebKit's own), and it opens nothing for others.
+- That ends when none of the process's pages say any more that they capture, five seconds later. What still
+  runs then is stopped. So whatever records also shows in its tab.
+- What a page wants (size, rate, format) goes out of the sandbox as numbers and one name, not as text in GStreamer's language.
+- A camera's JPEG pictures are decoded in the page's process, and there is where everything else happens, by the code
+  that Linux uses. Its pipeline starts with an element of ours, `webkitremotecapturesrc`, in place of the camera's.
+- Pictures go over in shared memory, sound in the message itself. A page that is busy gets fewer pictures: four may be
+  on their way at most.
+
+What the devices can record is found by GStreamer's `mediafoundation` and `wasapi2`. Left out of the list are what a
+loudspeaker plays, which `wasapi2` offers as a microphone, and the second entry of a camera that DirectShow knows, too.
+
+**Recording** gives WebM with VP8 or VP9 and Opus. Windows has an encoder for H.264, but WebKit does not know how to drive
+it, so `isTypeSupported()` says no to it. A page that names no format gets WebM, where Linux would try MP4.
+
+**Recording the screen** is left out: on Linux it goes through the desktop's portal. Pages do not find `getDisplayMedia`.
+
+GStreamer needs `videorate`, `encoding`, `transcode`, `jpeg` and `jpegformat` for it, which build 3 has.
+
+### Checking a patch without Windows
+
+LLVM's compiler for Linux with the headers of [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) can check single files, which
+takes seconds and needs nothing of Microsoft's. CMake configures the Windows port with it, given libraries that are
+empty files. The target `x86_64-unknown-windows-itanium` with `-fms-extensions`, and `__MINGW32__` defined for the headers,
+says what `clang-cl` says of exported classes, too ("cannot be applied to member of 'dllexport' class"). Two things it
+finds that otherwise end a build after an hour: a variable taken out of one of GStreamer's libraries, which then cannot
+be loaded late (look for `dllimport` globals in the output of `-emit-llvm`), and a function that is used and in no file.
 
 ### The other way: cross-compiled on Linux
 

@@ -22,6 +22,7 @@ pub mod history;
 pub mod import;
 pub mod logins;
 pub mod page_menu;
+pub mod paper;
 pub mod passkeys;
 pub mod permissions;
 pub mod pip;

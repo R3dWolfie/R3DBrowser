@@ -39,7 +39,7 @@ impl Browser {
         self.in_order().into_iter().filter(|tab| tab.more.group.get() == Some(id)).collect()
     }
 
-    /// Shows what a tab is in besides its title: that it makes sound, or its group. The strip
+    /// Shows what a tab is in besides its title: that it uses the camera, makes sound, or its group. The strip
     /// on top has one small icon for it, the sidebar a row of its own.
     pub fn mark_tab(&self, tab: &Tab) {
         let page = tab.page();
@@ -47,15 +47,17 @@ impl Browser {
         let sound = tab.view().is_some_and(|view| view.plays_sound());
         let themed = |name: &str| Some(gio::ThemedIcon::new(name).upcast::<gio::Icon>());
         let controlled = tab.accounts.agent.controlled();
+        let in_use = tab.view().map(|view| view.in_use()).unwrap_or_default();
         let (icon, tip) = match &group {
             _ if controlled => (themed("input-keyboard-symbolic"), "An agent controls this tab".to_string()),
+            _ if in_use.icon().is_some() => (in_use.icon().and_then(themed), in_use.words()),
             _ if tab.is_muted() => (themed("audio-volume-muted-symbolic"), "Unmute tab".to_string()),
             _ if sound => (themed("audio-volume-high-symbolic"), "Mute tab".to_string()),
             Some(group) => (Some(dot(group.color).upcast()), group.label().to_string()),
             None => (None, String::new()),
         };
         page.set_indicator_icon(icon.as_ref());
-        page.set_indicator_activatable(!controlled && (tab.is_muted() || sound));
+        page.set_indicator_activatable(!controlled && in_use.icon().is_none() && (tab.is_muted() || sound));
         page.set_indicator_tooltip(&tip);
         if let Some(sidebar) = self.sidebar() {
             sidebar.update(page);

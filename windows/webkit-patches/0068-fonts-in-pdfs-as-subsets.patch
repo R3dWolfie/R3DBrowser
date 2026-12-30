@@ -1,0 +1,32 @@
+A PDF holds the glyphs of a font that it shows, and not the whole font.
+
+Without this Skia puts every font into a PDF as it is: half a megabyte for each cut of Segoe UI or Arial, many for one
+of Chinese, Japanese or Korean. And of the fonts that share a file, as Cambria, Yu Gothic, SimSun and Microsoft YaHei do
+(.ttc), it would put in the whole file, which programs that show PDFs do not know what to do with.
+
+Skia leaves that to HarfBuzz's library for subsets. vcpkg builds it with HarfBuzz itself, and harfbuzz-subset.dll has
+always been in our archive; it was only never used. If it is not found, the PDFs are as above, and the build goes on.
+
+In the browser's own process the library is GTK's, as with harfbuzz.dll: GTK has loaded one of that name before WebKit is.
+It has the five functions that are asked for here, and is of the same version.
+
+diff --git a/Source/ThirdParty/skia/CMakeLists.txt b/Source/ThirdParty/skia/CMakeLists.txt
+index b4f35b9..5ae768f 100644
+--- a/Source/ThirdParty/skia/CMakeLists.txt
++++ b/Source/ThirdParty/skia/CMakeLists.txt
+@@ -826,6 +826,15 @@ if (WIN32)
+         src/utils/win/SkDWriteGeometrySink.cpp
+         src/utils/win/SkHRESULT.cpp
+     )
++
++    # A PDF gets the glyphs of a font that it shows, and not the whole font. For fonts that share a
++    # file (.ttc) that is also the only way to get one of them into it. HarfBuzz comes with this library.
++    find_library(HarfBuzz_SUBSET_LIBRARY NAMES harfbuzz-subset)
++    if (HarfBuzz_SUBSET_LIBRARY)
++        message(STATUS "Fonts in PDFs are subsets, by ${HarfBuzz_SUBSET_LIBRARY}")
++        set_source_files_properties(src/pdf/SkPDFSubsetFont.cpp PROPERTIES COMPILE_DEFINITIONS SK_PDF_USE_HARFBUZZ_SUBSET)
++        target_link_libraries(Skia PRIVATE HarfBuzz::HarfBuzz "${HarfBuzz_SUBSET_LIBRARY}")
++    endif ()
+ else ()
+     target_sources(Skia PRIVATE
+         src/ports/SkFontHost_FreeType.cpp

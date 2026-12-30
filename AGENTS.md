@@ -88,7 +88,7 @@ each version hands its data directory in. Code that only one version can use sta
 | `core/src/address.rs` | What typed text stands for, and safe names for downloads |
 | `core/src/commands.rs` | Every command's name, label and default shortcuts, once for all versions. A version's own table says what each one runs |
 | `core/src/shortcuts.rs` | Reading key presses, and which command a shortcut belongs to |
-| `core/src/permissions.rs` | What a site was allowed or refused for good, as the settings list it |
+| `core/src/permissions.rs` | What sites ask the user for, in words, and what one was allowed or refused for good. Also the icon and words for what a page uses of the camera and the like |
 | `core/src/crash.rs` | Crash reports: what one holds, noting a panic, and reading the system's record of a crash (Windows' log, systemd's journal). `docs/CRASHES.md` |
 | `core/src/settings.rs` | `Settings` (settings.json) and the theme palette. On Linux, change only through `App::change` |
 | `core/src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
@@ -118,6 +118,7 @@ each version hands its data directory in. Code that only one version can use sta
 | `widgets/src/prefs.rs`, `prefs_groups.rs` | The settings window with its sidebar and search, its rows, and the groups of the General and Appearance pages that all versions have alike. `prefs::Host` is what they ask of a version |
 | `widgets/src/shortcuts.rs` | The Shortcuts page of the settings |
 | `widgets/src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
+| `widgets/src/pdf.rs`, `core/src/paper.rs` | Save as PDF: the dialog that asks for paper and pages, and reading "1-3, 5". The file is made in `src/browser/pdf.rs` and `windows/src/pdf.rs` |
 | `widgets/src/bookmarks.rs` | The list of all bookmarks |
 | `widgets/src/icons.rs` | The letter that stands in for a site's icon |
 
@@ -129,6 +130,8 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 |---|---|
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
 | `windows/src/webkit/extension.rs` | The part of it that extensions need, most of it from our patch `0024` |
+| `windows/src/webkit/asks.rs` | The part of it for what pages ask the user for: camera, microphone, location, notices. The questions are in `requests.rs` |
+| `windows/src/location.rs`, `notices.rs` | Where the computer is, from Windows' location service while a page watches; and the notices of sites. `ask_tests.rs` has the tests |
 | `windows/src/extensions.rs`, `windows/src/extensions/` | Extensions on Windows. All ordinary tabs share what scripts they are given, private ones have a set without those of extensions. `host.rs` answers what `core/` asks, `popup.rs` is the window under a button, `tests.rs` the tests with real pages |
 | `windows/src/blocker.rs` | Ad blocking: the lists of the Linux version, compiled into WebKit's store in the profile, found again at the next start. Needs our own build of WebKit |
 | `windows/src/net.rs` | Downloads and requests the browser makes for itself, those of sync included, through Windows' own HTTP client |
@@ -150,6 +153,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks, and Esc in full screen |
 | `windows/src/youtube.js` | Hides the blurred picture behind YouTube's player, which was drawn again with every frame |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
+| `windows/src/agent/` | Agent control on Windows: the pipe agents come in by, the page of a controlled tab, and in `headless.rs` the browser an agent has for itself, on a desktop that is never shown |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/src/spelling.rs` | The languages Windows checks spelling in. WebKit asks it itself (patch `0023`) |
 | `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK, GStreamer and WebKit; setting up a build; building the installer with Inno Setup |
@@ -236,7 +240,8 @@ filter lists and compiles them, which takes a minute or two. `video_plays` needs
 and GStreamer, which `fetch.ps1` unpacks into GTK's folder: a page plays a short video to its end
 and reads its picture back from a canvas. `media_source_plays` does the same through Media
 Source, appending the video in pieces, keeping the page busy while it plays and jumping inside it.
-`page_fills_the_screen` needs our build as well.
+`page_fills_the_screen` needs our build as well. `cargo test --test mcp -- --ignored` runs `tests/mcp.rs`, the
+same test as on Linux: the program itself as an agent's client starts it with `--mcp --headless`.
 `windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs all three, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

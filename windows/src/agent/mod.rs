@@ -22,11 +22,13 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 mod driver;
+mod headless;
 mod pipe;
 #[cfg(test)]
 mod tests;
 
 use driver::{Driven, Grant, Watch};
+pub use headless::{failed, headless, watch_parent};
 
 /// What a tab keeps for this: the hold an agent has on it, if one has.
 #[derive(Default)]
@@ -227,7 +229,7 @@ fn switch(title: &str, subtitle: &str, on: bool, set: impl Fn(bool) + 'static) -
 /// Agent Control: whether agents are allowed, and sharing the tab in front with one that is
 /// connected. A window of its own, as a dialog inside the browser's would be behind the page.
 pub fn preferences(browser: &Rc<Browser>) {
-    if browser.private {
+    if browser.private || headless() {
         return browser.notify("Open Agent Control in a regular window.", None);
     }
     let layout = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).margin_start(20).margin_end(20).margin_top(12).margin_bottom(24).build();
@@ -306,7 +308,7 @@ impl shared::Host for Agents {
     }
 
     fn may_search(&self) -> bool {
-        self.0.settings.borrow().agent_search
+        self.0.settings.borrow().agent_search && !headless()
     }
 
     fn database(&self) -> std::path::PathBuf {
@@ -351,6 +353,9 @@ impl shared::Host for Agents {
         let any = self.0.windows.borrow().last().cloned();
         let browser = self.0.front().or_else(|| any.map(|window| window.open_window(false))).context("No browser window is open")?;
         let tab = browser.add_tab("", None);
+        if headless() {
+            tab.set_muted(true); // Nobody would know where the sound comes from.
+        }
         let grant = grant(&browser, &tab, owner)?;
         Ok((browser, tab, grant))
     }
@@ -393,15 +398,18 @@ fn start(data: &Path) -> Result<()> {
 }
 
 /// `R3DBrowser --mcp`: speaks MCP on its input and output for one client, and hands each call of
-/// a tool to the browser with this data folder, which it starts if none runs.
+/// a tool to the browser with this data folder, which it starts if none runs. With `--headless` to
+/// a browser of its own, which nobody sees and which ends with it.
 pub fn stdio(data: &Path, headless: bool) -> glib::ExitCode {
-    let mut browser = None;
+    let mut browser: Option<(std::fs::File, Option<headless::Instance>)> = None;
     let result = protocol::serve(io::stdin().lock(), io::stdout().lock(), env!("CARGO_PKG_VERSION"), |params| {
-        ensure!(!headless, "This version has no headless mode. Leave out --headless to use the browser's own window.");
         if browser.is_none() {
-            browser = Some(pipe::connect(data, || start(data))?);
+            browser = Some(if headless { headless::start(data)? } else { (pipe::connect(data, || start(data))?, None) });
         }
-        let result = shared::exchange(browser.as_mut().unwrap(), params);
+        let (pipe, own) = browser.as_mut().unwrap();
+        let waiting = own.as_ref().and_then(headless::Instance::answers_in_time);
+        let result = shared::exchange(pipe, params);
+        drop(waiting);
         if result.is_err() {
             browser = None;
         }

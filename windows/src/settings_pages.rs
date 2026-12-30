@@ -172,7 +172,7 @@ pub fn privacy(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         }
     ));
 
-    let sites = group(&page, "Site Permissions", "What you chose for one site, under the lock in the address bar, is listed here.");
+    let sites = group(&page, "Site Permissions", "Sites ask before they use your camera, microphone or location, or show notifications. Answers you asked to be remembered are listed here.");
     let rules = [("Allow all", Autoplay::Allow), ("Block audio", Autoplay::BlockAudio), ("Block all", Autoplay::BlockAll)];
     let now = rules.iter().position(|rule| rule.1 == host.settings.borrow().autoplay).unwrap_or(1);
     let about = "Video and sound that start by themselves. The lock in the address bar allows them on one site";

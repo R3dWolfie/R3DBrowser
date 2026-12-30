@@ -1,0 +1,584 @@
+A page can be given a whole folder: chosen for a field with webkitdirectory, or dropped on it.
+
+It was switched off, and would have found nothing: a page's process lists the folder by itself, and since 0027 it sees
+no files. Now it asks the network process, which is told already what the user gave the page and reads those files for
+it. That one answers for nothing else. It lists a folder on a thread of its own, since a large one takes time and
+everything that is loaded waits for its main thread.
+
+Hidden files are left out, as dotfiles are on the other systems (desktop.ini, Thumbs.db), and so are links to
+somewhere else. Files that OneDrive has yet to fetch are files like any other.
+
+What an application has to do is to ask WKOpenPanelParametersGetAllowsDirectories, and to offer folders then.
+
+To try it: any site that takes folders (a cloud storage, a photo gallery): choose one with folders in it, and drop
+one from the Explorer. Each file has its path from the folder on in webkitRelativePath.
+
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index 9dcbdd0..e0e5f7a 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -2259,7 +2259,7 @@ DirectoryUploadEnabled:
+   defaultValue:
+     default: false
+     WebKit:
+-      "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)": true
++      "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)": true
+       default: false
+ 
+ # FIXME: Starting the preference name with "Disable" is inconsistent with most other preferences and should be changed.
+diff --git a/Source/WebCore/Modules/entriesapi/DOMFileSystem.cpp b/Source/WebCore/Modules/entriesapi/DOMFileSystem.cpp
+index a90cfa9..839ef53 100644
+--- a/Source/WebCore/Modules/entriesapi/DOMFileSystem.cpp
++++ b/Source/WebCore/Modules/entriesapi/DOMFileSystem.cpp
+@@ -33,6 +33,7 @@
+ #include "FileSystemFileEntry.h"
+ #include "ScriptExecutionContext.h"
+ #include "ScriptWrappableInlines.h"
++#include "ThreadableBlobRegistry.h"
+ #include <wtf/Borrow.h>
+ #include <wtf/CrossThreadCopier.h>
+ #include <wtf/FileSystem.h>
+@@ -50,6 +51,31 @@ struct ListedChild {
+     FileSystem::FileType type;
+ };
+ 
++#if OS(WINDOWS)
++// A page's process may be one that sees no files.
++static std::optional<FileSystem::FileType> fileTypeIgnoringHiddenFiles(const String& fullPath)
++{
++    auto isDirectory = ThreadableBlobRegistry::isDirectory(fullPath);
++    if (!isDirectory)
++        return std::nullopt;
++    return *isDirectory ? FileSystem::FileType::Directory : FileSystem::FileType::Regular;
++}
++
++static ExceptionOr<Vector<ListedChild>> listDirectoryWithMetadata(const String& fullPath)
++{
++    ASSERT(!isMainThread());
++    if (fileTypeIgnoringHiddenFiles(fullPath) != FileSystem::FileType::Directory)
++        return Exception { ExceptionCode::NotFoundError, "Path no longer exists or is no longer a directory"_s };
++
++    Vector<ListedChild> result;
++    auto listing = ThreadableBlobRegistry::listDirectory(fullPath, false);
++    for (auto& name : listing.directories)
++        result.append(ListedChild { name, FileSystem::FileType::Directory });
++    for (auto& name : listing.files)
++        result.append(ListedChild { name, FileSystem::FileType::Regular });
++    return result;
++}
++#else
+ static std::optional<FileSystem::FileType> fileTypeIgnoringHiddenFiles(const String& fullPath)
+ {
+     if (FileSystem::isHiddenFile(fullPath.impl()))
+@@ -71,6 +97,7 @@ static ExceptionOr<Vector<ListedChild>> listDirectoryWithMetadata(const String&
+     });
+     return result;
+ }
++#endif
+ 
+ static ExceptionOr<Vector<Ref<FileSystemEntry>>> toFileSystemEntries(ScriptExecutionContext& context, DOMFileSystem& fileSystem, ExceptionOr<Vector<ListedChild>>&& listedChildren, const String& parentVirtualPath)
+ {
+diff --git a/Source/WebCore/fileapi/File.cpp b/Source/WebCore/fileapi/File.cpp
+index bd697d7..ca086a2 100644
+--- a/Source/WebCore/fileapi/File.cpp
++++ b/Source/WebCore/fileapi/File.cpp
+@@ -72,6 +72,10 @@ Ref<File> File::createWithRelativePath(ScriptExecutionContext* context, const St
+ {
+     auto file = File::create(context, path);
+     file->setRelativePath(relativePath);
++#if OS(WINDOWS)
++    // It comes from the listing of a directory. To find out again takes a message to another process, for each copy too.
++    file->m_isDirectory = false;
++#endif
+     return file;
+ }
+ 
+@@ -202,8 +206,14 @@ String File::contentTypeForFile(const String& path)
+ 
+ bool File::isDirectory() const
+ {
++#if OS(WINDOWS)
++    // A page's process may be one that sees no files.
++    if (!m_isDirectory)
++        m_isDirectory = !m_path.isEmpty() && ThreadableBlobRegistry::isDirectory(m_path).value_or(false);
++#else
+     if (!m_isDirectory)
+         m_isDirectory = FileSystem::fileTypeFollowingSymlinks(m_path.impl()) == FileSystem::FileType::Directory;
++#endif
+     return *m_isDirectory;
+ }
+ 
+diff --git a/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp b/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp
+index 8e9434e..5263dc3 100644
+--- a/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp
++++ b/Source/WebCore/fileapi/ThreadableBlobRegistry.cpp
+@@ -42,6 +42,7 @@
+ #include "URLKeepingBlobAlive.h"
+ #include <mutex>
+ #include <wtf/Borrow.h>
++#include <wtf/CompletionHandler.h>
+ #include <wtf/CrossThreadQueue.h>
+ #include <wtf/CrossThreadTask.h>
+ #include <wtf/HashCountedSet.h>
+@@ -211,6 +212,36 @@ std::optional<WallTime> ThreadableBlobRegistry::blobModificationTime(const URL&
+     return modificationTime;
+ }
+ 
++#if OS(WINDOWS)
++auto ThreadableBlobRegistry::listDirectory(const String& path, bool isRecursive) -> DirectoryListing
++{
++    ASSERT(!isMainThread());
++    DirectoryListing listing;
++    BinarySemaphore semaphore;
++    callOnMainThread([&listing, &semaphore, path, isRecursive] {
++        blobRegistry()->listDirectory(path, isRecursive, [&listing, &semaphore](Vector<String>&& files, Vector<String>&& directories) {
++            listing.files = WTF::move(files);
++            listing.directories = WTF::move(directories);
++            semaphore.signal();
++        });
++    });
++    semaphore.wait();
++    return listing;
++}
++
++std::optional<bool> ThreadableBlobRegistry::isDirectory(const String& path)
++{
++    if (isMainThread())
++        return blobRegistry()->isDirectory(path);
++
++    std::optional<bool> isDirectory;
++    callOnMainThreadAndWait([path, &isDirectory] {
++        isDirectory = blobRegistry()->isDirectory(path);
++    });
++    return isDirectory;
++}
++#endif
++
+ void ThreadableBlobRegistry::unregisterBlobURL(const URL& url, const std::optional<SecurityOriginData>& topOrigin)
+ {
+     ensureOnMainThread([url, topOrigin] {
+diff --git a/Source/WebCore/fileapi/ThreadableBlobRegistry.h b/Source/WebCore/fileapi/ThreadableBlobRegistry.h
+index f1f5e29..11ea12f 100644
+--- a/Source/WebCore/fileapi/ThreadableBlobRegistry.h
++++ b/Source/WebCore/fileapi/ThreadableBlobRegistry.h
+@@ -33,6 +33,8 @@
+ 
+ #include <optional>
+ #include <wtf/Forward.h>
++#include <wtf/Vector.h>
++#include <wtf/text/WTFString.h>
+ 
+ namespace WebCore {
+ 
+@@ -61,6 +63,16 @@ public:
+     WEBCORE_EXPORT static unsigned long long blobSize(const URL&);
+     static std::optional<WallTime> blobModificationTime(const URL&);
+ 
++#if OS(WINDOWS)
++    // As BlobRegistry has them. A listing is waited for, and not on the main thread.
++    struct DirectoryListing {
++        Vector<String> files;
++        Vector<String> directories;
++    };
++    static DirectoryListing listDirectory(const String& path, bool isRecursive);
++    static std::optional<bool> isDirectory(const String& path);
++#endif
++
+     // Returns the origin for the given blob URL. This is because we are not able to embed the unique security origin or the origin of file URL
+     // in the blob URL.
+     static RefPtr<SecurityOrigin> getCachedOrigin(const URL&);
+diff --git a/Source/WebCore/html/DirectoryFileListCreator.cpp b/Source/WebCore/html/DirectoryFileListCreator.cpp
+index e14dbe0..669c4d5 100644
+--- a/Source/WebCore/html/DirectoryFileListCreator.cpp
++++ b/Source/WebCore/html/DirectoryFileListCreator.cpp
+@@ -29,6 +29,7 @@
+ #include "Document.h"
+ #include "FileChooser.h"
+ #include "FileList.h"
++#include "ThreadableBlobRegistry.h"
+ #include <wtf/CrossThreadCopier.h>
+ #include <wtf/FileSystem.h>
+ #include <wtf/text/MakeString.h>
+@@ -49,6 +50,11 @@ struct FileInformation {
+ static void appendDirectoryFiles(const String& directory, const String& relativePath, Vector<FileInformation>& files)
+ {
+     ASSERT(!isMainThread());
++#if OS(WINDOWS)
++    // A page's process may be one that sees no files.
++    for (auto& path : ThreadableBlobRegistry::listDirectory(directory, true).files)
++        files.append(FileInformation { FileSystem::pathByAppendingComponent(directory, makeStringByReplacingAll(path, '/', '\\')), makeString(relativePath, '/', path), { } });
++#else
+     FileSystem::traverseDirectory(directory.impl(), [&](const String& childName, FileSystem::FileType fileType) {
+         String childPath = FileSystem::pathByAppendingComponent(directory, childName);
+         if (FileSystem::isHiddenFile(childPath.impl()))
+@@ -60,6 +66,7 @@ static void appendDirectoryFiles(const String& directory, const String& relative
+         else if (fileType == FileSystem::FileType::Regular)
+             files.append(FileInformation { childPath, childRelativePath, { } });
+     });
++#endif
+ }
+ 
+ static Vector<FileInformation> gatherFileInformation(const Vector<FileChooserFileInfo>& paths)
+@@ -67,7 +74,12 @@ static Vector<FileInformation> gatherFileInformation(const Vector<FileChooserFil
+     ASSERT(!isMainThread());
+     Vector<FileInformation> files;
+     for (auto& info : paths) {
+-        if (FileSystem::fileType(info.path.impl()) == FileSystem::FileType::Directory)
++#if OS(WINDOWS)
++        bool isDirectory = ThreadableBlobRegistry::isDirectory(info.path).value_or(false);
++#else
++        bool isDirectory = FileSystem::fileType(info.path.impl()) == FileSystem::FileType::Directory;
++#endif
++        if (isDirectory)
+             appendDirectoryFiles(info.path, FileSystem::pathFileName(info.path.impl()), files);
+         else
+             files.append(FileInformation { info.path, { }, info.displayName });
+diff --git a/Source/WebCore/platform/network/BlobRegistry.cpp b/Source/WebCore/platform/network/BlobRegistry.cpp
+index 84362b3..50439b5 100644
+--- a/Source/WebCore/platform/network/BlobRegistry.cpp
++++ b/Source/WebCore/platform/network/BlobRegistry.cpp
+@@ -27,8 +27,11 @@
+ #include "BlobRegistry.h"
+ 
+ #include "PlatformStrategies.h"
++#include <wtf/CompletionHandler.h>
+ #include <wtf/MainThread.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/Vector.h>
++#include <wtf/text/WTFString.h>
+ 
+ namespace WebCore {
+ 
+@@ -42,4 +45,16 @@ CheckedRef<BlobRegistry> blobRegistry()
+ 
+ BlobRegistry::~BlobRegistry() = default;
+ 
++#if OS(WINDOWS)
++void BlobRegistry::listDirectory(const String&, bool, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
++{
++    completionHandler({ }, { });
++}
++
++std::optional<bool> BlobRegistry::isDirectory(const String&)
++{
++    return std::nullopt;
++}
++#endif
++
+ }
+diff --git a/Source/WebCore/platform/network/BlobRegistry.h b/Source/WebCore/platform/network/BlobRegistry.h
+index 7c1608c..9c527d4 100644
+--- a/Source/WebCore/platform/network/BlobRegistry.h
++++ b/Source/WebCore/platform/network/BlobRegistry.h
+@@ -81,6 +81,13 @@ public:
+     // Of a blob that is one file: when that was last changed.
+     virtual std::optional<WallTime> blobModificationTime(const URL&) { return std::nullopt; }
+ 
++#if OS(WINDOWS)
++    // For a process that sees no files itself, and only of what the user gave the page: what is in a directory, as paths
++    // from there on with slashes, and whether something is one, or nothing if it is not there.
++    virtual void listDirectory(const String& path, bool isRecursive, CompletionHandler<void(Vector<String>&& files, Vector<String>&& directories)>&&);
++    virtual std::optional<bool> isDirectory(const String& path);
++#endif
++
+     virtual void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&&) = 0;
+ 
+     virtual BlobRegistryImpl* blobRegistryImpl() { return nullptr; }
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+index ea73eca..091842d 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.cpp
+@@ -114,6 +114,10 @@
+ #include <wtf/spi/darwin/SandboxSPI.h>
+ #endif
+ 
++#if PLATFORM(WIN)
++#include "DirectoryListingWin.h"
++#endif
++
+ #if ENABLE(APPLE_PAY_REMOTE_UI)
+ #include "WebPaymentCoordinatorProxyMessages.h"
+ #endif
+@@ -1777,6 +1781,22 @@ void NetworkConnectionToWebProcess::blobModificationTime(const URL& url, Complet
+     completionHandler(session ? session->blobRegistry().blobModificationTime(url) : std::nullopt);
+ }
+ 
++#if PLATFORM(WIN)
++void NetworkConnectionToWebProcess::listDirectory(const String& path, bool isRecursive, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
++{
++    auto fullPath = fullPathForPage(path);
++    if (!isFilePathAllowed(fullPath))
++        return completionHandler({ }, { });
++    listDirectoryForPage(fullPath, isRecursive, WTF::move(completionHandler));
++}
++
++void NetworkConnectionToWebProcess::isDirectory(const String& path, CompletionHandler<void(std::optional<bool>)>&& completionHandler)
++{
++    auto fullPath = fullPathForPage(path);
++    completionHandler(isFilePathAllowed(fullPath) ? isDirectoryForPage(fullPath) : std::nullopt);
++}
++#endif
++
+ void NetworkConnectionToWebProcess::writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&&)>&& completionHandler)
+ {
+     CheckedPtr session = networkSession();
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h
+index 22d602a..7aadc09 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.h
+@@ -415,6 +415,10 @@ private:
+     void blobType(const URL&, CompletionHandler<void(String&&)>&&);
+     void blobSize(const URL&, CompletionHandler<void(uint64_t)>&&);
+     void blobModificationTime(const URL&, CompletionHandler<void(std::optional<WallTime>)>&&);
++#if PLATFORM(WIN)
++    void listDirectory(const String& path, bool isRecursive, CompletionHandler<void(Vector<String>&& files, Vector<String>&& directories)>&&);
++    void isDirectory(const String& path, CompletionHandler<void(std::optional<bool>)>&&);
++#endif
+     void unregisterBlobURL(const URL&, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>>&& topOrigin);
+     void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&&)>&&);
+     void registerBlobPathForTesting(const String& path, CompletionHandler<void()>&&);
+diff --git a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in
+index 7283a6c..4ded72a 100644
+--- a/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in
++++ b/Source/WebKit/NetworkProcess/NetworkConnectionToWebProcess.messages.in
+@@ -83,6 +83,10 @@ messages -> NetworkConnectionToWebProcess WantsDispatchMessage {
+     BlobType(URL url) -> (String result) Synchronous
+     BlobSize(URL url) -> (uint64_t resultSize) Synchronous
+     BlobModificationTime(URL url) -> (std::optional<WallTime> modificationTime) Synchronous
++#if PLATFORM(WIN)
++    ListDirectory(String path, bool isRecursive) -> (Vector<String> files, Vector<String> directories)
++    IsDirectory(String path) -> (std::optional<bool> isDirectory) Synchronous
++#endif
+     WriteBlobsToTemporaryFilesForIndexedDB(Vector<String> blobURLs) -> (Vector<String> fileNames)
+     RegisterBlobURLHandle(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin);
+     UnregisterBlobURLHandle(URL url, IPC::Untrusted<std::optional<WebCore::SecurityOriginData>> topOrigin);
+diff --git a/Source/WebKit/NetworkProcess/win/DirectoryListingWin.cpp b/Source/WebKit/NetworkProcess/win/DirectoryListingWin.cpp
+new file mode 100644
+index 0000000..7f0cf5b
+--- /dev/null
++++ b/Source/WebKit/NetworkProcess/win/DirectoryListingWin.cpp
+@@ -0,0 +1,112 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "DirectoryListingWin.h"
++
++#include <windows.h>
++#include <wtf/CompletionHandler.h>
++#include <wtf/FileSystem.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/RunLoop.h>
++#include <wtf/WorkQueue.h>
++#include <wtf/text/MakeString.h>
++#include <wtf/text/WTFString.h>
++
++namespace WebKit {
++
++String fullPathForPage(const String& path)
++{
++    if (path.isEmpty() || path.contains('\0'))
++        return { };
++    auto wide = path.wideCharacters();
++    DWORD length = ::GetFullPathNameW(wide.span().data(), 0, nullptr, nullptr);
++    if (!length)
++        return { };
++    Vector<wchar_t> fullPath(length);
++    length = ::GetFullPathNameW(wide.span().data(), length, fullPath.mutableSpan().data(), nullptr);
++    if (!length || length >= fullPath.size())
++        return { };
++    return String(fullPath.span().data(), length);
++}
++
++static bool isListed(const WIN32_FIND_DATAW& found)
++{
++    if (found.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN)
++        return false;
++    // A link may lead out of the directory, or back into it for ever. Files that OneDrive has yet to fetch are marked in
++    // the same way, but do not stand for another name.
++    return !(found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !IsReparseTagNameSurrogate(found.dwReserved0);
++}
++
++static void list(const String& path, const String& relativePath, bool isRecursive, Vector<String>& files, Vector<String>& directories)
++{
++    ASSERT(!isMainRunLoop());
++
++    WIN32_FIND_DATAW found;
++    String pattern = FileSystem::pathByAppendingComponent(path, "*"_s);
++    HANDLE search = ::FindFirstFileExW(pattern.wideCharacters().span().data(), FindExInfoBasic, &found, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
++    if (search == INVALID_HANDLE_VALUE)
++        return;
++
++    do {
++        String name(found.cFileName);
++        if (name == "."_s || name == ".."_s || !isListed(found))
++            continue;
++
++        String relativeChildPath = relativePath.isEmpty() ? name : makeString(relativePath, '/', name);
++        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
++            files.append(WTF::move(relativeChildPath));
++            continue;
++        }
++        if (isRecursive)
++            list(FileSystem::pathByAppendingComponent(path, name), relativeChildPath, isRecursive, files, directories);
++        directories.append(WTF::move(relativeChildPath));
++    } while (::FindNextFileW(search, &found));
++    ::FindClose(search);
++}
++
++void listDirectoryForPage(const String& path, bool isRecursive, CompletionHandler<void(Vector<String>&&, Vector<String>&&)>&& completionHandler)
++{
++    // It can be a large one, and everything that is loaded waits for the main thread.
++    static NeverDestroyed<Ref<WorkQueue>> queue(WorkQueue::create("Directory listing"_s));
++    queue.get()->dispatch([path, isRecursive, completionHandler = WTF::move(completionHandler)]() mutable {
++        Vector<String> files;
++        Vector<String> directories;
++        list(path, { }, isRecursive, files, directories);
++        RunLoop::mainSingleton().dispatch([files = WTF::move(files), directories = WTF::move(directories), completionHandler = WTF::move(completionHandler)]() mutable {
++            completionHandler(WTF::move(files), WTF::move(directories));
++        });
++    });
++}
++
++std::optional<bool> isDirectoryForPage(const String& path)
++{
++    auto attributes = ::GetFileAttributesW(path.wideCharacters().span().data());
++    if (attributes == INVALID_FILE_ATTRIBUTES)
++        return std::nullopt;
++    return !!(attributes & FILE_ATTRIBUTE_DIRECTORY);
++}
++
++} // namespace WebKit
+diff --git a/Source/WebKit/NetworkProcess/win/DirectoryListingWin.h b/Source/WebKit/NetworkProcess/win/DirectoryListingWin.h
+new file mode 100644
+index 0000000..6f9420e
+--- /dev/null
++++ b/Source/WebKit/NetworkProcess/win/DirectoryListingWin.h
+@@ -0,0 +1,45 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <wtf/Forward.h>
++#include <wtf/Vector.h>
++
++namespace WebKit {
++
++// For a page's process, which sees no files itself, and only of what the user gave the page.
++
++// The path as Windows understands it, with no "..", also not in one of the ways to write it that only Windows knows. This
++// is what has to be checked and used. Empty if it is no path.
++String fullPathForPage(const String& path);
++
++// Everything in a directory, as paths from there on with slashes. Without what is hidden, as on the other systems,
++// and without what only leads to somewhere else. The answer comes on the main thread.
++void listDirectoryForPage(const String& path, bool isRecursive, CompletionHandler<void(Vector<String>&& files, Vector<String>&& directories)>&&);
++
++// Nothing if there is no such file.
++std::optional<bool> isDirectoryForPage(const String& path);
++
++} // namespace WebKit
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 182d768..825a713 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -17,6 +17,8 @@ list(APPEND WebKit_SOURCES
+ 
+     NetworkProcess/Classifier/WebResourceLoadStatisticsStore.cpp
+ 
++    NetworkProcess/win/DirectoryListingWin.cpp
++
+     Platform/Module.cpp
+ 
+     Platform/IPC/win/ConnectionWin.cpp
+@@ -99,6 +101,7 @@ if (ENABLE_WEB_AUDIO)
+ 
+ list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
+     "${WEBKIT_DIR}/GPUProcess/win"
++    "${WEBKIT_DIR}/NetworkProcess/win"
+     "${WEBKIT_DIR}/Platform/IPC/win"
+     "${WEBKIT_DIR}/Platform/classifier"
+     "${WEBKIT_DIR}/Platform/generic"
+diff --git a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp
+index ae858f8..50c56e7 100644
+--- a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp
++++ b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.cpp
+@@ -112,6 +112,20 @@ std::optional<WallTime> BlobRegistryProxy::blobModificationTime(const URL& url)
+     return modificationTime;
+ }
+ 
++#if PLATFORM(WIN)
++void BlobRegistryProxy::listDirectory(const String& path, bool isRecursive, CompletionHandler<void(Vector<String>&& files, Vector<String>&& directories)>&& completionHandler)
++{
++    protect(WebProcess::singleton().ensureNetworkProcessConnection().connection())->sendWithAsyncReply(Messages::NetworkConnectionToWebProcess::ListDirectory(path, isRecursive), WTF::move(completionHandler));
++}
++
++std::optional<bool> BlobRegistryProxy::isDirectory(const String& path)
++{
++    auto sendResult = protect(WebProcess::singleton().ensureNetworkProcessConnection().connection())->sendSync(Messages::NetworkConnectionToWebProcess::IsDirectory(path), 0);
++    auto [isDirectory] = sendResult.takeReplyOr(std::nullopt);
++    return isDirectory;
++}
++#endif
++
+ void BlobRegistryProxy::writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&& completionHandler)
+ {
+     protect(WebProcess::singleton().ensureNetworkProcessConnection())->writeBlobsToTemporaryFilesForIndexedDB(blobURLs, WTF::move(completionHandler));
+diff --git a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h
+index ded3861..13828ab 100644
+--- a/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h
++++ b/Source/WebKit/WebProcess/FileAPI/BlobRegistryProxy.h
+@@ -42,6 +42,10 @@ public:
+     String blobType(const URL&) final;
+     unsigned long long blobSize(const URL&) final;
+     std::optional<WallTime> blobModificationTime(const URL&) final;
++#if PLATFORM(WIN)
++    void listDirectory(const String& path, bool isRecursive, CompletionHandler<void(Vector<String>&& files, Vector<String>&& directories)>&&) final;
++    std::optional<bool> isDirectory(const String& path) final;
++#endif
+     void writeBlobsToTemporaryFilesForIndexedDB(const Vector<String>& blobURLs, CompletionHandler<void(Vector<String>&& filePaths)>&&) final;
+     void registerBlobURLHandle(const URL&, const std::optional<WebCore::SecurityOriginData>& topOrigin) final;
+     void unregisterBlobURLHandle(const URL&, const std::optional<WebCore::SecurityOriginData>& topOrigin) final;

@@ -329,18 +329,21 @@ fn open(name: &[u16], user: &User) -> Result<Option<std::fs::File>> {
     }
 }
 
-/// Connects the adapter to the browser with this data folder. `start` is called if none runs,
-/// and has to start one or say why not.
-pub fn connect(data: &Path, start: impl FnOnce() -> Result<()>) -> Result<std::fs::File> {
+/// Connects the adapter to the browser that runs with this data folder: `None` if none does.
+pub fn reach(data: &Path) -> Result<Option<std::fs::File>> {
     let user = User::current()?;
-    let name = name(&user, data)?;
-    if let Some(pipe) = open(&name, &user)? {
+    open(&name(&user, data)?, &user)
+}
+
+/// The same, but `start` is called if none runs, and has to start one or say why not.
+pub fn connect(data: &Path, start: impl FnOnce() -> Result<()>) -> Result<std::fs::File> {
+    if let Some(pipe) = reach(data)? {
         return Ok(pipe);
     }
     start()?;
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
-        if let Some(pipe) = open(&name, &user)? {
+        if let Some(pipe) = reach(data)? {
             return Ok(pipe);
         }
         ensure!(Instant::now() < deadline, "Browser did not start. Check the Agent Control setting.");

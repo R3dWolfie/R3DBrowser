@@ -1,5 +1,6 @@
 //! Printing. WebKit lays the page out for the paper and draws each sheet as an image of the size the
-//! printer wants; the dialog and the printer are GTK's, which uses those of Windows.
+//! printer wants; the dialog and the printer are GTK's, which uses those of Windows. A PDF with text
+//! that can be selected is made in another way: pdf.rs.
 use crate::browser::Browser;
 use crate::webkit::{Frame, View};
 use adw::prelude::*;
@@ -14,7 +15,7 @@ use std::rc::Rc;
 const DOTS: f64 = 300.0;
 const POINTS: f64 = 72.0; // of which an inch has 72
 /// Pictures far down a page wait until someone scrolls there, which nobody does on paper.
-const PICTURES: &str = "const waiting = [...document.querySelectorAll('img[loading=lazy]')].filter((image) => !image.complete);
+pub const PICTURES: &str = "const waiting = [...document.querySelectorAll('img[loading=lazy]')].filter((image) => !image.complete);
     waiting.forEach((image) => image.loading = 'eager');
     await Promise.race([Promise.all(waiting.map((image) => image.decode().catch(() => 0))), new Promise((go) => setTimeout(go, 5000))]);
     return ''";
@@ -103,7 +104,15 @@ impl Browser {
                 view.end_printing();
                 this.printing.set(false);
                 match result {
-                    gtk::PrintOperationResult::Apply => drop(this.print_settings.replace(job.print_settings())),
+                    gtk::PrintOperationResult::Apply => {
+                        let settings = job.print_settings();
+                        // Windows' own printer for files got pictures of the pages, as every printer does.
+                        let into_a_pdf = settings.as_ref().and_then(|settings| settings.printer()).is_some_and(|printer| printer.contains("PDF"));
+                        this.print_settings.replace(settings);
+                        if into_a_pdf {
+                            this.notify("Text in a printed PDF cannot be selected. Save as PDF, in the menu, keeps it", None);
+                        }
+                    }
                     gtk::PrintOperationResult::Error => this.notify("The page could not be printed", None),
                     _ => {}
                 }
