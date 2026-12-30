@@ -110,6 +110,8 @@ mod tests {
                 let text = String::from_utf8_lossy(&read.stdout).into_owned();
                 assert!(["First part", "Second part", "Third part"].iter().all(|part| text.contains(part)), "{text}");
             }
+            browser.save_pdf();
+            testing::shot("save-pdf").await;
         });
         println!("a_page_is_saved_as_a_pdf_with_its_text passed");
     }

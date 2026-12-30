@@ -850,7 +850,7 @@ all along. `0068` has HarfBuzz take the glyphs that are used out of each font: w
 and those that share a file (`.ttc`: Cambria, Yu Gothic, Microsoft YaHei) cannot be read by the programs that show it.
 `harfbuzz-subset.dll` came with vcpkg's HarfBuzz before, and nothing used it. GTK has loaded its own library of that name
 before WebKit is loaded into the browser's process; both have to have the five functions Skia calls. `0069` makes links
-in the PDF, for WebKitGTK's code as well as for ours. A message that carries shared memory or other bytes has to be
+in the PDF, which WebKitGTK's have not got. A message that carries shared memory or other bytes has to be
 listed in `Scripts/webkit/opaque_ipc_types.tracking.in`, or WebKit's build ends while it writes the code for its messages.
 
 Certificates are `0017`. curl gives LibreSSL the roots that are in Windows' store, and a new Windows
