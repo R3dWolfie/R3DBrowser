@@ -290,6 +290,16 @@ jobs:
           cargo test --locked -- --ignored --nocapture pages_copy_and_paste
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -- --ignored --nocapture things_are_dropped_on_pages
+      - name: Test controllers, whole folders, and canvases that a worker draws
+        # The machine has no controller, so of those only that pages find the functions.
+        working-directory: windows
+        timeout-minutes: 8
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          foreach ($test in "pages_find_controllers", "a_whole_folder_goes_to_a_page", "a_worker_draws_a_canvas") {
+            cargo test --locked -- --ignored --nocapture $test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Test that timers go off when they are due
         working-directory: windows
         timeout-minutes: 5
