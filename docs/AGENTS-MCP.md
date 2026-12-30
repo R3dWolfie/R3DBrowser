@@ -17,13 +17,18 @@ The first tool call connects to the browser or starts it. The adapter speaks
 [MCP over stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle)
 and also supports older clients that send `initialize`.
 
-For a clean session on Linux, append `--headless` after `--mcp`. It checks the same opt-in
-at startup, then runs a separate GTK window on a private virtual display. Install
-Xvfb, xvfb-run, xauth and GTK’s X11 backend. No desktop display is needed. Closing
-the client’s stdin ends that instance and removes its temporary profile. It skips
-filter updates and has no access to the regular browser’s tabs through MCP.
-The Windows version has no headless mode: with `--headless` every tool answers that
-it has none.
+For a clean session, append `--headless` after `--mcp`. It checks the same opt-in
+at startup, then runs a separate browser that nobody sees, with an empty profile of
+its own. Closing the client’s stdin ends that instance and removes its temporary
+profile. It skips filter updates, has none of your sign-ins and has no access to the
+regular browser’s tabs through MCP. What it downloads goes with its profile.
+
+- On Linux it runs on a private virtual display. Install Xvfb, xvfb-run, xauth and
+  GTK’s X11 backend. No desktop display is needed.
+- On Windows it runs on a desktop of its own that is never shown, and needs nothing
+  installed. No window, taskbar entry or sound comes from it, and it does not take
+  the keyboard. It needs you to be signed in to Windows. A profile that is left
+  behind because the client was ended by force goes when the next one starts.
 
 ## Working With Tabs
 
@@ -101,4 +106,7 @@ code for them. What the engine does differently:
 - A dialog that a controlled page opens shows no window: the agent answers it
   with `handle_dialog`, and **Stop** closes it. A controlled page cannot open
   windows or fill the screen.
-- There is no headless mode.
+- **`--headless`** makes a desktop of Windows (`CreateDesktop`) in the session you are
+  signed in to, which the same programs may use as the one you see, page processes
+  in their container included, and starts the browser there. Another program of yours
+  can find it by its name, as it can the pipe.

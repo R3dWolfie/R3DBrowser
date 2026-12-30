@@ -50,6 +50,7 @@ mod palette;
 #[cfg(test)]
 mod page_tests;
 mod passwords;
+mod pdf;
 mod pip;
 mod print;
 mod privacy;
@@ -141,6 +142,11 @@ fn main() -> glib::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         return agent::stdio(&data, std::env::args().any(|argument| argument == "--headless"));
     }
+    // A browser that an agent has for itself: nobody sees it, and nothing of it is kept.
+    let alone = agent::headless();
+    if alone {
+        agent::watch_parent();
+    }
     if let Err(why) = std::fs::create_dir_all(&data) {
         dialogs::fatal(&format!("{}: {why}", data.display()));
         return glib::ExitCode::FAILURE;
@@ -173,9 +179,13 @@ fn main() -> glib::ExitCode {
             // Started for an app: its window is all there is to show, until the browser is asked for.
             apps::starts_alone(&data, &addresses);
             let browser = Browser::new(gtk, &data);
+            let first: &Rc<Shared> = &browser;
+            if alone {
+                agent::sync(first);
+                return Rc::clone(&browser);
+            }
             browser.look_for_crashes(&[5]);
             browser.ask_for_reports();
-            let first: &Rc<Shared> = &browser;
             FIRST.set(Rc::downgrade(first));
             freeze::watch(&data, || {
                 glib::MainContext::default().invoke(|| {

@@ -84,6 +84,7 @@ pub const ACTIONS: &[Action] = &[
     action("send-tab-to-device", |b| b.choose_device()),
     action("qr-code", |b| b.show_qr_code()),
     action("print", |b| b.print()),
+    action("save-pdf", |b| b.save_pdf()),
     action("save-page", |b| b.save_page()),
     action("screenshot", |b| b.screenshot()),
     action("reader-view", |b| b.toggle_reader()),

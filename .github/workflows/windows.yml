@@ -216,6 +216,14 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture an_agent_drives_a_tab_through_the_pipe
+      - name: Test that an agent has a browser without a window
+        # The program itself, as an agent's client starts it, on a desktop of its own that is never shown.
+        # The last call printed tells where it stopped.
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked --test mcp -- --ignored --nocapture real_mcp
       - name: Build the sync server
         # As it is on Linux, for the next test alone. Nothing of it gets into the installer.
         working-directory: server
@@ -319,6 +327,13 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture pages_are_printed_and_pdfs_shown
+      - name: Test that a page is saved as a PDF with its text
+        # Fails with a WebKit built without our 0067, 0068 and 0069, and says which.
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_page_is_saved_as_a_pdf_with_its_text
       - name: Test that private windows forget
         working-directory: windows
         timeout-minutes: 5

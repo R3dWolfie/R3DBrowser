@@ -1,10 +1,11 @@
 //! What an AI agent may do with tabs, the same in both versions: the tools and their answers, who
 //! may use which tab, and how a page is driven. A shell brings the tabs (`Host`), the page (`Page`)
 //! and the way in: a Unix socket on Linux, a named pipe on Windows.
+use crate::settings::Settings;
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -26,6 +27,20 @@ pub const EVALUATION_WORLD: &str = "r3d-agent-evaluation";
 pub const MAX_RESPONSE: usize = 48 * 1024 * 1024;
 pub const DISABLED: &str = "Enable Agent Control in the R3DBrowser menu, then retry.";
 pub const NO_SHARING: &str = "Cannot share this tab. Open a new HTTP or HTTPS tab.";
+
+/// The settings of a browser that an agent has for itself (`--mcp --headless`), whose profile is
+/// made for it and goes with it: nobody is there to be asked anything, and what is downloaded goes
+/// into `downloads`, a folder of that profile.
+pub fn own_settings(downloads: &Path) -> Settings {
+    Settings {
+        agent_control: true,
+        offer_passwords: false,
+        auto_update: false,
+        asked_about_reports: true,
+        download_dir: downloads.to_string_lossy().into_owned(),
+        ..Settings::default()
+    }
+}
 
 /// Numbers connections and controlled tabs. No two of either share one.
 pub fn next_id() -> u32 {
@@ -237,6 +252,14 @@ mod tests {
         ] {
             assert!(!allowed(true, false, Some(7), uri), "{uri}");
         }
+    }
+
+    #[test]
+    fn a_browser_of_an_agents_own_asks_nobody_and_searches_nothing() {
+        let settings = own_settings(Path::new("/tmp/one/downloads"));
+        assert!(settings.agent_control && !settings.agent_search && !settings.offer_passwords && !settings.auto_update && !settings.send_crash_reports);
+        assert!(settings.asked_about_reports && !settings.ask_where_to_save, "a question would wait for ever");
+        assert_eq!(settings.download_dir, "/tmp/one/downloads");
     }
 
     #[test]

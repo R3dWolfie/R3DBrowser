@@ -100,6 +100,7 @@ const ACTIONS: &[Action] = &[
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
+    action("save-pdf", &[], |b| b.save_pdf()),
     action("install-app", &[], |b| b.install_app()),
     action("dark-site", &["<Ctrl><Alt>d"], |b| b.toggle_dark_site()),
     action("sync-now", &[], |b| b.sync_now()),
@@ -848,7 +849,10 @@ impl Browser {
                     this.notify(&format!("Could not set up the ad blocker: {why}"), None);
                 }
             };
-            if let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed) {
+            // Not for an agent's own browser: it would fetch and compile the lists at every start. As on Linux.
+            if !crate::agent::headless()
+                && let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed)
+            {
                 if settings.https_only {
                     blocker.set_https_only(true);
                 }

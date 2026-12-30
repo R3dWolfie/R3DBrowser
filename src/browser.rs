@@ -38,6 +38,7 @@ mod elsewhere;
 mod errors;
 mod gestures;
 mod panels;
+mod pdf;
 mod reader;
 pub use reader::SIZES as READER_SIZES;
 mod screenshot;

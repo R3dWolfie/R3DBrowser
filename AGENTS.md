@@ -118,6 +118,7 @@ each version hands its data directory in. Code that only one version can use sta
 | `widgets/src/prefs.rs`, `prefs_groups.rs` | The settings window with its sidebar and search, its rows, and the groups of the General and Appearance pages that all versions have alike. `prefs::Host` is what they ask of a version |
 | `widgets/src/shortcuts.rs` | The Shortcuts page of the settings |
 | `widgets/src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
+| `widgets/src/pdf.rs`, `core/src/paper.rs` | Save as PDF: the dialog that asks for paper and pages, and reading "1-3, 5". The file is made in `src/browser/pdf.rs` and `windows/src/pdf.rs` |
 | `widgets/src/bookmarks.rs` | The list of all bookmarks |
 | `widgets/src/icons.rs` | The letter that stands in for a site's icon |
 
@@ -152,6 +153,7 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 | `windows/src/wheel.rs` | Smooth wheel scrolling, which this WebKit build lacks, and Esc in full screen |
 | `windows/src/youtube.js` | Hides the blurred picture behind YouTube's player, which was drawn again with every frame |
 | `windows/src/dialogs.rs` | Separate windows: nothing GTK draws in the main one shows above a page |
+| `windows/src/agent/` | Agent control on Windows: the pipe agents come in by, the page of a controlled tab, and in `headless.rs` the browser an agent has for itself, on a desktop that is never shown |
 | `windows/src/single.rs` | Hands addresses to the copy that is already running |
 | `windows/src/spelling.rs` | The languages Windows checks spelling in. WebKit asks it itself (patch `0023`) |
 | `windows/fetch.ps1`, `env.ps1`, `package.ps1` | Downloading GTK, GStreamer and WebKit; setting up a build; building the installer with Inno Setup |
@@ -238,7 +240,8 @@ filter lists and compiles them, which takes a minute or two. `video_plays` needs
 and GStreamer, which `fetch.ps1` unpacks into GTK's folder: a page plays a short video to its end
 and reads its picture back from a canvas. `media_source_plays` does the same through Media
 Source, appending the video in pieces, keeping the page busy while it plays and jumping inside it.
-`page_fills_the_screen` needs our build as well.
+`page_fills_the_screen` needs our build as well. `cargo test --test mcp -- --ignored` runs `tests/mcp.rs`, the
+same test as on Linux: the program itself as an agent's client starts it with `--mcp --headless`.
 `windows\fetch.ps1` downloads the
 GTK and WebKit that `env.ps1` points at. GitHub runs all three, but cannot see whether a page is painted.
 To run the program by hand, set `R3DBROWSER_DATA` to a throwaway folder first.

@@ -65,6 +65,7 @@ pub const COMMANDS: &[Command] = &[
     command("send-tab-to-device", "Send Tab to Device", &[]),
     command("qr-code", "QR Code for This Page", &[]),
     command("print", "Print", &["<Ctrl>p"]),
+    command("save-pdf", "Save as PDF", &[]),
     command("save-page", "Save Page As", &["<Ctrl>s"]),
     command("screenshot", "Screenshot of Whole Page", &["<Ctrl><Shift>s"]),
     command("reader-view", "Reader View", &["<Ctrl><Alt>r"]),

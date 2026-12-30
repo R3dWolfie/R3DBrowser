@@ -26,7 +26,7 @@ use windows_sys::core::GUID;
 pub const SCHEME: &str = "r3dbrowser-app:";
 /// The commands an app's window has. It has no tabs, address bar or bookmarks to act on.
 const ACTIONS: &[&str] = &[
-    "back", "forward", "reload", "reload-all", "reload-or-stop", "find", "print", "save-page", "screenshot", "zoom-in", "zoom-out", "zoom-reset", "fullscreen", "inspect",
+    "back", "forward", "reload", "reload-all", "reload-or-stop", "find", "print", "save-pdf", "save-page", "screenshot", "zoom-in", "zoom-out", "zoom-reset", "fullscreen", "inspect",
     "close-tab", "close-window",
 ];
 /// A manifest is a few lines of text; an icon is a picture of at most 1024 pixels a side.

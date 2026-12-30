@@ -842,7 +842,16 @@ PDFs are `0018`. WebKit brings PDF.js and shows a PDF with it on Linux; the opti
 that for Windows too, and the patch finds its files, which `build-webkit.py` puts into
 `WebKit.resources/pdfjs`. Printing is `0019`: WebKit lays a page out for paper everywhere, but for Windows it
 had no way to draw the sheets. The browser asks for them one by one, as images of up to 300 dots per inch
-(`windows/src/print.rs`), so text in a printed PDF file cannot be selected.
+(`windows/src/print.rs`), so text in a PDF that is printed, as with "Microsoft Print to PDF", cannot be selected.
+
+Save as PDF makes the file in another way, `0067`: the page's process has Skia draw the printed pages into a PDF, as it
+does for WebKitGTK, and hands the file over in one piece (`windows/src/pdf.rs`). Skia's code for PDFs was in the build
+all along. `0068` has HarfBuzz take the glyphs that are used out of each font: without it whole fonts go into the file,
+and those that share a file (`.ttc`: Cambria, Yu Gothic, Microsoft YaHei) cannot be read by the programs that show it.
+`harfbuzz-subset.dll` came with vcpkg's HarfBuzz before, and nothing used it. GTK has loaded its own library of that name
+before WebKit is loaded into the browser's process; both have to have the five functions Skia calls. `0069` makes links
+in the PDF, which WebKitGTK's have not got. A message that carries shared memory or other bytes has to be
+listed in `Scripts/webkit/opaque_ipc_types.tracking.in`, or WebKit's build ends while it writes the code for its messages.
 
 Certificates are `0017`. curl gives LibreSSL the roots that are in Windows' store, and a new Windows
 has some two dozen; the rest of those it trusts come from Microsoft when Windows itself checks a chain.

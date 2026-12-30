@@ -29,6 +29,9 @@ pub fn give_parents(app: &adw::Application) {
 
 /// For failures before there is a window.
 pub fn fatal(why: &str) {
+    if crate::agent::headless() {
+        return crate::agent::failed(why); // The message would wait for ever for somebody to close it.
+    }
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (text, title) = (wide(&format!("R3DBrowser could not start.\n\n{why}")), wide("R3DBrowser"));
     // SAFETY: both texts end in a zero and outlive the call.
