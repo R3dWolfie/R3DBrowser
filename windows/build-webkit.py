@@ -54,6 +54,11 @@ OPTIONS = [
     # A page saved whole, with its pictures and style sheets, in one .mhtml file, and such files shown.
     # The code is WebKit's own for every system, which only WebKitGTK and WPE switch on.
     "-DENABLE_MHTML=ON",
+    # Game controllers, and canvases drawn by workers: 0063 and 0065 write the code they need and switch them on.
+    # CMake has kept the old answer in a tree that is continued, though, and only hears another one from here.
+    "-DENABLE_GAMEPAD=ON",
+    "-DENABLE_OFFSCREEN_CANVAS=ON",
+    "-DENABLE_OFFSCREEN_CANVAS_IN_WORKERS=ON",
 ]
 # The linker, alone, is of a newer LLVM than the compiler. GLib and GStreamer are loaded late
 # (0004), and the code lld-link puts before a function loaded late lost floating point arguments
