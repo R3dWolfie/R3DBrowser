@@ -597,7 +597,10 @@ impl Events for Link {
             {
                 // Later: this may close the tab, and WebKit is still calling.
                 let (browser, tab) = (browser.clone(), tab.clone());
-                glib::idle_add_local_once(move || browser.locked_page_arrived(&tab));
+                glib::idle_add_local_once(move || {
+                    tab.end_requests(); // The page before asked for them.
+                    browser.locked_page_arrived(&tab);
+                });
             }
             if tab.in_pip() {
                 // A page that goes elsewhere takes its video along. Later: WebKit is still calling.

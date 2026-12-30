@@ -332,6 +332,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Test cameras, microphones and recording
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 6
         run: |
@@ -350,6 +351,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -- --ignored --nocapture things_are_dropped_on_pages
       - name: Test controllers, whole folders, and canvases that a worker draws
+        if: ${{ !cancelled() }}
         # The machine has no controller, so of those only that pages find the functions.
         working-directory: windows
         timeout-minutes: 8
