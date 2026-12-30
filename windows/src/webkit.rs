@@ -4,7 +4,7 @@
 //! That interface changes without notice, so check them again when the build changes.
 use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, c_char, c_int, c_longlong, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
@@ -901,6 +901,16 @@ extern "C" fn sheet_drawn(pixels: *const u8, stride: u32, done: *mut c_void) {
     let (rows, done) = *unsafe { Box::from_raw(done.cast::<(u32, Box<dyn FnOnce(Image)>)>()) };
     let image = (!pixels.is_null()).then(|| unsafe { std::slice::from_raw_parts(pixels, stride as usize * rows as usize) }.to_vec());
     done(image.map(|image| (image, stride)));
+}
+
+/// Holds on to a world for as long as this program runs. WebKit gives up one that nobody holds, and does so
+/// right after a script has run there: what the script set a timer for then never comes.
+fn keep_world(name: &str) {
+    thread_local!(static KEPT: RefCell<HashSet<String>> = RefCell::default());
+    if KEPT.with_borrow_mut(|kept| !kept.contains(name) && kept.insert(name.into())) {
+        // A script holds its world. This one is never given to a page.
+        std::mem::forget(Owned(wk!(WKUserScriptCreateWithSourceInWorld(string("").0, AT_DOCUMENT_START, true, string(name).0))));
+    }
 }
 
 /// The bytes of a PDF, if it was made.
@@ -2142,6 +2152,7 @@ impl View {
         }
         let done = move |value: Option<Value>| done(value.and_then(|value| value.as_str().map(str::to_string)));
         let done = Box::into_raw(Box::new(Box::new(done) as Called)).cast();
+        world.into_iter().for_each(keep_world);
         match world {
             Some(world) => wk!(WKPageCallAsyncJavaScriptInWorld(self.page, string(body).0, named.0, string(world).0, done, called)),
             None => wk!(WKPageCallAsyncJavaScriptWithoutUserGesture(self.page, string(body).0, named.0, null(), done, called)),
@@ -2151,6 +2162,7 @@ impl View {
     /// Runs a script in a world, or in the page's own as if the page had it. What it declares stays
     /// there for the next one. Gives the value of its last statement, or why it failed.
     pub fn run_in(&self, world: Option<&str>, script: &str, done: impl FnOnce(Result<Value, String>) + 'static) {
+        world.into_iter().for_each(keep_world);
         let done = Box::into_raw(Box::new(Box::new(done) as Ran)).cast();
         wk!(WKPageEvaluateJavaScriptInWorld(self.page, string(script).0, string(world.unwrap_or_default()).0, done, ran));
     }
