@@ -15,6 +15,7 @@ use r3dbrowser_core::settings::Autoplay;
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GWL_STYLE, GetQueueStatus, GetWindowLongPtrW, KillTimer, MSG, MoveWindow, QS_INPUT, SW_HIDE, SW_SHOWNA, SetTimer, ShowWindow, WS_VISIBLE,
@@ -1993,6 +1994,12 @@ impl View {
     /// Puts it into another window of this program.
     pub fn move_to(&self, parent: HWND) {
         wk!(WKViewSetParentWindow(self.view.0, parent));
+    }
+
+    /// How many real pixels the page's own unit is, by the size of text that is set for the screen.
+    pub fn pixels_per_unit(&self) -> f64 {
+        // SAFETY: the window lives as long as the view.
+        f64::from(unsafe { GetDpiForWindow(self.window()) }.max(96)) / 96.0
     }
 
     /// In real pixels, from the corner of the parent window.

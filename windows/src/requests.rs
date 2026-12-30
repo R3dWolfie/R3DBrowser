@@ -224,7 +224,12 @@ impl Tab {
 
     /// The page wants something shown for a field, or no longer.
     pub fn pick(self: &Rc<Self>, request: &str) {
-        let Ok(request) = serde_json::from_str::<Request>(request) else { return };
+        let Ok(mut request) = serde_json::from_str::<Request>(request) else { return };
+        // On a screen with larger text a pixel of the page is more than one here.
+        let scale = self.view().map_or(1.0, |view| view.pixels_per_unit()) / self.pane.native().and_then(|native| native.surface()).map_or(1.0, |surface| surface.scale());
+        for number in [&mut request.x, &mut request.y, &mut request.width, &mut request.height] {
+            *number = (f64::from(*number) * scale).round() as i32;
+        }
         match request.kind.as_str() {
             "key" => return self.pick_by_key(&request.key),
             "closed" => {

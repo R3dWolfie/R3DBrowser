@@ -14,7 +14,8 @@ use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GWLP_WNDPROC, KillTimer, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_CHAR, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCDESTROY,
+    CallWindowProcW, DefWindowProcW, GA_ROOT, GWLP_WNDPROC, GetAncestor, KillTimer, PostMessageW, SetTimer, SetWindowLongPtrW, WHEEL_DELTA, WM_CHAR,
+    WM_KEYDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY,
     WM_APPCOMMAND, WM_SETFOCUS, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDPROC,
 };
 
@@ -37,7 +38,12 @@ struct State {
     /// The keys held and the position of the last notch, passed on with each part.
     keys: usize,
     at: LPARAM,
+    /// The mouse is over the page.
+    inside: bool,
 }
+
+/// Of the common controls, which nothing else is needed from.
+const WM_MOUSELEAVE: u32 = 0x02a3;
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<usize, State>> = RefCell::default();
@@ -57,7 +63,7 @@ pub fn hook(window: HWND, key: Rc<dyn Fn(u16) -> bool>, focused: Rc<dyn Fn()>, s
     let old = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, procedure as *const () as isize) };
     // SAFETY: what Windows gave as the window procedure is one.
     let webkit = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
-    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, key, took: false, focused, side, left: 0, keys: 0, at: 0 }));
+    WINDOWS.with_borrow_mut(|all| all.insert(window.addr(), State { webkit, key, took: false, focused, side, left: 0, keys: 0, at: 0, inside: false }));
 }
 
 unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -89,6 +95,20 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
             if let Some(focused) = WINDOWS.with_borrow(|all| all.get(&window.addr()).map(|state| state.focused.clone())) {
                 focused();
             }
+            pass(message, wparam, lparam)
+        }
+        // From a button of ours straight onto the page: GTK does not always notice, and the button
+        // stays lit and its tooltip open. If it did notice, this tells it nothing new.
+        WM_MOUSEMOVE => {
+            let came = WINDOWS.with_borrow_mut(|all| all.get_mut(&window.addr()).is_some_and(|state| !std::mem::replace(&mut state.inside, true)));
+            if came {
+                // SAFETY: the window exists; the message carries nothing.
+                unsafe { PostMessageW(GetAncestor(window, GA_ROOT), WM_MOUSELEAVE, 0, 0) };
+            }
+            pass(message, wparam, lparam)
+        }
+        WM_MOUSELEAVE => {
+            WINDOWS.with_borrow_mut(|all| all.get_mut(&window.addr()).map(|state| state.inside = false));
             pass(message, wparam, lparam)
         }
         // The first side button is back, the second forward. As before the page sees them on Linux.
