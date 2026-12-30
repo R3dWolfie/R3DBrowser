@@ -338,6 +338,8 @@ pub struct Button<H: Host> {
     list: gtk::ListBox,
     clear: gtk::Button,
     rows: RefCell<Vec<Row>>,
+    /// It is to open as soon as it has a place. Until then nothing says so, and with an empty list it would be hidden.
+    opening: Rc<Cell<bool>>,
 }
 
 struct Row {
@@ -393,6 +395,7 @@ impl<H: Host> Button<H> {
             list,
             clear,
             rows: RefCell::default(),
+            opening: Rc::default(),
         });
         this.ring.set_draw_func(clone!(
             #[weak]
@@ -445,17 +448,21 @@ impl<H: Host> Button<H> {
 
     pub fn show(&self) {
         self.refresh(true); // Whether a file is still where it was saved may have changed.
+        self.opening.set(true);
         self.root.set_visible(true); // Also with nothing to list.
         // By way of the button, which knows then that it is open.
         if self.root.width() > 0 {
-            return self.root.popup();
+            self.root.popup();
+            return self.opening.set(false);
         }
         // The panel goes under the button, which has no place in the toolbar yet.
-        self.root.add_tick_callback(|root, _| {
+        let opening = self.opening.clone();
+        self.root.add_tick_callback(move |root, _| {
             if root.width() == 0 {
                 return glib::ControlFlow::Continue;
             }
             root.popup();
+            opening.set(false);
             glib::ControlFlow::Break
         });
     }
@@ -580,7 +587,7 @@ impl<H: Host> Follows for Button<H> {
         };
         self.fraction.set(fraction);
         self.ring.queue_draw();
-        self.root.set_visible(!items.is_empty() || self.popover.is_visible());
+        self.root.set_visible(!items.is_empty() || self.popover.is_visible() || self.opening.get());
         self.root.set_tooltip_text(Some(&match active.len() {
             0 => "Downloads".to_string(),
             n if fraction > 0.0 => format!("{n} downloading — {:.0}%", fraction * 100.0),
