@@ -49,6 +49,9 @@ OPTIONS = [
     "-DENABLE_MEDIA_SOURCE=ON",
     # The sounds of games and chat sites, which 0014-web-audio-on-windows.patch makes work.
     "-DENABLE_WEB_AUDIO=ON",
+    # Cameras, microphones and recording, which 0057 and 0058 make work. Not calls (WebRTC), see docs/CALLS.md.
+    "-DENABLE_MEDIA_STREAM=ON",
+    "-DENABLE_MEDIA_RECORDER=ON",
     # The viewer for PDFs, which 0018-pdf-viewer-on-windows.patch lets find its files.
     "-DENABLE_PDFJS=ON",
     # A page saved whole, with its pictures and style sheets, in one .mhtml file, and such files shown.

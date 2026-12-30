@@ -47,7 +47,9 @@ $required = 'appsrc', 'appsink', 'queue', 'queue2', 'multiqueue', 'identity', 'c
     'autoaudiosink', 'wasapi2sink', 'videoconvert', 'videoscale', 'matroskademux', 'qtdemux',
     'vp9parse', 'av1parse', 'h264parse', 'opusparse', 'aacparse', 'vp8dec', 'vp9dec', 'dav1ddec',
     'opusdec', 'giostreamsrc', 'interleave', 'deinterleave', 'wavparse', 'oggdemux', 'vorbisdec', 'mpegaudioparse',
-    'videotestsrc', 'audiotestsrc', 'vp9enc', 'opusenc', 'webmmux'
+    'videotestsrc', 'audiotestsrc', 'vp9enc', 'opusenc', 'webmmux',
+    # For cameras, microphones and MediaRecorder.
+    'valve', 'videorate', 'jpegparse', 'jpegdec', 'vp8enc', 'vorbisenc', 'encodebin2', 'urisourcebin', 'transcodebin', 'uritranscodebin'
 $missing = @($required | Where-Object { -not (Has $_) })
 if ($missing) { Fail "elements missing: $($missing -join ', ')" } else { Say "Required elements: all $($required.Count) found" }
 foreach ($plugin in 'gstd3d11.dll', 'gstmediafoundation.dll', 'gstwasapi2.dll', 'gstdav1d.dll') {
@@ -83,6 +85,15 @@ else {
     $run = Launch "filesrc location=$w/vp9-opus.webm ! decodebin name=d d. ! queue ! videoconvert ! fakesink d. ! queue ! audioconvert ! fakesink"
     if ($run.Ok) { Say 'VP9 + Opus through decodebin: played to the end' } else { Fail "VP9 + Opus through decodebin: $(LastLines $run.Text)" }
 }
+
+# And a recording as MediaRecorder makes it, of a camera that gives JPEG pictures.
+if (Has 'jpegenc') {
+    $run = Launch "videotestsrc num-buffers=50 ! video/x-raw,width=320,height=180,framerate=25/1 ! jpegenc ! image/jpeg,width=320,height=180,framerate=25/1 ! decodebin3 ! videoconvert ! videorate ! video/x-raw,format=I420,framerate=25/1 ! filesink location=$w/jpeg.yuv"
+    $pictures = (Size 'jpeg.yuv') / $picture
+    if ($run.Ok -and $pictures -ge 49) { Say "JPEG pictures of a camera: decoded $pictures of 50" } else { Fail "JPEG pictures of a camera: $pictures of 50: $(LastLines $run.Text)" }
+}
+$run = Launch "uritranscodebin source-uri=file:///$w/vp9-opus.webm dest-uri=file:///$w/recording.webm profile=video/webm:video/x-vp8:audio/x-opus"
+if ($run.Ok -and (Size 'recording.webm') -gt 1000) { Say "VP8 + Opus through uritranscodebin: $(Size 'recording.webm') bytes" } else { Fail "VP8 + Opus through uritranscodebin: $(LastLines $run.Text)" }
 
 # 4. AV1 in MP4. No AV1 encoder is built, so the file was made once with ffmpeg and is kept here.
 $run = Launch "filesrc location=$av1 ! qtdemux ! av1parse ! dav1ddec ! videoconvert ! video/x-raw,format=I420 ! filesink location=$w/av1.yuv"

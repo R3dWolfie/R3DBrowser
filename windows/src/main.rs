@@ -11,6 +11,8 @@ mod autofill;
 mod backdrop;
 mod blocker;
 #[cfg(test)]
+mod capture_tests;
+#[cfg(test)]
 mod clipboard_tests;
 #[cfg(test)]
 mod ask_tests;

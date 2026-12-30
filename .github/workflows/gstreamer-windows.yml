@@ -114,9 +114,11 @@ jobs:
               "gstreamer:$only;-Dtools=enabled"
               # gio and the good set's interleave are for Web Audio, which reads a sound from memory
               # and takes its channels apart. Ogg, Vorbis and WAV are what games keep their sounds in.
-              "gst-plugins-base:$only;-Dgio=enabled;-Dogg=enabled;-Dvorbis=enabled;-Dtools=enabled;-Dorc=enabled;-Dapp=enabled;-Daudioconvert=enabled;-Daudioresample=enabled;-Dplayback=enabled;-Dtypefind=enabled;-Dvideoconvertscale=enabled;-Dvolume=enabled;-Dpbtypes=enabled;-Dopus=enabled;-Daudiotestsrc=enabled;-Dvideotestsrc=enabled"
-              "gst-plugins-good:$only;-Dorc=enabled;-Daudiofx=enabled;-Daudioparsers=enabled;-Dautodetect=enabled;-Dinterleave=enabled;-Disomp4=enabled;-Dmatroska=enabled;-Dvpx=enabled;-Dwavparse=enabled"
-              "gst-plugins-bad:$only;-Dgpl=disabled;-Dorc=enabled;-Dvideoparsers=enabled;-Dopus=enabled;-Dd3d11=enabled;-Dd3d11-math=enabled;-Dd3d-hlsl-precompile=enabled;-Dd3d11-hlsl-precompile=enabled;-Dmediafoundation=enabled;-Dwasapi2=enabled"
+              # encoding, videorate and the bad set's transcode are what MediaRecorder and a camera run through,
+              # jpeg and jpegformat what most cameras give above 640 x 480.
+              "gst-plugins-base:$only;-Dgio=enabled;-Dogg=enabled;-Dvorbis=enabled;-Dtools=enabled;-Dorc=enabled;-Dapp=enabled;-Daudioconvert=enabled;-Daudioresample=enabled;-Dplayback=enabled;-Dtypefind=enabled;-Dvideoconvertscale=enabled;-Dvideorate=enabled;-Dencoding=enabled;-Dvolume=enabled;-Dpbtypes=enabled;-Dopus=enabled;-Daudiotestsrc=enabled;-Dvideotestsrc=enabled"
+              "gst-plugins-good:$only;-Dorc=enabled;-Daudiofx=enabled;-Daudioparsers=enabled;-Dautodetect=enabled;-Dinterleave=enabled;-Disomp4=enabled;-Djpeg=enabled;-Dmatroska=enabled;-Dvpx=enabled;-Dwavparse=enabled"
+              "gst-plugins-bad:$only;-Dgpl=disabled;-Dorc=enabled;-Dvideoparsers=enabled;-Djpegformat=enabled;-Dtranscode=enabled;-Dopus=enabled;-Dd3d11=enabled;-Dd3d11-math=enabled;-Dd3d-hlsl-precompile=enabled;-Dd3d11-hlsl-precompile=enabled;-Dmediafoundation=enabled;-Dwasapi2=enabled"
           )
           $extra = $options | ForEach-Object { '--extra-opts'; $_ }
           # Git brings a cat, an mv and a /tmp of its own, which gvsbuild lets through and puts
