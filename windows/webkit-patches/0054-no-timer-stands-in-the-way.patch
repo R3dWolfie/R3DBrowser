@@ -1,0 +1,29 @@
+A timer that is started again just as it goes off no longer stops all others on Windows.
+
+A page stood still after its tab was left and shown again on a busy computer: each time one picture and no more,
+scrolling and clicks that came to nothing, and the same in every other page of that process, for good.
+
+The run loop keeps the timers in the order they are due, and sends itself a message for each whose time has come.
+Started again before that message arrived, a timer was put among the others a second time. The message then marked it
+as done, due at a time that never comes, while it stood first in line. Everything behind it waited: the pictures of
+the page (DisplayRefreshMonitorWin), and with them the mouse, whose events wait for the next picture.
+
+To try it: two tabs of one site, all processors busy, going from one to the other every second. After a few times
+requestAnimationFrame was called once and not again.
+
+diff --git a/Source/WTF/wtf/win/RunLoopWin.cpp b/Source/WTF/wtf/win/RunLoopWin.cpp
+index 4f8406b..684ffef 100644
+--- a/Source/WTF/wtf/win/RunLoopWin.cpp
++++ b/Source/WTF/wtf/win/RunLoopWin.cpp
+@@ -306,6 +306,11 @@ void RunLoop::TimerBase::start(Seconds interval, bool repeat)
+         m_runLoop->m_timers.removeFirstMatching([&] (TimerBase* t) -> bool {
+             return this == t;
+         });
++        // Its time may have come already, with the message that fires it still on the way. That one would
++        // leave this timer among the others with a time that never comes, and none after it would go off.
++        m_runLoop->m_timersToFire.removeAllMatching([&] (TimerBase* t) -> bool {
++            return this == t;
++        });
+     }
+ 
+     m_isRepeating = repeat;

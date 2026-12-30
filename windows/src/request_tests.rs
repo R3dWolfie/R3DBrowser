@@ -268,6 +268,50 @@ fn downloads_are_kept_and_tried_again() {
     passed("downloads_are_kept_and_tried_again");
 }
 
+/// Tabs that are left and shown again while the computer is busy: their pages still move, and hear
+/// the mouse. One timer of WebKit's could stop all others of a page process for good (patch 0054).
+#[test]
+#[ignore]
+fn pages_go_on_when_the_computer_is_busy() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (_data, app, browser) = start();
+    let site = serve(|path| match path {
+        "/one" => html("<title>One</title><p style='height: 100vh'>One"),
+        _ => html("<title>Two</title><p style='height: 100vh'>Two"),
+    });
+    let busy = std::sync::Arc::new(AtomicBool::new(true));
+    glib::MainContext::default().block_on(async {
+        go(&browser, &format!("{site}/one"), "One").await;
+        let one = browser.current().unwrap();
+        browser.open(&format!("{site}/two"), true);
+        until("the second page is there", || title(&browser) == "Two" && browser.current().and_then(|tab| tab.view()).is_some_and(|view| !view.is_loading())).await;
+        let two = browser.current().unwrap();
+        for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get()) {
+            let busy = busy.clone();
+            std::thread::spawn(move || while busy.load(Ordering::Relaxed) {});
+        }
+        for round in 0..40 {
+            browser.select(if round % 2 == 0 { &one } else { &two });
+            pause(60).await;
+            click(&browser, 200, 100 + round, LEFT);
+            pause(300).await;
+        }
+        busy.store(false, Ordering::Relaxed);
+        for tab in [&one, &two] {
+            browser.select(tab);
+            pause(500).await;
+            let moves = "let frames = 0; const next = () => { frames++; requestAnimationFrame(next) }; next();
+                await new Promise(done => setTimeout(done, 1000)); return String(frames > 9)";
+            assert_eq!(ask_page(&browser, moves).await, "true", "{} is drawn again and again", title(&browser));
+            ask_page(&browser, "globalThis.clicks = 0; addEventListener('click', () => clicks++); return ''").await;
+            click(&browser, 200, 100, LEFT);
+            until_page_says(&browser, "return String(clicks)", "1").await;
+        }
+        app.quit();
+    });
+    passed("pages_go_on_when_the_computer_is_busy");
+}
+
 /// Feeds such as YouTube Shorts: one notch of the wheel is one video, however fast they come.
 #[test]
 #[ignore]

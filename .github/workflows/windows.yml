@@ -278,7 +278,7 @@ jobs:
         timeout-minutes: 12
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
-          foreach ($test in "links_open_as_they_are_clicked", "pages_ask_the_user", "downloads_are_kept_and_tried_again", "private_windows_know_nothing_of_each_other", "a_notch_of_the_wheel_is_one_video") {
+          foreach ($test in "links_open_as_they_are_clicked", "pages_ask_the_user", "downloads_are_kept_and_tried_again", "private_windows_know_nothing_of_each_other", "a_notch_of_the_wheel_is_one_video", "pages_go_on_when_the_computer_is_busy") {
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

@@ -5,6 +5,7 @@
 // feed resting between two videos, and some are lost. Here one notch is one video, always.
 (() => {
   const NOTCH = 120;
+  const SHORT = 5;
   const feeds = new WeakMap(); // What is known of a feed: the item it is going to, and since when.
 
   const snaps = (e) => getComputedStyle(e).scrollSnapAlign !== "none";
@@ -73,12 +74,16 @@
     // A wheel that reports parts of a notch adds up to one.
     if (now - state.last > 250 || down !== state.down) state.sum = 0;
     Object.assign(state, { last: now, down, sum: state.sum + Math.abs(e.wheelDeltaY) });
-    if (state.sum < NOTCH - 1) return;
-    state.sum %= NOTCH;
-    // Still on the way somewhere: the next one counts from there.
-    const from = now - state.since < 600 && state.item?.isConnected ? place(feed, state.item) : feed.scrollTop;
-    const next = down ? list.find((i) => place(feed, i) > from + 2) : list.findLast((i) => place(feed, i) < from - 2);
-    if (next) go(feed, next);
+    // Parts are rounded down on their way here, so a whole one may be a little short.
+    const notches = Math.floor((state.sum + SHORT) / NOTCH);
+    state.sum -= notches * NOTCH;
+    for (let n = 0; n < notches; n++) {
+      // Still on the way somewhere: the next one counts from there.
+      const from = now - state.since < 600 && state.item?.isConnected ? place(feed, state.item) : feed.scrollTop;
+      const next = down ? list.find((i) => place(feed, i) > from + 2) : list.findLast((i) => place(feed, i) < from - 2);
+      if (!next) break;
+      go(feed, next);
+    }
   };
 
   // A listener that may stop a scroll slows all scrolling under it, so only feeds get one, before

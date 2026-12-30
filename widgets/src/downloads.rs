@@ -446,16 +446,16 @@ impl<H: Host> Button<H> {
     pub fn show(&self) {
         self.refresh(true); // Whether a file is still where it was saved may have changed.
         self.root.set_visible(true); // Also with nothing to list.
+        // By way of the button, which knows then that it is open.
         if self.root.width() > 0 {
-            return self.popover.popup();
+            return self.root.popup();
         }
         // The panel goes under the button, which has no place in the toolbar yet.
-        let popover = self.popover.clone();
-        self.root.add_tick_callback(move |root, _| {
+        self.root.add_tick_callback(|root, _| {
             if root.width() == 0 {
                 return glib::ControlFlow::Continue;
             }
-            popover.popup();
+            root.popup();
             glib::ControlFlow::Break
         });
     }

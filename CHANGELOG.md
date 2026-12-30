@@ -65,6 +65,8 @@ And in both versions, or in the one that is named:
 - Windows: WebKit is built by a record of what it does most, which makes pages with much script about a fifth faster
   again. Together with what follows, Speedometer 3.1 gives twice as much as for 0.3.0.
 - Windows: a page is not laid out before its size is known, and a new window does not flicker for it.
+- Windows: on a busy computer a page could stand still for good after its tab was left and shown again: no scrolling,
+  no moving pictures, lost clicks. The mistake was in WebKit's timers.
 - Windows: the browser no longer crashes some time after a window with a text field was closed.
 - Windows: docked developer tools keep to their page and tab.
 - Windows: the list under the address bar stays as wide as the bar.
