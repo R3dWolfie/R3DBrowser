@@ -270,6 +270,37 @@ api! {
     WKPageRunJavaScriptAlertResultListenerCall(Ref);
     WKPageRunJavaScriptConfirmResultListenerCall(Ref, bool);
     WKPageRunJavaScriptPromptResultListenerCall(Ref, Ref);
+    WKContextGetGeolocationManager(Ref) -> Ref;
+    WKGeolocationManagerSetProvider(Ref, *const c_void);
+    WKGeolocationManagerProviderDidChangePosition(Ref, Ref);
+    WKGeolocationManagerProviderDidFailToDeterminePosition(Ref);
+    WKGeolocationPositionCreate_b(f64, f64, f64, f64, bool, f64, bool, f64, bool, f64, bool, f64) -> Ref;
+    WKGeolocationPermissionRequestAllow(Ref);
+    WKGeolocationPermissionRequestDeny(Ref);
+    WKContextGetNotificationManager(Ref) -> Ref;
+    WKNotificationManagerGetSharedServiceWorkerNotificationManager() -> Ref;
+    WKNotificationManagerSetProvider(Ref, *const c_void);
+    WKNotificationManagerProviderDidShowNotification(Ref, u64);
+    WKNotificationManagerProviderDidClickNotification(Ref, u64);
+    WKNotificationManagerProviderDidCloseNotifications(Ref, Ref);
+    WKNotificationGetID(Ref) -> u64;
+    WKNotificationGetSecurityOrigin(Ref) -> Ref;
+    WKNotificationCopyTitle(Ref) -> Ref;
+    WKNotificationCopyBody(Ref) -> Ref;
+    WKNotificationCopyTag(Ref) -> Ref;
+    WKNotificationPermissionRequestAllow(Ref);
+    WKNotificationPermissionRequestDeny(Ref);
+    WKUInt64Create(u64) -> Ref;
+    WKUInt64GetValue(Ref) -> u64;
+    WKUserMediaPermissionRequestAllow(Ref, Ref, Ref);
+    WKUserMediaPermissionRequestDeny(Ref, u32);
+    WKUserMediaPermissionRequestRequiresCameraCapture(Ref) -> bool;
+    WKUserMediaPermissionRequestRequiresMicrophoneCapture(Ref) -> bool;
+    WKUserMediaPermissionRequestRequiresDisplayCapture(Ref) -> bool;
+    WKUserMediaPermissionRequestAudioDeviceUIDs(Ref) -> Ref;
+    WKUserMediaPermissionRequestVideoDeviceUIDs(Ref) -> Ref;
+    WKPageRequestStorageAccessConfirmResultListenerCall(Ref, bool);
+    WKQueryPermissionResultCallbackCompleteWithPrompt(Ref);
 }
 
 static API: OnceLock<Api> = OnceLock::new();
@@ -278,6 +309,8 @@ static API: OnceLock<Api> = OnceLock::new();
 struct Newer {
     /// `WKWebsiteDataStoreAcceptCertificateForHost`, of our patch `0045`.
     accept_certificate: Option<unsafe extern "C" fn(Ref, Ref, *const u8, usize)>,
+    /// `WKPageStopMediaCapture`, of our patch `0060`.
+    stop_capture: Option<unsafe extern "C" fn(Ref)>,
 }
 
 static NEWER: OnceLock<Newer> = OnceLock::new();
@@ -296,7 +329,9 @@ pub fn load(folder: &Path) -> Result<(), String> {
     let api = unsafe { Api::find(&library) }?;
     // SAFETY: the signature is that of `WKExtensionSupport.h`, where the function is there at all.
     let accept_certificate = unsafe { library.get(b"WKWebsiteDataStoreAcceptCertificateForHost\0") }.ok().map(|found| *found);
-    let _ = NEWER.set(Newer { accept_certificate });
+    // SAFETY: likewise, and `WKPagePrivate.h`.
+    let stop_capture = unsafe { library.get(b"WKPageStopMediaCapture\0") }.ok().map(|found| *found);
+    let _ = NEWER.set(Newer { accept_certificate, stop_capture });
     std::mem::forget(library); // WebKit's threads cannot be stopped, so it is never unloaded.
     API.set(api).map_err(|_| String::from("WebKit is already loaded"))?;
     // Without it pages are shown all the same, as they were before there was one.
@@ -331,6 +366,8 @@ mod agent;
 mod certificates;
 #[path = "webkit/containers.rs"]
 mod containers;
+#[path = "webkit/asks.rs"]
+pub mod asks;
 
 /// Has pages run in a container. What they load is WebKit, and GStreamer with its plugins.
 fn shut_in(folder: &Path) -> Result<(), String> {
@@ -437,21 +474,27 @@ struct UiClient {
     window_frame: extern "C" fn(Ref, Info) -> Rect,
     v0_after_frame: [Unused; 5],
     choose_files: extern "C" fn(Ref, Ref, Ref, Ref, Info),
-    v0_after_files: [Unused; 5],
+    asks_location: extern "C" fn(Ref, Ref, Ref, Ref, Info),
+    v0_after_location: [Unused; 4],
     print_frame: extern "C" fn(Ref, Ref, Info),
     v0_after_print: [Unused; 3],
     v1_before_over: [Unused; 2],
     mouse_over: extern "C" fn(Ref, Ref, u32, Ref, Info),
-    v1_after_over: [Unused; 9],
+    asks_notifications: extern "C" fn(Ref, Ref, Ref, Info),
+    v1_after_notifications: [Unused; 8],
     playing_audio_changed: extern "C" fn(Ref, Info),
-    v5_after_audio: [Unused; 6],
+    asks_capture: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
+    v5_after_capture: [Unused; 5],
     create_new_page: extern "C" fn(Ref, Ref, Ref, Ref, Info) -> Ref,
     run_alert: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
     run_confirm: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
     run_prompt: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Ref, Info),
     v6_after_prompt: Unused,
     before_unload: extern "C" fn(Ref, Ref, Ref, Ref, Info),
-    v7_to_v13: [Unused; 9],
+    v7_to_v11: [Unused; 7],
+    asks_cookies: extern "C" fn(Ref, Ref, Ref, Ref, Ref, Info),
+    v13_to_v17: [Unused; 4],
+    asks_state: extern "C" fn(Ref, Ref, Ref),
 }
 
 /// `WKPageFindClientV0`.
@@ -576,6 +619,8 @@ pub trait Events {
     }
     /// A site, or a proxy, wants a name and a password. Without an answer it gets none.
     fn sign_in(&self, _to: SignIn) {}
+    /// The page wants something that the user has to allow.
+    fn asks(&self, _asked: asks::Asked) {}
     /// A field for files was clicked.
     fn choose_files(&self, _wanted: FilesWanted, answer: Box<dyn FnOnce(Vec<PathBuf>)>) {
         answer(vec![]);
@@ -622,8 +667,8 @@ pub trait Events {
 
 /// By their names in `UnifiedWebPreferences.yaml`: what WebKitGTK has on there and the Windows port off.
 /// Left out are those that need code which is built for neither, or for Linux alone: a canvas in a worker,
-/// whole folders for a site, cameras, and scrolling on a thread of its own.
-const ON: [&str; 27] = [
+/// whole folders for a site, and scrolling on a thread of its own.
+const ON: [&str; 28] = [
     "EventHandlerDrivenSmoothKeyboardScrollingEnabled", // Space and the arrow keys glide, as the wheel does.
     "TabsToLinks",                                      // The Tab key goes to links too.
     "ShouldPrintBackgrounds",
@@ -651,7 +696,12 @@ const ON: [&str; 27] = [
     "CoreMathMLEnabled",
     "CSSFontVariantEmojiEnabled",
     "CSSTextTransformMathAutoEnabled",
+    "MediaDevicesEnabled", // Cameras and microphones, if this WebKit was built with them.
 ];
+
+/// The same the other way round. The screen is captured through a service of Linux desktops: here a page
+/// would ask the user for it and then get nothing.
+const OFF: [&str; 1] = ["ScreenCaptureEnabled"];
 
 /// An address a page is about to go to.
 pub struct Going<'a> {
@@ -845,8 +895,10 @@ extern "C" fn sheet_drawn(pixels: *const u8, stride: u32, done: *mut c_void) {
     done(image.map(|image| (image, stride)));
 }
 
+/// Sound, or what the page uses of the camera and the like.
 extern "C" fn playing_audio_changed(_: Ref, info: Info) {
     changed(info);
+    asks::look_again(info);
 }
 
 /// Notes whether the page is loading, before anyone is told of it.
@@ -1588,6 +1640,7 @@ impl Engine {
 
         let context = Owned(wk!(WKContextConfigurationCreate()));
         let context = Owned(wk!(WKContextCreateWithConfiguration(context.0)));
+        asks::serve(context.0);
         let scheme = string(extension::SCHEME);
         wk!(WKContextRegisterURLSchemeAsSecure(context.0, scheme.0));
         wk!(WKContextRegisterURLSchemeAsCORSEnabled(context.0, scheme.0));
@@ -1597,6 +1650,9 @@ impl Engine {
         // What WebKitGTK switches on and the Windows port does not, though the code is there.
         for feature in ON {
             wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, true, string(feature).0));
+        }
+        for feature in OFF {
+            wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, false, string(feature).0));
         }
         // Every window a page wants comes to `Events::new_page`, which holds back those nobody asked
         // for and says so. Off, WebKit would drop them without a word.
@@ -1917,7 +1973,7 @@ impl View {
         };
         wk!(WKPageSetPageNavigationClient(page, &navigation));
         let ui = UiClient {
-            version: 13,
+            version: 18,
             info,
             create_new_page_v0: null(),
             show_page: null(),
@@ -1932,21 +1988,27 @@ impl View {
             choose_files,
             #[cfg(test)]
             choose_files: chosen::choose,
-            v0_after_files: [null(); 5],
+            asks_location: asks::location,
+            v0_after_location: [null(); 4],
             print_frame,
             v0_after_print: [null(); 3],
             v1_before_over: [null(); 2],
             mouse_over,
-            v1_after_over: [null(); 9],
+            asks_notifications: asks::notifications,
+            v1_after_notifications: [null(); 8],
             playing_audio_changed,
-            v5_after_audio: [null(); 6],
+            asks_capture: asks::capture,
+            v5_after_capture: [null(); 5],
             create_new_page,
             run_alert,
             run_confirm,
             run_prompt,
             v6_after_prompt: null(),
             before_unload,
-            v7_to_v13: [null(); 9],
+            v7_to_v11: [null(); 7],
+            asks_cookies: asks::cookies,
+            v13_to_v17: [null(); 4],
+            asks_state: asks::state,
         };
         wk!(WKPageSetPageUIClient(page, &ui));
         wk!(WKPageSetPageFindClient(page, &FindClient { version: 0, info, found: matches, not_found: no_match, counted: matches }));
@@ -2160,8 +2222,7 @@ impl View {
 
     /// Whether the page listens, watches, or shows the screen to someone.
     pub fn captures(&self) -> bool {
-        const DEVICES: u32 = 0b11_1111_1100; // kWKMediaHasActiveAudioCaptureDevice and those after it.
-        wk!(WKPageGetMediaState(self.page)) & DEVICES != 0
+        self.in_use() != Default::default()
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -2332,7 +2393,10 @@ mod tests {
         assert_eq!(offset_of!(UiClient, create_new_page), (1 + 58) * word);
         assert_eq!(offset_of!(UiClient, run_prompt), (1 + 61) * word);
         assert_eq!((offset_of!(UiClient, mouse_over), offset_of!(UiClient, before_unload)), ((1 + 41) * word, (1 + 63) * word));
-        assert_eq!(size_of::<UiClient>(), (1 + 73) * word); // Version 13 ends with slot 72.
+        assert_eq!((offset_of!(UiClient, asks_location), offset_of!(UiClient, asks_notifications)), ((1 + 30) * word, (1 + 42) * word));
+        assert_eq!((offset_of!(UiClient, asks_capture), offset_of!(UiClient, asks_cookies)), ((1 + 52) * word, (1 + 71) * word));
+        assert_eq!(offset_of!(UiClient, asks_state), (1 + 76) * word);
+        assert_eq!(size_of::<UiClient>(), (1 + 77) * word); // Version 18 ends with slot 76.
         assert_eq!(offset_of!(NavigationClient, did_receive_challenge), (2 + 14) * word);
         assert_eq!(size_of::<NavigationClient>(), (2 + 27) * word);
         assert_eq!(size_of::<StateClient>(), (2 + 21) * word);

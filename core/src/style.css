@@ -291,6 +291,8 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
   background: color-mix(in srgb, var(--group) 38%, transparent);
 }
 .tab-row.group-header > .group-arrow { color: var(--group); }
+/* A page uses the camera, the microphone or the screen. */
+.in-use, .tab-row.recording > image { color: var(--red-400); }
 .tab-row .count { color: var(--ink-500); padding-right: 6px; }
 .tab-row.drop-before { box-shadow: inset 0 2px var(--red-500); }
 .tab-row.drop-after { box-shadow: inset 0 -2px var(--red-500); }

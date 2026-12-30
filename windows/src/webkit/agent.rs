@@ -35,7 +35,9 @@ impl Engine {
         let mut made = self.agents.0.borrow_mut();
         let (context, content) = made.get_or_insert_with(|| {
             let context = Owned(wk!(WKContextConfigurationCreate()));
-            (Owned(wk!(WKContextCreateWithConfiguration(context.0))), self.contents.add_agent())
+            let context = Owned(wk!(WKContextCreateWithConfiguration(context.0)));
+            asks::serve(context.0);
+            (context, self.contents.add_agent())
         });
         Self::configure(&Owned::also(store), context, &self.preferences, *content)
     }

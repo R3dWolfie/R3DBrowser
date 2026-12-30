@@ -12,6 +12,8 @@ mod backdrop;
 mod blocker;
 #[cfg(test)]
 mod clipboard_tests;
+#[cfg(test)]
+mod ask_tests;
 mod covers;
 mod browser;
 mod containers;
@@ -33,10 +35,12 @@ mod importing;
 mod archive;
 mod keys;
 mod layout;
+mod location;
 mod menu;
 mod more_commands;
 mod net;
 mod newtab;
+mod notices;
 mod overview;
 mod passkeys;
 mod password_page;

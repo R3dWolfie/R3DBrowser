@@ -1,0 +1,36 @@
+The browser can end what a page records, for the button behind the lock.
+
+Every port has WebPageProxy::stopMediaCapture, and WebKitGTK offers it as webkit_web_view_set_camera_capture_state and
+its like. The C interface had only WKPageSetMuted, after which the page still holds the camera. Now it has
+WKPageStopMediaCapture: the tracks of the page end, for which it gets their "ended" event, and it has to ask again. In
+a build without ENABLE_MEDIA_STREAM it does nothing.
+
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index 0cd22fb..79d7f41 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -3148,6 +3148,12 @@ bool WKPageGetMediaCaptureEnabled(WKPageRef page)
+     return toImpl(page)->mediaCaptureEnabled();
+ }
+ 
++void WKPageStopMediaCapture(WKPageRef pageRef)
++{
++    CRASH_IF_SUSPENDED;
++    protect(toImpl(pageRef))->stopMediaCapture(WebCore::MediaProducerMediaCaptureKind::EveryKind);
++}
++
+ void WKPageClearUserMediaState(WKPageRef pageRef)
+ {
+     CRASH_IF_SUSPENDED;
+diff --git a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+index 4adff61..2c2b79e 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
++++ b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+@@ -148,6 +148,7 @@ WK_EXPORT void WKPageSetMuted(WKPageRef page, WKMediaMutedState muted);
+ WK_EXPORT void WKPageClearUserMediaState(WKPageRef page);
+ WK_EXPORT void WKPageSetMediaCaptureEnabled(WKPageRef page, bool enabled);
+ WK_EXPORT bool WKPageGetMediaCaptureEnabled(WKPageRef page);
++WK_EXPORT void WKPageStopMediaCapture(WKPageRef page);
+ 
+ enum {
+     kWKMediaIsNotPlaying = 0,

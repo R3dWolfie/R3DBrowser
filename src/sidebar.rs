@@ -16,6 +16,7 @@ impl Host for Browser {
             asleep: info.asleep,
             audio: info.audio,
             muted: info.muted,
+            in_use: info.in_use,
             picked: info.picked,
             group: info.group,
             split: info.split,

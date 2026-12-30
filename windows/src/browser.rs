@@ -834,6 +834,8 @@ impl Browser {
         self.engine.get_or_init(|| {
             let engine = Engine::new(&self.data.join("webkit"));
             extensions::attach(self, &engine);
+            crate::location::attach();
+            crate::notices::attach(self);
             engine.set_scripts(self.scripts());
             self.restore_certificates(&engine);
             let settings = self.settings.borrow();
@@ -1860,6 +1862,11 @@ impl Host for Browser {
 
     fn toggle_bookmark(self: &Rc<Self>) {
         Browser::toggle_bookmark(self);
+    }
+
+    fn in_use(self: &Rc<Self>) -> (r3dbrowser_core::permissions::InUse, Option<Box<dyn Fn()>>) {
+        let Some(view) = self.current().and_then(|tab| tab.view()) else { return Default::default() };
+        (view.in_use(), view.stops_capture().map(|stop| Box::new(stop) as Box<dyn Fn()>))
     }
 
     fn identity_rows(self: &Rc<Self>, uri: &str, security: Security, content: &gtk::Box, popover: &gtk::Popover) {

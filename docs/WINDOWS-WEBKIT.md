@@ -881,6 +881,11 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0056`: a page could stand still for good after its tab was left and shown again on a busy computer, and clicks were
   lost with it, as the mouse waits for the page's next picture. The fault was in our own `0008`: a page that takes every
   second update was left out once and never served again. 0.3.0 has it.
+- `0060`: the browser can end what a page records (`WKPageStopMediaCapture`), for the button behind the lock. With an
+  engine without it there is only the icon that says so.
+- `0061`: sites can show notices from their service worker (`ENABLE_NOTIFICATION_EVENT`), which GTK has on. All else that
+  notices and the location take was there, but for the two ends outside of WebKit: `windows/src/notices.rs` shows
+  the notices and `windows/src/location.rs` asks Windows for the place.
 
 ### The other way: cross-compiled on Linux
 
