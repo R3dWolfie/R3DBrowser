@@ -511,7 +511,7 @@ impl App {
     }
 
     fn apply_theme(&self) {
-        let css = self.settings.borrow().css(adw::StyleManager::default().is_dark());
+        let css = self.settings.borrow().css(adw::StyleManager::default().is_dark(), &self.data_dir.join("themes"));
         self.css.load_from_string(&(css + &crate::groups::css() + &crate::containers::css()));
     }
 

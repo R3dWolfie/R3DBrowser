@@ -42,7 +42,8 @@ impl Shared {
         if (now.compact, now.home_button) != (before.compact, before.home_button) {
             windows.iter().for_each(|window| window.apply_layout());
         }
-        if (now.accent_hue, now.scheme, now.dark_pages) != (before.accent_hue, before.scheme, before.dark_pages)
+        let looks = |s: &Settings| (s.accent_hue, s.scheme, s.dark_pages, s.theme());
+        if looks(&now) != looks(&before)
             && let Some(window) = windows.last()
         {
             window.apply_theme(); // The look is one for all windows, and with it goes how pages are shown.

@@ -1,7 +1,7 @@
-/* R3D theme. The --red-* and --ink-* colours come from Settings::css. */
+/* How R3DBrowser looks. The --red-* and --ink-* colours, --corners and the font come from theme.rs. */
 :root {
   --accent-bg-color: var(--red-500);
-  --accent-fg-color: #fff;
+  --accent-fg-color: var(--on-red);
   --accent-color: var(--red-400);
   --window-bg-color: var(--ink-0);
   --window-fg-color: var(--ink-800);
@@ -26,14 +26,12 @@
   --thumbnail-fg-color: var(--ink-800);
 }
 
-window, popover, tooltip { font-family: "Sora", sans-serif; }
-
 entry.address {
   min-height: 34px;
   padding: 0 4px;
   background: var(--ink-100);
   border: 1px solid var(--ink-300);
-  border-radius: 10px;
+  border-radius: calc(10px * var(--corners));
   outline: none;
 }
 entry.address:focus-within {
@@ -43,7 +41,7 @@ entry.address:focus-within {
 }
 entry.address progress > trough { background: none; }
 entry.address progress > trough > progress { background: none; border-bottom: 2px solid var(--red-500); }
-entry.address > image { min-width: 26px; min-height: 26px; margin: 0 2px; border-radius: 7px; color: var(--ink-500); }
+entry.address > image { min-width: 26px; min-height: 26px; margin: 0 2px; border-radius: calc(7px * var(--corners)); color: var(--ink-500); }
 entry.address > image:hover { background: var(--ink-300); color: var(--ink-800); }
 entry.address.insecure > image.left { color: var(--red-400); }
 entry.address.bookmarked > image.right { color: var(--red-400); }
@@ -52,15 +50,15 @@ entry.address.bookmarked > image.right { color: var(--red-400); }
 box.suggestions {
   padding: 6px;
   border: 1px solid var(--ink-300);
-  border-radius: 12px;
+  border-radius: calc(12px * var(--corners));
   background: var(--ink-50);
   box-shadow: 0 14px 36px rgb(0 0 0 / 40%);
 }
 /* The same list in a window of its own, where it cannot be drawn over the page. */
-popover.suggestions > contents { padding: 6px; border: 1px solid var(--ink-300); border-radius: 12px; background: var(--ink-50); }
+popover.suggestions > contents { padding: 6px; border: 1px solid var(--ink-300); border-radius: calc(12px * var(--corners)); background: var(--ink-50); }
 popover.suggestions box.suggestions { padding: 0; border: none; background: none; box-shadow: none; }
 list.suggestions { background: none; }
-list.suggestions > row { min-height: 36px; padding: 0 6px 0 10px; border-radius: 7px; }
+list.suggestions > row { min-height: 36px; padding: 0 6px 0 10px; border-radius: calc(7px * var(--corners)); }
 list.suggestions > row:hover { background: var(--ink-200); }
 list.suggestions > row:selected { background: color-mix(in srgb, var(--red-500) 26%, transparent); }
 list.suggestions > row.section { min-height: 28px; margin-top: 6px; border-top: 1px solid var(--ink-200); border-radius: 0; background: none; }
@@ -81,9 +79,9 @@ list.suggestions > row button.remove:hover { opacity: 1; }
 box.identity { margin: 6px; }
 
 /* Site icons, and the letter that stands in for a missing one. */
-.site-icon image { border-radius: 3px; }
-label.letter { border-radius: 4px; font-size: 10px; font-weight: 700; color: #fff; }
-label.letter.large { border-radius: 8px; font-size: 17px; }
+.site-icon image { border-radius: calc(3px * var(--corners)); }
+label.letter { border-radius: calc(4px * var(--corners)); font-size: 10px; font-weight: 700; color: #fff; }
+label.letter.large { border-radius: calc(8px * var(--corners)); font-size: 17px; }
 label.letter.hue-0 { background: oklch(0.56 0.15 25); }
 label.letter.hue-1 { background: oklch(0.56 0.13 70); }
 label.letter.hue-2 { background: oklch(0.56 0.13 140); }
@@ -94,7 +92,7 @@ label.letter.hue-6 { background: oklch(0.56 0.15 325); }
 label.letter.hue-7 { background: oklch(0.50 0.03 260); }
 
 tabbar .box { background: var(--ink-0); box-shadow: none; }
-tabbar tab { color: var(--ink-500); border-radius: 6px; }
+tabbar tab { color: var(--ink-500); border-radius: calc(6px * var(--corners)); }
 tabbar tab:hover { background: var(--ink-100); }
 tabbar tab:selected { color: var(--ink-800); background: var(--ink-200); box-shadow: inset 0 -2px var(--red-500); }
 tabbar tab.picked { color: var(--ink-800); background: color-mix(in srgb, var(--red-500) 26%, transparent); }
@@ -103,7 +101,7 @@ tabbar tab.picked:selected { background: color-mix(in srgb, var(--red-500) 40%, 
 tabbar tab.contained { box-shadow: inset 0 2px var(--container); }
 tabbar tab.contained:selected { box-shadow: inset 0 2px var(--container), inset 0 -2px var(--red-500); }
 
-popover contents, toast { border: 1px solid var(--ink-300); border-radius: 10px; }
+popover contents, toast { border: 1px solid var(--ink-300); border-radius: calc(10px * var(--corners)); }
 row:selected { background: color-mix(in srgb, var(--red-500) 22%, transparent); }
 
 /* The new tab page. */
@@ -115,7 +113,7 @@ button.search-pill {
   min-height: 48px;
   padding: 0 20px;
   border: 1px solid var(--ink-300);
-  border-radius: 14px;
+  border-radius: calc(14px * var(--corners));
   font-weight: 400;
   color: var(--ink-500);
   background: var(--ink-100);
@@ -124,13 +122,13 @@ button.search-pill {
 button.search-pill:hover { border-color: var(--ink-500); background: var(--ink-100); }
 button.search-pill:focus-visible { border-color: var(--red-500); outline: 3px solid color-mix(in srgb, var(--red-500) 30%, transparent); }
 .new-tab flowboxchild { padding: 0; background: none; outline: none; }
-button.tile { padding: 10px 4px 8px; border-radius: 14px; font-weight: 400; }
+button.tile { padding: 10px 4px 8px; border-radius: calc(14px * var(--corners)); font-weight: 400; }
 button.tile > box > label { font-size: 0.88em; color: var(--ink-800); }
 button.tile .tile-icon {
   min-width: 68px;
   min-height: 68px;
   border: 1px solid var(--ink-200);
-  border-radius: 16px;
+  border-radius: calc(16px * var(--corners));
   background: var(--ink-100);
   transition: background 120ms, border-color 120ms;
 }
@@ -160,7 +158,7 @@ button.chip:hover { border-color: var(--ink-300); background: var(--ink-200); }
 
 /* The history window. */
 list.history { background: none; margin: 0 12px 12px; }
-list.history > row { padding: 7px 8px 7px 12px; border-radius: 8px; }
+list.history > row { padding: 7px 8px 7px 12px; border-radius: calc(8px * var(--corners)); }
 list.history > row:hover { background: var(--ink-200); }
 list.history label.day { margin: 18px 12px 6px; font-size: 0.8em; font-weight: 600; letter-spacing: 0.04em; color: var(--ink-500); }
 list.history label.address, list.history label.time { font-size: 0.86em; color: var(--ink-500); }
@@ -170,7 +168,7 @@ list.history > row:focus-within button.row-action { opacity: 0.75; }
 list.history > row button.row-action:hover { opacity: 1; }
 
 /* Settings window */
-window.settings .navigation-sidebar row { border-radius: 8px; margin: 1px 6px; color: var(--ink-500); }
+window.settings .navigation-sidebar row { border-radius: calc(8px * var(--corners)); margin: 1px 6px; color: var(--ink-500); }
 window.settings .navigation-sidebar row:selected { color: var(--ink-800); }
 window.settings .navigation-sidebar row:selected image { color: var(--red-400); }
 window.settings preferencesgroup > box > box label.title { color: var(--ink-800); }
@@ -181,7 +179,7 @@ button.shortcut {
   font-weight: 600;
   padding: 2px 9px;
   min-height: 24px;
-  border-radius: 6px;
+  border-radius: calc(6px * var(--corners));
   background: var(--ink-200);
   color: var(--ink-800);
   border: 1px solid var(--ink-300);
@@ -189,14 +187,14 @@ button.shortcut {
 }
 button.shortcut:hover { border-color: var(--red-500); }
 
-button.theme { padding: 8px; border-radius: 12px; background: var(--ink-100); border: 2px solid transparent; }
+button.theme { padding: 8px; border-radius: calc(12px * var(--corners)); background: var(--ink-100); border: 2px solid transparent; }
 button.theme:checked { border-color: var(--red-500); }
 /* Fixed inks: each preview shows its theme whatever the current one is. */
-.theme-preview { border-radius: 7px; border: 1px solid var(--ink-300); }
+.theme-preview { border-radius: calc(7px * var(--corners)); border: 1px solid var(--ink-300); }
 .theme-preview.dark { background: #121214; }
 .theme-preview.light { background: #f4f4f5; }
 .theme-preview.system { background: linear-gradient(105deg, #121214 50%, #f4f4f5 50%); }
-.theme-preview .bar { background: var(--red-500); border-radius: 6px 6px 0 0; }
+.theme-preview .bar { background: var(--red-500); border-radius: calc(6px * var(--corners)) calc(6px * var(--corners)) 0 0; }
 
 button.swatch { min-width: 34px; min-height: 34px; padding: 0; border-radius: 50%; color: transparent; box-shadow: none; }
 button.swatch:hover { filter: brightness(1.15); }
@@ -204,7 +202,7 @@ button.swatch:checked { color: #fff; box-shadow: 0 0 0 2px var(--ink-50), 0 0 0 
 scale.hue { min-width: 260px; }
 scale.hue trough {
   min-height: 10px;
-  border-radius: 5px;
+  border-radius: calc(5px * var(--corners));
   background: linear-gradient(to right, oklch(0.6 0.19 0), oklch(0.6 0.19 45), oklch(0.6 0.19 90), oklch(0.6 0.19 135),
     oklch(0.6 0.19 180), oklch(0.6 0.19 225), oklch(0.6 0.19 270), oklch(0.6 0.19 315), oklch(0.6 0.19 359));
 }
@@ -253,11 +251,11 @@ paned.split.full > .split-side { border-top: none; }
 .sidebar-handle { border-left: 1px solid var(--ink-200); margin-left: 2px; transition: background 150ms; }
 .sidebar-handle:hover { background: color-mix(in srgb, var(--red-500) 45%, transparent); }
 listview.tabs { background: none; }
-listview.tabs > row { padding: 0; margin: 1px 4px 1px 0; border-radius: 8px; background: none; }
+listview.tabs > row { padding: 0; margin: 1px 4px 1px 0; border-radius: calc(8px * var(--corners)); background: none; }
 .tab-row {
   min-height: 34px;
   padding: 0 6px 0 10px;
-  border-radius: 8px;
+  border-radius: calc(8px * var(--corners));
   color: var(--ink-500);
   transition: background 120ms, color 120ms;
 }
@@ -271,7 +269,7 @@ listview.tabs > row > .tab-row.picked.selected { background: color-mix(in srgb, 
 .tab-row.grouped {
   margin-left: 11px;
   border-left: 2px solid var(--group);
-  border-radius: 0 8px 8px 0;
+  border-radius: 0 calc(8px * var(--corners)) calc(8px * var(--corners)) 0;
   box-shadow: none;
 }
 .tab-row.split-first, .tab-row.split-second { background: var(--ink-100); }
@@ -285,7 +283,7 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
 .tab-row.group-header { margin-top: 6px; padding-left: 4px; color: var(--ink-500); }
 .tab-row.group-header > label:not(.count) {
   padding: 2px 9px;
-  border-radius: 7px;
+  border-radius: calc(7px * var(--corners));
   font-weight: 600;
   color: var(--ink-800);
   background: color-mix(in srgb, var(--group) 38%, transparent);
@@ -299,21 +297,21 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
 .tab-row.drop-into { background: color-mix(in srgb, var(--group) 30%, transparent); }
 .tab-row.narrow { padding: 0; }
 .tab-row.narrow.grouped { margin-left: 0; border-left-width: 3px; }
-.tab-row.narrow.group-header { min-height: 20px; border-radius: 6px; background: color-mix(in srgb, var(--group) 38%, transparent); }
+.tab-row.narrow.group-header { min-height: 20px; border-radius: calc(6px * var(--corners)); background: color-mix(in srgb, var(--group) 38%, transparent); }
 .pinned-tabs { padding: 0 4px 6px 0; margin-bottom: 6px; border-bottom: 1px solid var(--ink-200); }
 .pinned-tabs > flowboxchild { padding: 0; }
-.pinned-tab { min-width: 34px; min-height: 34px; padding: 0; border-radius: 8px; background: var(--ink-100); }
+.pinned-tab { min-width: 34px; min-height: 34px; padding: 0; border-radius: calc(8px * var(--corners)); background: var(--ink-100); }
 .pinned-tab:hover { background: var(--ink-200); }
 .pinned-tab.selected { background: var(--ink-200); box-shadow: inset 0 -2px var(--red-500); }
 .pinned-tab.picked { background: color-mix(in srgb, var(--red-500) 26%, transparent); }
 .pinned-tab.picked.selected { background: color-mix(in srgb, var(--red-500) 40%, transparent); }
-.pinned-tab.split-first { margin-right: -1px; border-radius: 8px 0 0 8px; }
-.pinned-tab.split-second { margin-left: -1px; border-radius: 0 8px 8px 0; }
+.pinned-tab.split-first { margin-right: -1px; border-radius: calc(8px * var(--corners)) 0 0 calc(8px * var(--corners)); }
+.pinned-tab.split-second { margin-left: -1px; border-radius: 0 calc(8px * var(--corners)) calc(8px * var(--corners)) 0; }
 .pinned-tab.split-shown { background: var(--ink-200); }
 .pinned-tab.asleep > image { opacity: 0.5; }
 .pinned-tab.sound { box-shadow: inset 0 2px var(--ink-500); }
 .sidebar-footer { margin: 6px 4px 0 0; padding-top: 6px; border-top: 1px solid var(--ink-200); }
-.sidebar-footer button { min-height: 32px; border-radius: 8px; color: var(--ink-500); font-weight: normal; }
+.sidebar-footer button { min-height: 32px; border-radius: calc(8px * var(--corners)); color: var(--ink-500); font-weight: normal; }
 .sidebar-footer button:hover { color: var(--ink-800); }
 .sidebar-new-tab { padding: 0 10px; }
 .tab-sidebar.narrow .sidebar-new-tab { padding: 0; }
@@ -323,24 +321,24 @@ listview.tabs > row:hover .tab-close, .tab-row.selected .tab-close { opacity: 1;
 .tab-row.contained.selected:not(.grouped) { box-shadow: inset -3px 0 var(--container), inset 3px 0 var(--red-500); }
 .pinned-tab.contained { box-shadow: inset 0 2px var(--container); }
 /* The container's name at the end of the address bar. */
-.container-chip { padding: 1px 8px; border-radius: 7px; background: color-mix(in srgb, var(--container) 16%, transparent); }
+.container-chip { padding: 1px 8px; border-radius: calc(7px * var(--corners)); background: color-mix(in srgb, var(--container) 16%, transparent); }
 .container-chip > label { color: var(--container); font-size: 0.88em; font-weight: 600; }
-.container-picture { min-width: 34px; min-height: 34px; padding: 0; border-radius: 8px; }
+.container-picture { min-width: 34px; min-height: 34px; padding: 0; border-radius: calc(8px * var(--corners)); }
 .container-picture:checked { background: var(--ink-200); box-shadow: inset 0 0 0 2px var(--red-500); }
-.group-dot { min-width: 10px; min-height: 10px; border-radius: 5px; background: var(--group); }
-.group-swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 14px; background: var(--group); }
+.group-dot { min-width: 10px; min-height: 10px; border-radius: 50%; background: var(--group); }
+.group-swatch { min-width: 28px; min-height: 28px; padding: 0; border-radius: 50%; background: var(--group); }
 .group-swatch:hover { background: color-mix(in srgb, var(--group) 85%, white); }
 .group-swatch:checked { box-shadow: 0 0 0 2px var(--dialog-bg-color), 0 0 0 4px var(--group); }
 
 /* ---- Command palette ---- */
-popover.palette > contents { padding: 8px; border-radius: 14px; }
+popover.palette > contents { padding: 8px; border-radius: calc(14px * var(--corners)); }
 popover.palette entry { min-height: 38px; }
 popover.palette list.suggestions > row { padding-right: 10px; }
 
 /* ---- Main menu ---- */
 popover.main-menu > contents { padding: 6px; }
 .menu-page { min-width: 310px; }
-.menu-item { min-height: 32px; padding: 0 10px; border-radius: 6px; font-weight: normal; }
+.menu-item { min-height: 32px; padding: 0 10px; border-radius: calc(6px * var(--corners)); font-weight: normal; }
 button.menu-item:hover { background: var(--ink-200); }
 button.menu-item:focus-visible { outline: 2px solid color-mix(in srgb, var(--red-500) 70%, transparent); outline-offset: -2px; }
 .menu-item image { color: var(--ink-500); }
@@ -349,22 +347,22 @@ button.menu-item:focus-visible { outline: 2px solid color-mix(in srgb, var(--red
 .menu-page > separator { margin: 5px 2px; background: var(--ink-300); min-height: 1px; }
 .menu-caption { padding: 4px 10px 2px; color: var(--ink-500); font-size: 0.8em; font-weight: 600; }
 .zoom-row { padding-right: 0; }
-.zoom-row button { min-width: 30px; min-height: 28px; padding: 0 4px; border-radius: 6px; }
+.zoom-row button { min-width: 30px; min-height: 28px; padding: 0 4px; border-radius: calc(6px * var(--corners)); }
 .zoom-row .zoom-level { min-width: 52px; font-weight: normal; }
 .zoom-row separator { margin: 6px 4px; background: var(--ink-300); }
 
 /* ---- QR code ---- */
-popover.qr-code > contents { padding: 14px; border-radius: 14px; }
-popover.qr-code picture { border-radius: 6px; }
+popover.qr-code > contents { padding: 14px; border-radius: calc(14px * var(--corners)); }
+popover.qr-code picture { border-radius: calc(6px * var(--corners)); }
 .qr-address { color: var(--ink-500); font-size: 0.88em; }
 
 /* ---- Downloads ---- */
 .download-ring { color: var(--red-400); }
 popover.downloads-panel > contents { padding: 8px; }
 .downloads { background: none; }
-.downloads > row { padding: 8px 4px 8px 8px; border-radius: 8px; }
+.downloads > row { padding: 8px 4px 8px 8px; border-radius: calc(8px * var(--corners)); }
 .downloads > row:hover { background: var(--ink-200); }
-.download progressbar > trough, .download progressbar > trough > progress { min-height: 4px; border-radius: 2px; }
+.download progressbar > trough, .download progressbar > trough > progress { min-height: 4px; border-radius: calc(2px * var(--corners)); }
 .download progressbar > trough > progress { background: var(--red-500); }
 
 /* ---- Task manager ---- */
@@ -379,7 +377,7 @@ window.task-manager { background: var(--ink-0); color: var(--ink-800); }
   margin: 10px 10px 0;
   padding: 12px 14px 14px;
   border: 1px solid var(--ink-300);
-  border-radius: 12px;
+  border-radius: calc(12px * var(--corners));
   background: var(--ink-100);
   box-shadow: 0 10px 30px rgb(0 0 0 / 40%);
 }
@@ -394,7 +392,7 @@ popover.form-fill list.suggestions > row.section { min-height: 34px; margin-top:
 .reader-bar { padding: 4px 8px 4px 16px; background: var(--ink-50); border-bottom: 1px solid var(--ink-200); }
 .reader-bar .heading { color: var(--ink-500); }
 /* The recovery key of sync: large enough to copy by hand. */
-.recovery-key { font-family: monospace; font-size: 1.25em; letter-spacing: 0.06em; padding: 14px 18px; border-radius: 10px; background: var(--ink-100); color: var(--ink-800); }
+.recovery-key { font-family: monospace; font-size: 1.25em; letter-spacing: 0.06em; padding: 14px 18px; border-radius: calc(10px * var(--corners)); background: var(--ink-100); color: var(--ink-800); }
 
 /* ---- Tab overview ---- */
 /* What a sleeping tab shows there. It is drawn at a fifth of its size, so it is made large. */
@@ -403,13 +401,13 @@ popover.form-fill list.suggestions > row.section { min-height: 34px; margin-top:
 
 /* ---- Workspaces ---- */
 .workspaces { margin: 4px 4px 0 0; }
-.workspaces button { min-width: 32px; min-height: 30px; padding: 0; border-radius: 8px; color: var(--ink-500); }
+.workspaces button { min-width: 32px; min-height: 30px; padding: 0; border-radius: calc(8px * var(--corners)); color: var(--ink-500); }
 .workspaces button:hover { color: var(--ink-800); background: var(--ink-100); }
 .workspaces button.workspace.selected { background: var(--ink-200); box-shadow: inset 0 -2px var(--group); }
 .workspace-emoji { font-size: 1.05em; }
 .workspace-button { min-width: 34px; padding: 0; }
 .workspace-menu button.current { background: var(--ink-100); }
-.workspace-shape { min-width: 36px; min-height: 36px; padding: 0; border-radius: 8px; }
+.workspace-shape { min-width: 36px; min-height: 36px; padding: 0; border-radius: calc(8px * var(--corners)); }
 .workspace-shape:checked { background: var(--ink-200); box-shadow: inset 0 -2px var(--red-500); }
 
 /* ---- Picture-in-picture ---- */

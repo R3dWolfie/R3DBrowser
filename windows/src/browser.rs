@@ -802,7 +802,7 @@ impl Browser {
             popover.link-address > contents { padding: 3px 10px; border-radius: 6px; }
             .private-mark { background: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px; padding: 3px 12px; margin: 6px; font-weight: bold; }";
         crate::page_menu::dress(manager.is_dark());
-        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark()) + OWN + &crate::layout::css() + &crate::containers::css()));
+        self.css.load_from_string(&(self.settings.borrow().css(manager.is_dark(), &self.data.join("themes")) + OWN + &crate::layout::css() + &crate::containers::css()));
         self.apply_dark_pages();
     }
 

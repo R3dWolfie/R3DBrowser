@@ -14,6 +14,7 @@ use r3dbrowser_core::logins;
 use r3dbrowser_core::permissions::describe;
 use r3dbrowser_widgets::prefs::{self, Removable, group};
 use r3dbrowser_widgets::prefs_groups as groups;
+use r3dbrowser_widgets::themes;
 use std::cell::{OnceCell, Ref};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -33,6 +34,10 @@ impl prefs::Host for Shared {
 
     fn download_folder(&self) -> PathBuf {
         self.download_dir()
+    }
+
+    fn theme_pictures(&self) -> PathBuf {
+        self.data.join("themes")
     }
 }
 
@@ -110,8 +115,8 @@ pub fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let host = &prefs.shared;
     let page = adw::PreferencesPage::new();
     groups::theme(host, &page);
+    themes::groups(host, &prefs.frame, &page);
     groups::dark_pages(host, &page);
-    groups::accent(host, &page);
     let layout = group(&page, "Layout", "");
     switch(&layout, "Vertical tabs", "Tabs in a list at the side instead of a strip on top", "vertical-tabs");
     layout.add(&prefs::switch(host, "Compact toolbar", "Smaller buttons and less space around them", |s| s.compact, |s, on| s.compact = on));

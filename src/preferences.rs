@@ -7,6 +7,7 @@ pub use r3dbrowser_core::address::host_of;
 pub use r3dbrowser_widgets::prefs::{Removable, choice, keep, switch};
 use r3dbrowser_widgets::prefs::Frame;
 use r3dbrowser_widgets::prefs_groups as groups;
+use r3dbrowser_widgets::themes;
 use crate::{default_browser, password_manager, privacy, shortcuts};
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -162,6 +163,10 @@ impl r3dbrowser_widgets::prefs::Host for App {
         download_folder(&self.settings.borrow())
     }
 
+    fn theme_pictures(&self) -> PathBuf {
+        self.data_dir.join("themes")
+    }
+
     fn default_zoom_changed(&self, old: f64, new: f64) {
         for window in self.windows.borrow().iter() {
             window.default_zoom_changed(old, new);
@@ -310,8 +315,8 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let app = &prefs.app;
     let page = adw::PreferencesPage::new();
     groups::theme(app, &page);
+    themes::groups(app, &prefs.frame, &page);
     groups::dark_pages(app, &page);
-    groups::accent(app, &page);
 
     let group = prefs.group(&page, "Layout", "");
     group.add(&switch(app, "Vertical tabs", "Tabs in a list at the side instead of a strip on top", |s| s.vertical_tabs, |s, on| s.vertical_tabs = on));
