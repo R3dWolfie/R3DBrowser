@@ -120,6 +120,10 @@ impl Overview {
         for tab in self.listed(&browser) {
             self.cards.insert(&card(&browser, &tab), -1);
         }
+        // The card that had the keyboard is gone. Without it, Escape would not leave the overview.
+        if GtkWindowExt::focus(browser.window()).is_none() {
+            self.search.grab_focus();
+        }
     }
 }
 
