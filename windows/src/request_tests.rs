@@ -10,6 +10,7 @@ use std::net::TcpListener;
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SetCursorPos, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
@@ -258,6 +259,15 @@ fn downloads_are_kept_and_tried_again() {
         until("the list is open", || browser.downloads_open()).await;
         browser.close_downloads();
         until("the list is closed", || !browser.downloads_open()).await;
+        // From the menu too, and it has the keyboard, or Escape would not close it.
+        browser.menu.popup();
+        until("the menu is open", || browser.menu.popover().is_some_and(|menu| menu.is_visible())).await;
+        r3dbrowser_widgets::menu::choose(&browser.menu, "Downloads");
+        until("the list is open again", || browser.downloads_open()).await;
+        pause(500).await;
+        // SAFETY: a plain call.
+        assert!(browser.downloads_open() && unsafe { GetFocus() } == browser.hwnd(), "it stays, and hears the keyboard");
+        browser.close_downloads();
         // What asks is a window of its own. The page would cover what is drawn in the browser window.
         let shown = || gtk::Window::list_toplevels().into_iter().filter(|window| window.is_visible()).count();
         let before = shown();

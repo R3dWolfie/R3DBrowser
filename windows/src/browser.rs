@@ -195,7 +195,7 @@ pub struct Browser {
     reload: gtk::Button,
     /// Only there if the settings say so.
     pub home: gtk::Button,
-    menu: gtk::MenuButton,
+    pub menu: gtk::MenuButton,
     pub downloads_button: OnceCell<Rc<crate::downloads::Button>>,
     /// Sites where a private window blocks ads differently from the saved choice.
     flipped: RefCell<BTreeSet<String>>,

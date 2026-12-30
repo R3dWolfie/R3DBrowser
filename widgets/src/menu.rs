@@ -116,9 +116,15 @@ impl<H: Host> Menu<H> {
         let (popover, window, action) = (self.popover.clone(), window.downgrade(), action.to_string());
         button.connect_clicked(move |_| {
             popover.popdown();
-            if let Some(window) = window.upgrade() {
-                let _ = WidgetExt::activate_action(&window, &format!("win.{action}"), None);
-            }
+            let (window, action) = (window.clone(), format!("win.{action}"));
+            let run = move || {
+                if let Some(window) = window.upgrade() {
+                    let _ = WidgetExt::activate_action(&window, &action, None);
+                }
+            };
+            // On Windows the closing menu still gives the keyboard back to the page, and what the
+            // command opens meanwhile would not hear Escape.
+            if cfg!(windows) { drop(glib::idle_add_local_once(run)) } else { run() }
         });
         page.append(&button);
     }
@@ -433,14 +439,7 @@ pub fn pages(button: &gtk::MenuButton) -> Option<gtk::Stack> {
 pub fn entries(button: &gtk::MenuButton) -> Vec<(String, String)> {
     let mut entries = vec![];
     for button in buttons(button) {
-        let mut labels = vec![];
-        let mut stack = vec![button.clone().upcast::<gtk::Widget>()];
-        while let Some(widget) = stack.pop() {
-            match widget.downcast::<gtk::Label>() {
-                Ok(label) => labels.push(label),
-                Err(widget) => stack.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling())),
-            }
-        }
+        let labels = labels(&button);
         let text = |shortcut: bool| labels.iter().find(|l| l.has_css_class("key-hint") == shortcut).map(|l| l.text().to_string());
         if let Some(label) = text(false) {
             entries.push((label, text(true).unwrap_or_default()));
@@ -466,4 +465,22 @@ pub fn click(button: &gtk::MenuButton, tooltip: &str) {
     let all = buttons(button);
     let button = all.iter().find(|b| b.tooltip_text().is_some_and(|t| t == tooltip)).expect("no such button");
     button.emit_clicked();
+}
+
+/// Presses the entry with this label in an open menu.
+pub fn choose(button: &gtk::MenuButton, label: &str) {
+    let named = |button: &gtk::Button| labels(button).iter().any(|text| text.label() == label);
+    buttons(button).into_iter().find(named).expect("no such entry").emit_clicked();
+}
+
+fn labels(button: &gtk::Button) -> Vec<gtk::Label> {
+    let mut labels = vec![];
+    let mut stack = vec![button.clone().upcast::<gtk::Widget>()];
+    while let Some(widget) = stack.pop() {
+        match widget.downcast::<gtk::Label>() {
+            Ok(label) => labels.push(label),
+            Err(widget) => stack.extend(std::iter::successors(widget.first_child(), |c| c.next_sibling())),
+        }
+    }
+    labels
 }
