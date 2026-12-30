@@ -189,6 +189,7 @@ fn pages_ask_the_user() {
         press(&asking("Leave This Page?").unwrap(), "Stay");
         pause(500).await;
         assert_eq!(title(&browser), "Typed", "the user stays");
+        assert!(!browser.current().unwrap().view().unwrap().is_loading(), "nothing is on its way any more");
         browser.current().unwrap().load(&format!("{site}/home"));
         until("it asks again", || asking("Leave This Page?").is_some()).await;
         press(&asking("Leave This Page?").unwrap(), "Leave");

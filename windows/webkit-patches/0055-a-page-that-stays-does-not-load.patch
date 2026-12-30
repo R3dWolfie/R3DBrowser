@@ -1,0 +1,24 @@
+A page that the user chose to stay on is not loading any more.
+
+An application that had asked for another page, or for the same one again, was told for ever that it loads: the
+question of beforeunload was answered with no, and nothing took the request back.
+
+To try it: a page with a beforeunload handler, some text typed into it, then the button to load it again and "Stay".
+
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index fbd2649..5d40c72 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -15227,6 +15227,12 @@ void WebPageProxy::runBeforeUnloadConfirmPanel(IPC::Connection& connection, Fram
+             RefPtr protectedThis = weakThis.get();
+             if (protectedThis && shouldResumeTimerAfterPrompt)
+                 protectedThis->internals().tryCloseTimeoutTimer.startOneShot(tryCloseTimeoutDelay);
++            if (protectedThis && !shouldClose) {
++                // The page stays. What the application wanted to load in its place is not on its way any more.
++                Ref pageLoadState = protectedThis->pageLoadState();
++                auto transaction = pageLoadState->transaction();
++                pageLoadState->clearPendingAPIRequest(transaction);
++            }
+             completionHandler(shouldClose);
+     });
+ }

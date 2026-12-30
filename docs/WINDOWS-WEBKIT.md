@@ -878,6 +878,7 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0054`: a page that stood still for good, with every other one of its process, after its tab was left and shown again
   on a busy computer: a mistake in WebKit's run loop for Windows, still there upstream on 30 December 2026. Clicks were
   lost with it, as the mouse waits for the page's next picture.
+- `0055`: a page does not count as loading any more when the user chose to stay on it.
 
 ### The other way: cross-compiled on Linux
 
