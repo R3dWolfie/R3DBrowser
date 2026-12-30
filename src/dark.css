@@ -10,9 +10,10 @@
   :root[r3d-dark]:not([r3d-dark="inside"]) { filter: invert(1) hue-rotate(180deg) !important; will-change: filter !important; }
   :root[r3d-dark="bare"] { background-color: #fff !important; }
   :root[r3d-dark] img, :root[r3d-dark] video, :root[r3d-dark] canvas, :root[r3d-dark] iframe:not([r3d-with-page]), :root[r3d-dark] embed, :root[r3d-dark] object,
-  :root[r3d-dark] [r3d-picture] { filter: invert(1) hue-rotate(180deg) !important; }
+  :root[r3d-dark] [r3d-picture], :root[r3d-dark] input::-webkit-color-swatch { filter: invert(1) hue-rotate(180deg) !important; }
   :root[r3d-dark] iframe:not([r3d-with-page]) { will-change: filter !important; }
   /* Once is enough for a picture inside something that has been turned back. */
   :root[r3d-dark] [r3d-picture] img, :root[r3d-dark] [r3d-picture] video, :root[r3d-dark] [r3d-picture] canvas, :root[r3d-dark] [r3d-picture] iframe,
-  :root[r3d-dark] [r3d-picture] embed, :root[r3d-dark] [r3d-picture] object, :root[r3d-dark] [r3d-picture] [r3d-picture] { filter: none !important; }
+  :root[r3d-dark] [r3d-picture] embed, :root[r3d-dark] [r3d-picture] object, :root[r3d-dark] [r3d-picture] [r3d-picture],
+  :root[r3d-dark] [r3d-picture] input::-webkit-color-swatch { filter: none !important; }
 }

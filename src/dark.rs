@@ -110,7 +110,8 @@ mod tests {
 
     const LIGHT: &str = "<!doctype html><title>light</title><body style='margin:0;background:#fff;color:#111'><p>Text</p>
         <img id=picture src=/picture.png width=40 height=40><iframe id=inner src=/frame></iframe>
-        <div id=behind style='width:20px;height:20px;background:url(/picture.png)'><img id=within src=/picture.png width=9 height=9></div>";
+        <div id=behind style='width:20px;height:20px;background:url(/picture.png)'><img id=within src=/picture.png width=9 height=9></div>
+        <input type=color value='#bc4945' style='position:fixed;right:0;bottom:0;width:200px;height:200px'>";
     const FRAME: &str = "<!doctype html><title>frame</title><body style='background:#fafafa'>In a frame";
     const DARK: &str = "<!doctype html><title>dark</title><style>body { background: #151515; color: #eee }</style>Dark by itself";
     /// Dark by what it declares: WebKit draws it dark for a dark browser.
@@ -122,6 +123,16 @@ mod tests {
     /// Whether the page in the view is marked dark, and its frame if it has one.
     async fn darkened(view: &webkit6::WebView) -> String {
         js(view, "[document.documentElement, window.inner?.contentDocument.documentElement].filter(Boolean).map((e) => e.hasAttribute('r3d-dark')).join()").await
+    }
+
+    /// Red, green and blue as drawn so far from the lower right corner of the page.
+    async fn colour(view: &webkit6::WebView, from: usize) -> [u8; 3] {
+        let picture = view.snapshot_future(webkit6::SnapshotRegion::Visible, webkit6::SnapshotOptions::NONE).await.unwrap();
+        let (width, height) = (picture.width() as usize, picture.height() as usize);
+        let mut pixels = vec![0u8; width * height * 4];
+        picture.download(&mut pixels, width * 4);
+        let at = ((height - from) * width - from) * 4;
+        [pixels[at + 2], pixels[at + 1], pixels[at]]
     }
 
     /// How light the top left of the page is drawn, from 0 to 1.
@@ -193,6 +204,8 @@ mod tests {
             pause(500).await;
             assert!(drawn(&view).await < 0.2, "the page is still drawn light");
             testing::shot("dark-pages-page").await;
+            let drawn_as = colour(&view, 100).await;
+            assert!(drawn_as.iter().zip([0xbc, 0x49, 0x45]).all(|(is, wanted)| is.abs_diff(wanted) < 12), "the colour that was picked is drawn as {drawn_as:?}");
 
             // A frame that is dark by itself is turned back, and a light one after it is not.
             let frame = "getComputedStyle(inner).filter + ' ' + getComputedStyle(inner).willChange";
