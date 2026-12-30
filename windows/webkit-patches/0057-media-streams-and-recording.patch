@@ -1,0 +1,237 @@
+Cameras, microphones and MediaRecorder can be built for Windows: ENABLE_MEDIA_STREAM and ENABLE_MEDIA_RECORDER, which
+build-webkit.py switches on. The code is the one GTK and WPE use, with GStreamer (0003). 0058 has the devices.
+
+Two classes are exported as a whole and had members that were exported once more, which clang refuses for Windows.
+
+GStreamer's libraries are loaded late (0004), which only works if no variable is taken from them. Three more were: the
+types of a range of numbers and of fractions, and GStreamer's own category for its log.
+
+Recording gives WebM. GStreamer finds Windows' encoders for H.264 and H.265, but WebKitVideoEncoder has no entry for them, so a
+page was told that it can record MP4 and got nothing. And a page that names no format got MP4: it gets VP8 and Opus in WebM.
+
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
+index e3454e1df..e15ba44ce 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
++++ b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
+@@ -36,6 +36,8 @@
+ #define _gst_structure_type (gst_structure_get_type())
+ #define _gst_tag_list_type (gst_tag_list_get_type())
+ #define _gst_fraction_type (gst_fraction_get_type())
++#define _gst_fraction_range_type (gst_fraction_range_get_type())
++#define _gst_int_range_type (gst_int_range_get_type())
+ #define _gst_bitmask_type (gst_bitmask_get_type())
+ #define _gst_value_list_type (gst_value_list_get_type())
+ #define _gst_value_array_type (gst_value_array_get_type())
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+index 347fb4d58..3556e7159 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+@@ -762,7 +762,13 @@ void GStreamerRegistryScanner::initializeEncoders(const GStreamerRegistryScanner
+     if (factories.hasElementForMediaType(ElementFactories::Type::Muxer, "audio/ogg"_s) && (vorbisSupported || opusSupported))
+         m_encoderMimeTypeSet.add("audio/ogg"_s);
+ 
++#if OS(WINDOWS)
++    // Media Foundation's encoders are found there, but WebKitVideoEncoder does not know how to drive them:
++    // a recording would be empty. WebM is what can be recorded.
++    RegistryLookupResult h264EncoderAvailable;
++#else
+     auto h264EncoderAvailable = factories.hasElementForMediaType(ElementFactories::Type::VideoEncoder, "video/x-h264, profile=(string){ constrained-baseline, baseline, high }"_s, ElementFactories::CheckHardwareClassifier::Yes);
++#endif
+     if (h264EncoderAvailable) {
+         m_encoderCodecMap.add("h264"_s, h264EncoderAvailable);
+         m_encoderCodecMap.add("x-h264"_s, h264EncoderAvailable);
+@@ -770,7 +776,11 @@ void GStreamerRegistryScanner::initializeEncoders(const GStreamerRegistryScanner
+         m_encoderCodecMap.add("mp4v*"_s, h264EncoderAvailable);
+     }
+ 
++#if OS(WINDOWS)
++    RegistryLookupResult h265EncoderAvailable;
++#else
+     auto h265EncoderAvailable = factories.hasElementForMediaType(ElementFactories::Type::VideoEncoder, "video/x-h265, profile=(string){ main, high }"_s, ElementFactories::CheckHardwareClassifier::Yes);
++#endif
+     if (h265EncoderAvailable) {
+         m_encoderCodecMap.add("hev1*"_s, h265EncoderAvailable);
+         m_encoderCodecMap.add("hvc1*"_s, h265EncoderAvailable);
+diff --git a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
+index fe80879cb..5ae2bdd3d 100644
+--- a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
+@@ -130,6 +130,16 @@ MediaRecorderPrivateBackend::MediaRecorderPrivateBackend(MediaStreamPrivate& str
+     auto mimeType = MIMEType::parse(options.mimeType);
+     auto containerType = mimeType ? mimeType->essence() : String { };
+     auto codecs = mimeType ? mimeType->codecs() : Vector<String> { };
++#if OS(WINDOWS)
++    // A page that names no format gets one that can be recorded there, see GStreamerRegistryScanner::initializeEncoders().
++    if (containerType.isEmpty()) {
++        containerType = "video/webm"_s;
++        if (selectedTracks.videoTrack)
++            codecs.append("vp8"_s);
++        if (selectedTracks.audioTrack)
++            codecs.append("opus"_s);
++    }
++#endif
+     if (containerType.endsWith("webm"_s)) {
+         containerType = selectedTracks.videoTrack ? "video/webm"_s : "audio/webm"_s;
+         if (codecs.isEmpty()) {
+diff --git a/Source/WebCore/platform/mediastream/RealtimeMediaSource.h b/Source/WebCore/platform/mediastream/RealtimeMediaSource.h
+index 3f7f8e8cb..d632fe3fe 100644
+--- a/Source/WebCore/platform/mediastream/RealtimeMediaSource.h
++++ b/Source/WebCore/platform/mediastream/RealtimeMediaSource.h
+@@ -172,15 +172,15 @@ public:
+ 
+     double fitnessScore() const { return m_fitnessScore; }
+ 
+-    WEBCORE_EXPORT void addObserver(RealtimeMediaSourceObserver&);
+-    WEBCORE_EXPORT void removeObserver(RealtimeMediaSourceObserver&);
++    void addObserver(RealtimeMediaSourceObserver&);
++    void removeObserver(RealtimeMediaSourceObserver&);
+ 
+-    WEBCORE_EXPORT void addAudioSampleObserver(AudioSampleObserver&);
+-    WEBCORE_EXPORT void removeAudioSampleObserver(AudioSampleObserver&);
++    void addAudioSampleObserver(AudioSampleObserver&);
++    void removeAudioSampleObserver(AudioSampleObserver&);
+ 
+-    WEBCORE_EXPORT void addVideoFrameObserver(VideoFrameObserver&);
+-    WEBCORE_EXPORT void addVideoFrameObserver(VideoFrameObserver&, IntSize, double);
+-    WEBCORE_EXPORT void removeVideoFrameObserver(VideoFrameObserver&);
++    void addVideoFrameObserver(VideoFrameObserver&);
++    void addVideoFrameObserver(VideoFrameObserver&, IntSize, double);
++    void removeVideoFrameObserver(VideoFrameObserver&);
+ 
+     virtual const IntSize size() const;
+     void setSize(const IntSize&);
+@@ -248,7 +248,7 @@ public:
+ 
+         bool hasConstraints() const { return !!width || !!height || !!frameRate || !!zoom; }
+     };
+-    WEBCORE_EXPORT VideoPresetConstraints extractVideoPresetConstraints(const MediaConstraints&);
++    VideoPresetConstraints extractVideoPresetConstraints(const MediaConstraints&);
+ 
+     std::optional<MediaConstraintType> hasAnyInvalidConstraint(const MediaConstraints&);
+     bool supportsConstraint(MediaConstraintType);
+@@ -256,8 +256,8 @@ public:
+     virtual bool isMockSource() const { return false; }
+     virtual bool isCaptureSource() const { return false; }
+     virtual CaptureDevice::DeviceType deviceType() const { return CaptureDevice::DeviceType::Unknown; }
+-    WEBCORE_EXPORT virtual VideoFrameRotation videoFrameRotation() const;
+-    WEBCORE_EXPORT virtual IntSize computeResizedVideoFrameSize(IntSize desiredSize, IntSize actualSize);
++    virtual VideoFrameRotation videoFrameRotation() const;
++    virtual IntSize computeResizedVideoFrameSize(IntSize desiredSize, IntSize actualSize);
+ 
+     virtual void monitorOrientation(OrientationNotifier&) { }
+ 
+diff --git a/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h b/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h
+index 56954bbca..bd5527333 100644
+--- a/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h
++++ b/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h
+@@ -75,7 +75,7 @@ class WEBCORE_EXPORT RealtimeMediaSourceCenter : public ThreadSafeRefCountedAndC
+ public:
+     ~RealtimeMediaSourceCenter();
+ 
+-    WEBCORE_EXPORT static RealtimeMediaSourceCenter& singleton();
++    static RealtimeMediaSourceCenter& singleton();
+ 
+     struct ValidDevices {
+         Vector<CaptureDevice> audioDevices;
+@@ -85,35 +85,35 @@ public:
+         unsigned bestMatchingVideoDeviceCount { 0 };
+     };
+     using ValidateHandler = CompletionHandler<void(std::expected<ValidDevices, MediaConstraintType>&&)>;
+-    WEBCORE_EXPORT void validateRequestConstraints(ValidateHandler&&, const MediaStreamRequest&, MediaDeviceHashSalts&&);
++    void validateRequestConstraints(ValidateHandler&&, const MediaStreamRequest&, MediaDeviceHashSalts&&);
+ 
+     using NewMediaStreamHandler = Function<void(std::expected<Ref<MediaStreamPrivate>, CaptureSourceError>&&)>;
+     void createMediaStream(Ref<const Logger>&&, NewMediaStreamHandler&&, MediaDeviceHashSalts&&, CaptureDevice&& audioDevice, CaptureDevice&& videoDevice, const MediaStreamRequest&);
+ 
+-    WEBCORE_EXPORT void getMediaStreamDevices(CompletionHandler<void(Vector<CaptureDevice>&&)>&&);
+-    WEBCORE_EXPORT std::optional<RealtimeMediaSourceCapabilities> getCapabilities(const CaptureDevice&);
++    void getMediaStreamDevices(CompletionHandler<void(Vector<CaptureDevice>&&)>&&);
++    std::optional<RealtimeMediaSourceCapabilities> getCapabilities(const CaptureDevice&);
+ 
+-    WEBCORE_EXPORT AudioCaptureFactory& audioCaptureFactory();
+-    NODELETE WEBCORE_EXPORT void setAudioCaptureFactory(AudioCaptureFactory&);
+-    NODELETE WEBCORE_EXPORT void unsetAudioCaptureFactory(AudioCaptureFactory&);
++    AudioCaptureFactory& audioCaptureFactory();
++    NODELETE void setAudioCaptureFactory(AudioCaptureFactory&);
++    NODELETE void unsetAudioCaptureFactory(AudioCaptureFactory&);
+ 
+-    NODELETE WEBCORE_EXPORT VideoCaptureFactory& videoCaptureFactory();
+-    NODELETE WEBCORE_EXPORT void setVideoCaptureFactory(VideoCaptureFactory&);
+-    NODELETE WEBCORE_EXPORT void unsetVideoCaptureFactory(VideoCaptureFactory&);
++    NODELETE VideoCaptureFactory& videoCaptureFactory();
++    NODELETE void setVideoCaptureFactory(VideoCaptureFactory&);
++    NODELETE void unsetVideoCaptureFactory(VideoCaptureFactory&);
+ 
+-    NODELETE WEBCORE_EXPORT DisplayCaptureFactory& displayCaptureFactory();
+-    NODELETE WEBCORE_EXPORT void setDisplayCaptureFactory(DisplayCaptureFactory&);
+-    NODELETE WEBCORE_EXPORT void unsetDisplayCaptureFactory(DisplayCaptureFactory&);
++    NODELETE DisplayCaptureFactory& displayCaptureFactory();
++    NODELETE void setDisplayCaptureFactory(DisplayCaptureFactory&);
++    NODELETE void unsetDisplayCaptureFactory(DisplayCaptureFactory&);
+ 
+-    WEBCORE_EXPORT static String hashStringWithSalt(const String& id, const String& hashSalt);
++    static String hashStringWithSalt(const String& id, const String& hashSalt);
+ 
+-    WEBCORE_EXPORT void addDevicesChangedObserver(RealtimeMediaSourceCenterObserver&);
+-    WEBCORE_EXPORT void removeDevicesChangedObserver(RealtimeMediaSourceCenterObserver&);
++    void addDevicesChangedObserver(RealtimeMediaSourceCenterObserver&);
++    void removeDevicesChangedObserver(RealtimeMediaSourceCenterObserver&);
+ 
+     void captureDevicesChanged();
+     void captureDeviceWillBeRemoved(const String& persistentId);
+ 
+-    WEBCORE_EXPORT static bool shouldInterruptAudioOnPageVisibilityChange();
++    static bool shouldInterruptAudioOnPageVisibilityChange();
+ 
+ #if ENABLE(APP_PRIVACY_REPORT)
+     void setIdentity(OSObjectPtr<tcc_identity_t>&& identity) { m_identity = WTF::move(identity); }
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp
+index b1dee0040..cc2bd3151 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp
++++ b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp
+@@ -32,6 +32,11 @@
+ #include <wtf/IndexedRange.h>
+ #include <wtf/MediaTime.h>
+ 
++#if OS(WINDOWS)
++// GStreamer's own category is a variable, which cannot be had from a library loaded late, see GRefPtrGStreamer.h.
++#define GST_CAT_DEFAULT _gst_debug_get_category("default")
++#endif
++
+ namespace WebCore {
+ 
+ static constexpr double s_Tau = 2 * std::numbers::pi;
+@@ -248,6 +253,8 @@ void MockRealtimeAudioSourceGStreamer::setInterruptedForTesting(bool isInterrupt
+     MockRealtimeAudioSource::setInterruptedForTesting(isInterrupted);
+ }
+ 
++#undef GST_CAT_DEFAULT
++
+ } // namespace WebCore
+ 
+ #endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp
+index 20c375249..3bdc57c7d 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp
++++ b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp
+@@ -33,6 +33,11 @@
+ #include "VideoFrameGStreamer.h"
+ #include <gst/app/gstappsrc.h>
+ 
++#if OS(WINDOWS)
++// GStreamer's own category is a variable, which cannot be had from a library loaded late, see GRefPtrGStreamer.h.
++#define GST_CAT_DEFAULT _gst_debug_get_category("default")
++#endif
++
+ namespace WebCore {
+ 
+ CaptureSourceOrError MockRealtimeVideoSource::create(String&& deviceID, AtomString&& name, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier)
+@@ -164,6 +169,8 @@ void MockRealtimeVideoSourceGStreamer::setSizeFrameRateAndZoom(const VideoPreset
+     m_capturer->setSize({ *constraints.width, *constraints.height });
+ }
+ 
++#undef GST_CAT_DEFAULT
++
+ } // namespace WebCore
+ 
+ #endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER)

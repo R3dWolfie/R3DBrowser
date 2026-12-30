@@ -882,6 +882,47 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
   lost with it, as the mouse waits for the page's next picture. The fault was in our own `0008`: a page that takes every
   second update was left out once and never served again. 0.3.0 has it.
 
+### Cameras, microphones and recording
+
+`0057` and `0058`, with the options `ENABLE_MEDIA_STREAM` and `ENABLE_MEDIA_RECORDER`. WebRTC stays off, as `docs/CALLS.md`
+says why.
+
+**Who opens the devices.** A page's process is in an AppContainer without capabilities, and Windows gives such a process
+neither a camera nor a microphone. Giving the container the capabilities `webcam` and `microphone` would let every page's
+process reach them once it was taken over, without the question. So the graphics process opens them, as on the Mac, and
+hands on what comes out (`GPUProcess/win/RemoteMediaCaptureProxy.cpp`, `WebProcess/GPU/win/RemoteMediaCapture.cpp`):
+
+- The browser asks the graphics process which devices there are. A page's process is not told of any, nor what they
+  are called, until the person has said yes. On Linux it is the page's process that looks.
+- After a yes the browser tells the graphics process so, for that page's process and for camera and microphone apart
+  (`updateCaptureAccess`, which is WebKit's own), and it opens nothing for others.
+- That ends when none of the process's pages say any more that they capture, five seconds later. What still
+  runs then is stopped. So whatever records also shows in its tab.
+- What a page wants (size, rate, format) goes out of the sandbox as numbers and one name, not as text in GStreamer's language.
+- A camera's JPEG pictures are decoded in the page's process, and there is where everything else happens, by the code
+  that Linux uses. Its pipeline starts with an element of ours, `webkitremotecapturesrc`, in place of the camera's.
+- Pictures go over in shared memory, sound in the message itself. A page that is busy gets fewer pictures: four may be
+  on their way at most.
+
+What the devices can record is found by GStreamer's `mediafoundation` and `wasapi2`. Left out of the list are what a
+loudspeaker plays, which `wasapi2` offers as a microphone, and the second entry of a camera that DirectShow knows, too.
+
+**Recording** gives WebM with VP8 or VP9 and Opus. Windows has an encoder for H.264, but WebKit does not know how to drive
+it, so `isTypeSupported()` says no to it. A page that names no format gets WebM, where Linux would try MP4.
+
+**Recording the screen** is left out: on Linux it goes through the desktop's portal. Pages do not find `getDisplayMedia`.
+
+GStreamer needs `videorate`, `encoding`, `transcode`, `jpeg` and `jpegformat` for it, which build 3 has.
+
+### Checking a patch without Windows
+
+LLVM's compiler for Linux with the headers of [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) can check single files, which
+takes seconds and needs nothing of Microsoft's. CMake configures the Windows port with it, given libraries that are
+empty files. The target `x86_64-unknown-windows-itanium` with `-fms-extensions`, and `__MINGW32__` defined for the headers,
+says what `clang-cl` says of exported classes, too ("cannot be applied to member of 'dllexport' class"). Two things it
+finds that otherwise end a build after an hour: a variable taken out of one of GStreamer's libraries, which then cannot
+be loaded late (look for `dllimport` globals in the output of `-emit-llvm`), and a function that is used and in no file.
+
 ### The other way: cross-compiled on Linux
 
 Not used. Upstream supports it since March 2026 (bug 282276, 309008@main), with `clang-cl` and
