@@ -105,6 +105,8 @@ fn links_open_as_they_are_clicked() {
         browser.select(&last);
         until("another tab is in front", || last.stack.is_mapped()).await;
         last.show_link(Some("https://wolf.example.test/"));
+        browser.popup_blocked(&last, Some("https://wolf.example.test/".into()));
+        assert!(last.panel("popup").is_some());
         browser.close_page(last.page());
         drop(last);
         until("it closes with a link's address on it", || tabs().len() == 3).await;
@@ -243,6 +245,7 @@ fn downloads_are_kept_and_tried_again() {
         r3dbrowser_widgets::downloads::Host::fetch(&browser, &format!("{site}/report.bin"));
         until("a file is fetched by its address", || items().len() == 2 && *items()[0].state.borrow() == State::Done).await;
         assert_eq!(items()[0].status(), "5.0 kB — 127.0.0.1");
+        assert_eq!(browser.downloads_said()[0], "5.0 kB — 127.0.0.1", "the list says so too, though it was never opened");
         assert_eq!(std::fs::read(data.path().join("got/report.bin")).unwrap(), [7; 5000]);
         assert_eq!(title(&browser), "Home", "no page has to go for it");
         until("they are written down", || std::fs::read_to_string(data.path().join("downloads.json")).is_ok_and(|kept| kept.contains("report.bin") && kept.contains("gone.bin"))).await;

@@ -137,6 +137,7 @@ mod tests {
             assert_eq!(std::fs::read(folder.path().join("report.pdf")).unwrap(), [7; 5000]);
             assert_eq!(item.status(), "5.0 kB — 127.0.0.1");
             assert!(button.root.is_visible());
+            assert_eq!(button.said(), ["5.0 kB — 127.0.0.1"], "the list says so too, though it was never opened");
 
             // The same name again gets a new file; the first is not overwritten.
             browser.navigate(&format!("{base}/file/report.pdf"));

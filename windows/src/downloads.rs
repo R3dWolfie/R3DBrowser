@@ -335,6 +335,11 @@ impl Browser {
         self.downloads_button.get().is_some_and(|button| button.root.is_active())
     }
 
+    #[cfg(test)]
+    pub fn downloads_said(&self) -> Vec<String> {
+        self.downloads_button.get().map(|button| button.said()).unwrap_or_default()
+    }
+
     pub fn close_downloads(&self) {
         if let Some(button) = self.downloads_button.get() {
             button.popover.popdown();

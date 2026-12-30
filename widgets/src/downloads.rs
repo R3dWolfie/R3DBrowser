@@ -465,6 +465,11 @@ impl<H: Host> Button<H> {
         self.rows.borrow().iter().map(|row| row.item.clone()).collect()
     }
 
+    /// What it says of each.
+    pub fn said(&self) -> Vec<String> {
+        self.rows.borrow().iter().map(|row| row.status.text().into()).collect()
+    }
+
     fn fill(&self, browser: &Rc<H>, items: &[Rc<Item>]) {
         self.list.remove_all();
         let rows = items.iter().map(|item| {
@@ -586,7 +591,8 @@ impl<H: Host> Follows for Button<H> {
             self.root.add_css_class("downloading");
         }
         self.clear.set_sensitive(items.iter().any(|i| !i.active()));
-        if list && self.popover.is_visible() || self.rows.borrow().len() != items.len() {
+        // Also while it is closed: the button opens it without a word to anyone.
+        if list || self.rows.borrow().len() != items.len() {
             self.fill(&browser, &items);
         } else if self.popover.is_visible() {
             for row in self.rows.borrow().iter().filter(|r| r.item.active()) {
