@@ -64,8 +64,8 @@ Copy-Item -Recurse "$webkit\WebKit.resources" "$stage\webkit"
 # the same kind: MP4, AV1, VP8, AAC through Windows, H.264 through the graphics card; and what Web
 # Audio takes sounds apart with (gio, interleave) and finds them in (WAV, Ogg, Vorbis). And what a
 # camera (mediafoundation), a microphone (wasapi2) and MediaRecorder run through: jpeg, jpegformat,
-# videorate, encoding, transcode. Not the two that only make test pictures and test sound.
-$wanted = 'app', 'audioconvert', 'audiofx', 'audioparsers', 'audioresample', 'autodetect', 'coreelements', 'd3d11', 'dav1d', 'encoding', 'gio',
+# audiorate, videorate, encoding, transcode. Not the two that only make test pictures and test sound.
+$wanted = 'app', 'audioconvert', 'audiofx', 'audioparsers', 'audiorate', 'audioresample', 'autodetect', 'coreelements', 'd3d11', 'dav1d', 'encoding', 'gio',
     'interleave', 'isomp4', 'jpeg', 'jpegformat', 'matroska', 'mediafoundation', 'ogg', 'opus', 'opusparse', 'pbtypes', 'playback', 'transcode',
     'typefindfunctions', 'videoconvertscale', 'videoparsersbad', 'videorate', 'volume', 'vorbis', 'vpx', 'wasapi2', 'wavparse'
 $media = & $dumpbin /nologo /dependents "$webkit\WebKit2.dll" | Where-Object { $_ -match '^\s+(gst\S+\.dll)\s*$' } | ForEach-Object { $_.Trim() }
@@ -89,7 +89,7 @@ if ($media) {
         'capsfilter', 'typefind', 'fakesink', 'concat', 'clocksync', 'audioconvert', 'audioresample', 'volume', 'scaletempo', 'autoaudiosink',
         'wasapi2sink', 'videoconvert', 'videoscale', 'matroskademux', 'qtdemux', 'vp9parse', 'av1parse', 'h264parse', 'opusparse', 'aacparse',
         'vp8dec', 'vp9dec', 'dav1ddec', 'opusdec', 'giostreamsrc', 'deinterleave', 'wavparse', 'oggdemux', 'vorbisdec',
-        'valve', 'videorate', 'jpegparse', 'jpegdec', 'vp8enc', 'vp9enc', 'opusenc', 'vorbisenc', 'webmmux', 'encodebin2', 'urisourcebin', 'transcodebin',
+        'valve', 'videorate', 'audiorate', 'jpegparse', 'jpegdec', 'vp8enc', 'vp9enc', 'opusenc', 'vorbisenc', 'webmmux', 'encodebin2', 'urisourcebin', 'transcodebin',
         'uritranscodebin', 'wasapi2src'
     Copy-Item "$gtk\bin\gst-inspect-1.0.exe" $stage
     $kept = $env:PATH, $env:GST_PLUGIN_SYSTEM_PATH_1_0, $env:GST_REGISTRY_1_0, $env:GST_PLUGIN_PATH_1_0, $env:GST_PLUGIN_PATH

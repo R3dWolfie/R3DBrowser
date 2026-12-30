@@ -49,7 +49,7 @@ $required = 'appsrc', 'appsink', 'queue', 'queue2', 'multiqueue', 'identity', 'c
     'opusdec', 'giostreamsrc', 'interleave', 'deinterleave', 'wavparse', 'oggdemux', 'vorbisdec', 'mpegaudioparse',
     'videotestsrc', 'audiotestsrc', 'vp9enc', 'opusenc', 'webmmux',
     # For cameras, microphones and MediaRecorder.
-    'valve', 'videorate', 'jpegparse', 'jpegdec', 'vp8enc', 'vorbisenc', 'encodebin2', 'urisourcebin', 'transcodebin', 'uritranscodebin'
+    'valve', 'videorate', 'audiorate', 'jpegparse', 'jpegdec', 'vp8enc', 'vorbisenc', 'encodebin2', 'urisourcebin', 'transcodebin', 'uritranscodebin'
 $missing = @($required | Where-Object { -not (Has $_) })
 if ($missing) { Fail "elements missing: $($missing -join ', ')" } else { Say "Required elements: all $($required.Count) found" }
 foreach ($plugin in 'gstd3d11.dll', 'gstmediafoundation.dll', 'gstwasapi2.dll', 'gstdav1d.dll') {
