@@ -92,14 +92,15 @@ index 77403d2..f14f6df 100644
 -#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
 +#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && !OS(WINDOWS)
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp
-index de70aea..5e5b8aa 100644
+index de70aea..00d88a5 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp
-@@ -26,6 +26,12 @@
+@@ -26,6 +26,13 @@
  
  #include "GStreamerCommon.h"
  #include "GStreamerMockDeviceProvider.h"
 +#if OS(WINDOWS)
++#include "GStreamerMockDevice.h"
 +#include "GStreamerRemoteCapture.h"
 +#include "MockRealtimeMediaSourceCenter.h"
 +#include <wtf/HashSet.h>
@@ -108,7 +109,7 @@ index de70aea..5e5b8aa 100644
  #include <wtf/glib/GMallocString.h>
  #include <wtf/glib/GSpanExtras.h>
  #include <wtf/glib/GUniquePtr.h>
-@@ -39,6 +45,7 @@ GST_DEBUG_CATEGORY(webkitGStreamerCaptureDeviceManagerDebugCategory);
+@@ -39,6 +46,7 @@ GST_DEBUG_CATEGORY(webkitGStreamerCaptureDeviceManagerDebugCategory);
  static bool audioCaptureSingletonInitialized = false;
  static bool videoCaptureSingletonInitialized = false;
  
@@ -116,7 +117,7 @@ index de70aea..5e5b8aa 100644
  static gint sortDevices(gconstpointer a, gconstpointer b)
  {
      GstDevice* adev = GST_DEVICE(a), *bdev = GST_DEVICE(b);
-@@ -57,6 +64,7 @@ static gint sortDevices(gconstpointer a, gconstpointer b)
+@@ -57,6 +65,7 @@ static gint sortDevices(gconstpointer a, gconstpointer b)
  
      return aIsDefault > bIsDefault ? -1 : 1;
  }
@@ -124,7 +125,7 @@ index de70aea..5e5b8aa 100644
  
  GStreamerAudioCaptureDeviceManager& GStreamerAudioCaptureDeviceManager::singleton()
  {
-@@ -129,6 +137,11 @@ void GStreamerCaptureDeviceManager::stopMonitor()
+@@ -129,6 +138,11 @@ void GStreamerCaptureDeviceManager::stopMonitor()
  
  void GStreamerCaptureDeviceManager::devicesChanged()
  {
@@ -136,11 +137,22 @@ index de70aea..5e5b8aa 100644
      GST_INFO_OBJECT(m_deviceMonitor.get(), "RealtimeMediaSourceCenter notified devices list update, clearing our internal cache");
      stopMonitor();
      m_gstreamerDevices.clear();
-@@ -168,6 +181,21 @@ void GStreamerCaptureDeviceManager::stopCapturing(const String& persistentId)
+@@ -168,6 +182,32 @@ void GStreamerCaptureDeviceManager::stopCapturing(const String& persistentId)
  
  std::optional<GStreamerCaptureDevice> GStreamerCaptureDeviceManager::gstreamerDeviceWithUID(const String& deviceID)
  {
 +#if OS(WINDOWS)
++    // WebKit's pretended devices, for tests. Each process makes its own, and none of them is looked for.
++    if (MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled()) {
++        auto mock = MockRealtimeMediaSourceCenter::captureDeviceWithPersistentID(deviceType(), deviceID);
++        if (!mock)
++            return std::nullopt;
++        GStreamerCaptureDevice captureDevice(adoptGRef(webkitMockDeviceCreate(*mock)), deviceID, deviceType(), mock->label());
++        captureDevice.setEnabled(true);
++        captureDevice.setIsDefault(mock->isDefault());
++        captureDevice.setIsMockDevice(true);
++        return captureDevice;
++    }
 +    // A page's process has no devices of its own, see GStreamerRemoteCapture.h.
 +    if (auto* client = GStreamerRemoteCaptureClient::shared()) {
 +        auto description = client->describe(deviceType(), deviceID);
@@ -158,7 +170,7 @@ index de70aea..5e5b8aa 100644
      captureDevices();
  
      GST_DEBUG("Looking for device with UID %s", deviceID);
-@@ -309,8 +337,120 @@ void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice,
+@@ -309,8 +349,120 @@ void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice,
      addDevice(WTF::move(gstDevice));
  }
  
@@ -279,7 +291,7 @@ index de70aea..5e5b8aa 100644
      GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Refreshing capture devices");
      m_devices.clear();
      m_gstreamerDevices.clear();
-@@ -406,6 +546,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
+@@ -406,6 +558,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
          }
          return G_SOURCE_CONTINUE;
      }), this);
