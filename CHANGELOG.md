@@ -3,11 +3,11 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
-## 0.4.0 (30 December 2026)
+## 0.4.0 (31 December 2026)
 
-The Windows version catches up with this one: it has nearly all that the Linux version has. Not there yet: video
-calls, camera, microphone, location and notifications for sites, game controllers, sending whole folders to a
-site, and AI agents without a window. Netflix and others that need a licence open in another browser. New there:
+The Windows version has what the Linux version has. Two things differ: only on Linux can a site record the screen,
+and only on Windows can a whole folder be sent to a site. Video calls do not work in either yet. Both offer to open
+sites for them in another browser, as they do with Netflix and others that need a licence. New on Windows:
 
 - Windows: tabs down the side, tab groups, workspaces, split view, several tabs selected at once, an overview of
   all tabs with pictures, tabs put away when they were not used for long, and a hint at tabs that are open twice.
@@ -54,11 +54,24 @@ site, and AI agents without a window. Netflix and others that need a licence ope
   A container looks like another computer to sites, so that two accounts cannot be told to be one person's.
 - Windows: ads that a site serves itself are hidden, by the rules the lists have for that site.
 - Windows: clearing the last hour or day takes what sites kept in it, not only cookies.
+- Windows: sites can use the camera and the microphone, know your location and show notifications, if you allow it.
+  A camera is opened outside of the page's sandbox, only after your yes, and the page may use it only for as long as it
+  records. Windows itself finds your location, and nobody else is asked.
+- Windows: sites can record sound and pictures.
+- Windows: games in pages can be played with a controller: Xbox, with vibration, and PlayStation 4 and 5.
+  Cameras and controllers are new, and we had only made-up ones to try them with: tell us if yours does not work.
+- Windows: a whole folder can be sent to a site, chosen or dropped on the page.
+- Windows: pages can draw in the background (OffscreenCanvas), which maps, editors and games use.
+- Windows: AI agents can have a browser of their own that nobody sees, with `--mcp --headless`.
+- Windows: a site embedded in another one asks before it uses its cookies there.
 - Linux: crash reports, as on Windows. The browser asks before it sends one.
 
 And in both versions, or in the one that is named:
 
-- The list of downloads has a button that opens their folder.
+- Save as PDF, in the menu: choose the paper, the orientation and the pages. The text can be selected, and links work.
+- A tab shows an icon while its page uses the camera or the microphone, and the lock in the address bar has a button
+  that stops it.
+- The list of downloads has a button that opens their folder, and opens every time when it is empty.
 - A small file that was there before the list of downloads was opened no longer looks unfinished in it.
 - Empty lists say that they are: downloads, bookmarks, archived tabs and the task manager said it only once.
 - Linux: short films go round again, as the moving pictures of most sites do. WebKitGTK 2.54 went back to their
