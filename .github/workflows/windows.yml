@@ -282,6 +282,15 @@ jobs:
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+      - name: Test cameras, microphones and recording
+        working-directory: windows
+        timeout-minutes: 6
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          foreach ($test in "pages_see_hear_and_record", "real_devices_are_not_named") {
+            cargo test --locked -- --ignored --nocapture $test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Test copying, pasting and dropping
         working-directory: windows
         timeout-minutes: 8

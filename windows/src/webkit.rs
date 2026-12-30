@@ -1651,6 +1651,12 @@ impl Engine {
         }).0
     }
 
+    /// Switches one of WebKit's own switches, by its name, for pages that are opened from then on.
+    #[cfg(test)]
+    pub fn pretend(&self, feature: &str, on: bool) {
+        wk!(WKPreferencesSetBoolValueForKeyForTesting(self.preferences.0, on, string(feature).0));
+    }
+
     /// The size of text on pages that choose none, in pixels, and the smallest any page may show:
     /// 0 for no limit. Pages that are open follow.
     pub fn set_font_sizes(&self, size: u32, smallest: u32) {
