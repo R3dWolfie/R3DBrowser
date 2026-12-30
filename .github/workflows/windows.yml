@@ -92,6 +92,8 @@ jobs:
           key: windows-target-${{ hashFiles('windows/Cargo.lock', 'server/Cargo.lock') }}
           restore-keys: windows-target-
 
+      # Each of the tests runs also when one before it failed, so that one run tells all of it. The
+      # job fails all the same, and the installer is built only after all of them passed.
       - name: Test
         # With the tests of the code this version shares with the Linux one.
         working-directory: windows
@@ -99,6 +101,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -p r3dbrowser-windows -p r3dbrowser-core -p r3dbrowser-widgets
       - name: Test with real pages
+        if: ${{ !cancelled() }}
         # Opens a window and drives pages from a server of its own, for half a minute. The one test
         # that notices when another build of WebKit has changed its interface. Its output is shown,
         # because what it was waiting for when it stopped is the only clue.
@@ -112,6 +115,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture real_pages
       - name: Test picture-in-picture
+        if: ${{ !cancelled() }}
         # A video goes into a small window that stays on top, plays on there and comes back.
         working-directory: windows
         timeout-minutes: 5
@@ -119,24 +123,28 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_film_goes_on_in_a_window_of_its_own
       - name: Test reader view
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture reader_view_shows_the_article_and_back_returns_to_the_page
       - name: Test that failed loads say why
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture failed_loads_say_why
       - name: Test the picture of a whole page
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture the_whole_page_is_in_the_picture_and_the_page_is_saved
       - name: Test mouse gestures
+        if: ${{ !cancelled() }}
         # If this one hangs after "the page leaves the right click to the browser", the menu that
         # WebKit opens on the press was not ended, and the test waits under it.
         working-directory: windows
@@ -145,78 +153,91 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture shapes_drawn_with_the_right_button_run_commands
       - name: Test the command palette
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture the_palette_runs_commands_and_finds_tabs
       - name: Test the offer to translate, and summaries
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_page_in_another_language_is_offered_and_a_summary_opens_in_the_next_tab
       - name: Test that pop-ups are held back aloud
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture windows_nobody_asked_for_are_held_back_and_offered
       - name: Test the pictures of the tab overview
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_tab_that_is_left_keeps_a_picture_of_its_page
       - name: Test that a crash is reported
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_crashed_page_is_reported
       - name: Test that sites cannot recognise the computer
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture sites_cannot_recognise_the_computer
       - name: Test that logins are saved and filled in
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture logins_are_saved_and_filled
       - name: Test that cards and addresses are saved and filled in
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture cards_and_addresses_are_saved_and_filled
       - name: Test that containers keep their cookies apart
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture containers_keep_their_cookies_apart
       - name: Test that a site is installed as an app
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_site_is_installed_and_runs_in_a_window_of_its_own
       - name: Test that pages register and sign in with passkeys
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture pages_register_and_sign_in_with_passkeys
       - name: Test that an agent drives a tab through the pipe
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture an_agent_drives_a_tab_through_the_pipe
       - name: Test that an agent has a browser without a window
+        if: ${{ !cancelled() }}
         # The program itself, as an agent's client starts it, on a desktop of its own that is never shown.
         # The last call printed tells where it stopped.
         working-directory: windows
@@ -225,11 +246,13 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked --test mcp -- --ignored --nocapture real_mcp
       - name: Build the sync server
+        if: ${{ !cancelled() }}
         # As it is on Linux, for the next test alone. Nothing of it gets into the installer.
         working-directory: server
         timeout-minutes: 15
         run: cargo build --locked
       - name: Test that two computers sync
+        if: ${{ !cancelled() }}
         # Two profiles and that server, all on this machine: an account, sign-in, bookmarks, history,
         # logins, a tab sent over, a key that no longer opens, a reset with the recovery key.
         working-directory: windows
@@ -238,36 +261,42 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture two_profiles_sync
       - name: Test that tabs sleep and come back
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture tabs_sleep_and_come_back
       - name: Test vertical tabs, groups, split view and workspaces
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture tabs_are_laid_out_grouped_and_kept
       - name: Test that light pages are darkened
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture light_pages_are_darkened
       - name: Test that text fields outlive their windows
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture fields_outlive_their_windows
       - name: Test that a freeze is noted
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_freeze_is_noted
       - name: Test that settings take effect
+        if: ${{ !cancelled() }}
         # Text size, zoom, the toolbar, shortcuts, the home page, the settings window and its search,
         # cookies of other sites, clearing. The last line printed says how far it came.
         working-directory: windows
@@ -276,12 +305,14 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture settings_take_effect
       - name: Test that a chosen file is read
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_chosen_file_is_read
       - name: Test what sites have to ask for
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 8
         run: |
@@ -291,6 +322,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Test clicks on links, questions of pages, downloads and private windows
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 12
         run: |
@@ -300,6 +332,7 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Test copying, pasting and dropping
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 8
         run: |
@@ -308,12 +341,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -- --ignored --nocapture things_are_dropped_on_pages
       - name: Test that timers go off when they are due
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture timers_go_off_when_they_are_due
       - name: Test that pages run in a sandbox
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
@@ -322,12 +357,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -- --ignored --nocapture pages_run_in_a_sandbox
       - name: Test that pages are printed and PDFs shown
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture pages_are_printed_and_pdfs_shown
       - name: Test that a page is saved as a PDF with its text
+        if: ${{ !cancelled() }}
         # Fails with a WebKit built without our 0067, 0068 and 0069, and says which.
         working-directory: windows
         timeout-minutes: 5
@@ -335,12 +372,14 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_page_is_saved_as_a_pdf_with_its_text
       - name: Test that private windows forget
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 5
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture private_windows_forget
       - name: Test that extensions run
+        if: ${{ !cancelled() }}
         # Fails with a WebKit built without our 0024-what-extensions-need.patch, as everything does then.
         working-directory: windows
         timeout-minutes: 10
@@ -348,12 +387,14 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture extensions_run
       - name: Test that a store's page adds an extension
+        if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 10
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_store_page_adds_an_extension
       - name: Test that content rules block a request
+        if: ${{ !cancelled() }}
         # Fails with WebKit's own build, which has content rule lists switched off: the ad blocker
         # needs the build of ours that webkit-build.txt names.
         working-directory: windows
@@ -362,6 +403,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture content_rules_block_a_request
       - name: Test that ads are blocked
+        if: ${{ !cancelled() }}
         # As a new profile does at its first page: downloads the filter lists from their own sites,
         # compiles them, and then sees an ad kept from loading. Its output says how long that took.
         working-directory: windows
@@ -370,6 +412,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture ads_are_blocked
       - name: Test that a page fills the screen
+        if: ${{ !cancelled() }}
         # Fails with a WebKit built without our 0005-full-screen-on-windows.patch.
         working-directory: windows
         timeout-minutes: 10
@@ -377,6 +420,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture page_fills_the_screen
       - name: Test that a video plays
+        if: ${{ !cancelled() }}
         # A short VP9 and Opus video in a page, played to its end by our WebKit through GStreamer,
         # and drawn into a canvas to see that its picture is there. Fails with a WebKit built
         # without GStreamer. Its output says what the page saw, and what Media Source would take.
@@ -392,6 +436,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture video_plays
       - name: Test that a video plays through Media Source
+        if: ${{ !cancelled() }}
         # As video sites feed it: the same kind of video appended piece by piece, played, jumped
         # in and played to its end. Its output says which formats Media Source takes here.
         working-directory: windows
@@ -404,6 +449,7 @@ jobs:
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture media_source_plays
       - name: Test Web Audio
+        if: ${{ !cancelled() }}
         # Decodes sound files, plays one and stops, as games and chat sites do. This machine has no
         # sound device, so it plays to nowhere, in time.
         working-directory: windows
