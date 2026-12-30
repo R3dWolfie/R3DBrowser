@@ -834,6 +834,8 @@ impl Browser {
         self.engine.get_or_init(|| {
             let engine = Engine::new(&self.data.join("webkit"));
             extensions::attach(self, &engine);
+            crate::location::attach();
+            crate::notices::attach(self);
             engine.set_scripts(self.scripts());
             self.restore_certificates(&engine);
             let settings = self.settings.borrow();

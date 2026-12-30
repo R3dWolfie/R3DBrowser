@@ -1,15 +1,17 @@
-//! What pages ask of the user: a name and a password for a site, whether to leave a page with
-//! something typed in it, files, and what a field for a date, a colour or with suggestions is filled
+//! What pages ask of the user: whether they may use the camera, know the place and the like, a name and
+//! a password for a site, whether to leave a page with something typed in it, files, and what a field for a date, a colour or with suggestions is filled
 //! in with. Also what pages say aloud (alert, confirm, prompt). A window that belongs to a page is
 //! there only while its tab is on screen, and the rest of the browser stays usable. And the address
 //! of the link under the mouse.
 use crate::browser::Browser;
 use crate::dialogs;
 use crate::tab::Tab;
+use crate::webkit::asks::Asked;
 use crate::webkit::{Answer, FilesWanted, Question, SignIn};
 use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib, pango};
+use r3dbrowser_core::permissions::{self, Outcome, Wish};
 use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -380,6 +382,73 @@ impl Browser {
     /// A page's alert, confirm or prompt.
     pub fn page_asks(self: &Rc<Self>, tab: &Rc<Tab>, site: &str, question: Question, answer: Answer) {
         tab.show_request(self, dialogs::question(self.window(), site, question, answer));
+    }
+
+    /// Whether the page of a tab may have something of the user's: from memory, or by asking.
+    pub fn page_wants(self: &Rc<Self>, tab: &Rc<Tab>, asked: Asked) {
+        if tab.extension().is_some() {
+            return; // Without an answer it is refused.
+        }
+        let wish = asked.wish;
+        let settle = move |asked: Asked, allow: bool| {
+            if allow && wish == Wish::Location {
+                crate::location::joined();
+            }
+            asked.answer(allow);
+        };
+        let uri = tab.view().map(|view| view.shown()).unwrap_or_default();
+        let outcome = permissions::consider(&self.settings.borrow(), &uri, self.private, wish);
+        let (question, site) = match outcome {
+            Outcome::Known(allow) => return settle(asked, allow),
+            Outcome::Ask { question, site } => (question, site),
+        };
+        let (more, allow, window) = dialogs::plain(self.window(), permissions::HEADING, &question, "Allow", "Block");
+        // Not what the Enter key says that was meant for the page.
+        allow.remove_css_class("suggested-action");
+        window.set_default_widget(gtk::Widget::NONE);
+        let remember = gtk::CheckButton::builder().label(permissions::REMEMBER).active(wish.is_for_good()).build();
+        if site.is_some() {
+            more.append(&remember);
+        }
+        let shared = Rc::downgrade(self);
+        let keep = Rc::new(move |allow: bool| {
+            if let (Some(this), Some(site)) = (shared.upgrade(), site.as_ref().filter(|_| remember.is_active())) {
+                this.change(|settings| permissions::remember(settings, site, wish, allow));
+            }
+        });
+        let asked = Rc::new(RefCell::new(Some(asked)));
+        allow.connect_clicked(clone!(
+            #[weak]
+            window,
+            #[strong]
+            asked,
+            #[strong]
+            keep,
+            move |_| {
+                if let Some(asked) = asked.take() {
+                    settle(asked, true);
+                    keep(true);
+                }
+                window.close();
+            }
+        ));
+        window.connect_close_request(clone!(
+            #[weak]
+            tab,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |window| {
+                if let Some(asked) = asked.take() {
+                    settle(asked, false);
+                    // The page may also have gone, and nobody have said anything.
+                    if tab.requests.windows.borrow().contains(window) {
+                        keep(false);
+                    }
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        tab.show_request(self, window);
     }
 
     /// Asks for the name and the password that a site, or a proxy, wants.

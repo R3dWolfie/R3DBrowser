@@ -1,5 +1,5 @@
 //! What the browser has outside its own windows: notices of Windows, for tabs that another computer
-//! sent and for extensions; and what plays in a tab, for the media keys and for the panel Windows
+//! sent, for extensions and for sites; and what plays in a tab, for the media keys and for the panel Windows
 //! shows with the volume. On Linux GLib and WebKitGTK do both.
 use crate::browser::Browser;
 use crate::tab::Tab;
@@ -16,7 +16,7 @@ use windows::Media::{
     SystemMediaTransportControlsButtonPressedEventArgs,
 };
 use windows::Storage::Streams::RandomAccessStreamReference;
-use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{ToastDismissalReason, ToastDismissedEventArgs, ToastNotification, ToastNotificationManager};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
 use windows::core::{HSTRING, IInspectable};
@@ -27,9 +27,16 @@ use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyV
 /// What Windows knows the browser by where it shows notices. The installer removes the key.
 const NAME: &str = "R3dWolfie.R3DBrowser";
 
+/// A notice that is out, with what is done when the user clicks on it, or closes it.
+struct Out {
+    notice: ToastNotification,
+    clicked: Rc<dyn Fn()>,
+    closed: Rc<dyn Fn()>,
+}
+
 thread_local! {
-    /// The notices that are out, by their key, and what a click on each does.
-    static OUT: RefCell<HashMap<String, (ToastNotification, Rc<dyn Fn()>)>> = RefCell::default();
+    /// By their key.
+    static OUT: RefCell<HashMap<String, Out>> = RefCell::default();
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -59,6 +66,11 @@ fn escaped(text: &str) -> String {
 /// Shows a notice of Windows. `clicked` runs when the user clicks on it. Another one with the same
 /// `key` takes its place. `data` is the profile's folder. Returns whether Windows took it.
 pub fn notify(data: &Path, key: &str, title: &str, text: &str, clicked: impl Fn() + 'static) -> bool {
+    notify_until(data, key, title, text, clicked, || {})
+}
+
+/// The same, and `closed` runs when the user closes it.
+pub fn notify_until(data: &Path, key: &str, title: &str, text: &str, clicked: impl Fn() + 'static, closed: impl Fn() + 'static) -> bool {
     let show = || -> windows::core::Result<ToastNotification> {
         thread_local!(static KNOWN: Cell<bool> = const { Cell::new(false) });
         if !KNOWN.replace(true) {
@@ -75,12 +87,16 @@ pub fn notify(data: &Path, key: &str, title: &str, text: &str, clicked: impl Fn(
         let name = key.to_string();
         notice.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, _| {
             let name = name.clone();
-            glib::idle_add_once(move || {
-                let clicked = OUT.with_borrow_mut(|out| out.remove(&name)).map(|notice| notice.1);
-                if let Some(clicked) = clicked {
-                    clicked();
-                }
-            });
+            glib::idle_add_once(move || answered(&name, true));
+            Ok(())
+        }))?;
+        let name = key.to_string();
+        notice.Dismissed(&TypedEventHandler::<ToastNotification, ToastDismissedEventArgs>::new(move |_, gone| {
+            // Not one that has only moved into Windows' list of notices, nor one that is taken back here.
+            if gone.ok()?.Reason()? == ToastDismissalReason::UserCanceled {
+                let name = name.clone();
+                glib::idle_add_once(move || answered(&name, false));
+            }
             Ok(())
         }))?;
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NAME))?.Show(&notice)?;
@@ -89,7 +105,7 @@ pub fn notify(data: &Path, key: &str, title: &str, text: &str, clicked: impl Fn(
     match show() {
         Ok(notice) => {
             withdraw(key);
-            OUT.with_borrow_mut(|out| out.insert(key.into(), (notice, Rc::new(clicked))));
+            OUT.with_borrow_mut(|out| out.insert(key.into(), Out { notice, clicked: Rc::new(clicked), closed: Rc::new(closed) }));
             true
         }
         Err(why) => {
@@ -99,11 +115,24 @@ pub fn notify(data: &Path, key: &str, title: &str, text: &str, clicked: impl Fn(
     }
 }
 
+/// The user has clicked on a notice, or closed it.
+fn answered(key: &str, clicked: bool) {
+    if let Some(out) = OUT.with_borrow_mut(|out| out.remove(key)) {
+        if clicked { (out.clicked)() } else { (out.closed)() }
+    }
+}
+
+/// Does what follows when Windows says so.
+#[cfg(test)]
+pub fn pretend(key: &str, clicked: bool) {
+    answered(key, clicked);
+}
+
 /// Takes a notice away, if it is still there.
 pub fn withdraw(key: &str) {
     let gone = OUT.with_borrow_mut(|out| out.remove(key));
-    if let Some((notice, _)) = gone {
-        let _ = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NAME)).and_then(|notifier| notifier.Hide(&notice));
+    if let Some(out) = gone {
+        let _ = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(NAME)).and_then(|notifier| notifier.Hide(&out.notice));
     }
 }
 

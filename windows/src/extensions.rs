@@ -150,7 +150,7 @@ impl Shared {
     }
 
     /// The window and the tab that show this page. Also private ones.
-    fn tab_showing(&self, page: usize) -> Option<(Rc<Browser>, Rc<Tab>)> {
+    pub fn tab_showing(&self, page: usize) -> Option<(Rc<Browser>, Rc<Tab>)> {
         let windows = self.windows.borrow().clone();
         windows.into_iter().find_map(|window| {
             let tab = window.all.borrow().iter().find(|tab| tab.view().is_some_and(|view| view.id() == page)).cloned();

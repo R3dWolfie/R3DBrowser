@@ -1,0 +1,321 @@
+//! What pages ask the user for, as WebKit hands it on: the camera and the microphone, where this
+//! computer is, and notices. And the other ends of the last two, which WebKit has none of on
+//! Windows: who finds the place, and who shows the notices, says each by a function given here.
+use super::*;
+use r3dbrowser_core::permissions::Wish;
+
+// ---- The questions ----
+
+/// A page wants something that it may only have if the user says so. Dropped without an answer, it
+/// may not.
+pub struct Asked {
+    pub wish: Wish,
+    answer: Option<Box<dyn FnOnce(bool)>>,
+}
+
+impl Asked {
+    pub fn answer(mut self, allow: bool) {
+        if let Some(answer) = self.answer.take() {
+            answer(allow);
+        }
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        if let Some(answer) = self.answer.take() {
+            answer(false);
+        }
+    }
+}
+
+fn hand_on(info: Info, wish: Wish, answer: impl FnOnce(bool) + 'static) {
+    let asked = Asked { wish, answer: Some(Box::new(answer)) };
+    if let Some(tab) = tab(info) {
+        tab.asks(asked);
+    }
+}
+
+pub(super) extern "C" fn location(_: Ref, _: Ref, _: Ref, request: Ref, info: Info) {
+    let request = Owned::also(request);
+    hand_on(info, Wish::Location, move |allow| {
+        if allow { wk!(WKGeolocationPermissionRequestAllow(request.get())) } else { wk!(WKGeolocationPermissionRequestDeny(request.get())) }
+    });
+}
+
+pub(super) extern "C" fn notifications(_: Ref, _: Ref, request: Ref, info: Info) {
+    let request = Owned::also(request);
+    hand_on(info, Wish::Notifications, move |allow| {
+        if allow { wk!(WKNotificationPermissionRequestAllow(request.get())) } else { wk!(WKNotificationPermissionRequestDeny(request.get())) }
+    });
+}
+
+/// Never called by a WebKit that was built without cameras and microphones.
+pub(super) extern "C" fn capture(_: Ref, _: Ref, _: Ref, _: Ref, request: Ref, info: Info) {
+    const DENIED: u32 = 5; // kWKPermissionDenied
+    let screen = wk!(WKUserMediaPermissionRequestRequiresDisplayCapture(request));
+    let camera = !screen && wk!(WKUserMediaPermissionRequestRequiresCameraCapture(request));
+    let microphone = !screen && wk!(WKUserMediaPermissionRequestRequiresMicrophoneCapture(request));
+    let request = Owned::also(request);
+    hand_on(info, Wish::capture(camera, microphone), move |allow| {
+        if !allow {
+            return wk!(WKUserMediaPermissionRequestDeny(request.get(), DENIED));
+        }
+        // The devices that fit best are the first ones, as on Linux.
+        let first = |list: Owned| {
+            let any = wk!(WKArrayGetSize(list.0)) > 0;
+            if any { Owned::also(wk!(WKArrayGetItemAtIndex(list.0, 0))) } else { string("") }
+        };
+        let audio = first(Owned(wk!(WKUserMediaPermissionRequestAudioDeviceUIDs(request.get()))));
+        let video = first(Owned(wk!(WKUserMediaPermissionRequestVideoDeviceUIDs(request.get()))));
+        wk!(WKUserMediaPermissionRequestAllow(request.get(), audio.0, video.0));
+    });
+}
+
+/// What a page embeds from another site wants the cookies it has as a site of its own.
+pub(super) extern "C" fn cookies(_: Ref, _: Ref, _: Ref, _: Ref, listener: Ref, info: Info) {
+    let listener = Owned::also(listener);
+    hand_on(info, Wish::Cookies, move |allow| wk!(WKPageRequestStorageAccessConfirmResultListenerCall(listener.get(), allow)));
+}
+
+/// `navigator.permissions.query`: the user would be asked. WebKit itself knows better where a page
+/// was answered already. The same on Linux, where a page would else hear that nobody knows such a thing.
+pub(super) extern "C" fn state(_: Ref, _: Ref, answer: Ref) {
+    wk!(WKQueryPermissionResultCallbackCompleteWithPrompt(answer));
+}
+
+// ---- Where this computer is ----
+
+/// `WKGeolocationProviderV1`.
+#[repr(C)]
+struct Place {
+    version: c_int,
+    info: Info,
+    start: extern "C" fn(Ref, Info),
+    stop: extern "C" fn(Ref, Info),
+    set_precise: extern "C" fn(Ref, bool, Info),
+}
+
+/// Where this computer was at a time, in seconds since 1970. Lengths are in metres, `heading` in
+/// degrees from north, and `speed` in metres a second.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Position {
+    pub at: f64,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub accuracy: f64,
+    pub altitude: Option<f64>,
+    pub altitude_accuracy: Option<f64>,
+    pub heading: Option<f64>,
+    pub speed: Option<f64>,
+}
+
+/// One for each pool of processes: whether any of its pages watches, and as exactly as possible.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Watching {
+    on: bool,
+    precise: bool,
+}
+
+type Watched = Rc<dyn Fn(Option<bool>)>;
+
+thread_local! {
+    static WATCHING: RefCell<HashMap<Ref, Watching>> = RefCell::default();
+    static WATCHED: RefCell<Option<Watched>> = const { RefCell::new(None) };
+}
+
+/// What is done when the first page that may know it wants to know where this computer is, with
+/// whether as exactly as possible, when that changes, and with `None` when no page does any more.
+pub fn on_watched(act: impl Fn(Option<bool>) + 'static) {
+    WATCHED.set(Some(Rc::new(act)));
+}
+
+/// Whether any page watches, and as exactly as possible.
+pub fn watched() -> Option<bool> {
+    WATCHING.with_borrow(|all| all.values().filter(|one| one.on).map(|one| one.precise).reduce(|one, other| one || other))
+}
+
+fn watch(manager: Ref, change: impl FnOnce(&mut Watching)) {
+    let before = watched();
+    WATCHING.with_borrow_mut(|all| change(all.entry(manager).or_default()));
+    let now = watched();
+    if now != before && let Some(act) = WATCHED.with_borrow(Clone::clone) {
+        act(now);
+    }
+}
+
+extern "C" fn start(manager: Ref, _: Info) {
+    watch(manager, |one| one.on = true);
+}
+
+extern "C" fn stop(manager: Ref, _: Info) {
+    watch(manager, |one| one.on = false);
+}
+
+extern "C" fn set_precise(manager: Ref, precise: bool, _: Info) {
+    watch(manager, |one| one.precise = precise);
+}
+
+/// Tells the pages that watch where this computer is, or with `None` that nobody can say.
+pub fn located(position: Option<Position>) {
+    let watching: Vec<Ref> = WATCHING.with_borrow(|all| all.iter().filter(|one| one.1.on).map(|one| *one.0).collect());
+    for manager in watching {
+        let Some(at) = position else {
+            wk!(WKGeolocationManagerProviderDidFailToDeterminePosition(manager));
+            continue;
+        };
+        let has = |value: Option<f64>| (value.is_some(), value.unwrap_or_default());
+        let ((a, altitude), (b, accuracy), (c, heading), (d, speed)) = (has(at.altitude), has(at.altitude_accuracy), has(at.heading), has(at.speed));
+        let position = Owned(wk!(WKGeolocationPositionCreate_b(at.at, at.latitude, at.longitude, at.accuracy, a, altitude, b, accuracy, c, heading, d, speed)));
+        wk!(WKGeolocationManagerProviderDidChangePosition(manager, position.0));
+    }
+}
+
+// ---- Notices ----
+
+/// `WKNotificationProviderV0`.
+#[repr(C)]
+struct Notices {
+    version: c_int,
+    info: Info,
+    show: extern "C" fn(Ref, Ref, Info),
+    cancel: extern "C" fn(Ref, Info),
+    /// The page has no use for it any more. It stays where it is, as on Linux.
+    did_destroy: Unused,
+    add_manager: Unused,
+    remove_manager: Unused,
+    permissions: Unused,
+    clear: extern "C" fn(Ref, Info),
+}
+
+/// A notice that a site wants shown.
+pub struct Notice {
+    pub id: u64,
+    /// The page that wants it, or none for a site's worker, which has no page.
+    pub page: Option<usize>,
+    pub site: String,
+    pub title: String,
+    pub text: String,
+    /// Another one of the site with the same tag takes its place, if it has one.
+    pub tag: String,
+    manager: Owned,
+}
+
+impl Notice {
+    /// The page hears that it is there, that the user clicked on it, or that it is gone.
+    pub fn shown(&self) {
+        wk!(WKNotificationManagerProviderDidShowNotification(self.manager.0, self.id));
+    }
+
+    pub fn clicked(&self) {
+        wk!(WKNotificationManagerProviderDidClickNotification(self.manager.0, self.id));
+    }
+
+    pub fn closed(&self) {
+        let gone = Owned(wk!(WKMutableArrayCreate()));
+        let id = Owned(wk!(WKUInt64Create(self.id)));
+        wk!(WKArrayAppendItem(gone.0, id.0));
+        wk!(WKNotificationManagerProviderDidCloseNotifications(self.manager.0, gone.0));
+    }
+}
+
+/// What to do about notices.
+pub enum Wanted {
+    Show(Notice),
+    /// The page takes the one with this number back, or has gone itself.
+    Withdraw(u64),
+}
+
+thread_local!(static NOTICED: RefCell<Option<Rc<dyn Fn(Wanted)>>> = const { RefCell::new(None) });
+
+/// What is done with what pages have to say about notices.
+pub fn on_notice(act: impl Fn(Wanted) + 'static) {
+    NOTICED.set(Some(Rc::new(act)));
+}
+
+fn noticed(wanted: Wanted) {
+    if let Some(act) = NOTICED.with_borrow(Clone::clone) {
+        act(wanted);
+    }
+}
+
+/// `info` is the manager that this came from.
+extern "C" fn show(page: Ref, notice: Ref, info: Info) {
+    let page = PAGES.with_borrow(|pages| pages.get(&page).copied());
+    let origin = wk!(WKNotificationGetSecurityOrigin(notice));
+    noticed(Wanted::Show(Notice {
+        id: wk!(WKNotificationGetID(notice)),
+        page,
+        site: text_of(Owned(wk!(WKSecurityOriginCopyToString(origin))).0),
+        title: text_of(Owned(wk!(WKNotificationCopyTitle(notice))).0),
+        text: text_of(Owned(wk!(WKNotificationCopyBody(notice))).0),
+        tag: text_of(Owned(wk!(WKNotificationCopyTag(notice))).0),
+        manager: Owned::also(info),
+    }));
+}
+
+extern "C" fn cancel(notice: Ref, _: Info) {
+    noticed(Wanted::Withdraw(wk!(WKNotificationGetID(notice))));
+}
+
+extern "C" fn clear(notices: Ref, _: Info) {
+    let count = if notices.is_null() { 0 } else { wk!(WKArrayGetSize(notices)) };
+    for at in 0..count {
+        let id = wk!(WKArrayGetItemAtIndex(notices, at));
+        noticed(Wanted::Withdraw(wk!(WKUInt64GetValue(id))));
+    }
+}
+
+fn show_notices_of(manager: Ref) {
+    let provider = Notices { version: 0, info: manager, show, cancel, did_destroy: null(), add_manager: null(), remove_manager: null(), permissions: null(), clear };
+    wk!(WKNotificationManagerSetProvider(manager, &raw const provider as *const c_void));
+}
+
+/// Has the pages of a pool of processes come here with these.
+pub(super) fn serve(context: Ref) {
+    let place = Place { version: 1, info: null(), start, stop, set_precise };
+    let manager = wk!(WKContextGetGeolocationManager(context));
+    wk!(WKGeolocationManagerSetProvider(manager, &raw const place as *const c_void));
+    show_notices_of(wk!(WKContextGetNotificationManager(context)));
+    // The workers of sites have one for all pools. Without our patch `0061` they show nothing.
+    show_notices_of(wk!(WKNotificationManagerGetSharedServiceWorkerNotificationManager()));
+}
+
+#[cfg(test)]
+impl View {
+    /// Runs the body of a function in the page's own world, as if the user had clicked for it.
+    pub fn run_as_clicked(&self, body: &str) {
+        let done = Box::into_raw(Box::new(Box::new(|_| {}) as Called)).cast();
+        let named = Owned(wk!(WKMutableDictionaryCreate()));
+        wk!(WKPageCallAsyncJavaScript(self.page, string(body).0, named.0, null(), done, called));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    #[test]
+    fn providers_match_the_headers() {
+        let word = size_of::<usize>();
+        assert_eq!((offset_of!(Place, set_precise), size_of::<Place>()), (4 * word, 5 * word));
+        assert_eq!((offset_of!(Notices, show), offset_of!(Notices, clear), size_of::<Notices>()), (2 * word, 8 * word, 9 * word));
+    }
+
+    #[test]
+    fn the_place_is_looked_for_while_a_page_watches() {
+        let heard: Rc<RefCell<Vec<Option<bool>>>> = Rc::default();
+        let hears = heard.clone();
+        on_watched(move |watched| hears.borrow_mut().push(watched));
+        let (one, two): (Ref, Ref) = (std::ptr::without_provenance(1), std::ptr::without_provenance(2));
+        set_precise(one, false, null()); // As WebKit does before it starts.
+        assert!(heard.borrow().is_empty());
+        start(one, null());
+        set_precise(two, true, null());
+        start(two, null());
+        stop(two, null());
+        stop(one, null());
+        assert_eq!(*heard.borrow(), [Some(false), Some(true), Some(false), None]);
+    }
+}

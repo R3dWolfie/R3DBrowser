@@ -668,6 +668,12 @@ impl Events for Link {
         });
     }
 
+    fn asks(&self, asked: crate::webkit::asks::Asked) {
+        self.with(|tab, browser| {
+            glib::idle_add_local_once(move || browser.page_wants(&tab, asked));
+        });
+    }
+
     fn choose_files(&self, wanted: FilesWanted, answer: Box<dyn FnOnce(Vec<PathBuf>)>) {
         let Some(browser) = self.0.upgrade().and_then(|tab| tab.browser()) else { return answer(vec![]) };
         glib::idle_add_local_once(move || browser.choose_files(wanted, answer));

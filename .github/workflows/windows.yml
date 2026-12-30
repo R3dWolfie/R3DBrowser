@@ -273,6 +273,15 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture a_chosen_file_is_read
+      - name: Test what sites have to ask for
+        working-directory: windows
+        timeout-minutes: 8
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          foreach ($test in "windows_says_where_this_computer_is", "sites_ask_where_this_computer_is", "sites_show_notices") {
+            cargo test --locked -- --ignored --nocapture $test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Test clicks on links, questions of pages, downloads and private windows
         working-directory: windows
         timeout-minutes: 12
