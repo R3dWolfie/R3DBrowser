@@ -3,7 +3,7 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
-## 0.4.0 (30 December 2026)
+## 0.4.0 (31 December 2026)
 
 The Windows version has what the Linux version has. Two things differ: only on Linux can a site record the screen,
 and only on Windows can a whole folder be sent to a site. Video calls do not work in either yet. Both offer to open
