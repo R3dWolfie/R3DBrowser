@@ -58,6 +58,7 @@ And in both versions, or in the one that is named:
 
 - The list of downloads has a button that opens their folder.
 - A small file that was there before the list of downloads was opened no longer looks unfinished in it.
+- Empty lists say that they are: downloads, bookmarks, archived tabs and the task manager said it only once.
 - Linux: short films go round again, as the moving pictures of most sites do. WebKitGTK 2.54 went back to their
   start more than a hundred times a second, and asked the site for them each time.
 - Windows: WebM films that are to be repeated no longer stand still at their end.

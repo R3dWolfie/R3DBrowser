@@ -465,13 +465,14 @@ impl<H: Host> Button<H> {
         self.rows.borrow().iter().map(|row| row.item.clone()).collect()
     }
 
-    /// What it says of each.
+    /// What it says of each, or that there is none.
     pub fn said(&self) -> Vec<String> {
-        self.rows.borrow().iter().map(|row| row.status.text().into()).collect()
+        let nothing = self.list.first_child().and_downcast::<gtk::Label>().map(|label| label.text().into());
+        self.rows.borrow().iter().map(|row| row.status.text().into()).chain(nothing).collect()
     }
 
     fn fill(&self, browser: &Rc<H>, items: &[Rc<Item>]) {
-        self.list.remove_all();
+        crate::clear(&self.list);
         let rows = items.iter().map(|item| {
             let (row, widget) = self.row(browser, item);
             self.list.append(&widget);

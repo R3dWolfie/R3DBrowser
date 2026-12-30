@@ -28,3 +28,10 @@ pub fn over(window: &gtk::Window) -> Option<&gtk::Window> {
     use gtk::prelude::*;
     (!cfg!(windows) || !window.is::<gtk::ApplicationWindow>()).then_some(window)
 }
+
+/// Takes the rows out of a list. `remove_all` would take what it says when it is empty, too.
+pub fn clear(list: &gtk::ListBox) {
+    while let Some(row) = list.row_at_index(0) {
+        list.remove(&row);
+    }
+}

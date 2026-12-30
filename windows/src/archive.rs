@@ -240,7 +240,7 @@ pub fn archived_tabs(browser: &Rc<Browser>) {
             if let Err(why) = browser.store.clear_archive() {
                 return browser.notify(&format!("Could not clear the archive: {why:#}"), None);
             }
-            list.remove_all();
+            r3dbrowser_widgets::clear(&list);
             clear.set_sensitive(false);
         }
     ));

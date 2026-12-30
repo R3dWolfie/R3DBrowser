@@ -257,6 +257,7 @@ fn downloads_are_kept_and_tried_again() {
         // The list opens also with nothing in it, under a button that is only there for that long.
         browser.show_downloads();
         until("the list is open", || browser.downloads_open()).await;
+        assert_eq!(browser.downloads_said(), ["No downloads"]);
         browser.close_downloads();
         until("the list is closed", || !browser.downloads_open()).await;
         // From the menu too, and it has the keyboard, or Escape would not close it.

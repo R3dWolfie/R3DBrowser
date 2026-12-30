@@ -43,7 +43,7 @@ pub fn show<W: Window>(browser: &Rc<W>) {
         #[weak]
         list,
         move |text: &str| {
-            list.remove_all();
+            crate::clear(&list);
             for item in browser.store().bookmarks(text).unwrap_or_default() {
                 list.append(&link_row(&item));
             }

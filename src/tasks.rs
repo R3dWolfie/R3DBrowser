@@ -259,7 +259,7 @@ impl Window {
             return;
         }
         self.listed.replace(listed);
-        self.tabs.remove_all();
+        r3dbrowser_widgets::clear(&self.tabs);
         for (browser, page, view, front) in awake {
             let uri = view.uri().unwrap_or_default();
             let mut about = vec![host(&uri)];

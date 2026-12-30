@@ -207,7 +207,7 @@ pub fn archived_tabs(browser: &Rc<Browser>) {
             if let Err(e) = browser.app.store.clear_archive() {
                 return browser.app.toast(&format!("Could not clear the archive: {e:#}"));
             }
-            list.remove_all();
+            r3dbrowser_widgets::clear(&list);
             clear.set_sensitive(false);
         }
     ));

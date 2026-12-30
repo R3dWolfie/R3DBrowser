@@ -186,6 +186,7 @@ mod tests {
             assert!(folder.path().join("report.pdf").exists(), "removing from the list deleted the file");
             app.downloads.clear_finished(&browser);
             assert!(app.downloads.items(&browser).is_empty() && app.downloads.items(&private).len() == 1);
+            assert_eq!(button.said(), ["No downloads"]);
             button.popover.popdown();
             until("the button to go", || !button.root.is_visible()).await;
             private.window.close();
