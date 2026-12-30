@@ -1,0 +1,74 @@
+What one argument of a call uses is not moved away by another one.
+
+C++ leaves open in which order the arguments of a call are made. Clang makes them from left to right, but on Windows
+from right to left, as Microsoft's compiler does. Where the last one is a lambda that takes a variable along, and one
+before it still uses that variable, all is well on the other systems and here the variable is empty by then.
+
+- FileSystemDirectoryReader::readEntries: a page that read a dropped folder crashed at once (seen).
+- NetworkResourceLoader: whether a redirect leads into the local network was asked of an empty address. The check has a
+  switch that is off (LocalNetworkAccessEnabled).
+- LocalPropertyRegistry::add: a property was kept under no name, which a HashMap does not allow.
+- SWServer::scheduleJob: the domain of a service worker was empty where it is checked. Without a list of app-bound domains
+  that changes nothing.
+
+Found by a search through all that is compiled for Windows, for calls with WTF::move(x) in an argument and x in one before.
+
+diff --git a/Source/WebCore/Modules/entriesapi/FileSystemDirectoryReader.cpp b/Source/WebCore/Modules/entriesapi/FileSystemDirectoryReader.cpp
+index 68a1a29..0d8cd65 100644
+--- a/Source/WebCore/Modules/entriesapi/FileSystemDirectoryReader.cpp
++++ b/Source/WebCore/Modules/entriesapi/FileSystemDirectoryReader.cpp
+@@ -89,7 +89,8 @@ void FileSystemDirectoryReader::readEntries(ScriptExecutionContext& context, Ref
+     m_isReading = true;
+     callOnMainThread([context = Ref { context }, successCallback = WTF::move(successCallback), errorCallback = WTF::move(errorCallback), pendingActivity = makePendingActivity(*this)]() mutable {
+         pendingActivity->object().m_isReading = false;
+-        protect(pendingActivity->object().m_directory->filesystem())->listDirectory(context, protect(pendingActivity->object().m_directory), [successCallback = WTF::move(successCallback), errorCallback = WTF::move(errorCallback), pendingActivity = WTF::move(pendingActivity)](ExceptionOr<Vector<Ref<FileSystemEntry>>>&& result) mutable {
++        Ref directory = pendingActivity->object().m_directory;
++        protect(directory->filesystem())->listDirectory(context, directory, [successCallback = WTF::move(successCallback), errorCallback = WTF::move(errorCallback), pendingActivity = WTF::move(pendingActivity)](ExceptionOr<Vector<Ref<FileSystemEntry>>>&& result) mutable {
+             RefPtr document = pendingActivity->object().document();
+             if (result.hasException()) {
+                 pendingActivity->object().m_error = result.releaseException();
+diff --git a/Source/WebCore/style/StyleLocalPropertyRegistry.cpp b/Source/WebCore/style/StyleLocalPropertyRegistry.cpp
+index 37f34ff..4f0d58e 100644
+--- a/Source/WebCore/style/StyleLocalPropertyRegistry.cpp
++++ b/Source/WebCore/style/StyleLocalPropertyRegistry.cpp
+@@ -55,7 +55,8 @@ bool LocalPropertyRegistry::isInherited(const AtomString& name) const
+ 
+ void LocalPropertyRegistry::add(CSSRegisteredCustomProperty&& property)
+ {
+-    m_properties.set(property.name, makeUniqueRef<CSSRegisteredCustomProperty>(WTF::move(property)));
++    auto name = property.name;
++    m_properties.set(name, makeUniqueRef<CSSRegisteredCustomProperty>(WTF::move(property)));
+ }
+ 
+ } // namespace WebCore::Style
+diff --git a/Source/WebCore/workers/service/server/SWServer.cpp b/Source/WebCore/workers/service/server/SWServer.cpp
+index 2691e60..b8d8f22 100644
+--- a/Source/WebCore/workers/service/server/SWServer.cpp
++++ b/Source/WebCore/workers/service/server/SWServer.cpp
+@@ -713,7 +713,9 @@ void SWServer::scheduleJob(ServiceWorkerJobData&& jobData)
+         ASSERT(protectedThis->m_connections.contains(jobData.connectionIdentifier()) || jobData.connectionIdentifier() == Process::identifier());
+ 
+         auto registrationKey = jobData.registrationKey();
+-        protectedThis->validateRegistrationDomain(WebCore::RegistrableDomain(jobData.topOrigin), jobData.type, protectedThis->m_scopeToRegistrationMap.contains(registrationKey), [weakThis = WTF::move(weakThis), jobData = WTF::move(jobData)] (bool isValid) mutable {
++        WebCore::RegistrableDomain topDomain(jobData.topOrigin);
++        auto jobType = jobData.type;
++        protectedThis->validateRegistrationDomain(WTF::move(topDomain), jobType, protectedThis->m_scopeToRegistrationMap.contains(registrationKey), [weakThis = WTF::move(weakThis), jobData = WTF::move(jobData)] (bool isValid) mutable {
+             RefPtr protectedThis = weakThis.get();
+             if (!protectedThis)
+                 return;
+diff --git a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+index caed22d..00fe88a 100644
+--- a/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
++++ b/Source/WebKit/NetworkProcess/NetworkResourceLoader.cpp
+@@ -2068,7 +2068,10 @@ void NetworkResourceLoader::continueWillSendRedirectedRequestAfterContentFilteri
+ {
+     // A redirect never reaches didReceiveResponse, so this hop needs its own check, judged against the
+     // connection that served the 302 rather than the one the request started on.
+-    checkLocalNetworkAccess(redirectRequest, redirectRequest.url(), redirectResponse.ipAddressSpace(), [this, protectedThis = Ref { *this }, request = WTF::move(request), redirectRequest = WTF::move(redirectRequest), redirectResponse = WTF::move(redirectResponse), isFromServiceWorker, completionHandler = WTF::move(completionHandler)](std::optional<ResourceError> localNetworkAccessError) mutable {
++    auto redirectRequestToCheck = redirectRequest;
++    auto redirectURL = redirectRequest.url();
++    auto redirectAddressSpace = redirectResponse.ipAddressSpace();
++    checkLocalNetworkAccess(redirectRequestToCheck, redirectURL, redirectAddressSpace, [this, protectedThis = Ref { *this }, request = WTF::move(request), redirectRequest = WTF::move(redirectRequest), redirectResponse = WTF::move(redirectResponse), isFromServiceWorker, completionHandler = WTF::move(completionHandler)](std::optional<ResourceError> localNetworkAccessError) mutable {
+         if (localNetworkAccessError) {
+             LOADER_RELEASE_LOG_ERROR("willSendRedirectedRequest: Blocked by Local Network Access check");
+             didFailLoading(*localNetworkAccessError);

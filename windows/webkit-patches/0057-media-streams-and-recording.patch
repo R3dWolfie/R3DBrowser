@@ -9,8 +9,11 @@ types of a range of numbers and of fractions, and GStreamer's own category for i
 Recording gives WebM. GStreamer finds Windows' encoders for H.264 and H.265, but WebKitVideoEncoder has no entry for them, so a
 page was told that it can record MP4 and got nothing. And a page that names no format got MP4: it gets VP8 and Opus in WebM.
 
+The encoder of a recording has two converters, and both were called nothing at all, which GStreamer does not take twice in
+one bin. That is so only without autovideoflip, which we do not ship: it is for pictures that say they are turned.
+
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
-index e3454e1df..e15ba44ce 100644
+index e3454e1..e15ba44 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
 +++ b/Source/WebCore/platform/graphics/gstreamer/GRefPtrGStreamer.h
 @@ -36,6 +36,8 @@
@@ -22,8 +25,22 @@ index e3454e1df..e15ba44ce 100644
  #define _gst_bitmask_type (gst_bitmask_get_type())
  #define _gst_value_list_type (gst_value_list_get_type())
  #define _gst_value_array_type (gst_value_array_get_type())
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+index eabe064..1d1d084 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
+@@ -2379,7 +2379,8 @@ GRefPtr<GstElement> createVideoConvertScaleElement(const String& name)
+     // Enable multi-threading in the converter.
+     g_object_set(videoConvert, "n-threads", 0U, nullptr);
+ 
+-    GRefPtr bin = gst_bin_new(makeUTF8CString(name).legacyCStringPointer());
++    // Without a name GStreamer makes one up. Two with an empty one cannot be in the same bin.
++    GRefPtr bin = gst_bin_new(name.isEmpty() ? nullptr : makeUTF8CString(name).legacyCStringPointer());
+     gst_bin_add_many(GST_BIN_CAST(bin.get()), videoScale, videoConvert, nullptr);
+     gst_element_link(videoScale, videoConvert);
+ 
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
-index 347fb4d58..3556e7159 100644
+index 347fb4d..3556e71 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
 @@ -762,7 +762,13 @@ void GStreamerRegistryScanner::initializeEncoders(const GStreamerRegistryScanner
@@ -53,7 +70,7 @@ index 347fb4d58..3556e7159 100644
          m_encoderCodecMap.add("hev1*"_s, h265EncoderAvailable);
          m_encoderCodecMap.add("hvc1*"_s, h265EncoderAvailable);
 diff --git a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
-index fe80879cb..5ae2bdd3d 100644
+index fe80879..5ae2bdd 100644
 --- a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
 @@ -130,6 +130,16 @@ MediaRecorderPrivateBackend::MediaRecorderPrivateBackend(MediaStreamPrivate& str
@@ -74,7 +91,7 @@ index fe80879cb..5ae2bdd3d 100644
          containerType = selectedTracks.videoTrack ? "video/webm"_s : "audio/webm"_s;
          if (codecs.isEmpty()) {
 diff --git a/Source/WebCore/platform/mediastream/RealtimeMediaSource.h b/Source/WebCore/platform/mediastream/RealtimeMediaSource.h
-index 3f7f8e8cb..d632fe3fe 100644
+index 3f7f8e8..d632fe3 100644
 --- a/Source/WebCore/platform/mediastream/RealtimeMediaSource.h
 +++ b/Source/WebCore/platform/mediastream/RealtimeMediaSource.h
 @@ -172,15 +172,15 @@ public:
@@ -121,7 +138,7 @@ index 3f7f8e8cb..d632fe3fe 100644
      virtual void monitorOrientation(OrientationNotifier&) { }
  
 diff --git a/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h b/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h
-index 56954bbca..bd5527333 100644
+index 56954bb..bd55273 100644
 --- a/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h
 +++ b/Source/WebCore/platform/mediastream/RealtimeMediaSourceCenter.h
 @@ -75,7 +75,7 @@ class WEBCORE_EXPORT RealtimeMediaSourceCenter : public ThreadSafeRefCountedAndC
@@ -186,7 +203,7 @@ index 56954bbca..bd5527333 100644
  #if ENABLE(APP_PRIVACY_REPORT)
      void setIdentity(OSObjectPtr<tcc_identity_t>&& identity) { m_identity = WTF::move(identity); }
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp
-index b1dee0040..cc2bd3151 100644
+index b1dee00..cc2bd31 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp
 @@ -32,6 +32,11 @@
@@ -211,7 +228,7 @@ index b1dee0040..cc2bd3151 100644
  
  #endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp
-index 20c375249..3bdc57c7d 100644
+index 20c3752..3bdc57c 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/MockRealtimeVideoSourceGStreamer.cpp
 @@ -33,6 +33,11 @@

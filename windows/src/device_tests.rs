@@ -186,6 +186,8 @@ window.here = !!document.createElement('canvas').getContext('webgl');
         ),
     });
     glib::MainContext::default().block_on(async {
+        // A dark page has its colours turned twice where there are pictures, which strong ones do not survive unchanged.
+        browser.change(|settings| settings.dark_pages = r3dbrowser_core::settings::DarkPages::Off);
         go(&browser, &site, "Canvas").await;
         assert_eq!(ask_page(&browser, "return busy()").await, "was busy");
         let worker = r#"{"kinds":"true,true,false","pixel":"10,20,30,255","writes":true,"blob":"image/pngtrue","bitmap":"16,16","rounds":60,"sent":"10,20,30,255"}"#;

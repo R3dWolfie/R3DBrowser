@@ -9,6 +9,17 @@ use gtk::{gio, glib};
 use r3dbrowser_widgets::pdf::{Wanted, ask};
 use std::rc::Rc;
 
+/// The margins of a sheet, from the top clockwise, as somebody sees them who reads it. GTK gives those of the paper
+/// as it goes through a printer, also for a page that lies on its side, whose top is at the paper's left edge.
+fn turned([top, right, bottom, left]: [f64; 4], orientation: gtk::PageOrientation) -> [f64; 4] {
+    match orientation {
+        gtk::PageOrientation::Landscape => [left, top, right, bottom],
+        gtk::PageOrientation::ReverseLandscape => [right, bottom, left, top],
+        gtk::PageOrientation::ReversePortrait => [bottom, left, top, right],
+        _ => [top, right, bottom, left],
+    }
+}
+
 impl Browser {
     pub fn save_pdf(self: &Rc<Self>) {
         let Some(tab) = self.current().filter(|tab| !tab.failed()) else { return };
@@ -27,7 +38,7 @@ impl Browser {
         view.call(PICTURES, &[], move |_| {
             let (setup, points) = (&wanted.setup, gtk::Unit::Points);
             let area = (setup.page_width(points), setup.page_height(points));
-            let margins = [setup.top_margin(points), setup.right_margin(points), setup.bottom_margin(points), setup.left_margin(points)];
+            let margins = turned([setup.top_margin(points), setup.right_margin(points), setup.bottom_margin(points), setup.left_margin(points)], setup.orientation());
             let made = {
                 let (this, page, file, all) = (this.clone(), page.clone(), wanted.file.clone(), wanted.ranges.is_empty());
                 // Later: this is called from inside WebKit.
@@ -77,6 +88,17 @@ mod tests {
         setup.set_paper_size_and_default_margins(&gtk::PaperSize::new(Some("iso_a4")));
         setup.set_orientation(if landscape { gtk::PageOrientation::Landscape } else { gtk::PageOrientation::Portrait });
         Wanted { setup, ranges, file: file.into() }
+    }
+
+    /// GTK takes the paper's margins at the top and bottom off the width of a page that lies on its side.
+    #[test]
+    fn margins_turn_with_the_page() {
+        use gtk::PageOrientation::{Landscape, Portrait, ReverseLandscape, ReversePortrait};
+        for (orientation, seen) in [(Portrait, [1.0, 2.0, 3.0, 4.0]), (Landscape, [4.0, 1.0, 2.0, 3.0]), (ReversePortrait, [3.0, 4.0, 1.0, 2.0]), (ReverseLandscape, [2.0, 3.0, 4.0, 1.0])] {
+            assert_eq!(turned([1.0, 2.0, 3.0, 4.0], orientation), seen, "{orientation:?}");
+            let (across, down) = (seen[1] + seen[3], seen[0] + seen[2]);
+            assert_eq!((across, down), if matches!(orientation, Portrait | ReversePortrait) { (6.0, 4.0) } else { (4.0, 6.0) }, "{orientation:?}");
+        }
     }
 
     /// Fails with a WebKit built without our `0067-printed-pages-as-a-pdf.patch`, and further on without `0068` and `0069`.

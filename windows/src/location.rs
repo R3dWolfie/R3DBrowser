@@ -59,9 +59,11 @@ pub fn joined() {
 fn start(precise: bool) {
     stop();
     let round = ROUND.get();
-    // Windows may ask the user whether this program may know it.
-    let asked = Geolocator::RequestAccessAsync().and_then(|answer| {
-        answer.when(move |answer| {
+    // Windows may ask the user whether this program may know it. It forgets a question that nobody holds on to.
+    let asked = Geolocator::RequestAccessAsync().and_then(|question| {
+        let held = question.clone();
+        question.when(move |answer| {
+            let _held = held;
             let denied = answer == Ok(GeolocationAccessStatus::Denied);
             later(round, move || if denied { tell(None) } else { begin(round, precise) });
         })
@@ -124,8 +126,10 @@ fn watch(round: u32, precise: bool) -> Result<Watch> {
 fn ask(round: u32) {
     let asked = WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.locator.GetGeopositionAsyncWithAgeAndTimeout(STILL_TRUE.into(), TO_FIND.into())));
     let Some(asked) = asked else { return };
-    let heard = asked.and_then(|answer| {
-        answer.when(move |place| {
+    let heard = asked.and_then(|question| {
+        let held = question.clone();
+        question.when(move |place| {
+            let _held = held;
             let position = place.and_then(|place| read(&place)).ok();
             later(round, move || {
                 // The watch may have found it meanwhile.

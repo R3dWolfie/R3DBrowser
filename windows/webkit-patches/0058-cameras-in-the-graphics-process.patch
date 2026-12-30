@@ -27,7 +27,7 @@ do not find getDisplayMedia().
 ensureGStreamerInitialized() allows the graphics process, which loads GStreamer only for this.
 
 diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
-index 9dcbdd088..8c7a54797 100644
+index 9dcbdd0..8c7a547 100644
 --- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
 +++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
 @@ -1724,7 +1724,7 @@ CaptureVideoInGPUProcessEnabled:
@@ -40,7 +40,7 @@ index 9dcbdd088..8c7a54797 100644
  
  CaretBrowsingEnabled:
 diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
-index c46928353..bccf90976 100644
+index c469283..bccf909 100644
 --- a/Source/WebCore/PlatformWin.cmake
 +++ b/Source/WebCore/PlatformWin.cmake
 @@ -54,6 +54,11 @@ if (USE_GSTREAMER)
@@ -56,7 +56,7 @@ index c46928353..bccf90976 100644
  
  list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES
 diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
-index eabe06425..70acdaf84 100644
+index eabe064..70acdaf 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp
 @@ -461,7 +461,12 @@ bool ensureGStreamerInitialized()
@@ -73,7 +73,7 @@ index eabe06425..70acdaf84 100644
      static bool isGStreamerInitialized;
      std::call_once(onceFlag, [] {
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp b/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp
-index 77403d212..f14f6dfa5 100644
+index 77403d2..f14f6df 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/DesktopPortal.cpp
 @@ -20,7 +20,7 @@
@@ -92,14 +92,15 @@ index 77403d212..f14f6dfa5 100644
 -#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
 +#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && !OS(WINDOWS)
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp
-index de70aea49..5e5b8aa99 100644
+index de70aea..00d88a5 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.cpp
-@@ -26,6 +26,12 @@
+@@ -26,6 +26,13 @@
  
  #include "GStreamerCommon.h"
  #include "GStreamerMockDeviceProvider.h"
 +#if OS(WINDOWS)
++#include "GStreamerMockDevice.h"
 +#include "GStreamerRemoteCapture.h"
 +#include "MockRealtimeMediaSourceCenter.h"
 +#include <wtf/HashSet.h>
@@ -108,7 +109,7 @@ index de70aea49..5e5b8aa99 100644
  #include <wtf/glib/GMallocString.h>
  #include <wtf/glib/GSpanExtras.h>
  #include <wtf/glib/GUniquePtr.h>
-@@ -39,6 +45,7 @@ GST_DEBUG_CATEGORY(webkitGStreamerCaptureDeviceManagerDebugCategory);
+@@ -39,6 +46,7 @@ GST_DEBUG_CATEGORY(webkitGStreamerCaptureDeviceManagerDebugCategory);
  static bool audioCaptureSingletonInitialized = false;
  static bool videoCaptureSingletonInitialized = false;
  
@@ -116,7 +117,7 @@ index de70aea49..5e5b8aa99 100644
  static gint sortDevices(gconstpointer a, gconstpointer b)
  {
      GstDevice* adev = GST_DEVICE(a), *bdev = GST_DEVICE(b);
-@@ -57,6 +64,7 @@ static gint sortDevices(gconstpointer a, gconstpointer b)
+@@ -57,6 +65,7 @@ static gint sortDevices(gconstpointer a, gconstpointer b)
  
      return aIsDefault > bIsDefault ? -1 : 1;
  }
@@ -124,7 +125,7 @@ index de70aea49..5e5b8aa99 100644
  
  GStreamerAudioCaptureDeviceManager& GStreamerAudioCaptureDeviceManager::singleton()
  {
-@@ -129,6 +137,11 @@ void GStreamerCaptureDeviceManager::stopMonitor()
+@@ -129,6 +138,11 @@ void GStreamerCaptureDeviceManager::stopMonitor()
  
  void GStreamerCaptureDeviceManager::devicesChanged()
  {
@@ -136,11 +137,22 @@ index de70aea49..5e5b8aa99 100644
      GST_INFO_OBJECT(m_deviceMonitor.get(), "RealtimeMediaSourceCenter notified devices list update, clearing our internal cache");
      stopMonitor();
      m_gstreamerDevices.clear();
-@@ -168,6 +181,21 @@ void GStreamerCaptureDeviceManager::stopCapturing(const String& persistentId)
+@@ -168,6 +182,32 @@ void GStreamerCaptureDeviceManager::stopCapturing(const String& persistentId)
  
  std::optional<GStreamerCaptureDevice> GStreamerCaptureDeviceManager::gstreamerDeviceWithUID(const String& deviceID)
  {
 +#if OS(WINDOWS)
++    // WebKit's pretended devices, for tests. Each process makes its own, and none of them is looked for.
++    if (MockRealtimeMediaSourceCenter::mockRealtimeMediaSourceCenterEnabled()) {
++        auto mock = MockRealtimeMediaSourceCenter::captureDeviceWithPersistentID(deviceType(), deviceID);
++        if (!mock)
++            return std::nullopt;
++        GStreamerCaptureDevice captureDevice(adoptGRef(webkitMockDeviceCreate(*mock)), deviceID, deviceType(), mock->label());
++        captureDevice.setEnabled(true);
++        captureDevice.setIsDefault(mock->isDefault());
++        captureDevice.setIsMockDevice(true);
++        return captureDevice;
++    }
 +    // A page's process has no devices of its own, see GStreamerRemoteCapture.h.
 +    if (auto* client = GStreamerRemoteCaptureClient::shared()) {
 +        auto description = client->describe(deviceType(), deviceID);
@@ -158,7 +170,7 @@ index de70aea49..5e5b8aa99 100644
      captureDevices();
  
      GST_DEBUG("Looking for device with UID %s", deviceID);
-@@ -309,8 +337,120 @@ void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice,
+@@ -309,8 +349,120 @@ void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice,
      addDevice(WTF::move(gstDevice));
  }
  
@@ -279,7 +291,7 @@ index de70aea49..5e5b8aa99 100644
      GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Refreshing capture devices");
      m_devices.clear();
      m_gstreamerDevices.clear();
-@@ -406,6 +546,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
+@@ -406,6 +558,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
          }
          return G_SOURCE_CONTINUE;
      }), this);
@@ -288,7 +300,7 @@ index de70aea49..5e5b8aa99 100644
  
  #undef GST_CAT_DEFAULT
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.h
-index 02ef6de33..cc20cf916 100644
+index 02ef6de..cc20cf9 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.h
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCaptureDeviceManager.h
 @@ -23,15 +23,19 @@
@@ -366,7 +378,7 @@ index 02ef6de33..cc20cf916 100644
  } // namespace WebCore
  
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCapturer.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCapturer.cpp
-index f797e51c4..8a3fe3e2c 100644
+index f797e51..8a3fe3e 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerCapturer.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerCapturer.cpp
 @@ -230,7 +230,17 @@ void GStreamerCapturer::setupPipeline()
@@ -388,7 +400,7 @@ index f797e51c4..8a3fe3e2c 100644
      auto source = createSource();
      auto converter = createConverter();
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerDisplayCaptureDeviceManager.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerDisplayCaptureDeviceManager.cpp
-index cb0faac68..a1618ae70 100644
+index cb0faac..a1618ae 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerDisplayCaptureDeviceManager.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerDisplayCaptureDeviceManager.cpp
 @@ -21,7 +21,7 @@
@@ -408,7 +420,7 @@ index cb0faac68..a1618ae70 100644
 +#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && !OS(WINDOWS)
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
 new file mode 100644
-index 000000000..cc71366ab
+index 0000000..cc71366
 --- /dev/null
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
 @@ -0,0 +1,508 @@
@@ -922,7 +934,7 @@ index 000000000..cc71366ab
 +#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && OS(WINDOWS)
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
 new file mode 100644
-index 000000000..30fdc8c12
+index 0000000..30fdc8c
 --- /dev/null
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
 @@ -0,0 +1,131 @@
@@ -1058,7 +1070,7 @@ index 000000000..30fdc8c12
 +
 +#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && OS(WINDOWS)
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
-index 0599a2ee5..5512f071e 100644
+index 0599a2e..5512f07 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
 @@ -29,7 +29,9 @@
@@ -1147,7 +1159,7 @@ index 0599a2ee5..5512f071e 100644
  
  void GStreamerVideoCaptureSource::captureDeviceUpdated(const GStreamerCaptureDevice& device)
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/PipeWireCaptureDeviceManager.cpp b/Source/WebCore/platform/mediastream/gstreamer/PipeWireCaptureDeviceManager.cpp
-index ec12b2a75..07fd63354 100644
+index ec12b2a..07fd633 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/PipeWireCaptureDeviceManager.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/PipeWireCaptureDeviceManager.cpp
 @@ -20,7 +20,7 @@
@@ -1166,7 +1178,7 @@ index ec12b2a75..07fd63354 100644
 -#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
 +#endif // ENABLE(MEDIA_STREAM) && USE(GSTREAMER) && !OS(WINDOWS)
 diff --git a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
-index 020489e3e..e470e741e 100644
+index 020489e..e470e74 100644
 --- a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
 +++ b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
 @@ -98,6 +98,11 @@
@@ -1256,7 +1268,7 @@ index 020489e3e..e470e741e 100644
  {
      m_captureOrigin = originData.securityOrigin();
 diff --git a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h
-index b7b158386..b4dbdef75 100644
+index b7b1583..b4dbdef 100644
 --- a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h
 +++ b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h
 @@ -128,6 +128,9 @@ class RemoteRenderingBackend;
@@ -1301,7 +1313,7 @@ index b7b158386..b4dbdef75 100644
  #if ENABLE(VIDEO)
      IPC::ScopedActiveMessageReceiveQueue<RemoteVideoFrameObjectHeap> m_videoFrameObjectHeap;
 diff --git a/Source/WebKit/GPUProcess/GPUProcess.h b/Source/WebKit/GPUProcess/GPUProcess.h
-index 0916b7fd3..634118ba4 100644
+index 0916b7f..634118b 100644
 --- a/Source/WebKit/GPUProcess/GPUProcess.h
 +++ b/Source/WebKit/GPUProcess/GPUProcess.h
 @@ -70,6 +70,25 @@
@@ -1343,7 +1355,7 @@ index 0916b7fd3..634118ba4 100644
  #if PLATFORM(COCOA)
      void startCapturePreview(std::optional<WebCore::CaptureDevice>&& videoDevice, std::optional<WebCore::CaptureDevice>&& audioDevice, WebCore::PageIdentifier, WebCore::IntSize previewSize, WebCore::IntDegrees orientation, Vector<SandboxExtension::Handle>&&, String&& applicationBundleIdentifier, WebCore::SecurityOriginData&&, CompletionHandler<void(WebCore::HostingContext)>&&);
 diff --git a/Source/WebKit/GPUProcess/GPUProcess.messages.in b/Source/WebKit/GPUProcess/GPUProcess.messages.in
-index 92a90ebae..c31775404 100644
+index 92a90eb..c317754 100644
 --- a/Source/WebKit/GPUProcess/GPUProcess.messages.in
 +++ b/Source/WebKit/GPUProcess/GPUProcess.messages.in
 @@ -54,6 +54,11 @@ messages -> GPUProcess : AuxiliaryProcess {
@@ -1360,7 +1372,7 @@ index 92a90ebae..c31775404 100644
      RemoveMockMediaDevice(String persistentId)
 diff --git a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.cpp b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.cpp
 new file mode 100644
-index 000000000..c24e58ac0
+index 0000000..c24e58a
 --- /dev/null
 +++ b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.cpp
 @@ -0,0 +1,255 @@
@@ -1621,7 +1633,7 @@ index 000000000..c24e58ac0
 +#endif // ENABLE(GPU_PROCESS) && ENABLE(MEDIA_STREAM) && PLATFORM(WIN)
 diff --git a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.h b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.h
 new file mode 100644
-index 000000000..97d8282d3
+index 0000000..97d8282
 --- /dev/null
 +++ b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.h
 @@ -0,0 +1,100 @@
@@ -1727,7 +1739,7 @@ index 000000000..97d8282d3
 +#endif // ENABLE(GPU_PROCESS) && ENABLE(MEDIA_STREAM) && PLATFORM(WIN)
 diff --git a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.messages.in b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.messages.in
 new file mode 100644
-index 000000000..183c270b8
+index 0000000..183c270
 --- /dev/null
 +++ b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.messages.in
 @@ -0,0 +1,38 @@
@@ -1770,7 +1782,7 @@ index 000000000..183c270b8
 +
 +#endif
 diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
-index 20297af98..8018fd991 100644
+index 20297af..8018fd9 100644
 --- a/Source/WebKit/PlatformWin.cmake
 +++ b/Source/WebKit/PlatformWin.cmake
 @@ -95,7 +95,24 @@ if (ENABLE_WEB_AUDIO)
@@ -1807,7 +1819,7 @@ index 20297af98..8018fd991 100644
      "${WEBKIT_DIR}/WebProcess/InjectedBundle/API/win/DOM"
      "${WEBKIT_DIR}/WebProcess/Inspector/win"
 diff --git a/Source/WebKit/Scripts/webkit/messages.py b/Source/WebKit/Scripts/webkit/messages.py
-index 35ac26a87..34e3f5c29 100644
+index 35ac26a..34e3f5c 100644
 --- a/Source/WebKit/Scripts/webkit/messages.py
 +++ b/Source/WebKit/Scripts/webkit/messages.py
 @@ -823,6 +823,7 @@ def types_that_cannot_be_forward_declared():
@@ -1844,7 +1856,7 @@ index 35ac26a87..34e3f5c29 100644
          'WebCore::RequiresClipToRect': ['<WebCore/GraphicsContext.h>'],
          'WebCore::RequiresScriptTrackingPrivacy': ['<WebCore/TrackingPreventionTypes.h>'],
 diff --git a/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in b/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
-index a067aa2ac..2c5012f87 100644
+index a067aa2..2c5012f 100644
 --- a/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
 +++ b/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
 @@ -579,3 +579,7 @@
@@ -1856,7 +1868,7 @@ index a067aa2ac..2c5012f87 100644
 +[NotSentFromWebContent] MessageParam RemoteMediaCapture.DidCapture data std::span<const uint8_t>
 +[NotSentFromWebContent] MessageParam RemoteMediaCapture.DidCaptureToMemory memory WebCore::SharedMemory::Handle
 diff --git a/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp b/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp
-index f25202b1a..7d702a856 100644
+index f25202b..7d702a8 100644
 --- a/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp
 +++ b/Source/WebKit/Shared/WebPreferencesDefaultValues.cpp
 @@ -122,7 +122,7 @@ bool defaultAppleMailPaginationQuirkEnabled()
@@ -1879,7 +1891,7 @@ index f25202b1a..7d702a856 100644
  
 diff --git a/Source/WebKit/Shared/win/RemoteCapture.serialization.in b/Source/WebKit/Shared/win/RemoteCapture.serialization.in
 new file mode 100644
-index 000000000..525216420
+index 0000000..5252164
 --- /dev/null
 +++ b/Source/WebKit/Shared/win/RemoteCapture.serialization.in
 @@ -0,0 +1,45 @@
@@ -1929,7 +1941,7 @@ index 000000000..525216420
 +
 +#endif
 diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
-index e6f5068be..0144e979e 100644
+index e6f5068..0144e97 100644
 --- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
 +++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
 @@ -45,6 +45,9 @@
@@ -1962,7 +1974,7 @@ index e6f5068be..0144e979e 100644
  {
      send(Messages::GPUProcess::UpdateCaptureOrigin { originData, processID }, 0);
 diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
-index fe32e6770..0f0e0015a 100644
+index fe32e67..0f0e001 100644
 --- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
 +++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
 @@ -134,6 +134,9 @@ public:
@@ -1986,7 +1998,7 @@ index fe32e6770..0f0e0015a 100644
      void statusBarWasTapped(CompletionHandler<void()>&&);
  #endif
 diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.messages.in b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.messages.in
-index 4ba9211ec..35c6df8b7 100644
+index 4ba9211..35c6df8 100644
 --- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.messages.in
 +++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.messages.in
 @@ -46,6 +46,9 @@ messages -> GPUProcessProxy {
@@ -2000,7 +2012,7 @@ index 4ba9211ec..35c6df8b7 100644
      StatusBarWasTapped() -> () Async
  #endif
 diff --git a/Source/WebKit/UIProcess/UserMediaPermissionRequestManagerProxy.cpp b/Source/WebKit/UIProcess/UserMediaPermissionRequestManagerProxy.cpp
-index 8894990b8..d096a4d73 100644
+index 8894990..d096a4d 100644
 --- a/Source/WebKit/UIProcess/UserMediaPermissionRequestManagerProxy.cpp
 +++ b/Source/WebKit/UIProcess/UserMediaPermissionRequestManagerProxy.cpp
 @@ -782,7 +782,7 @@ void UserMediaPermissionRequestManagerProxy::processUserMediaPermissionRequest()
@@ -2022,7 +2034,7 @@ index 8894990b8..d096a4d73 100644
  {
      RealtimeMediaSourceCenter::singleton().getMediaStreamDevices([revealIdsAndLabels, completionHandler = WTF::move(completionHandler)](auto&& devices) mutable {
 diff --git a/Source/WebKit/UIProcess/UserMediaProcessManager.cpp b/Source/WebKit/UIProcess/UserMediaProcessManager.cpp
-index 2ba78bd02..1eb99d65a 100644
+index 2ba78bd..1eb99d6 100644
 --- a/Source/WebKit/UIProcess/UserMediaProcessManager.cpp
 +++ b/Source/WebKit/UIProcess/UserMediaProcessManager.cpp
 @@ -30,6 +30,12 @@
@@ -2111,7 +2123,7 @@ index 2ba78bd02..1eb99d65a 100644
  }
  
 diff --git a/Source/WebKit/UIProcess/UserMediaProcessManager.h b/Source/WebKit/UIProcess/UserMediaProcessManager.h
-index c5a5b4245..7336e315f 100644
+index c5a5b42..7336e31 100644
 --- a/Source/WebKit/UIProcess/UserMediaProcessManager.h
 +++ b/Source/WebKit/UIProcess/UserMediaProcessManager.h
 @@ -53,6 +53,9 @@ public:
@@ -2134,10 +2146,10 @@ index c5a5b4245..7336e315f 100644
      Vector<WebCore::CaptureDevice> m_captureDevices;
 diff --git a/Source/WebKit/UIProcess/win/UserMediaPermissionRequestManagerProxyWin.cpp b/Source/WebKit/UIProcess/win/UserMediaPermissionRequestManagerProxyWin.cpp
 new file mode 100644
-index 000000000..3bc9c7234
+index 0000000..261e1f0
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/win/UserMediaPermissionRequestManagerProxyWin.cpp
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,69 @@
 +/*
 + * Copyright (C) 2026 The R3DBrowser authors.
 + *
@@ -2168,6 +2180,7 @@ index 000000000..3bc9c7234
 +
 +#if ENABLE(MEDIA_STREAM)
 +
++#include "APIPageConfiguration.h"
 +#include "GPUProcessMessages.h"
 +#include "GPUProcessProxy.h"
 +#include "UserMediaPermissionRequestProxy.h"
@@ -2207,7 +2220,7 @@ index 000000000..3bc9c7234
 +
 +#endif // ENABLE(MEDIA_STREAM)
 diff --git a/Source/WebKit/WebProcess/GPU/GPUProcessConnection.cpp b/Source/WebKit/WebProcess/GPU/GPUProcessConnection.cpp
-index ea672511a..bdd8acb3d 100644
+index ea67251..bdd8acb 100644
 --- a/Source/WebKit/WebProcess/GPU/GPUProcessConnection.cpp
 +++ b/Source/WebKit/WebProcess/GPU/GPUProcessConnection.cpp
 @@ -111,6 +111,10 @@
@@ -2234,7 +2247,7 @@ index ea672511a..bdd8acb3d 100644
      });
 diff --git a/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.cpp b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.cpp
 new file mode 100644
-index 000000000..54936b169
+index 0000000..54936b1
 --- /dev/null
 +++ b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.cpp
 @@ -0,0 +1,160 @@
@@ -2400,7 +2413,7 @@ index 000000000..54936b169
 +#endif // ENABLE(GPU_PROCESS) && ENABLE(MEDIA_STREAM) && PLATFORM(WIN)
 diff --git a/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.h b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.h
 new file mode 100644
-index 000000000..91fbaac2e
+index 0000000..91fbaac
 --- /dev/null
 +++ b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.h
 @@ -0,0 +1,83 @@
@@ -2489,7 +2502,7 @@ index 000000000..91fbaac2e
 +#endif // ENABLE(GPU_PROCESS) && ENABLE(MEDIA_STREAM) && PLATFORM(WIN)
 diff --git a/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.messages.in b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.messages.in
 new file mode 100644
-index 000000000..900a2e956
+index 0000000..900a2e9
 --- /dev/null
 +++ b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.messages.in
 @@ -0,0 +1,36 @@
@@ -2530,7 +2543,7 @@ index 000000000..900a2e956
 +
 +#endif
 diff --git a/Source/WebKit/WebProcess/WebProcess.cpp b/Source/WebKit/WebProcess/WebProcess.cpp
-index 1bc652195..fdd9656a5 100644
+index 1bc6521..fdd9656 100644
 --- a/Source/WebKit/WebProcess/WebProcess.cpp
 +++ b/Source/WebKit/WebProcess/WebProcess.cpp
 @@ -188,8 +188,10 @@
@@ -2554,7 +2567,7 @@ index 1bc652195..fdd9656a5 100644
  {
      return *supplement<UserMediaCaptureManager>();
 diff --git a/Source/WebKit/WebProcess/WebProcess.h b/Source/WebKit/WebProcess/WebProcess.h
-index 8c8e78fc1..a35b050e2 100644
+index 8c8e78f..a35b050 100644
 --- a/Source/WebKit/WebProcess/WebProcess.h
 +++ b/Source/WebKit/WebProcess/WebProcess.h
 @@ -235,7 +235,7 @@ public:
@@ -2567,7 +2580,7 @@ index 8c8e78fc1..a35b050e2 100644
  #endif
  
 diff --git a/Source/WebKit/WebProcess/win/WebProcessWin.cpp b/Source/WebKit/WebProcess/win/WebProcessWin.cpp
-index 84fb7a19c..1238b3ddc 100644
+index 84fb7a1..1238b3d 100644
 --- a/Source/WebKit/WebProcess/win/WebProcessWin.cpp
 +++ b/Source/WebKit/WebProcess/win/WebProcessWin.cpp
 @@ -26,12 +26,18 @@

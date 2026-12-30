@@ -909,6 +909,8 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0062`: WebKit's own timers (`RunLoop::Timer`) go off in the browser's process. They are looked at in `RunLoop::run()`, and
   GTK's loop runs in its place, so none ever had: what WebKit does there after a time (ending processes it keeps for
   later, telling that a page does not answer, taking back the right to a camera) did not happen.
+- `0070`: arguments of a call are made from right to left on Windows. Where one takes a variable away that another one before
+  it still uses, that one finds it empty here, and only here. `readEntries()` crashed by it.
 
 ### Cameras, microphones and recording
 

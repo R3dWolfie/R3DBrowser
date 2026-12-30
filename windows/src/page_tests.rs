@@ -87,7 +87,8 @@ pub fn title(browser: &Browser) -> String {
 /// Loads an address in the tab in front and waits for the page with this title.
 pub async fn go(browser: &Rc<Browser>, uri: &str, titled: &str) {
     browser.current().expect("a tab is in front").load(uri);
-    let there = || title(browser) == titled && browser.current().and_then(|tab| tab.view()).is_some_and(|view| !view.is_loading());
+    // The page before may have the same title, and goes on for a moment.
+    let there = || title(browser) == titled && browser.current().and_then(|tab| tab.view()).is_some_and(|view| !view.is_loading() && view.shown().trim_end_matches('/') == uri.trim_end_matches('/'));
     until(&format!("the page \"{titled}\" has loaded"), there).await;
 }
 
