@@ -88,7 +88,7 @@ each version hands its data directory in. Code that only one version can use sta
 | `core/src/address.rs` | What typed text stands for, and safe names for downloads |
 | `core/src/commands.rs` | Every command's name, label and default shortcuts, once for all versions. A version's own table says what each one runs |
 | `core/src/shortcuts.rs` | Reading key presses, and which command a shortcut belongs to |
-| `core/src/permissions.rs` | What a site was allowed or refused for good, as the settings list it |
+| `core/src/permissions.rs` | What sites ask the user for, in words, and what one was allowed or refused for good. Also the icon and words for what a page uses of the camera and the like |
 | `core/src/crash.rs` | Crash reports: what one holds, noting a panic, and reading the system's record of a crash (Windows' log, systemd's journal). `docs/CRASHES.md` |
 | `core/src/settings.rs` | `Settings` (settings.json) and the theme palette. On Linux, change only through `App::change` |
 | `core/src/store.rs` | SQLite: history, bookmarks, per-site exceptions, archived tabs |
@@ -129,6 +129,8 @@ Windows build instead of WebKitGTK. It is not a member of the workspace; it take
 |---|---|
 | `windows/src/webkit.rs` | The C interface of `WebKit2.dll`. Its callback tables must match the headers slot by slot |
 | `windows/src/webkit/extension.rs` | The part of it that extensions need, most of it from our patch `0024` |
+| `windows/src/webkit/asks.rs` | The part of it for what pages ask the user for: camera, microphone, location, notices. The questions are in `requests.rs` |
+| `windows/src/location.rs`, `notices.rs` | Where the computer is, from Windows' location service while a page watches; and the notices of sites. `ask_tests.rs` has the tests |
 | `windows/src/extensions.rs`, `windows/src/extensions/` | Extensions on Windows. All ordinary tabs share what scripts they are given, private ones have a set without those of extensions. `host.rs` answers what `core/` asks, `popup.rs` is the window under a button, `tests.rs` the tests with real pages |
 | `windows/src/blocker.rs` | Ad blocking: the lists of the Linux version, compiled into WebKit's store in the profile, found again at the next start. Needs our own build of WebKit |
 | `windows/src/net.rs` | Downloads and requests the browser makes for itself, those of sync included, through Windows' own HTTP client |

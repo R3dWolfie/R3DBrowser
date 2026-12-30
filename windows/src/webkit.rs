@@ -698,6 +698,7 @@ const ON: [&str; 28] = [
     "CSSTextTransformMathAutoEnabled",
     "MediaDevicesEnabled", // Cameras and microphones, if this WebKit was built with them.
 ];
+
 /// The same the other way round. The screen is captured through a service of Linux desktops: here a page
 /// would ask the user for it and then get nothing.
 const OFF: [&str; 1] = ["ScreenCaptureEnabled"];

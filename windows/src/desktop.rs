@@ -1,6 +1,6 @@
 //! What the browser has outside its own windows: notices of Windows, for tabs that another computer
-//! sent, for extensions and for sites; and what plays in a tab, for the media keys and for the panel Windows
-//! shows with the volume. On Linux GLib and WebKitGTK do both.
+//! sent, for extensions and for sites; and what plays in a tab, for the media keys and for the panel
+//! Windows shows with the volume. On Linux GLib and WebKitGTK do both.
 use crate::browser::Browser;
 use crate::tab::Tab;
 use gtk::glib;

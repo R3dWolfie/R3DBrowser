@@ -1,8 +1,8 @@
 //! What pages ask of the user: whether they may use the camera, know the place and the like, a name and
-//! a password for a site, whether to leave a page with something typed in it, files, and what a field for a date, a colour or with suggestions is filled
-//! in with. Also what pages say aloud (alert, confirm, prompt). A window that belongs to a page is
-//! there only while its tab is on screen, and the rest of the browser stays usable. And the address
-//! of the link under the mouse.
+//! a password for a site, whether to leave a page with something typed in it, files, and what a field
+//! for a date, a colour or with suggestions is filled in with. Also what pages say aloud (alert,
+//! confirm, prompt). A window that belongs to a page is there only while its tab is on screen, and the
+//! rest of the browser stays usable. And the address of the link under the mouse.
 use crate::browser::Browser;
 use crate::dialogs;
 use crate::tab::Tab;
