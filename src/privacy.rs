@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::blocker::LISTS;
 use r3dbrowser_core::address::cookie_of;
 use r3dbrowser_core::filters::{ago, valid_list};
-use r3dbrowser_core::permissions::describe;
+use r3dbrowser_core::permissions::{self, Outcome, Wish, describe};
 use crate::browser::Browser;
 use crate::passwords;
 use crate::preferences::{Prefs, Removable, choice, host_of, switch};
@@ -37,67 +37,41 @@ pub fn apply_cookies(settings: &Settings, session: &webkit6::NetworkSession) {
 
 // ---- Permissions ----
 
-/// The answer the user gave this site earlier: "no" if any of `kinds` is blocked, "yes" if all are
-/// allowed, nothing if one of them was never decided.
-fn remembered(settings: &Settings, origin: &str, kinds: &[&str]) -> Option<bool> {
-    let site = settings.permissions.get(origin)?;
-    let answers: Vec<Option<bool>> = kinds.iter().map(|kind| site.get(*kind).copied()).collect();
-    if answers.contains(&Some(false)) {
-        Some(false)
-    } else {
-        (!answers.is_empty() && answers.iter().all(|a| *a == Some(true))).then_some(true)
-    }
-}
-
 /// Answers a page that wants to use something of the user's: from memory, or by asking.
 pub fn request(browser: &Rc<Browser>, uri: &str, request: &PermissionRequest) {
-    let (what, kinds): (&str, &'static [&'static str]) = if let Some(media) = request.downcast_ref::<webkit6::UserMediaPermissionRequest>() {
-        match (media.is_for_video_device(), media.is_for_audio_device()) {
-            (true, true) => ("use your camera and microphone", &["camera", "microphone"]),
-            (true, false) => ("use your camera", &["camera"]),
-            (false, true) => ("use your microphone", &["microphone"]),
-            _ => ("capture your screen", &[]),
-        }
+    let wish = if let Some(media) = request.downcast_ref::<webkit6::UserMediaPermissionRequest>() {
+        Wish::capture(media.is_for_video_device(), media.is_for_audio_device())
     } else if request.is::<webkit6::GeolocationPermissionRequest>() {
-        ("know your location", &["location"])
+        Wish::Location
     } else if request.is::<webkit6::NotificationPermissionRequest>() {
-        ("show notifications", &["notifications"])
+        Wish::Notifications
     } else if request.is::<webkit6::ClipboardPermissionRequest>() {
-        ("read your clipboard", &[])
+        Wish::Clipboard
     } else if request.is::<webkit6::MediaKeySystemPermissionRequest>() {
-        ("play protected media", &[])
+        Wish::ProtectedMedia
     } else if request.is::<webkit6::WebsiteDataAccessPermissionRequest>() {
-        ("use its cookies while embedded in another site", &[])
+        Wish::Cookies
     } else {
         request.deny();
         return;
     };
-    // A private window neither uses nor adds to what is remembered.
-    let origin = passwords::origin(uri).filter(|_| !browser.private && !kinds.is_empty());
-    let answer = origin.as_ref().and_then(|origin| remembered(&browser.app.settings.borrow(), origin, kinds));
-    if let Some(allow) = answer {
-        if allow { request.allow() } else { request.deny() }
-        return;
-    }
-    let site = passwords::origin(uri).unwrap_or_else(|| "This page".into());
-    let dialog = adw::AlertDialog::new(Some("Permission Request"), Some(&format!("{site} wants to {what}.")));
+    let (question, site) = match permissions::consider(&browser.app.settings.borrow(), uri, browser.private, wish) {
+        Outcome::Known(allow) => return if allow { request.allow() } else { request.deny() },
+        Outcome::Ask { question, site } => (question, site),
+    };
+    let dialog = adw::AlertDialog::new(Some(permissions::HEADING), Some(&question));
     dialog.add_responses(&[("deny", "Block"), ("allow", "Allow")]);
     dialog.set_close_response("deny");
-    let remember = gtk::CheckButton::builder().label("Remember for this site").active(kinds == ["notifications"]).build();
-    if origin.is_some() {
+    let remember = gtk::CheckButton::builder().label(permissions::REMEMBER).active(wish.is_for_good()).build();
+    if site.is_some() {
         dialog.set_extra_child(Some(&remember));
     }
     let (request, app) = (request.clone(), browser.app.clone());
     dialog.connect_response(None, move |_, response| {
         let allow = response == "allow";
         if allow { request.allow() } else { request.deny() }
-        if let Some(origin) = origin.as_ref().filter(|_| remember.is_active()) {
-            app.change(|s| {
-                let site = s.permissions.entry(origin.clone()).or_default();
-                kinds.iter().for_each(|kind| {
-                    site.insert(kind.to_string(), allow);
-                });
-            });
+        if let Some(site) = site.as_ref().filter(|_| remember.is_active()) {
+            app.change(|s| permissions::remember(s, site, wish, allow));
         }
     });
     dialog.present(Some(&browser.window));
@@ -485,23 +459,59 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{self, button, js, page, serve, until};
 
+    /// What a page asks for is asked of the user, with the site and what it wants, and the page
+    /// hears the answer. One that is remembered is not asked for again.
     #[test]
-    fn remembered_permissions() {
-        let mut settings = Settings::default();
-        let site = settings.permissions.entry("https://meet.test".into()).or_default();
-        site.insert("camera".into(), true);
-        site.insert("location".into(), false);
-        let answer = |kinds: &[&str]| remembered(&settings, "https://meet.test", kinds);
-        assert_eq!(answer(&["camera"]), Some(true));
-        assert_eq!(answer(&["location"]), Some(false));
-        assert_eq!(answer(&["microphone"]), None);
-        assert_eq!(answer(&["camera", "microphone"]), None, "the microphone was never allowed");
-        assert_eq!(answer(&["camera", "location"]), Some(false));
-        assert_eq!(answer(&[]), None, "screen capture and the clipboard are asked for every time");
-        assert_eq!(remembered(&settings, "https://other.test", &["camera"]), None);
-        assert_eq!(remembered(&settings, "http://meet.test", &["camera"]), None, "another origin");
-        assert_eq!(describe(&settings.permissions["https://meet.test"]), "Camera allowed · Location blocked");
+    #[ignore = "opens windows: scripts/headless.sh 60 cargo test pages_ask_before -- --ignored --nocapture"]
+    fn pages_ask_before_they_use_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        glib::MainContext::default().block_on(async {
+            let app = testing::app(dir.path()).await;
+            app.web_settings.set_enable_mock_capture_devices(true);
+            let (_server, base, _asked) = serve(|_, message| page(message, "<title>Page</title>"));
+            let browser = app.front();
+            let view = async |browser: &Rc<Browser>, path: &str| {
+                browser.navigate(&format!("{base}{path}"));
+                until("the page", || browser.current().is_some_and(|tab| tab.uri().ends_with(path) && tab.view().is_some_and(|v| !v.is_loading() && v.title().as_deref() == Some("Page")))).await;
+                browser.current_view().unwrap()
+            };
+            let asked = |browser: &Rc<Browser>| browser.window.visible_dialog().and_downcast::<adw::AlertDialog>();
+            // Starts something that asks, answers, and gives what the page hears.
+            let answer = async |browser: &Rc<Browser>, view: &webkit6::WebView, ask: &str, question: &str, keep: Option<bool>, label: &str| {
+                js(view, &format!("document.title = 'waiting'; ({ask}).then(said => document.title = 'heard ' + said, why => document.title = 'heard ' + why.name); 0")).await;
+                until("the question", || asked(browser).is_some() && view.title().as_deref() == Some("waiting")).await;
+                let dialog = asked(browser).unwrap();
+                assert_eq!((dialog.heading().unwrap().as_str(), dialog.body().as_str()), ("Permission Request", question));
+                let check = dialog.extra_child().and_downcast::<gtk::CheckButton>();
+                assert_eq!(check.as_ref().map(|check| check.is_active()), keep);
+                button(&dialog, label).unwrap().emit_clicked();
+                until("the answer", || view.title().is_some_and(|title| title.starts_with("heard "))).await;
+                println!("{question} {label}: {}", view.title().unwrap());
+                view.title().unwrap()["heard ".len()..].to_string()
+            };
+            let notices = "Notification.requestPermission()";
+            let one = view(&browser, "/one").await;
+            let question = |what: &str| format!("{base} wants to {what}.");
+            assert_eq!(answer(&browser, &one, notices, &question("show notifications"), Some(true), "Allow").await, "granted");
+            assert_eq!(app.settings.borrow().permissions[&base]["notifications"], true);
+            let place = "new Promise((_, no) => navigator.geolocation.getCurrentPosition(() => {}, why => no({ name: 'error ' + why.code })))";
+            assert_eq!(answer(&browser, &one, place, &question("know your location"), Some(false), "Block").await, "error 1");
+            assert!(!app.settings.borrow().permissions[&base].contains_key("location"), "only what is to be remembered is");
+            // WebKit's made-up devices. The screen is asked for every time, whether calls are allowed or not.
+            let camera = "navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(stream => (stream.getTracks().forEach(track => track.stop()), 'got ' + stream.getTracks().length))";
+            assert_eq!(answer(&browser, &one, camera, &question("use your camera and microphone"), Some(false), "Allow").await, "got 2");
+            assert_eq!(app.settings.borrow().permissions[&base].len(), 1, "it was for once");
+            assert_eq!(answer(&browser, &one, "navigator.mediaDevices.getDisplayMedia({ video: true })", &question("capture your screen"), None, "Block").await, "NotAllowedError");
+            // A private window neither knows what was answered nor keeps it.
+            let private = app.open_window(true);
+            private.window.present();
+            private.open("", true);
+            let hidden = view(&private, "/two").await;
+            assert_eq!(answer(&private, &hidden, place, &question("know your location"), None, "Block").await, "error 1");
+            private.window.close();
+        });
     }
 
     #[test]
