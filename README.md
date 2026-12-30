@@ -1,7 +1,7 @@
 # R3DBrowser
 
 A small, fast web browser in R3D colours for Linux and Windows. Rust, GTK 4, libadwaita and WebKit.
-No Chromium, no Electron: on Linux one 6 MB program on top of the WebKit your system already has.
+No Chromium, no Electron: on Linux one 10 MB program on top of the WebKit your system already has.
 
 ![R3DBrowser](docs/screenshot.png)
 
