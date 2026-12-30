@@ -9,6 +9,7 @@ use adw::prelude::*;
 use r3dbrowser_widgets::tabbar::dot;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
+use r3dbrowser_core::permissions::InUse;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ pub struct TabInfo {
     pub asleep: bool,
     pub audio: bool,
     pub muted: bool,
+    pub in_use: InUse,
     /// One of several selected tabs.
     pub picked: bool,
     pub group: Option<Group>,
@@ -50,6 +52,7 @@ pub(super) enum Indicator {
     #[default]
     None,
     Agent,
+    InUse(InUse),
     Sound,
     Muted,
     Group(usize),
@@ -353,13 +356,14 @@ impl Browser {
 
     pub(crate) fn tab_info(&self, page: &adw::TabPage) -> TabInfo {
         let Some(tab) = self.tab_of(page) else {
-            return TabInfo { asleep: false, audio: false, muted: false, picked: false, group: None, split: None, container: None };
+            return TabInfo { asleep: false, audio: false, muted: false, in_use: InUse::default(), picked: false, group: None, split: None, container: None };
         };
         let view = tab.view.borrow();
         TabInfo {
             asleep: view.is_none() && !tab.asleep.borrow().uri.is_empty(),
             audio: view.as_ref().is_some_and(|v| v.is_playing_audio()),
             muted: tab.muted.get(),
+            in_use: view.as_ref().map(crate::privacy::in_use).unwrap_or_default(),
             picked: self.in_selection(&tab),
             group: tab.group.get().and_then(|id| self.group(id)).map(|g| g.0),
             split: self.split_side(&tab).map(|side| (side, self.on_screen(&tab))),
@@ -367,11 +371,12 @@ impl Browser {
         }
     }
 
-    /// Call when a tab starts or stops sleeping or making sound, or changes group.
+    /// Call when a tab starts or stops sleeping, making sound or using the camera, or changes group.
     pub(super) fn tab_changed(&self, tab: &Tab) {
         let info = self.tab_info(&tab.page);
         let indicator = match (&info.group, info.muted, info.audio) {
             _ if tab.control.borrow().is_some() => Indicator::Agent,
+            _ if info.in_use != InUse::default() => Indicator::InUse(info.in_use),
             (_, true, _) => Indicator::Muted,
             (_, _, true) => Indicator::Sound,
             (Some(group), ..) => Indicator::Group(group.color),
@@ -382,6 +387,7 @@ impl Browser {
             let icon = match indicator {
                 Indicator::None => None,
                 Indicator::Agent => themed("input-keyboard-symbolic"),
+                Indicator::InUse(in_use) => in_use.icon().and_then(themed),
                 Indicator::Sound => themed("audio-volume-high-symbolic"),
                 Indicator::Muted => themed("audio-volume-muted-symbolic"),
                 Indicator::Group(color) => Some(dot(color).upcast()),
@@ -391,6 +397,7 @@ impl Browser {
         }
         tab.page.set_indicator_tooltip(&match (indicator, &info.group) {
             (Indicator::Agent, _) => "An agent controls this tab".to_string(),
+            (Indicator::InUse(in_use), _) => in_use.words(),
             (Indicator::Sound, _) => "Mute tab".to_string(),
             (Indicator::Muted, _) => "Unmute tab".to_string(),
             (_, Some(group)) => group.label().to_string(),

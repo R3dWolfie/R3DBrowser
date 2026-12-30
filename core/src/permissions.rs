@@ -156,9 +156,56 @@ pub fn remember(settings: &mut Settings, origin: &str, wish: Wish, allow: bool) 
     wish.kinds().iter().for_each(|kind| set(settings, origin, kind, Some(allow)));
 }
 
+// ---- What is in use ----
+
+/// What a page listens to, watches or shows to someone right now.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct InUse {
+    pub camera: bool,
+    pub microphone: bool,
+    pub screen: bool,
+}
+
+impl InUse {
+    /// The icon on the tab. There is room for one: being seen counts for more than being heard.
+    pub fn icon(self) -> Option<&'static str> {
+        match self {
+            Self { camera: true, .. } => Some("camera-web-symbolic"),
+            Self { screen: true, .. } => Some("screen-shared-symbolic"),
+            Self { microphone: true, .. } => Some("audio-input-microphone-symbolic"),
+            _ => None,
+        }
+    }
+
+    /// "Uses your camera and microphone". Empty if nothing is in use.
+    pub fn words(self) -> String {
+        let devices = match (self.camera, self.microphone) {
+            (true, true) => "Uses your camera and microphone",
+            (true, false) => "Uses your camera",
+            (false, true) => "Uses your microphone",
+            (false, false) => return if self.screen { "Captures your screen".into() } else { String::new() },
+        };
+        if self.screen { format!("{devices}, and captures your screen") } else { devices.into() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_in_use_has_an_icon_and_words() {
+        let of = |camera, microphone, screen| {
+            let one = InUse { camera, microphone, screen };
+            (one.icon().unwrap_or_default(), one.words())
+        };
+        assert_eq!(of(false, false, false), ("", String::new()));
+        assert_eq!(of(true, false, false), ("camera-web-symbolic", "Uses your camera".into()));
+        assert_eq!(of(false, true, false), ("audio-input-microphone-symbolic", "Uses your microphone".into()));
+        assert_eq!(of(true, true, false), ("camera-web-symbolic", "Uses your camera and microphone".into()));
+        assert_eq!(of(false, false, true), ("screen-shared-symbolic", "Captures your screen".into()));
+        assert_eq!(of(false, true, true), ("screen-shared-symbolic", "Uses your microphone, and captures your screen".into()));
+    }
 
     #[test]
     fn a_wish_is_known_or_asked_about() {

@@ -2,7 +2,7 @@
 //! computer is, and notices. And the other ends of the last two, which WebKit has none of on
 //! Windows: who finds the place, and who shows the notices, says each by a function given here.
 use super::*;
-use r3dbrowser_core::permissions::Wish;
+use r3dbrowser_core::permissions::{InUse, Wish};
 
 // ---- The questions ----
 
@@ -82,6 +82,38 @@ pub(super) extern "C" fn cookies(_: Ref, _: Ref, _: Ref, _: Ref, listener: Ref, 
 /// was answered already. The same on Linux, where a page would else hear that nobody knows such a thing.
 pub(super) extern "C" fn state(_: Ref, _: Ref, answer: Ref) {
     wk!(WKQueryPermissionResultCallbackCompleteWithPrompt(answer));
+}
+
+// ---- What is in use ----
+
+impl View {
+    /// What the page listens to, watches or shows to someone right now.
+    pub fn in_use(&self) -> InUse {
+        let state = wk!(WKPageGetMediaState(self.page));
+        // kWKMediaHasActiveAudioCaptureDevice and the like, each with the one for a device that is muted.
+        let has = |devices: u32| state & devices != 0;
+        InUse { microphone: has(1 << 2 | 1 << 4), camera: has(1 << 3 | 1 << 5), screen: has(1 << 6 | 1 << 7 | 1 << 8 | 1 << 9) }
+    }
+
+    /// What ends that at once, unless this WebKit is one from before our patch `0060`. The page hears of
+    /// it as of a device that was pulled out, and has to ask again.
+    pub fn stops_capture(&self) -> Option<impl Fn() + use<>> {
+        let (stop, id) = (newer().stop_capture?, self.id);
+        Some(move || {
+            if let Some(view) = View::by_id(id) {
+                // SAFETY: the page is there as long as its view.
+                unsafe { stop(view.page) };
+            }
+        })
+    }
+}
+
+/// WebKit goes on saying that a page uses a device until three seconds after it began, so that nobody
+/// uses one unseen, and does not say when that is over. So it is asked again.
+pub(super) fn look_again(info: Info) {
+    if View::by_id(info.addr()).is_some_and(|view| view.captures()) {
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(3500), move || changed(std::ptr::without_provenance(info.addr())));
+    }
 }
 
 // ---- Where this computer is ----
@@ -279,6 +311,14 @@ pub(super) fn serve(context: Ref) {
     show_notices_of(wk!(WKContextGetNotificationManager(context)));
     // The workers of sites have one for all pools. Without our patch `0061` they show nothing.
     show_notices_of(wk!(WKNotificationManagerGetSharedServiceWorkerNotificationManager()));
+}
+
+#[cfg(test)]
+impl Engine {
+    /// Has pages find cameras and microphones that WebKit makes up, whatever this computer has.
+    pub fn pretend_devices(&self) {
+        wk!(WKPreferencesSetBoolValueForKeyForTesting(self.preferences.0, true, string("MockCaptureDevicesEnabled").0));
+    }
 }
 
 #[cfg(test)]

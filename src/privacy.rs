@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::blocker::LISTS;
 use r3dbrowser_core::address::cookie_of;
 use r3dbrowser_core::filters::{ago, valid_list};
-use r3dbrowser_core::permissions::{self, Outcome, Wish, describe};
+use r3dbrowser_core::permissions::{self, InUse, Outcome, Wish, describe};
 use crate::browser::Browser;
 use crate::passwords;
 use crate::preferences::{Prefs, Removable, choice, host_of, switch};
@@ -14,7 +14,7 @@ use gtk::glib::clone;
 use gtk::{gio, glib};
 use std::rc::Rc;
 use webkit6::prelude::*;
-use webkit6::{CookieAcceptPolicy, PermissionRequest, WebsiteDataTypes};
+use webkit6::{CookieAcceptPolicy, MediaCaptureState, PermissionRequest, WebsiteDataTypes};
 
 /// Applies the privacy settings, and the toolbar density, to one window.
 pub fn apply(browser: &Browser) {
@@ -75,6 +75,19 @@ pub fn request(browser: &Rc<Browser>, uri: &str, request: &PermissionRequest) {
         }
     });
     dialog.present(Some(&browser.window));
+}
+
+/// What a page listens to, watches or shows to someone right now.
+pub fn in_use(view: &webkit6::WebView) -> InUse {
+    let on = |state| state != MediaCaptureState::None;
+    InUse { camera: on(view.camera_capture_state()), microphone: on(view.microphone_capture_state()), screen: on(view.display_capture_state()) }
+}
+
+/// Ends that at once. The page hears of it as of a device that was pulled out, and has to ask again.
+pub fn stop_capture(view: &webkit6::WebView) {
+    view.set_camera_capture_state(MediaCaptureState::None);
+    view.set_microphone_capture_state(MediaCaptureState::None);
+    view.set_display_capture_state(MediaCaptureState::None);
 }
 
 // ---- Clearing data ----
@@ -511,6 +524,98 @@ mod tests {
             let hidden = view(&private, "/two").await;
             assert_eq!(answer(&private, &hidden, place, &question("know your location"), None, "Block").await, "error 1");
             private.window.close();
+        });
+    }
+
+    /// A tab shows that its page uses the camera or the microphone, wherever tabs are shown, and the
+    /// panel behind the lock ends it.
+    #[test]
+    #[ignore = "opens windows: scripts/headless.sh 90 cargo test a_tab_shows_what -- --ignored --nocapture"]
+    fn a_tab_shows_what_its_page_uses() {
+        fn find<W: IsA<gtk::Widget>>(root: &gtk::Widget, wanted: &dyn Fn(&W) -> bool) -> Option<W> {
+            if let Some(found) = root.downcast_ref::<W>().filter(|widget| widget.is_mapped() && wanted(widget)) {
+                return Some(found.clone());
+            }
+            std::iter::successors(root.first_child(), |child| child.next_sibling()).find_map(|child| find(&child, wanted))
+        }
+        let dir = tempfile::tempdir().unwrap();
+        glib::MainContext::default().block_on(async {
+            let app = testing::app(dir.path()).await;
+            app.web_settings.set_enable_mock_capture_devices(true);
+            let (_server, base, _asked) = serve(|path, message| page(message, &format!("<title>Page {path}</title>")));
+            let browser = app.front();
+            for kind in ["camera", "microphone"] {
+                app.change(|s| permissions::set(s, &base, kind, Some(true)));
+            }
+            let open = async |path: &str| {
+                browser.open(&format!("{base}{path}"), true);
+                until("the page", || browser.current_view().is_some_and(|view| view.title().is_some_and(|title| title == format!("Page {path}")))).await;
+                browser.current().unwrap()
+            };
+            let icon = |tab: &crate::browser::Tab| tab.page.indicator_icon().and_then(|icon| IconExt::to_string(&icon)).map(String::from).unwrap_or_default();
+            let begin = async |tab: &crate::browser::Tab, what: &str| {
+                js(&tab.view().unwrap(), &format!("window.ended = 0; navigator.mediaDevices.getUserMedia({what}).then(stream => {{ window.stream = stream; stream.getTracks().forEach(track => track.onended = () => ended++) }}); 0")).await;
+            };
+            let first = open("/first").await;
+            assert_eq!(icon(&first), "");
+            begin(&first, "{ audio: true, video: true }").await;
+            until("the camera shows", || icon(&first) == "camera-web-symbolic").await;
+            assert_eq!(first.page.indicator_tooltip(), "Uses your camera and microphone");
+            assert!(!first.page.is_indicator_activatable(), "a click on it does nothing by accident");
+            testing::shot("in-use-tab").await;
+            // Of a tab in the back too, and there apart from another that only listens.
+            let second = open("/second").await;
+            begin(&second, "{ audio: true }").await;
+            until("the microphone shows", || icon(&second) == "audio-input-microphone-symbolic").await;
+            assert_eq!((second.page.indicator_tooltip().as_str(), icon(&first).as_str()), ("Uses your microphone", "camera-web-symbolic"));
+            // In the sidebar.
+            app.change(|s| s.vertical_tabs = true);
+            let window: gtk::Widget = browser.window.clone().upcast();
+            let shown = |name: &str| find::<gtk::Image>(&window, &|image| image.has_css_class("in-use") && image.icon_name().as_deref() == Some(name)).is_some();
+            until("the sidebar shows both", || shown("camera-web-symbolic") && shown("audio-input-microphone-symbolic")).await;
+            testing::shot("in-use-sidebar").await;
+            // Where there is only room for icons, in place of the sites'.
+            app.change(|s| s.sidebar_collapsed = true);
+            let alone = |name: &str| find::<gtk::Image>(&window, &|image| image.icon_name().as_deref() == Some(name) && image.parent().is_some_and(|row| row.has_css_class("recording"))).is_some();
+            until("the narrow sidebar shows both", || alone("camera-web-symbolic") && alone("audio-input-microphone-symbolic")).await;
+            testing::shot("in-use-narrow").await;
+            app.change(|s| s.sidebar_collapsed = false);
+            until("the wide one as before", || shown("camera-web-symbolic") && !alone("camera-web-symbolic")).await;
+            let title = first.page.title();
+            let pinned = || find::<gtk::Button>(&window, &|button| button.has_css_class("pinned-tab") && button.tooltip_text().as_deref() == Some(&format!("{title}\nUses your camera and microphone")));
+            browser.tab_view().set_page_pinned(&first.page, true);
+            until("the pinned tab shows it", || pinned().and_then(|button| button.child()).and_downcast::<gtk::Image>().and_then(|image| image.icon_name()).as_deref() == Some("camera-web-symbolic")).await;
+            browser.tab_view().set_page_pinned(&first.page, false);
+            app.change(|s| s.vertical_tabs = false);
+            // In the overview, which is libadwaita's.
+            let overview = find::<adw::TabOverview>(&window, &|_| true).unwrap();
+            WidgetExt::activate_action(&browser.window, "win.tab-overview", None).unwrap();
+            let grid = std::iter::successors(overview.first_child(), |child| child.next_sibling()).find(|child| child.has_css_class("overview")).unwrap();
+            let marked = |name: &str| find::<gtk::Image>(&grid, &|image| image.gicon().and_then(|icon| IconExt::to_string(&icon)).as_deref() == Some(name)).is_some();
+            until("the overview shows both", || overview.is_open() && marked("camera-web-symbolic") && marked("audio-input-microphone-symbolic")).await;
+            testing::pause(700).await;
+            testing::shot("in-use-overview").await;
+            assert!(overview.is_open());
+            overview.set_open(false);
+            until("the overview closes", || !grid.is_mapped()).await;
+            // Behind the lock.
+            browser.show_tab(&first);
+            let lock = find::<gtk::Entry>(&window, &|entry| entry.icon_name(gtk::EntryIconPosition::Primary).is_some()).unwrap();
+            lock.emit_by_name::<()>("icon-press", &[&gtk::EntryIconPosition::Primary]);
+            let said = |text: &str| find::<gtk::Label>(lock.upcast_ref(), &|label| label.label() == text).is_some();
+            until("the panel says it", || said("Uses your camera and microphone")).await;
+            testing::shot("in-use-panel").await;
+            let stop = find::<gtk::Button>(lock.upcast_ref(), &|button| button.label().as_deref() == Some("Stop")).unwrap();
+            stop.emit_clicked();
+            until("the icon goes", || icon(&first).is_empty()).await;
+            until("the panel closes", || !said("Uses your camera and microphone")).await;
+            assert_eq!(js(&first.view().unwrap(), "ended + stream.getTracks().map(track => track.readyState).join()").await, "2ended,ended");
+            assert_eq!(icon(&second), "audio-input-microphone-symbolic", "the other page goes on");
+            assert_eq!(describe(&app.settings.borrow().permissions[&base]), "Camera allowed · Microphone allowed", "the answer stays");
+            // And its page may ask again.
+            begin(&first, "{ video: true }").await;
+            until("the camera shows again", || icon(&first) == "camera-web-symbolic").await;
+            assert_eq!(first.page.indicator_tooltip(), "Uses your camera");
         });
     }
 

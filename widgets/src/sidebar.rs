@@ -8,6 +8,7 @@ use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib, pango};
 use r3dbrowser_core::groups::{self, COLORS, Group};
+use r3dbrowser_core::permissions::InUse;
 use r3dbrowser_core::workspaces::Workspace;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -34,6 +35,8 @@ pub struct Info {
     pub asleep: bool,
     pub audio: bool,
     pub muted: bool,
+    /// Of the camera and the like, by its page.
+    pub in_use: InUse,
     /// One of several selected tabs.
     pub picked: bool,
     pub group: Option<Group>,
@@ -114,10 +117,19 @@ struct Row {
     spinner: adw::Spinner,
     title: gtk::Label,
     count: gtk::Label,
+    in_use: gtk::Image,
     audio: gtk::Button,
     close: gtk::Button,
     item: RefCell<Option<Item>>,
     watch: RefCell<Option<glib::SignalHandlerId>>,
+}
+
+/// The title of a page, and below it what of the camera and the like it uses.
+fn tooltip(page: &adw::TabPage, in_use: InUse) -> String {
+    match in_use.icon() {
+        Some(_) => format!("{}\n{}", page.title(), in_use.words()),
+        None => page.title().into(),
+    }
 }
 
 fn small_button(icon: &str, tooltip: &str) -> gtk::Button {
@@ -328,6 +340,7 @@ impl<H: Host> Sidebar<H> {
         let spinner = adw::Spinner::builder().width_request(16).height_request(16).build();
         let title = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build();
         let count = gtk::Label::builder().xalign(1.0).css_classes(["count", "caption", "numeric"]).build();
+        let in_use = gtk::Image::builder().pixel_size(16).css_classes(["in-use"]).build();
         let audio = small_button("audio-volume-high-symbolic", "Mute tab");
         let close = small_button("window-close-symbolic", "Close tab");
         close.add_css_class("tab-close");
@@ -335,7 +348,7 @@ impl<H: Host> Sidebar<H> {
         for child in [arrow.upcast_ref::<gtk::Widget>(), icon.upcast_ref(), spinner.upcast_ref(), title.upcast_ref()] {
             root.append(child);
         }
-        for child in [count.upcast_ref::<gtk::Widget>(), audio.upcast_ref(), close.upcast_ref()] {
+        for child in [count.upcast_ref::<gtk::Widget>(), in_use.upcast_ref(), audio.upcast_ref(), close.upcast_ref()] {
             root.append(child);
         }
         let row = Rc::new(Row {
@@ -345,6 +358,7 @@ impl<H: Host> Sidebar<H> {
             spinner,
             title,
             count,
+            in_use,
             audio,
             close,
             item: RefCell::default(),
@@ -623,7 +637,14 @@ impl<H: Host> Sidebar<H> {
                 row.icon.set_hexpand(narrow);
                 row.spinner.set_hexpand(narrow);
                 row.title.set_text(&page.title());
-                row.root.set_tooltip_text(Some(&page.title()));
+                row.root.set_tooltip_text(Some(&tooltip(&page, info.in_use)));
+                row.in_use.set_visible(!narrow && info.in_use.icon().is_some());
+                row.in_use.set_icon_name(info.in_use.icon());
+                row.in_use.set_tooltip_text(Some(&info.in_use.words()));
+                if let Some(icon) = info.in_use.icon().filter(|_| narrow) {
+                    row.icon.set_icon_name(Some(icon)); // There is room for this alone.
+                    classes.push("recording".into());
+                }
                 row.audio.set_visible(!narrow && (info.audio || info.muted));
                 row.audio.set_icon_name(if info.muted {
                     "audio-volume-muted-symbolic"
@@ -661,7 +682,7 @@ impl<H: Host> Sidebar<H> {
                 let Some((group, count)) = browser.group(id) else { return };
                 row.arrow.set_visible(true);
                 row.arrow.set_icon_name(Some(if group.collapsed { "pan-end-symbolic" } else { "pan-down-symbolic" }));
-                for widget in [row.icon.upcast_ref::<gtk::Widget>(), row.spinner.upcast_ref(), row.audio.upcast_ref()] {
+                for widget in [row.icon.upcast_ref::<gtk::Widget>(), row.spinner.upcast_ref(), row.in_use.upcast_ref(), row.audio.upcast_ref()] {
                     widget.set_visible(false);
                 }
                 row.close.set_visible(false);
@@ -688,7 +709,7 @@ impl<H: Host> Sidebar<H> {
     }
 
     /// Repaints the row of a tab after something changed that is not a property of its page:
-    /// sleeping, sound, its group.
+    /// sleeping, sound, the camera, its group.
     pub fn update(self: &Rc<Self>, page: &adw::TabPage) {
         if !self.active.get() {
             return;
@@ -759,7 +780,9 @@ impl<H: Host> Sidebar<H> {
         self.pinned.set_visible(!pages.is_empty());
         for page in pages {
             let info = browser.row_info(&page);
-            let child: gtk::Widget = if page.is_loading() {
+            let child: gtk::Widget = if let Some(icon) = info.in_use.icon() {
+                gtk::Image::builder().icon_name(icon).pixel_size(16).css_classes(["in-use"]).build().upcast()
+            } else if page.is_loading() {
                 adw::Spinner::builder().width_request(16).height_request(16).build().upcast()
             } else {
                 let image = gtk::Image::builder().pixel_size(16).build();
@@ -768,7 +791,7 @@ impl<H: Host> Sidebar<H> {
             };
             let button = gtk::Button::builder()
                 .child(&child)
-                .tooltip_text(page.title())
+                .tooltip_text(tooltip(&page, info.in_use))
                 .css_classes(["flat", "pinned-tab"])
                 .build();
             if page.is_selected() {

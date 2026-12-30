@@ -7,6 +7,7 @@ use crate::store::Store;
 use gtk::glib;
 use gtk::glib::clone;
 use gtk::prelude::*;
+use r3dbrowser_core::permissions::InUse;
 use r3dbrowser_widgets::urlbar::Host;
 pub use r3dbrowser_widgets::urlbar::{Security, engine};
 use std::cell::Ref;
@@ -92,6 +93,12 @@ impl Host for Browser {
 
     fn toggle_bookmark(self: &Rc<Self>) {
         Browser::toggle_bookmark(self);
+    }
+
+    fn in_use(self: &Rc<Self>) -> (InUse, Option<Box<dyn Fn()>>) {
+        let Some(view) = self.current_view() else { return Default::default() };
+        let in_use = crate::privacy::in_use(&view);
+        (in_use, Some(Box::new(move || crate::privacy::stop_capture(&view))))
     }
 
     /// Ad blocking and the other things that can be set for one site.

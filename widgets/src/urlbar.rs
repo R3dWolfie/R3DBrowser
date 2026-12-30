@@ -7,6 +7,7 @@ use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use r3dbrowser_core::address;
 use r3dbrowser_core::history::{self, Completion, Page, Places};
+use r3dbrowser_core::permissions::InUse;
 use r3dbrowser_core::settings::Settings;
 use r3dbrowser_core::store::Store;
 use std::cell::{Cell, Ref, RefCell};
@@ -63,8 +64,33 @@ pub trait Host: Sized + 'static {
     /// Gives the keyboard back to the page.
     fn focus_page(&self);
     fn toggle_bookmark(self: &Rc<Self>);
+    /// What the page in front uses of the camera and the like, and what ends that, if anything can.
+    fn in_use(self: &Rc<Self>) -> (InUse, Option<Box<dyn Fn()>>) {
+        Default::default()
+    }
     /// Adds what this window can do for the site to the panel behind the lock.
     fn identity_rows(self: &Rc<Self>, uri: &str, security: Security, panel: &gtk::Box, popover: &gtk::Popover);
+}
+
+/// The line in the panel behind the lock that says what of the camera and the like the page uses, with
+/// a button that ends it. What was answered for the site stays as it is.
+fn in_use_row(in_use: InUse, stop: Option<Box<dyn Fn()>>, popover: &gtk::Popover) -> Option<gtk::Box> {
+    let line = gtk::Box::builder().spacing(12).css_classes(["in-use-row"]).build();
+    line.append(&gtk::Image::builder().icon_name(in_use.icon()?).css_classes(["in-use"]).build());
+    line.append(&gtk::Label::builder().label(in_use.words()).xalign(0.0).hexpand(true).wrap(true).max_width_chars(28).build());
+    if let Some(stop) = stop {
+        let button = gtk::Button::builder().label("Stop").valign(gtk::Align::Center).build();
+        button.connect_clicked(clone!(
+            #[weak]
+            popover,
+            move |_| {
+                stop();
+                popover.popdown();
+            }
+        ));
+        line.append(&button);
+    }
+    Some(line)
 }
 
 pub struct UrlBar<H: Host> {
@@ -889,6 +915,10 @@ impl<H: Host> UrlBar<H> {
         content.append(&gtk::Label::builder().label(detail).xalign(0.0).wrap(true).max_width_chars(36).build());
 
         let popover = gtk::Popover::builder().child(&content).build();
+        let (in_use, stop) = browser.in_use();
+        if let Some(row) = in_use_row(in_use, stop, &popover) {
+            content.append(&row);
+        }
         browser.identity_rows(&uri, self.security.get(), &content, &popover);
         popover.set_parent(&self.entry);
         popover.set_pointing_to(Some(&self.entry.icon_area(gtk::EntryIconPosition::Primary)));

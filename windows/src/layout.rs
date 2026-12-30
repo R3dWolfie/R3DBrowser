@@ -452,7 +452,8 @@ impl Host for Browser {
         let view = tab.view();
         Info {
             asleep: view.is_none() && !tab.is_blank(),
-            audio: view.is_some_and(|view| view.plays_sound()),
+            audio: view.as_ref().is_some_and(|view| view.plays_sound()),
+            in_use: view.map(|view| view.in_use()).unwrap_or_default(),
             muted: tab.is_muted(),
             picked: self.in_selection(&tab),
             group: tab.more.group.get().and_then(|id| Browser::group(self, id)).map(|group| group.0),

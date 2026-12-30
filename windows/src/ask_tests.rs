@@ -191,3 +191,52 @@ fn sites_show_notices() {
     });
     passed("sites_show_notices");
 }
+
+/// With devices that WebKit makes up. Skipped with a WebKit that was built without any.
+#[test]
+#[ignore]
+fn sites_ask_for_the_camera() {
+    const NAME: &str = "sites_ask_for_the_camera";
+    const CAMERA: &str = "navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(stream => { window.ended = 0; window.stream = stream; stream.getTracks().forEach(track => track.onended = () => ended++); return 'got ' + stream.getTracks().length })";
+    let (_data, app, browser) = start();
+    let site = serve(|_| html("<title>Site</title>"));
+    glib::MainContext::default().block_on(async {
+        browser.engine().pretend_devices();
+        go(&browser, &format!("{site}/one"), "Site").await;
+        if ask_page(&browser, "return typeof navigator.mediaDevices").await != "object" {
+            println!("SKIPPED: this WebKit was built without cameras and microphones");
+            app.quit();
+            passed(NAME);
+        }
+        assert_eq!(ask_page(&browser, "return typeof navigator.mediaDevices.getDisplayMedia").await, "undefined", "the screen cannot be captured here, so no page is told that it can");
+        let tab = browser.current().unwrap();
+        let icon = || tab.page().indicator_icon().and_then(|icon| IconExt::to_string(&icon)).map(String::from).unwrap_or_default();
+        answer(&browser, CAMERA, "use your camera and microphone", "Block", false).await;
+        until_page_says(&browser, HEARD, "NotAllowedError").await;
+        assert_eq!(icon(), "");
+        answer(&browser, CAMERA, "use your camera and microphone", "Allow", true).await;
+        until_page_says(&browser, HEARD, "got 2").await;
+        let kept = browser.settings.borrow().permissions[&site].clone();
+        assert!(kept["camera"] && kept["microphone"]);
+        until("the tab shows the camera", || icon() == "camera-web-symbolic").await;
+        assert_eq!(tab.page().indicator_tooltip(), "Uses your camera and microphone");
+        assert!(!tab.may_sleep(), "a tab that is used for a call stays awake");
+        assert_eq!(ask_page(&browser, "return String((await navigator.mediaDevices.enumerateDevices()).some(device => device.label !== ''))").await, "true", "the page may choose among the devices by their names");
+        match tab.view().unwrap().stops_capture() {
+            Some(stop) => {
+                stop();
+                until_page_says(&browser, "return ended + stream.getTracks().map(track => track.readyState).join()", "2ended,ended").await;
+                until("the icon goes", || icon().is_empty()).await;
+                assert_eq!(browser.settings.borrow().permissions[&site], kept, "the answer stays");
+            }
+            None => println!("SKIPPED: this WebKit cannot end it (patch 0060)"),
+        }
+        begin(&browser, "navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => (window.stream = stream, 'got ' + stream.getTracks().length))");
+        until_page_says(&browser, HEARD, "got 1").await;
+        assert!(question().is_none(), "the answer is remembered");
+        ask_page(&browser, "stream.getTracks().forEach(track => track.stop()); return ''").await;
+        until("nothing is in use any more", || icon().is_empty()).await;
+        app.quit();
+    });
+    passed(NAME);
+}

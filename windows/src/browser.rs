@@ -1864,6 +1864,11 @@ impl Host for Browser {
         Browser::toggle_bookmark(self);
     }
 
+    fn in_use(self: &Rc<Self>) -> (r3dbrowser_core::permissions::InUse, Option<Box<dyn Fn()>>) {
+        let Some(view) = self.current().and_then(|tab| tab.view()) else { return Default::default() };
+        (view.in_use(), view.stops_capture().map(|stop| Box::new(stop) as Box<dyn Fn()>))
+    }
+
     fn identity_rows(self: &Rc<Self>, uri: &str, security: Security, content: &gtk::Box, popover: &gtk::Popover) {
         let host = address::host(uri);
         if !host.is_empty() {

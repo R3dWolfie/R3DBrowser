@@ -309,6 +309,8 @@ static API: OnceLock<Api> = OnceLock::new();
 struct Newer {
     /// `WKWebsiteDataStoreAcceptCertificateForHost`, of our patch `0045`.
     accept_certificate: Option<unsafe extern "C" fn(Ref, Ref, *const u8, usize)>,
+    /// `WKPageStopMediaCapture`, of our patch `0060`.
+    stop_capture: Option<unsafe extern "C" fn(Ref)>,
 }
 
 static NEWER: OnceLock<Newer> = OnceLock::new();
@@ -327,7 +329,9 @@ pub fn load(folder: &Path) -> Result<(), String> {
     let api = unsafe { Api::find(&library) }?;
     // SAFETY: the signature is that of `WKExtensionSupport.h`, where the function is there at all.
     let accept_certificate = unsafe { library.get(b"WKWebsiteDataStoreAcceptCertificateForHost\0") }.ok().map(|found| *found);
-    let _ = NEWER.set(Newer { accept_certificate });
+    // SAFETY: likewise, and `WKPagePrivate.h`.
+    let stop_capture = unsafe { library.get(b"WKPageStopMediaCapture\0") }.ok().map(|found| *found);
+    let _ = NEWER.set(Newer { accept_certificate, stop_capture });
     std::mem::forget(library); // WebKit's threads cannot be stopped, so it is never unloaded.
     API.set(api).map_err(|_| String::from("WebKit is already loaded"))?;
     // Without it pages are shown all the same, as they were before there was one.
@@ -890,8 +894,10 @@ extern "C" fn sheet_drawn(pixels: *const u8, stride: u32, done: *mut c_void) {
     done(image.map(|image| (image, stride)));
 }
 
+/// Sound, or what the page uses of the camera and the like.
 extern "C" fn playing_audio_changed(_: Ref, info: Info) {
     changed(info);
+    asks::look_again(info);
 }
 
 /// Notes whether the page is loading, before anyone is told of it.
@@ -2215,8 +2221,7 @@ impl View {
 
     /// Whether the page listens, watches, or shows the screen to someone.
     pub fn captures(&self) -> bool {
-        const DEVICES: u32 = 0b11_1111_1100; // kWKMediaHasActiveAudioCaptureDevice and those after it.
-        wk!(WKPageGetMediaState(self.page)) & DEVICES != 0
+        self.in_use() != Default::default()
     }
 
     pub fn set_muted(&self, muted: bool) {
