@@ -20,6 +20,8 @@ mod containers;
 mod crash;
 mod default_browser;
 mod desktop;
+#[cfg(test)]
+mod device_tests;
 mod dialogs;
 mod downloads;
 mod drops;

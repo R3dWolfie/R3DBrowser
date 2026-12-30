@@ -1,0 +1,189 @@
+OffscreenCanvas on Windows, on the page and in workers.
+
+WebKitGTK has it, and the port left it out only because nothing brought a picture from a worker to the page: its layers
+(GraphicsLayerWC) are fed by the main thread alone. Everything else was there, as the graphics process draws canvases
+into shared memory and never on the graphics card, so that a buffer can go from one thread to another.
+
+A canvas that was handed to a worker is painted with the page around it now, as a 2D canvas is on Windows, and not
+as a layer of its own. Each picture goes through the main thread in a buffer of its own, one at a time. While one is on
+its way later ones are left out, and when it has arrived the canvas sends its latest; the last one is always shown.
+Without that a page whose main thread is busy would gather a buffer for each picture the worker draws, 8 MB each at
+1920 x 1080. When the canvas on the page is gone nothing is sent any more: the graphics process keeps what is sent and
+not taken.
+
+WebGL works in an OffscreenCanvas on the page, with a copy of each picture. In a worker there is none: AllowWebGLInWorkers
+is off, as it is in WebKitGTK.
+
+ENABLE_OFFSCREEN_CANVAS and ENABLE_OFFSCREEN_CANVAS_IN_WORKERS are remembered by CMake, as is said in 0063.
+
+To try it: a page that hands a canvas to a worker which draws with requestAnimationFrame, with the main thread busy, and
+with the canvas taken off the page while the worker draws on; the memory of the graphics process must not grow.
+
+diff --git a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+index e0e5f7add..d135aa212 100644
+--- a/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
++++ b/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml
+@@ -5020,7 +5020,7 @@ OffscreenCanvasEnabled:
+   humanReadableDescription: "Support for the OffscreenCanvas APIs"
+   condition: ENABLE(OFFSCREEN_CANVAS)
+   defaultValue:
+-    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)": true
++    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)": true
+     default: false
+     WebKitLegacy:
+       "PLATFORM(COCOA)": true
+@@ -5034,7 +5034,7 @@ OffscreenCanvasInWorkersEnabled:
+   humanReadableDescription: "Support for the OffscreenCanvas APIs in Workers"
+   condition: ENABLE(OFFSCREEN_CANVAS_IN_WORKERS)
+   defaultValue:
+-    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)": true
++    "PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE) || PLATFORM(WIN)": true
+     default: false
+     WebKitLegacy:
+       "PLATFORM(COCOA)": true
+diff --git a/Source/WebCore/html/canvas/PlaceholderRenderingContext.cpp b/Source/WebCore/html/canvas/PlaceholderRenderingContext.cpp
+index 24d6d131d..ebf223419 100644
+--- a/Source/WebCore/html/canvas/PlaceholderRenderingContext.cpp
++++ b/Source/WebCore/html/canvas/PlaceholderRenderingContext.cpp
+@@ -35,6 +35,7 @@
+ #include "HTMLCanvasElement.h"
+ #include "NativeImage.h"
+ #include "OffscreenCanvas.h"
++#include <wtf/Scope.h>
+ #include <wtf/TZoneMallocInlines.h>
+ 
+ #if USE(COORDINATED_GRAPHICS)
+@@ -114,6 +115,34 @@ void PlaceholderLayerContents::setRecommitHandler(Function<void()>&& handler)
+     m_recommitHandler = WTF::move(handler);
+ }
+ 
++#if USE(GRAPHICS_LAYER_WC)
++bool PlaceholderLayerContents::willSendFrame()
++{
++    Locker locker { m_lock };
++    if (m_isPlaceholderGone)
++        return false;
++    if (std::exchange(m_isFrameOnItsWay, true)) {
++        m_hasLaterFrame = true;
++        return false;
++    }
++    return true;
++}
++
++void PlaceholderLayerContents::didReceiveFrame()
++{
++    Locker locker { m_lock };
++    m_isFrameOnItsWay = false;
++    if (std::exchange(m_hasLaterFrame, false) && m_recommitHandler)
++        m_recommitHandler();
++}
++
++void PlaceholderLayerContents::placeholderWillBeDestroyed()
++{
++    Locker locker { m_lock };
++    m_isPlaceholderGone = true;
++}
++#endif
++
+ std::optional<PlatformLayerIdentifier> PlaceholderLayerContents::attach(GraphicsLayer& layer, ImageBuffer* buffer, bool opaque, PlaceholderFrameIdentifier frame)
+ {
+     assertIsMainThread();
+@@ -158,13 +187,26 @@ void PlaceholderRenderingContextSource::setPlaceholderBuffer(ImageBuffer& imageB
+     // The next frame without a buffer has to mark the buffer of the placeholder as stale.
+     m_lastPlaceholderState = std::nullopt;
+ 
++#if USE(GRAPHICS_LAYER_WC)
++    if (!m_layerContents->willSendFrame())
++        return;
++    // Also when there is no memory for it.
++    auto didReceiveFrame = makeScopeExit([layerContents = m_layerContents] {
++        layerContents->didReceiveFrame();
++    });
++#endif
++
+     RefPtr clone = imageBuffer.clone();
+     if (!clone)
+         return;
+     std::unique_ptr serializedClone = ImageBuffer::sinkIntoSerializedImageBuffer(WTF::move(clone));
+     if (!serializedClone)
+         return;
+-    callOnMainThread([weakPlaceholder = m_placeholder, buffer = WTF::move(serializedClone), frame, originClean, opaque] () mutable {
++    callOnMainThread([
++#if USE(GRAPHICS_LAYER_WC)
++        didReceiveFrame = WTF::move(didReceiveFrame),
++#endif
++        weakPlaceholder = m_placeholder, buffer = WTF::move(serializedClone), frame, originClean, opaque] () mutable {
+         assertIsMainThread();
+         RefPtr placeholder = weakPlaceholder.get();
+         if (!placeholder)
+@@ -252,7 +294,14 @@ void PlaceholderRenderingContext::updateNeedsFrameNotifications()
+     m_layerContents->setNeedsFrameNotifications(canvas->hasObservers() || canvas->hasDisplayBufferObservers());
+ }
+ 
++#if USE(GRAPHICS_LAYER_WC)
++PlaceholderRenderingContext::~PlaceholderRenderingContext()
++{
++    m_layerContents->placeholderWillBeDestroyed();
++}
++#else
+ PlaceholderRenderingContext::~PlaceholderRenderingContext() = default;
++#endif
+ 
+ HTMLCanvasElement& PlaceholderRenderingContext::canvas() const
+ {
+diff --git a/Source/WebCore/html/canvas/PlaceholderRenderingContext.h b/Source/WebCore/html/canvas/PlaceholderRenderingContext.h
+index 9800106cd..832dde185 100644
+--- a/Source/WebCore/html/canvas/PlaceholderRenderingContext.h
++++ b/Source/WebCore/html/canvas/PlaceholderRenderingContext.h
+@@ -62,6 +62,13 @@ public:
+     void setNeedsFrameNotifications(bool);
+     void requestFrameBuffers();
+     void setRecommitHandler(Function<void()>&&);
++#if USE(GRAPHICS_LAYER_WC)
++    // Every frame goes through the main thread here, in a buffer of its own. So there is one at a time: for the ones in
++    // between, the canvas is asked for its latest once that has arrived, and for none when the placeholder is gone.
++    bool willSendFrame();
++    void didReceiveFrame();
++    void placeholderWillBeDestroyed();
++#endif
+     // Returns the identifier of the layer, if the platform has one. On the main thread.
+     std::optional<PlatformLayerIdentifier> attach(GraphicsLayer&, ImageBuffer*, bool opaque, PlaceholderFrameIdentifier);
+ 
+@@ -74,6 +81,11 @@ private:
+     bool m_frameBuffersRequested WTF_GUARDED_BY_LOCK(m_lock) { false };
+     std::atomic<bool> m_needsFrameNotifications { false };
+     Function<void()> m_recommitHandler WTF_GUARDED_BY_LOCK(m_lock);
++#if USE(GRAPHICS_LAYER_WC)
++    bool m_isFrameOnItsWay WTF_GUARDED_BY_LOCK(m_lock) { false };
++    bool m_hasLaterFrame WTF_GUARDED_BY_LOCK(m_lock) { false };
++    bool m_isPlaceholderGone WTF_GUARDED_BY_LOCK(m_lock) { false };
++#endif
+ };
+ 
+ class PlaceholderRenderingContext final : public CanvasRenderingContext {
+@@ -98,7 +110,12 @@ public:
+ 
+ private:
+     PlaceholderRenderingContext(HTMLCanvasElement&);
++#if USE(GRAPHICS_LAYER_WC)
++    // Its layers cannot be given a frame by another thread. It is painted with the page around it, as a 2D canvas is.
++    bool delegatesDisplay() const final { return false; }
++#else
+     bool delegatesDisplay() const final { return true; }
++#endif
+     void setContentsToLayer(GraphicsLayer&) final;
+     PixelFormat pixelFormat() const final;
+     bool isOpaque() const final { return m_opaque; }
+diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
+index fa6c68cb1..85881a475 100644
+--- a/Source/cmake/OptionsWin.cmake
++++ b/Source/cmake/OptionsWin.cmake
+@@ -108,6 +108,8 @@ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_WEBGL PUBLIC ON)
+ # configuration is not tested).
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_APPLICATION_MANIFEST PRIVATE ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_GPU_PROCESS PRIVATE ON)
++WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_OFFSCREEN_CANVAS PRIVATE ON)
++WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_OFFSCREEN_CANVAS_IN_WORKERS PRIVATE ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_REMOTE_INSPECTOR PRIVATE ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_RESOURCE_USAGE PRIVATE ON)
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(ENABLE_VARIATION_FONTS PRIVATE ON)

@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, PostMessageW, WM_KEY
 
 const TEXT: u32 = 13;
 const PICTURE: u32 = 8;
-const FILES: u32 = 15;
+pub const FILES: u32 = 15;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -50,7 +50,7 @@ fn open(window: HWND) {
 }
 
 /// What another program would put there.
-fn put(window: HWND, items: &[(u32, Vec<u8>)]) {
+pub fn put(window: HWND, items: &[(u32, Vec<u8>)]) {
     open(window);
     // SAFETY: the clipboard is open and takes over the memory, which is as large as what is written to it.
     unsafe {
@@ -99,7 +99,7 @@ fn picture() -> Vec<u8> {
 }
 
 /// Files as the Explorer copies them.
-fn files(paths: &[&Path]) -> Vec<u8> {
+pub fn files(paths: &[&Path]) -> Vec<u8> {
     let mut drop = Vec::new();
     for number in [20u32, 0, 0, 0, 1] {
         drop.extend(number.to_ne_bytes());
@@ -218,7 +218,7 @@ const COPY_MOVE_LINK: u32 = 7;
 
 /// Holds what is on the clipboard over a place of the page until the page has answered, and lets it go there.
 /// Returns what Windows was told would become of it: 1 for a copy.
-async fn drop_at(browser: &Browser, x: i32, y: i32) -> u32 {
+pub async fn drop_at(browser: &Browser, x: i32, y: i32) -> u32 {
     drop_on(window(browser), x, y).await
 }
 

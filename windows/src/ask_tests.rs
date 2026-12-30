@@ -76,6 +76,9 @@ fn sites_ask_where_this_computer_is() {
         answer(&browser, PLACE, "know your location", "Block", false).await;
         until_page_says(&browser, HEARD, "error 1").await;
         assert_eq!((kept("location"), watched.borrow().len()), (None, 0), "nobody looks for the place, and nothing is kept");
+        // WebKit takes a no for an answer for as long as the page is there.
+        go(&browser, &format!("{site}/again"), "Site").await;
+        until_page_says(&browser, "return location.pathname", "/again").await;
         answer(&browser, PLACE, "know your location", "Allow", true).await;
         until_page_says(&browser, HEARD, "48.25,16.5,30,").await;
         assert_eq!(kept("location"), Some(true));

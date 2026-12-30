@@ -1,0 +1,573 @@
+PlayStation controllers for pages on Windows, beside the ones XInput knows (0063).
+
+Those of the PlayStation 4 and 5, by cable or Bluetooth, are plain input devices to Windows. It hands on what they send
+as it is (Raw Input), and the few bytes of it that matter are at known places. They get the same seventeen buttons and
+four axes as an Xbox controller, with the cross where that one has A. They do not shake, as that takes writing to the
+device, and by Bluetooth with a checksum.
+
+Windows is only asked for this while a page in front uses gamepads, since such a controller sends hundreds of reports
+a second whether it is touched or not. A page still hears of changes 125 times a second at most.
+
+If this one makes trouble it can be left out: nothing else needs it.
+
+To try it: as 0063, with a DualShock 4 or DualSense, by cable and by Bluetooth, and with Steam running, which asks the
+controller for its longer reports.
+
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 825a713bb..18dd823bc 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -51,6 +51,7 @@ list(APPEND WebKit_SOURCES
+     UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp
+ 
+     UIProcess/Gamepad/win/GamepadProviderWin.cpp
++    UIProcess/Gamepad/win/PlatformGamepadSony.cpp
+     UIProcess/Gamepad/win/UIGamepadProviderWin.cpp
+ 
+     UIProcess/Inspector/win/InspectorResourceURLSchemeHandler.cpp
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
+index 033ab5510..e0cdffded 100644
+--- a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
++++ b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
+@@ -28,6 +28,7 @@
+ #if ENABLE(GAMEPAD)
+ 
+ #include "APIPageConfiguration.h"
++#include "PlatformGamepadSony.h"
+ #include "UIGamepadProvider.h"
+ #include "WebPageProxy.h"
+ #include "WebProcessPool.h"
+@@ -309,7 +310,9 @@ void GamepadProviderWin::stopMonitoringGamepads(GamepadProviderClient& client)
+     if (!m_clients.computeIsEmpty())
+         return;
+ 
++    stopListeningToDevices();
+     m_gamepadVector.clear();
++    m_devices.clear();
+     for (auto& gamepad : m_gamepads)
+         gamepad = nullptr;
+     m_hasReadAll = false;
+@@ -320,6 +323,7 @@ void GamepadProviderWin::startMonitoringInput()
+     if (m_isReading || m_clients.computeIsEmpty())
+         return;
+ 
++    startListeningToDevices();
+     read(allControllers, 0_s);
+ }
+ 
+@@ -366,7 +370,7 @@ void GamepadProviderWin::didRead(std::span<const GamepadReading> readings)
+ 
+     if (change == PlatformGamepadWin::Change::ByTheUser)
+         setShouldMakeGamepadsVisibile();
+-    if (change != PlatformGamepadWin::Change::None)
++    if (std::exchange(m_didDeviceChange, false) || change != PlatformGamepadWin::Change::None)
+         dispatchPlatformGamepadInputActivity();
+ 
+     readNext();
+@@ -390,15 +394,17 @@ static bool isInputWanted()
+ void GamepadProviderWin::readNext()
+ {
+     // It goes on when startMonitoringInput() is called again.
+-    if (!isInputWanted())
++    if (!isInputWanted()) {
++        stopListeningToDevices();
+         return;
++    }
+ 
+     unsigned controllers = 0;
+     for (unsigned i = 0; i < maximumControllers; ++i) {
+         if (m_gamepads[i])
+             controllers |= 1 << i;
+     }
+-    auto delay = controllers ? readingInterval : searchInterval;
++    auto delay = controllers || !m_devices.isEmpty() ? readingInterval : searchInterval;
+ 
+     auto now = MonotonicTime::now();
+     if (now + delay >= m_nextSearchTime) {
+@@ -417,21 +423,30 @@ void GamepadProviderWin::readNext()
+ }
+ 
+ void GamepadProviderWin::connect(const GamepadReading& reading, unsigned controller)
++{
++    m_gamepads[controller] = makeUnique<PlatformGamepadWin>(controller, nextIndex(), reading.state);
++    didConnect(*m_gamepads[controller]);
++}
++
++unsigned GamepadProviderWin::nextIndex() const
+ {
+     // Pages count them in the order they came, without gaps.
+     unsigned index = 0;
+     while (index < m_gamepadVector.size() && m_gamepadVector[index])
+         ++index;
+-    if (m_gamepadVector.size() <= index)
+-        m_gamepadVector.grow(index + 1);
++    return index;
++}
+ 
+-    m_gamepads[controller] = makeUnique<PlatformGamepadWin>(controller, index, reading.state);
+-    m_gamepadVector[index] = m_gamepads[controller].get();
++void GamepadProviderWin::didConnect(PlatformGamepad& gamepad)
++{
++    if (m_gamepadVector.size() <= gamepad.index())
++        m_gamepadVector.grow(gamepad.index() + 1);
++    m_gamepadVector[gamepad.index()] = gamepad;
+ 
+     // A page hears of one that was there before only once it is used.
+     auto eventVisibility = m_hasReadAll ? EventMakesGamepadsVisible::Yes : EventMakesGamepadsVisible::No;
+     for (Ref client : m_clients)
+-        client->platformGamepadConnected(*m_gamepads[controller], eventVisibility);
++        client->platformGamepadConnected(gamepad, eventVisibility);
+ }
+ 
+ void GamepadProviderWin::disconnect(unsigned controller)
+@@ -441,9 +456,129 @@ void GamepadProviderWin::disconnect(unsigned controller)
+         return;
+ 
+     gamepad->stopEffects([] { });
+-    m_gamepadVector[gamepad->index()] = nullptr;
++    didDisconnect(*gamepad);
++}
++
++void GamepadProviderWin::didDisconnect(PlatformGamepad& gamepad)
++{
++    m_gamepadVector[gamepad.index()] = nullptr;
+     for (Ref client : m_clients)
+-        client->platformGamepadDisconnected(*gamepad);
++        client->platformGamepadDisconnected(gamepad);
++}
++
++LRESULT CALLBACK GamepadProviderWin::deviceWindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
++{
++    if (message == WM_INPUT)
++        singleton().didReceiveReport(reinterpret_cast<HRAWINPUT>(lParam));
++    else if (message == WM_INPUT_DEVICE_CHANGE) {
++        if (wParam == GIDC_ARRIVAL)
++            singleton().connectDevice(reinterpret_cast<HANDLE>(lParam));
++        else
++            singleton().disconnectDevice(reinterpret_cast<HANDLE>(lParam));
++    }
++    // Also after WM_INPUT, which it cleans up.
++    return ::DefWindowProcW(window, message, wParam, lParam);
++}
++
++// What Windows calls game pads among the devices for the desktop.
++static constexpr USHORT genericDesktopPage = 0x01;
++static constexpr USHORT gamePadUsage = 0x05;
++
++void GamepadProviderWin::startListeningToDevices()
++{
++    if (m_isListeningToDevices)
++        return;
++
++    if (!m_deviceWindow) {
++        WNDCLASSEXW windowClass { };
++        windowClass.cbSize = sizeof(windowClass);
++        windowClass.lpfnWndProc = deviceWindowProcedure;
++        windowClass.hInstance = ::GetModuleHandleW(nullptr);
++        windowClass.lpszClassName = L"WebKitGamepadWindow";
++        ::RegisterClassExW(&windowClass);
++        m_deviceWindow = ::CreateWindowExW(0, windowClass.lpszClassName, nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, windowClass.hInstance, nullptr);
++        if (!m_deviceWindow)
++            return;
++    }
++
++    RAWINPUTDEVICE gamePads { genericDesktopPage, gamePadUsage, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, m_deviceWindow };
++    if (!::RegisterRawInputDevices(&gamePads, 1, sizeof(gamePads)))
++        return;
++    m_isListeningToDevices = true;
++
++    // Nobody told of those that came and went in the meantime.
++    UINT count = 0;
++    ::GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST));
++    Vector<RAWINPUTDEVICELIST> devices(count);
++    if (count)
++        count = ::GetRawInputDeviceList(devices.mutableSpan().data(), &count, sizeof(RAWINPUTDEVICELIST));
++    if (count == static_cast<UINT>(-1))
++        return;
++    devices.shrink(std::min<size_t>(count, devices.size()));
++
++    for (auto known : copyToVector(m_devices.keys())) {
++        if (!devices.containsIf([&](auto& device) { return device.hDevice == known; }))
++            disconnectDevice(known);
++    }
++    for (auto& device : devices) {
++        if (device.dwType == RIM_TYPEHID)
++            connectDevice(device.hDevice);
++    }
++}
++
++void GamepadProviderWin::stopListeningToDevices()
++{
++    if (!std::exchange(m_isListeningToDevices, false))
++        return;
++
++    RAWINPUTDEVICE gamePads { genericDesktopPage, gamePadUsage, RIDEV_REMOVE, nullptr };
++    ::RegisterRawInputDevices(&gamePads, 1, sizeof(gamePads));
++}
++
++void GamepadProviderWin::connectDevice(HANDLE device)
++{
++    // Windows tells of the ones there are as well once it is asked to tell of new ones.
++    if (!m_isListeningToDevices || !device || m_devices.contains(device))
++        return;
++
++    auto gamepad = PlatformGamepadSony::create(device, nextIndex());
++    if (!gamepad)
++        return;
++    didConnect(*m_devices.add(device, WTF::move(gamepad)).iterator->value);
++}
++
++void GamepadProviderWin::disconnectDevice(HANDLE device)
++{
++    if (!device)
++        return;
++    if (auto gamepad = m_devices.take(device))
++        didDisconnect(*gamepad);
++}
++
++void GamepadProviderWin::didReceiveReport(HRAWINPUT handle)
++{
++    UINT size = 0;
++    if (::GetRawInputData(handle, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) || size < sizeof(RAWINPUTHEADER))
++        return;
++    // Of eight bytes each, as the structure is to be aligned.
++    Vector<uint64_t, 32> buffer(size / sizeof(uint64_t) + 1);
++    if (::GetRawInputData(handle, RID_INPUT, buffer.mutableSpan().data(), &size, sizeof(RAWINPUTHEADER)) != size)
++        return;
++
++    auto& input = *reinterpret_cast<const RAWINPUT*>(buffer.span().data());
++    if (input.header.dwType != RIM_TYPEHID || !input.header.hDevice)
++        return;
++    auto device = m_devices.find(input.header.hDevice);
++    if (device == m_devices.end())
++        return;
++
++    auto& reports = input.data.hid;
++    for (DWORD i = 0; i < reports.dwCount; ++i) {
++        auto change = device->value->update(std::span { reports.bRawData + i * reports.dwSizeHid, reports.dwSizeHid });
++        if (change == PlatformGamepadSony::Change::ByTheUser)
++            setShouldMakeGamepadsVisibile();
++        m_didDeviceChange |= change != PlatformGamepadSony::Change::None;
++    }
+ }
+ 
+ void GamepadProviderWin::playEffect(unsigned gamepadIndex, const String& gamepadID, GamepadHapticEffectType type, const GamepadEffectParameters& parameters, CompletionHandler<void(bool)>&& completionHandler)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
+index 5f01d4e1f..684be0cb3 100644
+--- a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
++++ b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
+@@ -29,7 +29,9 @@
+ #include <WebCore/GamepadProvider.h>
+ #include <array>
+ #include <span>
++#include <windows.h>
+ #include <wtf/Function.h>
++#include <wtf/HashMap.h>
+ #include <wtf/MonotonicTime.h>
+ #include <wtf/Vector.h>
+ #include <wtf/WeakPtr.h>
+@@ -37,6 +39,7 @@
+ 
+ namespace WebKit {
+ 
++class PlatformGamepadSony;
+ class PlatformGamepadWin;
+ struct GamepadReading;
+ 
+@@ -44,6 +47,9 @@ struct GamepadReading;
+ // XInput, only to ask. So it is asked, on a thread of its own, for as long as the page in front uses gamepads and no
+ // longer: every 8 ms with a controller, and twice a second without one.
+ //
++// PlayStation controllers, which XInput does not know, send by themselves (PlatformGamepadSony.h), to a window that is
++// there for nothing else. Pages hear of it with the next reading, and nobody listens when that has stopped.
++//
+ // No RunLoop::Timer is used here. They go off only in RunLoop::run(), and an application may well run a message loop of
+ // its own in place of that. What is dispatched to the run loop arrives in both.
+ class GamepadProviderWin final : public WebCore::GamepadProvider {
+@@ -82,12 +88,26 @@ private:
+     void readNext();
+     void connect(const GamepadReading&, unsigned controller);
+     void disconnect(unsigned controller);
++    unsigned nextIndex() const;
++    void didConnect(WebCore::PlatformGamepad&);
++    void didDisconnect(WebCore::PlatformGamepad&);
++
++    static LRESULT CALLBACK deviceWindowProcedure(HWND, UINT, WPARAM, LPARAM);
++    void startListeningToDevices();
++    void stopListeningToDevices();
++    void connectDevice(HANDLE);
++    void disconnectDevice(HANDLE);
++    void didReceiveReport(HRAWINPUT);
+ 
+     RefPtr<WorkQueue> m_queue;
+     std::array<std::unique_ptr<PlatformGamepadWin>, maximumControllers> m_gamepads;
+     Vector<WeakPtr<WebCore::PlatformGamepad>> m_gamepadVector;
+     MonotonicTime m_nextSearchTime;
+     unsigned m_nextControllerToSearch { 0 };
++    HashMap<HANDLE, std::unique_ptr<PlatformGamepadSony>> m_devices;
++    HWND m_deviceWindow { nullptr };
++    bool m_isListeningToDevices { false };
++    bool m_didDeviceChange { false };
+     bool m_isReading { false };
+     bool m_hasReadAll { false };
+ };
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.cpp b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.cpp
+new file mode 100644
+index 000000000..7323e2a1b
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.cpp
+@@ -0,0 +1,171 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "PlatformGamepadSony.h"
++
++#if ENABLE(GAMEPAD)
++
++#include <algorithm>
++#include <cmath>
++#include <wtf/HexNumber.h>
++#include <wtf/TZoneMallocInlines.h>
++#include <wtf/text/MakeString.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(PlatformGamepadSony);
++
++std::unique_ptr<PlatformGamepadSony> PlatformGamepadSony::create(HANDLE device, unsigned index)
++{
++    RID_DEVICE_INFO info { };
++    info.cbSize = sizeof(info);
++    UINT size = sizeof(info);
++    if (static_cast<int>(::GetRawInputDeviceInfoW(device, RIDI_DEVICEINFO, &info, &size)) <= 0 || info.dwType != RIM_TYPEHID)
++        return nullptr;
++
++    constexpr DWORD sony = 0x054C;
++    if (info.hid.dwVendorId != sony)
++        return nullptr;
++
++    auto model = Model::DualShock4;
++    switch (info.hid.dwProductId) {
++    case 0x05C4:
++    case 0x09CC:
++    case 0x0BA0: // Sony's own plug for one without a cable.
++        break;
++    case 0x0CE6:
++    case 0x0DF2: // The DualSense Edge.
++        model = Model::DualSense;
++        break;
++    default:
++        return nullptr;
++    }
++    return std::unique_ptr<PlatformGamepadSony>(new PlatformGamepadSony(model, info.hid.dwProductId, index));
++}
++
++PlatformGamepadSony::PlatformGamepadSony(Model model, unsigned product, unsigned index)
++    : PlatformGamepad(index)
++    , m_model(model)
++    , m_axisValues(4)
++    , m_buttonValues(17)
++{
++    m_connectTime = m_lastUpdateTime = MonotonicTime::now();
++    // As sites know it from other browsers on Windows.
++    m_id = makeString(model == Model::DualSense ? "DualSense Wireless Controller"_s : "Wireless Controller"_s, " (STANDARD GAMEPAD Vendor: 054c Product: "_s, hex(product, 4, Lowercase), ')');
++    m_mapping = "standard"_s;
++}
++
++auto PlatformGamepadSony::stateFromReport(std::span<const uint8_t> report) const -> std::optional<State>
++{
++    if (report.empty())
++        return std::nullopt;
++
++    // The first byte says what kind of report it is. Over Bluetooth both begin with a short one, until a program
++    // asks them for more, and that one may be another program. Windows fills all up to the length of the longest.
++    size_t sticks = 1;
++    size_t buttons = 5;
++    size_t triggers = 8;
++    constexpr size_t lengthOverCable = 64;
++    if (report[0] == 0x01) {
++        if (m_model == Model::DualSense && report.size() == lengthOverCable) {
++            triggers = 5;
++            buttons = 8;
++        }
++    } else if (report[0] == 0x11 && m_model == Model::DualShock4) {
++        sticks = 3;
++        buttons = 7;
++        triggers = 10;
++    } else if (report[0] == 0x31 && m_model == Model::DualSense) {
++        sticks = 2;
++        triggers = 6;
++        buttons = 9;
++    } else
++        return std::nullopt;
++
++    State state;
++    if (report.size() < std::max(buttons + state.buttons.size(), triggers + state.triggers.size()))
++        return std::nullopt;
++    std::ranges::copy(report.subspan(sticks, state.sticks.size()), state.sticks.begin());
++    std::ranges::copy(report.subspan(triggers, state.triggers.size()), state.triggers.begin());
++    std::ranges::copy(report.subspan(buttons, state.buttons.size()), state.buttons.begin());
++    state.buttons[2] &= 0x03; // The rest counts reports.
++    return state;
++}
++
++auto PlatformGamepadSony::update(std::span<const uint8_t> report) -> Change
++{
++    // They send several hundred reports a second, whether anything was touched or not.
++    auto state = stateFromReport(report);
++    if (!state || std::exchange(m_state, *state) == *state)
++        return Change::None;
++    m_lastUpdateTime = MonotonicTime::now();
++
++    auto [shapes, others, middle] = state->buttons;
++    // Eight directions, clockwise from the top. Eight itself stands for none.
++    unsigned direction = shapes & 0x0F;
++    auto isOneOf = [&](unsigned first, unsigned second, unsigned third) {
++        return direction == first || direction == second || direction == third;
++    };
++    // The places in https://www.w3.org/TR/gamepad/#dfn-standard-gamepad, from the cross on.
++    const std::array<double, 17> values {
++        shapes & 0x20 ? 1. : 0.,
++        shapes & 0x40 ? 1. : 0.,
++        shapes & 0x10 ? 1. : 0.,
++        shapes & 0x80 ? 1. : 0.,
++        others & 0x01 ? 1. : 0.,
++        others & 0x02 ? 1. : 0.,
++        state->triggers[0] / 255.,
++        state->triggers[1] / 255.,
++        others & 0x10 ? 1. : 0.,
++        others & 0x20 ? 1. : 0.,
++        others & 0x40 ? 1. : 0.,
++        others & 0x80 ? 1. : 0.,
++        isOneOf(7, 0, 1) ? 1. : 0.,
++        isOneOf(3, 4, 5) ? 1. : 0.,
++        isOneOf(5, 6, 7) ? 1. : 0.,
++        isOneOf(1, 2, 3) ? 1. : 0.,
++        middle & 0x01 ? 1. : 0.,
++    };
++
++    // As with XInput: a stick that does not lie quite still does not show a page that there is a gamepad.
++    bool isByTheUser = false;
++    for (size_t i = 0; i < values.size(); ++i) {
++        m_buttonValues[i].setValue(values[i]);
++        isByTheUser |= values[i] > 0.12;
++    }
++    for (size_t i = 0; i < state->sticks.size(); ++i) {
++        // Down is more already, as it is for a page.
++        int position = state->sticks[i] - 128;
++        double value = position / (position < 0 ? 128. : 127.);
++        m_axisValues[i].setValue(value);
++        isByTheUser |= std::abs(value) > 0.5;
++    }
++    return isByTheUser ? Change::ByTheUser : Change::Some;
++}
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.h b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.h
+new file mode 100644
+index 000000000..b1cb7a81e
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.h
+@@ -0,0 +1,77 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(GAMEPAD)
++
++#include <WebCore/PlatformGamepad.h>
++#include <WebCore/SharedGamepadValue.h>
++#include <array>
++#include <optional>
++#include <span>
++#include <windows.h>
++#include <wtf/TZoneMalloc.h>
++
++namespace WebKit {
++
++// The controllers of the PlayStation 4 and 5, by cable or Bluetooth. XInput does not know them. Windows hands on what
++// they send as it is (Raw Input), and it is read here. They do not shake: that would have to be written to the device.
++class PlatformGamepadSony final : public WebCore::PlatformGamepad {
++    WTF_MAKE_TZONE_ALLOCATED(PlatformGamepadSony);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PlatformGamepadSony);
++public:
++    // Nothing if the device is another one.
++    static std::unique_ptr<PlatformGamepadSony> create(HANDLE device, unsigned index);
++
++    enum class Change : uint8_t { None, Some, ByTheUser };
++    Change update(std::span<const uint8_t> report);
++
++private:
++    enum class Model : bool { DualShock4, DualSense };
++
++    PlatformGamepadSony(Model, unsigned product, unsigned index);
++
++    const Vector<WebCore::SharedGamepadValue>& axisValues() const LIFETIME_BOUND final { return m_axisValues; }
++    const Vector<WebCore::SharedGamepadValue>& buttonValues() const LIFETIME_BOUND final { return m_buttonValues; }
++
++    // The same nine bytes are in every report, at other places.
++    struct State {
++        std::array<uint8_t, 4> sticks { 128, 128, 128, 128 };
++        std::array<uint8_t, 2> triggers { 0, 0 };
++        std::array<uint8_t, 3> buttons { 8, 0, 0 };
++
++        friend bool operator==(const State&, const State&) = default;
++    };
++    std::optional<State> stateFromReport(std::span<const uint8_t>) const;
++
++    Model m_model;
++    State m_state;
++    Vector<WebCore::SharedGamepadValue> m_axisValues;
++    Vector<WebCore::SharedGamepadValue> m_buttonValues;
++};
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)

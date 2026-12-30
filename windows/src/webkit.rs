@@ -197,6 +197,7 @@ api! {
     WKProtectionSpaceGetIsProxy(Ref) -> bool;
     WKProtectionSpaceGetReceivesCredentialSecurely(Ref) -> bool;
     WKOpenPanelParametersGetAllowsMultipleFiles(Ref) -> bool;
+    WKOpenPanelParametersGetAllowsDirectories(Ref) -> bool;
     WKOpenPanelParametersCopyAcceptedMIMETypes(Ref) -> Ref;
     WKOpenPanelParametersCopyAcceptedFileExtensions(Ref) -> Ref;
     WKOpenPanelResultListenerCancel(Ref);
@@ -674,8 +675,8 @@ pub trait Events {
 }
 
 /// By their names in `UnifiedWebPreferences.yaml`: what WebKitGTK has on there and the Windows port off.
-/// Left out are those that need code which is built for neither, or for Linux alone: a canvas in a worker,
-/// whole folders for a site, and scrolling on a thread of its own.
+/// Left out are those that need code which is built for neither, or for Linux alone, as scrolling on a thread of its
+/// own does. Whole folders for a site (`0064`) and canvases in workers (`0065`) are on in WebKit itself.
 const ON: [&str; 28] = [
     "EventHandlerDrivenSmoothKeyboardScrollingEnabled", // Space and the arrow keys glide, as the wheel does.
     "TabsToLinks",                                      // The Tab key goes to links too.
@@ -786,6 +787,8 @@ impl Drop for SignIn {
 /// What a page takes into a field for files.
 pub struct FilesWanted {
     pub several: bool,
+    /// Whole folders, with everything in them, and no single files.
+    pub folders: bool,
     /// Such as "image/*" and "application/pdf".
     pub types: Vec<String>,
     /// Such as "docx", without a dot.
@@ -1031,6 +1034,7 @@ extern "C" fn choose_files(_: Ref, _: Ref, parameters: Ref, listener: Ref, info:
     };
     let wanted = FilesWanted {
         several: wk!(WKOpenPanelParametersGetAllowsMultipleFiles(parameters)),
+        folders: wk!(WKOpenPanelParametersGetAllowsDirectories(parameters)),
         types: texts(wk!(WKOpenPanelParametersCopyAcceptedMIMETypes(parameters))),
         extensions: texts(wk!(WKOpenPanelParametersCopyAcceptedFileExtensions(parameters))).into_iter().map(|end| end.trim_start_matches('.').to_string()).collect(),
     };
@@ -2386,9 +2390,16 @@ pub mod chosen {
 
     thread_local! {
         static FILE: RefCell<String> = RefCell::default();
+        static FOLDERS: Cell<bool> = const { Cell::new(false) };
     }
 
-    pub extern "C" fn choose(_: Ref, _: Ref, _: Ref, listener: Ref, _: Info) {
+    /// Whether the page asked for folders the last time.
+    pub fn asked_for_folders() -> bool {
+        FOLDERS.get()
+    }
+
+    pub extern "C" fn choose(_: Ref, _: Ref, parameters: Ref, listener: Ref, _: Info) {
+        FOLDERS.set(wk!(WKOpenPanelParametersGetAllowsDirectories(parameters)));
         let file = Owned(wk!(WKURLCreateWithUTF8CString(c_text(&FILE.with_borrow(String::clone)).as_ptr())));
         let (files, types) = (Owned(wk!(WKMutableArrayCreate())), Owned(wk!(WKMutableArrayCreate())));
         wk!(WKArrayAppendItem(files.0, file.0));
@@ -2398,8 +2409,12 @@ pub mod chosen {
     impl View {
         /// Has the page ask for a file, as if the user had clicked on its field, and gives it one.
         pub fn choose(&self, file: &str) {
+            self.choose_by("const field = document.createElement('input'); field.type = 'file'; field.id = 'chosen'; document.body.append(field); field.click();", file);
+        }
+
+        /// The same with any script that has the page ask.
+        pub fn choose_by(&self, ask: &str, file: &str) {
             FILE.set(file.into());
-            let ask = "const field = document.createElement('input'); field.type = 'file'; field.id = 'chosen'; document.body.append(field); field.click();";
             let done = Box::into_raw(Box::new(Box::new(|_| {}) as Called)).cast();
             let named = Owned(wk!(WKMutableDictionaryCreate()));
             wk!(WKPageCallAsyncJavaScript(self.page, string(ask).0, named.0, null(), done, called));

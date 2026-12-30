@@ -895,6 +895,21 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0061`: sites can show notices from their service worker (`ENABLE_NOTIFICATION_EVENT`), which GTK has on. All else that
   notices and the location take was there, but for the two ends outside of WebKit: `windows/src/notices.rs` shows
   the notices and `windows/src/location.rs` asks Windows for the place.
+- `0063`: game controllers through XInput, read by the browser's process, on a thread of its own, and only while the page
+  in front uses them (`GamepadProviderWin`). Sites know them by the name other browsers on Windows give. With no
+  controller at hand, `cargo test -- --ignored pages_find_controllers` tells only that the functions are there;
+  `a_controller_in_your_hand` is for somebody who has one.
+- `0064`: whole folders for fields with `webkitdirectory`, and dropped ones. A page's process sees no files, so the network
+  process lists them for it, and only what the user gave the page. `windows/src/requests.rs` offers folders then.
+- `0065`: `OffscreenCanvas`, in workers too. Such a canvas is painted with the page, and gets its pictures through the
+  page's main thread one at a time. WebGL is there on the page and not in workers, as in WebKitGTK.
+- `0066`: the controllers of the PlayStation 4 and 5, through Raw Input, without rumble. The ones of the Switch would take
+  more: by cable they send nothing until they are talked to, and by Bluetooth their sticks have to be measured first.
+
+`0063` found that WebKit's own timers (`RunLoop::Timer`) never go off in the browser's process: they are looked at only in
+`RunLoop::run()`, and GTK's loop runs in its place. Messages between threads arrive all the same. What WebKit does there
+after a time (ending processes it keeps for later, telling that a page does not answer) does not happen. A patch that
+uses a timer in the browser's process has to use a window's or a work queue's.
 
 ### The other way: cross-compiled on Linux
 

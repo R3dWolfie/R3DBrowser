@@ -523,7 +523,23 @@ impl Browser {
 
     /// Lets the user pick files for a field of a page: what the page takes first, and anything else.
     pub fn choose_files(&self, wanted: FilesWanted, answer: Box<dyn FnOnce(Vec<PathBuf>)>) {
-        let dialog = gtk::FileDialog::builder().title(if wanted.several { "Choose Files" } else { "Choose a File" }).build();
+        let title = match (wanted.folders, wanted.several) {
+            (false, false) => "Choose a File",
+            (false, true) => "Choose Files",
+            (true, false) => "Choose a Folder",
+            (true, true) => "Choose Folders",
+        };
+        let dialog = gtk::FileDialog::builder().title(title).build();
+        let paths = |files: gio::ListModel| (0..files.n_items()).filter_map(|at| files.item(at).and_downcast::<gio::File>()?.path()).collect::<Vec<_>>();
+        if wanted.folders {
+            // The page gets all that is in there, whatever endings it named, and sorts it out itself.
+            if wanted.several {
+                dialog.select_multiple_folders(Some(self.window()), gio::Cancellable::NONE, move |chosen| answer(chosen.map(paths).unwrap_or_default()));
+            } else {
+                dialog.select_folder(Some(self.window()), gio::Cancellable::NONE, move |chosen| answer(chosen.ok().and_then(|folder| folder.path()).into_iter().collect()));
+            }
+            return;
+        }
         if let Some(endings) = endings(&wanted) {
             let (fits, all) = (gtk::FileFilter::new(), gtk::FileFilter::new());
             fits.set_name(Some("What the page takes"));
@@ -532,7 +548,6 @@ impl Browser {
             all.add_pattern("*");
             dialog.set_filters(Some(&gio::ListStore::from_iter([fits, all])));
         }
-        let paths = |files: gio::ListModel| (0..files.n_items()).filter_map(|at| files.item(at).and_downcast::<gio::File>()?.path()).collect::<Vec<_>>();
         if wanted.several {
             dialog.open_multiple(Some(self.window()), gio::Cancellable::NONE, move |chosen| answer(chosen.map(paths).unwrap_or_default()));
         } else {
@@ -556,7 +571,7 @@ mod tests {
 
     #[test]
     fn what_a_page_takes_becomes_endings() {
-        let wanted = |types: &[&str], extensions: &[&str]| FilesWanted { several: false, types: types.iter().map(|s| s.to_string()).collect(), extensions: extensions.iter().map(|s| s.to_string()).collect() };
+        let wanted = |types: &[&str], extensions: &[&str]| FilesWanted { several: false, folders: false, types: types.iter().map(|s| s.to_string()).collect(), extensions: extensions.iter().map(|s| s.to_string()).collect() };
         assert_eq!(endings(&wanted(&[], &[])), None, "anything");
         assert_eq!(endings(&wanted(&[], &["DOCX", "odt"])), Some(vec!["docx".into(), "odt".into()]));
         let pictures = endings(&wanted(&["image/*"], &["psd"])).unwrap();
