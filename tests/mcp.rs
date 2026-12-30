@@ -1,4 +1,6 @@
 //! Run only under scripts/headless.sh. Exercise the installed CLI path, including Xvfb and IPC.
+//! The Windows version runs the same test (windows/Cargo.toml), where the browser is on a desktop
+//! that is never shown: cargo test --test mcp -- --ignored --nocapture
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -24,6 +26,42 @@ document.addEventListener('input',()=>document.body.dataset.input='yes');
 document.addEventListener('keydown',()=>document.body.dataset.key='yes');
 </script>"#;
 
+/// Where the Windows version finds its profile, and a folder for passing things of the test's own.
+fn on_windows(dir: &std::path::Path) -> Vec<(&'static str, std::path::PathBuf)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let passing = dir.join("passing");
+    std::fs::create_dir_all(&passing).unwrap();
+    vec![("R3DBROWSER_DATA", dir.join("r3dbrowser")), ("TEMP", passing.clone()), ("TMP", passing)]
+}
+
+/// The windows of the browser and of WebKit's processes that the user can see.
+#[cfg(windows)]
+fn windows_shown() -> Vec<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    unsafe extern "system" fn note(window: HWND, found: LPARAM) -> i32 {
+        let (mut id, mut name, mut length) = (0, [0u16; 1024], 1024);
+        // SAFETY: `found` is the list below, and the length is that of `name`.
+        unsafe {
+            GetWindowThreadProcessId(window, &mut id);
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+            if IsWindowVisible(window) != 0 && !process.is_null() && QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut length) != 0 {
+                (*(found as *mut Vec<String>)).push(String::from_utf16_lossy(&name[..length as usize]));
+            }
+            CloseHandle(process);
+        }
+        1
+    }
+    let mut found = Vec::<String>::new();
+    // SAFETY: the list outlives the call.
+    unsafe { EnumWindows(Some(note), &raw mut found as LPARAM) };
+    found.retain(|program| ["R3DBrowser.exe", "WebKitWebProcess.exe", "WebKitGPUProcess.exe", "WebKitNetworkProcess.exe"].iter().any(|ours| program.ends_with(ours)));
+    found
+}
+
 struct Client {
     process: Child,
     out: BufReader<ChildStdout>,
@@ -33,6 +71,7 @@ impl Client {
         let mut process = Command::new(env!("CARGO_BIN_EXE_R3DBrowser"))
             .args(["--mcp", "--headless"])
             .env("XDG_DATA_HOME", dir)
+            .envs(on_windows(dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -43,6 +82,7 @@ impl Client {
 
     fn rpc(&mut self, method: &str, params: Value) -> Value {
         let req = json!({"jsonrpc":"2.0","id":7,"method":method,"params":params});
+        println!("{method} {params}", params = req["params"]); // The last one printed tells where it stopped.
         writeln!(self.process.stdin.as_mut().unwrap(), "{req}").unwrap();
         let mut line = String::new();
         self.out.read_line(&mut line).unwrap();
@@ -105,6 +145,8 @@ fn real_mcp() {
             );
         }
     });
+    #[cfg(windows)]
+    let shown = windows_shown();
     let mut m = Client::new(dir.path());
     assert_eq!(
         m.rpc(
@@ -124,6 +166,8 @@ fn real_mcp() {
     assert_eq!(m.call("list_tabs", json!({}))["tabs"], json!([]));
     m.fail("open_tab", json!({"url":"file:///tmp/x"}), "Only HTTP");
     let tab = m.call("open_tab", json!({"url":url}))["tab"].clone();
+    #[cfg(windows)]
+    assert_eq!(windows_shown(), shown, "the browser showed a window");
     let tree = m.snapshot();
     assert!(
         tree.contains("[password]") && !tree.contains("HIDDEN_PASSWORD"),
@@ -172,12 +216,15 @@ fn real_mcp() {
             .to_string()
             .contains("From the page")
     );
-    m.call("evaluate", json!({"expression":"console.warn('test message')"}));
-    assert!(
-        m.call("console_messages", json!({}))
-            .to_string()
-            .contains("test message")
-    );
+    // On Windows only what the page itself logs is seen (docs/AGENTS-MCP.md).
+    if !cfg!(windows) {
+        m.call("evaluate", json!({"expression":"console.warn('test message')"}));
+        assert!(
+            m.call("console_messages", json!({}))
+                .to_string()
+                .contains("test message")
+        );
+    }
     m.call(
         "evaluate",
         json!({"expression":"setTimeout(() => document.body.append('Later'), 120)"}),
@@ -216,4 +263,12 @@ fn real_mcp() {
     m.call("close_tab", json!({"tab":other}));
     m.call("close_tab", json!({}));
     assert_eq!(m.call("list_tabs", json!({}))["tabs"], json!([]));
+    #[cfg(windows)]
+    {
+        assert_eq!(windows_shown(), shown, "the browser showed a window");
+        drop(m);
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("passing")).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert!(!left.iter().any(|name| name.to_string_lossy().starts_with("r3dbrowser-headless-")), "left behind: {left:?}");
+    }
+    println!("real_mcp passed");
 }

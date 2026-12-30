@@ -243,12 +243,7 @@ fn start(headless: bool) -> Result<(UnixStream, Option<Instance>)> {
         let root = temp.path();
         let data = root.join("data/r3dbrowser");
         fs::create_dir_all(&data)?;
-        Settings {
-            agent_control: true,
-            offer_passwords: false,
-            ..Settings::default()
-        }
-        .save(&data.join("settings.json"))?;
+        shared::own_settings(&root.join("downloads")).save(&data.join("settings.json"))?;
         command = Command::new("xvfb-run");
         command
             .args(["-a", "-s", "-screen 0 1280x900x24"])

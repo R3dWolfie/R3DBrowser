@@ -846,7 +846,10 @@ impl Browser {
                     this.notify(&format!("Could not set up the ad blocker: {why}"), None);
                 }
             };
-            if let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed) {
+            // Not for an agent's own browser: it would fetch and compile the lists at every start. As on Linux.
+            if !crate::agent::headless()
+                && let Some(blocker) = Blocker::start(&engine, self.data.join("filters"), settings.block_ads, Lists::of(&settings), failed)
+            {
                 if settings.https_only {
                     blocker.set_https_only(true);
                 }
