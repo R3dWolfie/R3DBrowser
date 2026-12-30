@@ -13,6 +13,11 @@ use windows::core::Result;
 
 /// From 1601, where Windows starts to count, to 1970.
 const SECONDS_BEFORE: f64 = 11_644_473_600.0;
+/// How long Windows may look for the place. By itself it may never say that it does not find it, and
+/// a page would wait for ever.
+const TO_FIND: Duration = Duration::from_secs(30);
+/// How old a place may be that Windows knows already.
+const STILL_TRUE: Duration = Duration::from_secs(60);
 
 struct Watch {
     locator: Geolocator,
@@ -117,7 +122,7 @@ fn watch(round: u32, precise: bool) -> Result<Watch> {
 
 /// Asks for the place as it is now. The watch only hears of changes.
 fn ask(round: u32) {
-    let asked = WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.locator.GetGeopositionAsync()));
+    let asked = WATCH.with_borrow(|watch| watch.as_ref().map(|watch| watch.locator.GetGeopositionAsyncWithAgeAndTimeout(STILL_TRUE.into(), TO_FIND.into())));
     let Some(asked) = asked else { return };
     let heard = asked.and_then(|answer| {
         answer.when(move |place| {
@@ -172,11 +177,18 @@ mod tests {
         let context = glib::MainContext::default();
         start(false);
         while TOLD.get().is_none() {
-            assert!(start_of_test.elapsed() < Duration::from_secs(90), "Windows neither knows nor says that it does not");
+            // Windows may ask its user first, which takes as long as it takes.
+            if start_of_test.elapsed() > Duration::from_secs(20) && WATCH.with_borrow(Option::is_none) {
+                println!("ok: Windows has not said whether this program may know the place, after {:?}", start_of_test.elapsed());
+                break;
+            }
+            assert!(start_of_test.elapsed() < Duration::from_secs(70), "Windows lets this program look for the place, and neither finds it nor says that it does not");
             context.iteration(false);
             std::thread::sleep(Duration::from_millis(20));
         }
-        println!("ok: {} after {:?}", if TOLD.get() == Some(true) { "it knows the place" } else { "it does not know the place, or may not say" }, start_of_test.elapsed());
+        if let Some(known) = TOLD.get() {
+            println!("ok: {} after {:?}", if known { "it knows the place" } else { "it does not know the place, or may not say" }, start_of_test.elapsed());
+        }
         let round = ROUND.get();
         stop();
         assert!(WATCH.with_borrow(Option::is_none) && ROUND.get() != round && TOLD.get().is_none());
