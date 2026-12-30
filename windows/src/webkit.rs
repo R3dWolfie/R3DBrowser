@@ -278,7 +278,13 @@ static API: OnceLock<Api> = OnceLock::new();
 struct Newer {
     /// `WKWebsiteDataStoreAcceptCertificateForHost`, of our patch `0045`.
     accept_certificate: Option<unsafe extern "C" fn(Ref, Ref, *const u8, usize)>,
+    /// `WKPageDrawPrintedPagesToPDF`, of our patch `0067`.
+    draw_pdf: Option<DrawPdf>,
 }
+
+/// Page, frame, the part of a sheet that is printed on, the margins around it from the top clockwise, the
+/// ranges of pages and how many there are, and who gets the file.
+type DrawPdf = unsafe extern "C" fn(Ref, Ref, PrintInfo, f32, f32, f32, f32, *const u32, usize, extern "C" fn(*const u8, usize, *mut c_void), *mut c_void);
 
 static NEWER: OnceLock<Newer> = OnceLock::new();
 
@@ -296,7 +302,9 @@ pub fn load(folder: &Path) -> Result<(), String> {
     let api = unsafe { Api::find(&library) }?;
     // SAFETY: the signature is that of `WKExtensionSupport.h`, where the function is there at all.
     let accept_certificate = unsafe { library.get(b"WKWebsiteDataStoreAcceptCertificateForHost\0") }.ok().map(|found| *found);
-    let _ = NEWER.set(Newer { accept_certificate });
+    // SAFETY: the same, for `WKPagePrivate.h`.
+    let draw_pdf = unsafe { library.get(b"WKPageDrawPrintedPagesToPDF\0") }.ok().map(|found| *found);
+    let _ = NEWER.set(Newer { accept_certificate, draw_pdf });
     std::mem::forget(library); // WebKit's threads cannot be stopped, so it is never unloaded.
     API.set(api).map_err(|_| String::from("WebKit is already loaded"))?;
     // Without it pages are shown all the same, as they were before there was one.
@@ -843,6 +851,15 @@ extern "C" fn sheet_drawn(pixels: *const u8, stride: u32, done: *mut c_void) {
     let (rows, done) = *unsafe { Box::from_raw(done.cast::<(u32, Box<dyn FnOnce(Image)>)>()) };
     let image = (!pixels.is_null()).then(|| unsafe { std::slice::from_raw_parts(pixels, stride as usize * rows as usize) }.to_vec());
     done(image.map(|image| (image, stride)));
+}
+
+/// The bytes of a PDF, if it was made.
+type Pdf = Box<dyn FnOnce(Option<Vec<u8>>)>;
+
+extern "C" fn pdf_drawn(bytes: *const u8, length: usize, done: *mut c_void) {
+    // SAFETY: the pointer `View::pdf` made, which WebKit hands back exactly once, and as many bytes as it says.
+    let done = *unsafe { Box::from_raw(done.cast::<Pdf>()) };
+    done((!bytes.is_null() && length > 0).then(|| unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec()));
 }
 
 extern "C" fn playing_audio_changed(_: Ref, info: Info) {
@@ -2148,6 +2165,20 @@ impl View {
     pub fn draw_sheet(&self, frame: &Frame, paper: (f64, f64), number: u32, (width, height): (u32, u32), done: impl FnOnce(Image) + 'static) {
         let done = Box::into_raw(Box::new((height, Box::new(done) as Box<dyn FnOnce(Image)>))).cast();
         wk!(WKPageDrawPrintedPage(self.page, frame.0.0, PrintInfo::of(paper), number, width, height, sheet_drawn, done));
+    }
+
+    /// Puts printed pages into a PDF in which text is text. A sheet is what is printed on, width and
+    /// height, and the margins around it, from the top clockwise, in points. Of `ranges` each is the
+    /// first page and the last, from 0, and none are all pages. `done` gets nothing if that leaves no
+    /// page. As with `lay_out`, the page stays laid out for paper until `end_printing`. Returns
+    /// false, and calls nobody, with a WebKit that cannot do it.
+    pub fn pdf(&self, frame: &Frame, area: (f64, f64), [top, right, bottom, left]: [f64; 4], ranges: &[(u32, u32)], done: impl FnOnce(Option<Vec<u8>>) + 'static) -> bool {
+        let Some(draw) = newer().draw_pdf else { return false };
+        let numbers: Vec<u32> = ranges.iter().flat_map(|(first, last)| [*first, *last]).collect();
+        let done = Box::into_raw(Box::new(Box::new(done) as Pdf)).cast();
+        // SAFETY: page and frame are alive, WebKit copies the numbers before it returns, and `done` is for `pdf_drawn`.
+        unsafe { draw(self.page, frame.0.0, PrintInfo::of(area), top as f32, right as f32, bottom as f32, left as f32, numbers.as_ptr(), ranges.len(), pdf_drawn, done) };
+        true
     }
 
     pub fn end_printing(&self) {

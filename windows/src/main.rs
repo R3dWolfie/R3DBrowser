@@ -46,6 +46,7 @@ mod palette;
 #[cfg(test)]
 mod page_tests;
 mod passwords;
+mod pdf;
 mod pip;
 mod print;
 mod privacy;

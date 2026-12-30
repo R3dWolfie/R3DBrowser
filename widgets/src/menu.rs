@@ -175,6 +175,7 @@ impl<H: Host> Menu<H> {
         self.action(&main, "Sync", "sync");
         separator(&main);
         self.action(&main, "Print…", "print");
+        self.action(&main, "Save as PDF…", "save-pdf");
         self.action(&main, "Save Page As…", "save-page");
         self.action(&main, "Screenshot of Whole Page", "screenshot");
         // Nothing done in a private window is written to disk.

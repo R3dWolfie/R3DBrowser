@@ -318,6 +318,13 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           cargo test --locked -- --ignored --nocapture pages_are_printed_and_pdfs_shown
+      - name: Test that a page is saved as a PDF with its text
+        # Fails with a WebKit built without our 0067, 0068 and 0069, and says which.
+        working-directory: windows
+        timeout-minutes: 5
+        run: |
+          . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
+          cargo test --locked -- --ignored --nocapture a_page_is_saved_as_a_pdf_with_its_text
       - name: Test that private windows forget
         working-directory: windows
         timeout-minutes: 5

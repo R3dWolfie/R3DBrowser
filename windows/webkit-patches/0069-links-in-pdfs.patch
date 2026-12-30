@@ -1,0 +1,80 @@
+Links in a PDF lead somewhere: to their address, or to the place in the document they name.
+
+WebKit tells whatever a page is drawn on where its links are while it is printed. Only the code for Apple's systems
+listened. Skia has functions for it, which write them into a PDF and do nothing on every other canvas.
+
+diff --git a/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp b/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp
+index 6cc052d..f0c8def 100644
+--- a/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp
++++ b/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp
+@@ -49,7 +49,9 @@
+ #include <cmath>
+ #include <ranges>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <skia/core/SkAnnotation.h>
+ #include <skia/core/SkColorFilter.h>
++#include <skia/core/SkData.h>
+ #include <skia/core/SkImage.h>
+ #include <skia/core/SkPathBuilder.h>
+ #include <skia/core/SkPathEffect.h>
+@@ -64,6 +66,9 @@ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/gpu/ganesh/SkSurfaceGanesh.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+ #include <wtf/MathExtras.h>
++#include <wtf/URL.h>
++#include <wtf/text/CString.h>
++#include <wtf/text/StringView.h>
+ 
+ #if USE(THEME_ADWAITA)
+ #include "Adwaita.h"
+@@ -1351,6 +1356,34 @@ RenderingMode GraphicsContextSkia::renderingMode() const
+     return m_renderingMode;
+ }
+ 
++// Links are made while a page is printed. They end up in a PDF; every other canvas leaves them out.
++static sk_sp<SkData> annotationData(const String& string)
++{
++    auto utf8 = makeUTF8CString(string);
++    // Skia wants the zero at the end, too.
++    auto characters = byteCast<char>(utf8.spanIncludingNullTerminator());
++    return SkData::MakeWithCopy(characters.data(), characters.size());
++}
++
++void GraphicsContextSkia::setURLForRect(const URL& url, const FloatRect& rect)
++{
++    if (!url.isValid() || url.protocolIsJavaScript())
++        return;
++    SkAnnotateRectWithURL(&m_canvas, rect, annotationData(url.string()).get());
++}
++
++void GraphicsContextSkia::setDestinationForRect(const String& name, const FloatRect& rect)
++{
++    if (!name.isEmpty())
++        SkAnnotateLinkToDestination(&m_canvas, rect, annotationData(name).get());
++}
++
++void GraphicsContextSkia::addDestinationAtPoint(const String& name, const FloatPoint& point)
++{
++    if (!name.isEmpty())
++        SkAnnotateNamedDestination(&m_canvas, SkPoint::Make(point.x(), point.y()), annotationData(name).get());
++}
++
+ } // namespace WebCore
+ 
+ #endif // USE(SKIA)
+diff --git a/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.h b/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.h
+index 60eeda8..43df6d1 100644
+--- a/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.h
++++ b/Source/WebCore/platform/graphics/skia/GraphicsContextSkia.h
+@@ -117,6 +117,11 @@ public:
+     IntRect clipBounds() const final;
+     void clipToNativeImage(const NativeImage&, const FloatRect&) final;
+ 
++    void setURLForRect(const URL&, const FloatRect&) final;
++    void setDestinationForRect(const String& name, const FloatRect&) final;
++    void addDestinationAtPoint(const String& name, const FloatPoint&) final;
++    bool supportsInternalLinks() const final { return true; }
++
+     RenderingMode renderingMode() const final;
+ 
+     SkPaint createFillPaint() const;

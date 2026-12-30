@@ -1,0 +1,272 @@
+Printed pages as a PDF whose text is text.
+
+0019 gives a printed page as an image, which is all that a printer needs. A PDF made of images cannot be searched, and
+nothing in it can be selected or copied. WebKitGTK has its pages drawn into a PDF by Skia; the Windows port has the same
+Skia, with its code for PDFs compiled already and used by nothing. Now it is asked in the same way, with
+WKPageDrawPrintedPagesToPDF: all pages, or some ranges of them, in one go, with the size of the sheet and its margins.
+
+The page's process makes the PDF and hands it over in shared memory. That such a message hands on bytes that nobody has
+looked at has to be written down in opaque_ipc_types.tracking.in, or the build stops. The program only writes them to a
+file.
+
+To try it: Save as PDF in the menu, on a page with text, pictures and a coloured background.
+
+diff --git a/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in b/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
+index a067aa2..e039415 100644
+--- a/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
++++ b/Source/WebKit/Scripts/webkit/opaque_ipc_types.tracking.in
+@@ -447,6 +447,7 @@
+ [UnsafeWrapper] std::optional<WebCore::SharedMemory::Handle> {
+     [Legacy] MessageParamReply WebPage.DrawPagesForPrinting data
+     [Legacy] MessageParamReply WebPage.DrawPagesForPrintingDuringDOMPrintOperation data
++    [Legacy] MessageParamReply WebPage.DrawPrintedPagesToPDF data
+     [Legacy] MessageParamReply RemoteMediaResourceLoader.DataReceived remoteData
+     [Legacy] MessageParam RemoteBuffer.Copy data
+     [Legacy] MessageParam RemoteQueue.WriteBuffer data
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index 0cd22fb..bb562a7 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -114,6 +114,7 @@
+ #include <WebCore/SerializedCryptoKeyWrap.h>
+ #include <WebCore/ShareableBitmap.h>
+ #include <WebCore/SharedBuffer.h>
++#include <WebCore/SharedMemory.h>
+ #include <WebCore/WindowFeatures.h>
+ #include <wtf/Borrow.h>
+ #include <wtf/StdLibExtras.h>
+@@ -3033,6 +3034,18 @@ void WKPageDrawPrintedPage(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo prin
+         callback(bitmap ? bitmap->span().data() : nullptr, bitmap ? bitmap->bytesPerRow() : 0, context);
+     });
+ }
++
++void WKPageDrawPrintedPagesToPDF(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo printInfo, float marginTop, float marginRight, float marginBottom, float marginLeft, const uint32_t* ranges, size_t rangeCount, WKPageDrawPrintedPagesToPDFFunction callback, void* context)
++{
++    CRASH_IF_SUSPENDED;
++    auto info = printInfoFromWKPrintInfo(printInfo);
++    info.margin = WebCore::FloatBoxExtent(marginTop, marginRight, marginBottom, marginLeft);
++    Vector<uint32_t> firstAndLast(unsafeMakeSpan(ranges, rangeCount * 2));
++    protect(toImpl(pageRef))->drawPrintedPagesToPDF(*protect(toImpl(frame)), info, firstAndLast, [callback, context](std::optional<WebCore::SharedMemory::Handle>&& handle) {
++        RefPtr memory = handle ? WebCore::SharedMemory::map(WTF::move(*handle), WebCore::SharedMemory::Protection::ReadOnly) : nullptr;
++        callback(memory ? memory->span().data() : nullptr, memory ? memory->size() : 0, context);
++    });
++}
+ #endif
+ 
+ void WKPageBeginPrinting(WKPageRef pageRef, WKFrameRef frame, WKPrintInfo printInfo)
+diff --git a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+index 4adff61..3d693e5 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
++++ b/Source/WebKit/UIProcess/API/C/WKPagePrivate.h
+@@ -89,6 +89,13 @@ WK_EXPORT void WKPageEndPrinting(WKPageRef page);
+ typedef void (*WKPageDrawPrintedPageFunction)(const uint8_t* pixels, uint32_t bytesPerRow, void* functionContext);
+ WK_EXPORT void WKPageDrawPrintedPage(WKPageRef page, WKFrameRef frame, WKPrintInfo printInfo, uint32_t number, uint32_t width, uint32_t height, WKPageDrawPrintedPageFunction callback, void* context);
+ 
++// Windows only. Printed pages as one PDF, with their text as text. A sheet is what the print info says is available and
++// the margins around it, in points, unless the page has margins of its own (@page). The ranges are pairs of numbers, the
++// first page and the last, from 0; pages that are not there are left out, and no ranges are all pages. Null if that
++// leaves none.
++typedef void (*WKPageDrawPrintedPagesToPDFFunction)(const uint8_t* data, size_t size, void* functionContext);
++WK_EXPORT void WKPageDrawPrintedPagesToPDF(WKPageRef page, WKFrameRef frame, WKPrintInfo printInfo, float marginTop, float marginRight, float marginBottom, float marginLeft, const uint32_t* ranges, size_t rangeCount, WKPageDrawPrintedPagesToPDFFunction callback, void* context);
++
+ // Windows only. Whether pages are told that the browser is dark, now and in every process to come.
+ WK_EXPORT void WKPageSetUseDarkAppearance(WKPageRef page, bool useDarkAppearance);
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 5d40c72..dfaefb3 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -20798,6 +20798,13 @@ void WebPageProxy::drawPrintedPage(WebFrameProxy& frame, const PrintInfo& printI
+     m_printingFrameID = frameID;
+     sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPrintedPage(frameID, printInfo, number, imageSize), WTF::move(callback));
+ }
++
++void WebPageProxy::drawPrintedPagesToPDF(WebFrameProxy& frame, const PrintInfo& printInfo, const Vector<uint32_t>& ranges, CompletionHandler<void(std::optional<SharedMemory::Handle>&&)>&& callback)
++{
++    auto frameID = frame.frameID();
++    m_printingFrameID = frameID;
++    sendWithAsyncReplyToProcessContainingFrame(frameID, Messages::WebPage::DrawPrintedPagesToPDF(frameID, printInfo, ranges), WTF::move(callback));
++}
+ #endif
+ 
+ #if PLATFORM(COCOA)
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index e6d2691..327e814 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -2233,6 +2233,7 @@ public:
+     void drawPagesForPrinting(WebFrameProxy&, const PrintInfo&, CompletionHandler<void(std::optional<WebCore::SharedMemoryHandle>&&, WebCore::ResourceError&&)>&&);
+ #elif PLATFORM(WIN)
+     void drawPrintedPage(WebFrameProxy&, const PrintInfo&, uint32_t number, const WebCore::IntSize&, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
++    void drawPrintedPagesToPDF(WebFrameProxy&, const PrintInfo&, const Vector<uint32_t>& ranges, CompletionHandler<void(std::optional<WebCore::SharedMemoryHandle>&&)>&&);
+ #endif
+ 
+     NODELETE const PageLoadState& pageLoadState() const LIFETIME_BOUND;
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index 03229ce..5f4a6ec 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -8160,6 +8160,32 @@ void WebPage::drawPrintedPage(FrameIdentifier frameID, const PrintInfo& printInf
+         return completionHandler(std::nullopt);
+     completionHandler(bitmap->createHandle(SharedMemory::Protection::ReadOnly));
+ }
++
++void WebPage::drawPrintedPagesToPDF(FrameIdentifier frameID, const PrintInfo& printInfo, const Vector<uint32_t>& ranges, CompletionHandler<void(std::optional<SharedMemory::Handle>&&)>&& completionHandler)
++{
++    PrintContextAccessScope scope { *this };
++    beginPrinting(frameID, printInfo);
++    RefPtr printContext = m_printContext;
++    if (!printContext)
++        return completionHandler(std::nullopt);
++
++    Vector<int> pageNumbers;
++    int pageCount = printContext->pageCount();
++    for (int number = 0; number < pageCount; ++number) {
++        bool isWanted = ranges.isEmpty();
++        for (size_t i = 0; i + 1 < ranges.size(); i += 2)
++            isWanted |= ranges[i] <= static_cast<uint32_t>(number) && static_cast<uint32_t>(number) <= ranges[i + 1];
++        if (isWanted)
++            pageNumbers.append(number);
++    }
++    if (pageNumbers.isEmpty())
++        return completionHandler(std::nullopt);
++
++    auto margin = computedPageMargin(*printContext, printInfo);
++    FloatRect pageArea { FloatPoint { margin.left(), margin.top() }, computedPageAreaSize(*printContext, printInfo) };
++    FloatSize paperSize { pageArea.maxX() + margin.right(), pageArea.maxY() + margin.bottom() };
++    completionHandler(pdfOfPrintedPages(*printContext, paperSize, pageArea, pageNumbers));
++}
+ #endif
+ 
+ #if PLATFORM(GTK)
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index dca56fd..931a4c0 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -1631,6 +1631,8 @@ public:
+ 
+ #if PLATFORM(WIN)
+     void drawPrintedPage(WebCore::FrameIdentifier, const PrintInfo&, uint32_t number, const WebCore::IntSize&, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
++    void drawPrintedPagesToPDF(WebCore::FrameIdentifier, const PrintInfo&, const Vector<uint32_t>& ranges, CompletionHandler<void(std::optional<WebCore::SharedMemoryHandle>&&)>&&);
++    static std::optional<WebCore::SharedMemoryHandle> pdfOfPrintedPages(WebCore::PrintContext&, const WebCore::FloatSize& paperSize, const WebCore::FloatRect& pageArea, const Vector<int>& pageNumbers);
+ #endif
+ 
+ #if PLATFORM(GTK)
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+index 13148bf..4dceaf9 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+@@ -586,6 +586,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
+ 
+ #if PLATFORM(WIN)
+     DrawPrintedPage(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo, uint32_t number, WebCore::IntSize imageSize) -> (std::optional<WebCore::ShareableBitmapHandle> image)
++    DrawPrintedPagesToPDF(WebCore::FrameIdentifier frameID, struct WebKit::PrintInfo printInfo, Vector<uint32_t> ranges) -> (std::optional<WebCore::SharedMemory::Handle> data)
+ #endif
+ 
+     DrawToSnapshot(std::optional<WebCore::FloatRect> rect, bool allowTransparentBackground, WebKit::RemoteSnapshotIdentifier snapshotIdentifier) -> (bool success)
+diff --git a/Source/WebKit/WebProcess/WebPage/win/WebPageWin.cpp b/Source/WebKit/WebProcess/WebPage/win/WebPageWin.cpp
+index 506ae38..580e1aa 100644
+--- a/Source/WebKit/WebProcess/WebPage/win/WebPageWin.cpp
++++ b/Source/WebKit/WebProcess/WebPage/win/WebPageWin.cpp
+@@ -33,11 +33,13 @@
+ #include "WebPageProxyMessages.h"
+ #include "WebProcess.h"
+ #include <WebCore/BackForwardController.h>
++#include <WebCore/Document.h>
+ #include <WebCore/Editor.h>
+ #include <WebCore/EventHandler.h>
+ #include <WebCore/EventNames.h>
+ #include <WebCore/FocusController.h>
+ #include <WebCore/FrameDestructionObserverInlines.h>
++#include <WebCore/GraphicsContextSkia.h>
+ #include <WebCore/KeyboardEvent.h>
+ #include <WebCore/LocalFrameInlines.h>
+ #include <WebCore/LocalFrameView.h>
+@@ -46,11 +48,24 @@
+ #include <WebCore/Page.h>
+ #include <WebCore/PlatformKeyboardEvent.h>
+ #include <WebCore/PointerCharacteristics.h>
++#include <WebCore/PrintContext.h>
+ #include <WebCore/Settings.h>
+ #include <WebCore/SharedBuffer.h>
++#include <WebCore/SharedMemory.h>
+ #include <WebCore/UserAgent.h>
+ #include <WebCore/WindowsKeyboardCodes.h>
+ #include <array>
++#include <windows.h>
++
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <skia/core/SkCanvas.h>
++#include <skia/core/SkData.h>
++#include <skia/core/SkPicture.h>
++#include <skia/core/SkPictureRecorder.h>
++#include <skia/core/SkStream.h>
++#include <skia/docs/SkPDFDocument.h>
++#include <skia/docs/SkPDFJpegHelpers.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
+ 
+ namespace WebKit {
+ using namespace WebCore;
+@@ -256,4 +271,62 @@ bool WebPage::handleEditingKeyboardEvent(WebCore::KeyboardEvent& event)
+     return frame->editor().insertText(keyEvent->text(), &event);
+ }
+ 
++static SkPDF::DateTime skiaDateTimeNow()
++{
++    SYSTEMTIME now;
++    ::GetSystemTime(&now);
++    return SkPDF::DateTime {
++        .fTimeZoneMinutes = 0,
++        .fYear = now.wYear,
++        .fMonth = static_cast<uint8_t>(now.wMonth),
++        .fDayOfWeek = static_cast<uint8_t>(now.wDayOfWeek),
++        .fDay = static_cast<uint8_t>(now.wDay),
++        .fHour = static_cast<uint8_t>(now.wHour),
++        .fMinute = static_cast<uint8_t>(now.wMinute),
++        .fSecond = static_cast<uint8_t>(now.wSecond)
++    };
++}
++
++// As WebPrintOperationGtk does it.
++std::optional<SharedMemory::Handle> WebPage::pdfOfPrintedPages(PrintContext& printContext, const FloatSize& paperSize, const FloatRect& pageArea, const Vector<int>& pageNumbers)
++{
++    SkDynamicMemoryWStream stream;
++    SkPDF::Metadata metadata;
++    metadata.fCreation = skiaDateTimeNow();
++    metadata.fModified = metadata.fCreation;
++    metadata.jpegDecoder = SkPDF::JPEG::Decode;
++    metadata.jpegEncoder = SkPDF::JPEG::Encode;
++    if (RefPtr frame = printContext.frame()) {
++        if (RefPtr document = frame->document()) {
++            auto title = makeUTF8CString(document->title());
++            auto titleCharacters = byteCast<char>(title.span());
++            metadata.fTitle = SkString(titleCharacters.data(), titleCharacters.size());
++        }
++    }
++
++    auto pdf = SkPDF::MakeDocument(&stream, metadata);
++    if (!pdf)
++        return std::nullopt;
++    for (int number : pageNumbers) {
++        SkPictureRecorder recorder;
++        auto* pageCanvas = recorder.beginRecording(paperSize.width(), paperSize.height());
++        pageCanvas->translate(pageArea.x(), pageArea.y());
++        {
++            GraphicsContextSkia graphicsContext(*pageCanvas, WebCore::RenderingMode::Unaccelerated, WebCore::RenderingPurpose::Unspecified);
++            printContext.spoolPage(graphicsContext, number, pageArea.width());
++        }
++        auto picture = recorder.finishRecordingAsPicture();
++        auto* canvas = pdf->beginPage(paperSize.width(), paperSize.height());
++        canvas->drawPicture(picture);
++        pdf->endPage();
++    }
++    pdf->close();
++
++    Ref buffer = SharedBuffer::create(stream.detachAsData());
++    RefPtr memory = SharedMemory::copyBuffer(buffer.get());
++    if (!memory)
++        return std::nullopt;
++    return memory->createHandle(SharedMemory::Protection::ReadOnly);
++}
++
+ } // namespace WebKit

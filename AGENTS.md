@@ -118,6 +118,7 @@ each version hands its data directory in. Code that only one version can use sta
 | `widgets/src/prefs.rs`, `prefs_groups.rs` | The settings window with its sidebar and search, its rows, and the groups of the General and Appearance pages that all versions have alike. `prefs::Host` is what they ask of a version |
 | `widgets/src/shortcuts.rs` | The Shortcuts page of the settings |
 | `widgets/src/newtab.rs` | The new tab page: shortcuts to the most used sites. Widgets only, no web process |
+| `widgets/src/pdf.rs`, `core/src/paper.rs` | Save as PDF: the dialog that asks for paper and pages, and reading "1-3, 5". The file is made in `src/browser/pdf.rs` and `windows/src/pdf.rs` |
 | `widgets/src/bookmarks.rs` | The list of all bookmarks |
 | `widgets/src/icons.rs` | The letter that stands in for a site's icon |
 

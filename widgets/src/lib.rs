@@ -12,6 +12,7 @@ pub mod menu;
 pub mod newtab;
 pub mod palette;
 pub mod passkeys;
+pub mod pdf;
 pub mod prefs;
 pub mod prefs_groups;
 pub mod qr;

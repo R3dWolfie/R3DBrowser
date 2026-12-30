@@ -100,6 +100,7 @@ const ACTIONS: &[Action] = &[
     }),
     action("find", &["<Ctrl>f"], |b| b.show_find()),
     action("print", &["<Ctrl>p"], |b| b.print_page()),
+    action("save-pdf", &[], |b| b.save_pdf()),
     action("install-app", &[], |b| b.install_app()),
     action("dark-site", &["<Ctrl><Alt>d"], |b| b.toggle_dark_site()),
     action("sync-now", &[], |b| b.sync_now()),
