@@ -1,0 +1,69 @@
+A page that takes only every second update of the screen gets the next one.
+
+A page stood still after its tab was left and shown again on a busy computer: one picture and no more, scrolling and
+clicks that came to nothing, and the same in every page of that process that was shown again later.
+
+The fault was in 0008. For a moment after it is shown a page still counts as idle, and an idle page takes 30 updates a
+second and leaves out the others. Its request then stays, for the next update. WebKit's own timer went on for that
+long; since 0008 there is one update for each request, so the next one never came. The page had asked already and did
+not ask again. Seen in the memory of such a process: the page's request standing, the monitor without one, its timer
+off, and the last update an odd one. The mouse waited too: WebKit answers its moves with the next picture.
+
+Now updates go on for as long as a page waits for one.
+
+To try it: two tabs of one site, all processors busy, going from one to the other every second. Before this,
+requestAnimationFrame was called once and not again after five or six times.
+
+diff --git a/Source/WebCore/platform/graphics/DisplayRefreshMonitor.cpp b/Source/WebCore/platform/graphics/DisplayRefreshMonitor.cpp
+index 50db895..b109ddd 100644
+--- a/Source/WebCore/platform/graphics/DisplayRefreshMonitor.cpp
++++ b/Source/WebCore/platform/graphics/DisplayRefreshMonitor.cpp
+@@ -126,6 +126,15 @@ void DisplayRefreshMonitor::computeMaxPreferredFramesPerSecond()
+     }
+ }
+ 
++bool DisplayRefreshMonitor::hasWaitingClient() const
++{
++    for (auto& client : m_clients) {
++        if (client->isScheduled())
++            return true;
++    }
++    return false;
++}
++
+ void DisplayRefreshMonitor::clientPreferredFramesPerSecondChanged(DisplayRefreshMonitorClient&)
+ {
+     computeMaxPreferredFramesPerSecond();
+diff --git a/Source/WebCore/platform/graphics/DisplayRefreshMonitor.h b/Source/WebCore/platform/graphics/DisplayRefreshMonitor.h
+index 91bd0aa..7c9eb6e 100644
+--- a/Source/WebCore/platform/graphics/DisplayRefreshMonitor.h
++++ b/Source/WebCore/platform/graphics/DisplayRefreshMonitor.h
+@@ -88,6 +88,9 @@ protected:
+ 
+     WEBCORE_EXPORT void displayDidRefresh(const DisplayUpdate&);
+ 
++    // Whether a client has asked for an update and not had one, as it does not take every update.
++    bool hasWaitingClient() const;
++
+ private:
+     NODELETE bool firedAndReachedMaxUnscheduledFireCount() WTF_REQUIRES_LOCK(m_lock);
+ 
+diff --git a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+index 2f1be77..dd93532 100644
+--- a/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
++++ b/Source/WebCore/platform/graphics/win/DisplayRefreshMonitorWin.cpp
+@@ -59,8 +59,14 @@ void DisplayRefreshMonitorWin::displayLinkCallbackFired()
+     displayLinkFired(m_currentUpdate);
+     m_currentUpdate = m_currentUpdate.nextUpdate();
+ 
++    // A page that takes every second update leaves its request standing when this was the other one, and
++    // does not ask again: without another update it would wait for ever.
++    bool isWaitedFor = hasWaitingClient();
++
+     // It does nothing while the update before is still running, and the request then stays.
+     Locker locker { lock() };
++    if (isWaitedFor)
++        setIsScheduled(true);
+     if (isScheduled())
+         startNotificationMechanism();
+ }

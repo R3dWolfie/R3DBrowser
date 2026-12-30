@@ -875,10 +875,12 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0052`: what sites have kept can be removed for the last hour or day.
 - `0053`: the browser shows calendars, colours and suggestions for the fields of a page. The fields themselves, and other
   things WebKitGTK has on and the Windows port off, are switched on in `windows/src/webkit.rs` (`ON`).
-- `0054`: a page that stood still for good, with every other one of its process, after its tab was left and shown again
-  on a busy computer: a mistake in WebKit's run loop for Windows, still there upstream on 30 December 2026. Clicks were
-  lost with it, as the mouse waits for the page's next picture.
+- `0054`: a timer that is started again just as it goes off no longer holds up those behind it. Found by reading; it has
+  not been seen to happen.
 - `0055`: a page does not count as loading any more when the user chose to stay on it.
+- `0056`: a page could stand still for good after its tab was left and shown again on a busy computer, and clicks were
+  lost with it, as the mouse waits for the page's next picture. The fault was in our own `0008`: a page that takes every
+  second update was left out once and never served again. 0.3.0 has it.
 
 ### The other way: cross-compiled on Linux
 

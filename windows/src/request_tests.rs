@@ -270,15 +270,15 @@ fn downloads_are_kept_and_tried_again() {
 }
 
 /// Tabs that are left and shown again while the computer is busy: their pages still move, and hear
-/// the mouse. One timer of WebKit's could stop all others of a page process for good (patch 0054).
+/// the mouse. A page that takes every second update of the screen could be left without any (patch 0056).
 #[test]
 #[ignore]
 fn pages_go_on_when_the_computer_is_busy() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let (_data, app, browser) = start();
     let site = serve(|path| match path {
-        "/one" => html("<title>One</title><p style='height: 100vh'>One"),
-        _ => html("<title>Two</title><p style='height: 100vh'>Two"),
+        "/one" => html("<title>One</title><p style='height: 100vh'>One<script>const next = () => requestAnimationFrame(next); next()</script>"),
+        _ => html("<title>Two</title><p style='height: 100vh'>Two<script>const next = () => requestAnimationFrame(next); next()</script>"),
     });
     let busy = std::sync::Arc::new(AtomicBool::new(true));
     glib::MainContext::default().block_on(async {
