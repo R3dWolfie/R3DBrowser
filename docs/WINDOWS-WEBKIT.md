@@ -906,10 +906,9 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0066`: the controllers of the PlayStation 4 and 5, through Raw Input, without rumble. The ones of the Switch would take
   more: by cable they send nothing until they are talked to, and by Bluetooth their sticks have to be measured first.
 
-`0063` found that WebKit's own timers (`RunLoop::Timer`) never go off in the browser's process: they are looked at only in
-`RunLoop::run()`, and GTK's loop runs in its place. Messages between threads arrive all the same. What WebKit does there
-after a time (ending processes it keeps for later, telling that a page does not answer) does not happen. A patch that
-uses a timer in the browser's process has to use a window's or a work queue's.
+- `0062`: WebKit's own timers (`RunLoop::Timer`) go off in the browser's process. They are looked at in `RunLoop::run()`, and
+  GTK's loop runs in its place, so none ever had: what WebKit does there after a time (ending processes it keeps for
+  later, telling that a page does not answer, taking back the right to a camera) did not happen.
 
 ### Cameras, microphones and recording
 

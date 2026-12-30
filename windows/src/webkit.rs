@@ -302,6 +302,7 @@ api! {
     WKUserMediaPermissionRequestVideoDeviceUIDs(Ref) -> Ref;
     WKPageRequestStorageAccessConfirmResultListenerCall(Ref, bool);
     WKQueryPermissionResultCallbackCompleteWithPrompt(Ref);
+    WKPageTryClose(Ref) -> bool;
 }
 
 static API: OnceLock<Api> = OnceLock::new();
@@ -2229,6 +2230,12 @@ impl View {
     }
 
     /// What somebody could do from the page's process, and how many pages had no sandbox so far.
+    /// Asks the page whether it may be closed. Whether it may at once. If not, it closes later, also when it never answers.
+    #[cfg(test)]
+    pub fn try_close(&self) -> bool {
+        wk!(WKPageTryClose(self.page))
+    }
+
     #[cfg(test)]
     pub fn trespass(&self, file: &Path) -> (Vec<&'static str>, u32) {
         (sandbox::trespass(wk!(WKPageGetProcessIdentifier(self.page)), file), wk!(WKPageSandboxCountLeftOut()))

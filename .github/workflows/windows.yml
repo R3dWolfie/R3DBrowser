@@ -355,7 +355,7 @@ jobs:
         timeout-minutes: 8
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
-          foreach ($test in "pages_find_controllers", "a_whole_folder_goes_to_a_page", "a_worker_draws_a_canvas") {
+          foreach ($test in "pages_find_controllers", "a_whole_folder_goes_to_a_page", "a_worker_draws_a_canvas", "a_page_that_hangs_can_be_closed") {
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

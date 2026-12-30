@@ -224,3 +224,29 @@ async fn seen(browser: &Browser, x: usize, y: usize) -> [u8; 3] {
     until("there is a picture of the page", || found.get().is_some()).await;
     found.get().unwrap()
 }
+
+/// WebKit's timers in the browser's own process, under GTK's loop (`0062`): the one for a page that is to close and
+/// does not answer.
+#[test]
+#[ignore]
+fn a_page_that_hangs_can_be_closed() {
+    let (_data, app, browser) = start();
+    let site = serve(|_| html("<!doctype html><title>Hangs</title><script>addEventListener('beforeunload', () => {})</script>"));
+    glib::MainContext::default().block_on(async {
+        go(&browser, &site, "Hangs").await;
+        browser.open("", true);
+        until("there are two tabs", || browser.tabs.n_pages() == 2).await;
+        go(&browser, &format!("{site}/second"), "Hangs").await;
+        until_page_says(&browser, "return location.pathname", "/second").await;
+        let view = browser.current().and_then(|tab| tab.view()).unwrap();
+        view.call("const end = performance.now() + 8000; while (performance.now() < end); return ''", &[], |_| {});
+        crate::page_tests::pause(700).await;
+        let asked = std::time::Instant::now();
+        assert!(!view.try_close(), "it is asked, as it has something to say before it goes");
+        until("the page is closed", || browser.tabs.n_pages() == 1).await;
+        println!("ok: closed after {:?}", asked.elapsed());
+        assert!(asked.elapsed() < std::time::Duration::from_secs(4), "only once the page went on");
+        app.quit();
+    });
+    passed("a_page_that_hangs_can_be_closed");
+}

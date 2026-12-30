@@ -1,0 +1,107 @@
+WebKit's timers go off in a program that runs a loop of its own.
+
+RunLoop::run() looks at the timers between two messages, and nothing else does. The processes of pages, of the network and
+of the graphics run it. The browser runs GTK's loop, so that none of the timers in its process has ever gone off: kept
+processes were never ended, a page that does not answer was never noticed, and a page's right to the camera would not
+have ended with its capture (0058). What is sent from one thread to another came all the same, as a message.
+
+Now the window that these messages go to also has a timer of Windows for the next one that is due, as long as run() is
+not on the stack. Every loop hands on its messages.
+
+To try it: with the browser open, let a script run for ever in a page (while (true);). After three seconds WebKit says that
+it does not answer.
+
+diff --git a/Source/WTF/wtf/RunLoop.h b/Source/WTF/wtf/RunLoop.h
+index 2d6e605..422e949 100644
+--- a/Source/WTF/wtf/RunLoop.h
++++ b/Source/WTF/wtf/RunLoop.h
+@@ -350,6 +350,7 @@ private:
+     void dispatchMessage(MSG&);
+     DWORD msTillNextTimer();
+     void fireTimers();
++    void waitForNextTimer();
+     HWND m_runLoopMessageWindow;
+     Deque<TimerBase*> m_timers;
+ 
+diff --git a/Source/WTF/wtf/win/RunLoopWin.cpp b/Source/WTF/wtf/win/RunLoopWin.cpp
+index 684ffef..08ce3d1 100644
+--- a/Source/WTF/wtf/win/RunLoopWin.cpp
++++ b/Source/WTF/wtf/win/RunLoopWin.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <wtf/SetForScope.h>
+ #include <wtf/WindowsExtras.h>
+ 
+ #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+@@ -41,6 +42,11 @@ static const UINT SetTimerMessage = WM_USER + 2;
+ static const UINT FireTimerMessage = WM_USER + 3;
+ static const LPCWSTR kRunLoopMessageWindowClassName = L"RunLoopMessageWindow";
+ 
++// How many times RunLoop::run() is on the stack of this thread. It looks after the timers itself. A program may run a
++// loop of its own instead, as one with GTK does, and then a timer of the message window's has to do it.
++static thread_local unsigned runDepth;
++static constexpr UINT_PTR nextTimerIdentifier = 1;
++
+ LRESULT CALLBACK RunLoop::RunLoopWndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+ {
+     if (RunLoop* runLoop = static_cast<RunLoop*>(getWindowPointer(hWnd, 0)))
+@@ -64,8 +70,15 @@ LRESULT RunLoop::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+         performWork();
+         return 0;
+     case SetTimerMessage:
++        waitForNextTimer();
++        return 0;
++    case WM_TIMER:
++        if (wParam != nextTimerIdentifier)
++            break;
++        fireTimers();
++        waitForNextTimer();
+         return 0;
+-    case FireTimerMessage:
++    case FireTimerMessage: {
+         RunLoop::TimerBase* timer = nullptr;
+         {
+             Locker locker { m_loopLock };
+@@ -74,12 +87,32 @@ LRESULT RunLoop::wndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
+         }
+         if (timer)
+             timer->timerFired();
++        // One that repeats waits for its next time now.
++        waitForNextTimer();
+         return 0;
+     }
++    }
+ 
+     return ::DefWindowProc(hWnd, message, wParam, lParam);
+ }
+ 
++void RunLoop::waitForNextTimer()
++{
++    if (runDepth)
++        return;
++
++    std::optional<Seconds> timeout;
++    {
++        Locker locker { m_loopLock };
++        if (!m_timers.isEmpty())
++            timeout = m_timers.last()->m_nextFireDate - MonotonicTime::now();
++    }
++    if (timeout)
++        ::SetTimer(m_runLoopMessageWindow, nextTimerIdentifier, static_cast<UINT>(std::ceil(std::clamp(*timeout, 0_s, Seconds { 1_h }).milliseconds())), nullptr);
++    else
++        ::KillTimer(m_runLoopMessageWindow, nextTimerIdentifier);
++}
++
+ // Windows counts the time of a wait in steps of 15.6 ms. Since Windows 11 a process without a window
+ // has no say in that any more, and a page's has none. Only such a timer is exact.
+ static void waitForMessages(Seconds timeout)
+@@ -98,6 +131,7 @@ static void waitForMessages(Seconds timeout)
+ void RunLoop::run()
+ {
+     auto& runLoop = RunLoop::currentSingleton();
++    SetForScope isRunning { runDepth, runDepth + 1 };
+     while (true) {
+         runLoop.fireTimers();
+         MSG message;

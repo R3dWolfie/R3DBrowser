@@ -535,9 +535,9 @@ index 182d768..825a713 100644
  
      Platform/IPC/win/ConnectionWin.cpp
 @@ -99,6 +101,7 @@ if (ENABLE_WEB_AUDIO)
- endif ()
  
  list(APPEND WebKit_PRIVATE_INCLUDE_DIRECTORIES
+     "${WEBKIT_DIR}/GPUProcess/win"
 +    "${WEBKIT_DIR}/NetworkProcess/win"
      "${WEBKIT_DIR}/Platform/IPC/win"
      "${WEBKIT_DIR}/Platform/classifier"
