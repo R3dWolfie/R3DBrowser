@@ -33,6 +33,11 @@ pub struct Place {
     pub name: String,
 }
 
+/// Whether a single window can be captured, for which Windows 10 has a way since May 2019. A screen always can.
+fn windows_can_be_captured() -> bool {
+    crate::crash::windows_build() >= 18362
+}
+
 /// The screens, the main one first, and then the windows, the one in front first.
 pub fn places() -> Vec<Place> {
     unsafe extern "system" fn screen(monitor: HMONITOR, _: HDC, _: *mut RECT, found: LPARAM) -> i32 {
@@ -66,7 +71,9 @@ pub fn places() -> Vec<Place> {
     // SAFETY: both only call the function given, with the list given, before they return.
     unsafe {
         EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(screen), (&raw mut screens) as LPARAM);
-        EnumWindows(Some(window), (&raw mut windows) as LPARAM);
+        if windows_can_be_captured() {
+            EnumWindows(Some(window), (&raw mut windows) as LPARAM);
+        }
     }
     screens.sort_by_key(|(main, _)| !main);
     let alone = screens.len() == 1;
@@ -202,8 +209,11 @@ mod tests {
     use super::*;
     use crate::page_tests::{ask_page, button, go, html, passed, pause, serve, start, until, until_page_says};
 
-    /// The whole way with this computer's own screen: the question, the choice, and pictures in the page. Where Windows
-    /// has no screen to give, as on GitHub's machines, only up to there.
+    const GREEN: &str = "window { background: #20c040; }";
+
+    /// The whole way with this computer's own screen, and with a window that lies under the browser's: the question, the
+    /// choice, and in the page what was chosen and nothing else. Where Windows has nothing to give, as on some of GitHub's
+    /// machines, only up to there.
     #[test]
     #[ignore]
     fn a_page_records_what_was_chosen() {
@@ -218,11 +228,28 @@ mod tests {
                 await new Promise((done) => film.onplaying = done);
                 said = 'playing ' + (film.videoWidth > 100 && film.videoHeight > 50);
             }, (why) => said = why.name);
+            // How much of it is the green of the window below, in percent, and what kind of thing the page is told it is.
+            const seen = () => {
+                const small = Object.assign(document.createElement('canvas'), { width: 40, height: 40 }).getContext('2d');
+                small.drawImage(film, 0, 0, 40, 40);
+                const points = small.getImageData(0, 0, 40, 40).data;
+                let green = 0;
+                for (let i = 0; i < points.length; i += 4) green += Math.abs(points[i] - 32) < 25 && Math.abs(points[i + 1] - 192) < 25 && Math.abs(points[i + 2] - 64) < 25;
+                return Math.round(green / 16) + ' ' + stream.getVideoTracks()[0].getSettings().displaySurface;
+            };
             </script>";
         let (_data, app, browser) = start();
         let site = serve(|_| html(PAGE));
         glib::MainContext::default().block_on(async {
             go(&browser, &site, "Screen").await;
+            let only = gtk::Window::builder().title("Only this window").default_width(500).default_height(400).child(&gtk::Label::new(None)).build();
+            let look = gtk::CssProvider::new();
+            look.load_from_string(GREEN);
+            #[allow(deprecated)] // For this one window.
+            only.style_context().add_provider(&look, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+            only.present();
+            pause(500).await;
+            browser.window().present();
             assert_eq!(ask_page(&browser, "return typeof navigator.mediaDevices.getDisplayMedia").await, "function");
             let open = || gtk::Window::list_toplevels().into_iter().filter_map(|window| window.downcast::<adw::Window>().ok()).find(|window| window.is_visible() && button(window, "Share").is_some());
             let ask = async || {
@@ -237,31 +264,48 @@ mod tests {
 
             let all = places();
             println!("to choose from: {:?}", all.iter().map(|place| &place.name).collect::<Vec<_>>());
-            assert!(!all[0].display.window && all.iter().any(|place| place.display.window), "a screen first, and the browser's own window at least");
-            let window = ask().await;
-            let mut tiles = Vec::new();
-            r3dbrowser_widgets::prefs::walk(window.upcast_ref(), &mut |widget| {
-                tiles.extend(widget.downcast_ref::<gtk::ToggleButton>().cloned());
-                true
-            });
-            assert_eq!(tiles.len(), places().len());
-            tiles[0].set_active(true);
-            pause(1500).await; // Long enough for the pictures.
-            button(&window, "Share").unwrap().emit_clicked();
-            for _ in 0..100 {
-                if ask_page(&browser, "return said").await != "NotAllowedError" {
-                    break;
+            assert!(!all[0].display.window, "a screen first");
+            assert_eq!(all.iter().any(|place| place.name == "Only this window"), windows_can_be_captured());
+            for name in ["Whole screen", "Only this window"] {
+                ask_page(&browser, "said = 'asking'; return ''").await;
+                let window = ask().await;
+                let mut tiles = Vec::new();
+                r3dbrowser_widgets::prefs::walk(window.upcast_ref(), &mut |widget| {
+                    tiles.extend(widget.downcast_ref::<gtk::ToggleButton>().cloned());
+                    true
+                });
+                let Some(tile) = tiles.iter().find(|tile| tile.tooltip_text().is_some_and(|text| text == name)) else {
+                    println!("SKIPPED: this Windows cannot give {name}");
+                    window.close();
+                    continue;
+                };
+                tile.set_active(true);
+                pause(1500).await; // Long enough for the pictures.
+                button(&window, "Share").unwrap().emit_clicked();
+                for _ in 0..100 {
+                    if ask_page(&browser, "return said").await != "asking" {
+                        break;
+                    }
+                    pause(100).await;
                 }
-                pause(100).await;
-            }
-            pause(4000).await;
-            let said = ask_page(&browser, "return said").await;
-            println!("the page says: {said}");
-            if said == "playing true" {
+                pause(4000).await;
+                let said = ask_page(&browser, "return said").await;
+                println!("{name}, the page says: {said}");
+                if said != "playing true" {
+                    assert!(said.starts_with("shared ") || said == "ended", "{said}");
+                    println!("SKIPPED: Windows gives no pictures of {name} here");
+                    continue;
+                }
+                let seen = ask_page(&browser, "return seen()").await;
+                println!("green in percent, and what it is: {seen}");
+                let (green, kind) = seen.split_once(' ').unwrap();
+                let green: u32 = green.parse().unwrap();
+                if name == "Whole screen" {
+                    assert!(green < 60 && kind == "monitor", "{seen}");
+                } else {
+                    assert!(green > 60 && kind == "window", "the page sees something that was not chosen: {seen}");
+                }
                 ask_page(&browser, "stream.getTracks().forEach((track) => track.stop()); return ''").await;
-            } else {
-                assert!(said.starts_with("shared Screen 1") || said == "ended", "{said}");
-                println!("SKIPPED: Windows gives no pictures of its screen here");
             }
             app.quit();
         });

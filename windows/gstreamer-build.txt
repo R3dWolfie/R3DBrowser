@@ -7,7 +7,7 @@ gvsbuild, whose recipes name a newer GStreamer, and run the workflow. "build" co
 of one version, with other plugins; the address below is of the newest that is published.
 
 version     1.28.8
-build       3
+build       4
 gvsbuild    2026.10.0 (fcc48112291b113683ac153104d95fd1c57fceb1), https://github.com/wingtk/gvsbuild
 plugins-rs  https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/0.15.3/gst-plugins-rs-0.15.3.tar.gz
 sha256      3d2da3ece81e7964ec37ad4f2efc99dae3d51d65ccafa9ac7c709e247ca30c39 (the AV1 decoder, dav1ddec, is in this one)

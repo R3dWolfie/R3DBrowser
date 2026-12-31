@@ -31,8 +31,11 @@ const PAGE: &str = "<title>Capture</title><video id=film muted autoplay playsinl
         recorder.stop();
         await stopped;
         const film = new Blob(parts, { type: recorder.mimeType }), start = new Uint8Array(await film.slice(0, 4).arrayBuffer());
+        // It says how long it is, which was as long as the computer had been running.
+        const played = Object.assign(document.createElement('video'), { src: URL.createObjectURL(film) });
+        await new Promise((done, fail) => { played.onloadedmetadata = done; played.onerror = () => fail(new Error('it does not play')); });
         // Every WebM file begins with these four bytes.
-        return `${recorder.mimeType.split(';')[0]} ${film.size > 5000 ? 'full' : film.size} ${[...start].map((byte) => byte.toString(16)).join('')}`;
+        return `${recorder.mimeType.split(';')[0]} ${film.size > 5000 ? 'full' : film.size} ${[...start].map((byte) => byte.toString(16)).join('')} ${played.duration < 10 ? 'short' : played.duration}`;
     };
     </script>";
 
@@ -62,7 +65,7 @@ fn pages_see_hear_and_record() {
         until_page_says(&browser, "return String(said.includes('audioinput:named') && said.includes('videoinput:named'))", "true").await;
         for (asked, made) in [("", "video/webm"), ("video/webm;codecs=vp9,opus", "video/webm")] {
             ask_page(&browser, &format!("run(() => record('{asked}')); return ''")).await;
-            until_page_says(&browser, "return said", &format!("{made} full 1a45dfa3")).await;
+            until_page_says(&browser, "return said", &format!("{made} full 1a45dfa3 short")).await;
         }
         ask_page(&browser, "stream.getTracks().forEach((track) => track.stop()); return ''").await;
         until_page_says(&browser, "return stream.getTracks().map((track) => track.readyState).join()", "ended,ended").await;

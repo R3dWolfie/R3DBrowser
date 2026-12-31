@@ -7,6 +7,9 @@ graphics card's takes them there.
 requestVideoFrameCallback() never called back. The player counts its pictures where it hands them to the compositor of GTK and
 WPE, which is not in use here, and with none counted there was never a new one.
 
+A recording said that it is as long as the computer has been running, as its pictures and sounds come with the time of that clock.
+It begins at zero now. WebKitGTK 2.54 has the same fault.
+
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 index 5244ea944..76698f4f2 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
@@ -40,3 +43,19 @@ index 58b1284ba..f9303d4c6 100644
      auto* device = memory->device;
      if (m_queryDevice != device) {
          if (m_query)
+diff --git a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
+index 5ae2bdd3d..e30956b12 100644
+--- a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
+@@ -560,6 +560,11 @@ bool MediaRecorderPrivateBackend::preparePipeline()
+             return;
+         }
+ 
++        // Pictures and sounds come with the time of the computer's clock, which starts with the computer. A recording said that it
++        // is as long as that.
++        if (gstObjectHasProperty(element, "offset-to-zero"_s))
++            g_object_set(element, "offset-to-zero", TRUE, nullptr);
++
+         String elementClass = String::fromLatin1(unsafeSpan(gst_element_get_metadata(element, GST_ELEMENT_METADATA_KLASS)));
+         auto classifiers = elementClass.split('/');
+         if (classifiers.contains("Audio"_s) && classifiers.contains("Codec"_s) && classifiers.contains("Encoder"_s))

@@ -12,8 +12,12 @@ d3d11screencapturesrc takes the pictures, d3d11convert makes them smaller and NV
 points go to the page's process, each picture in shared memory. The page is told "Screen" or "Window", and not what a window is
 called. When it is closed, the track ends.
 
+Where Windows' way to capture one window is missing, or was not built into GStreamer, d3d11screencapturesrc does not know windows
+and takes the main screen: a page saw everything where the user had chosen one window. That was found before any release.
+What is captured is now asked back from the source before it starts, and it does not start if that is not what was chosen.
+
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
-index cc71366ab..cd3eac677 100644
+index cc71366ab..74656e661 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
 @@ -20,14 +20,18 @@
@@ -35,7 +39,7 @@ index cc71366ab..cd3eac677 100644
  
  using namespace WebCore;
  
-@@ -53,10 +57,88 @@ static std::optional<GStreamerCaptureDevice> findDevice(CaptureDevice::DeviceTyp
+@@ -53,10 +57,102 @@ static std::optional<GStreamerCaptureDevice> findDevice(CaptureDevice::DeviceTyp
      return std::nullopt;
  }
  
@@ -88,27 +92,41 @@ index cc71366ab..cd3eac677 100644
 +        makeString("video/x-raw, format=(string)NV12, width=(int)"_s, even(display.size.width()), ", height=(int)"_s, even(display.size.height()), ", framerate=(fraction)[ 1/1, 60/1 ]"_s), true };
 +}
 +
++// Names what is captured. False if the source does not know such things, as it knows no windows where Windows' own way to
++// capture them was not built in or is not there: it would take the main screen then, and that is not what the user chose.
++static bool setDisplay(GstElement* source, const Display& display)
++{
++    if (!source)
++        return false;
++    auto* name = display.window ? "window-handle" : "monitor-handle";
++    auto number = static_cast<guint64>(display.window ? reinterpret_cast<uintptr_t>(display.window) : reinterpret_cast<uintptr_t>(display.monitor));
++    auto* properties = G_OBJECT_GET_CLASS(source);
++    if (!number || !g_object_class_find_property(properties, name) || (display.window && !g_object_class_find_property(properties, "capture-api"))) {
++        WTFLogAlways("A %s cannot be captured here.", display.window ? "window" : "screen");
++        return false;
++    }
++    // A window can only be had by the one way, whatever lies over it. A screen can on every Windows by the other.
++    if (g_object_class_find_property(properties, "capture-api"))
++        gst_util_set_object_arg(G_OBJECT(source), "capture-api", display.window ? "wgc" : "dxgi");
++    guint64 taken = 0;
++    g_object_set(source, name, number, "show-cursor", TRUE, nullptr);
++    g_object_get(source, name, &taken, nullptr);
++    return taken == number;
++}
++
 +// Pictures of a screen or a window, made smaller and turned into NV12 on the graphics card.
 +static GstElement* createDisplaySource(const Display& display)
 +{
 +    auto* source = makeGStreamerElement("d3d11screencapturesrc"_s);
 +    auto* convert = makeGStreamerElement("d3d11convert"_s);
 +    auto* download = makeGStreamerElement("d3d11download"_s);
-+    if (!source || !convert || !download) {
++    if (!setDisplay(source, display) || !convert || !download) {
 +        for (auto* element : { source, convert, download }) {
 +            if (element)
 +                gst_object_unref(gst_object_ref_sink(element));
 +        }
 +        return nullptr;
 +    }
-+    // A window can only be had that way, whatever lies over it. A screen can on every Windows by the other.
-+    gst_util_set_object_arg(G_OBJECT(source), "capture-api", display.window ? "wgc" : "dxgi");
-+    if (display.window)
-+        g_object_set(source, "window-handle", static_cast<guint64>(reinterpret_cast<uintptr_t>(display.window)), nullptr);
-+    else
-+        g_object_set(source, "monitor-handle", static_cast<guint64>(reinterpret_cast<uintptr_t>(display.monitor)), nullptr);
-+    g_object_set(source, "show-cursor", TRUE, nullptr);
-+
 +    auto* bin = gst_bin_new(nullptr);
 +    gst_bin_add_many(GST_BIN_CAST(bin), source, convert, download, nullptr);
 +    gst_element_link_many(source, convert, download, nullptr);
@@ -125,7 +143,7 @@ index cc71366ab..cd3eac677 100644
          if (format.width <= 0 || format.height <= 0 || format.framesPerSecondNumerator < 0 || format.framesPerSecondDenominator <= 0)
              return nullptr;
          caps = adoptGRef(gst_caps_new_simple(format.isJPEG ? "image/jpeg" : "video/x-raw", "width", G_TYPE_INT, format.width, "height", G_TYPE_INT, format.height,
-@@ -76,6 +158,11 @@ static GRefPtr<GstCaps> capsFromFormat(CaptureDevice::DeviceType type, const Rem
+@@ -76,6 +172,11 @@ static GRefPtr<GstCaps> capsFromFormat(CaptureDevice::DeviceType type, const Rem
  
  std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(CaptureDevice::DeviceType type, const String& persistentID)
  {
@@ -137,7 +155,7 @@ index cc71366ab..cd3eac677 100644
      auto device = findDevice(type, persistentID);
      if (!device)
          return std::nullopt;
-@@ -89,17 +176,37 @@ std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(Capture
+@@ -89,17 +190,37 @@ std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(Capture
  RefPtr<GStreamerDeviceCapture> GStreamerDeviceCapture::create(CaptureDevice::DeviceType type, const String& persistentID, const RemoteCaptureFormat& format, DataHandler&& dataHandler, Function<void()>&& endHandler)
  {
      ASSERT(isMainThread());
@@ -182,7 +200,7 @@ index cc71366ab..cd3eac677 100644
      });
      return capture;
  }
-@@ -115,15 +222,14 @@ GStreamerDeviceCapture::~GStreamerDeviceCapture()
+@@ -115,15 +236,14 @@ GStreamerDeviceCapture::~GStreamerDeviceCapture()
      ASSERT(!m_pipeline);
  }
  
@@ -200,7 +218,7 @@ index cc71366ab..cd3eac677 100644
  
      auto* filter = gst_element_factory_make("capsfilter", nullptr);
      g_object_set(filter, "caps", caps, nullptr);
-@@ -170,7 +276,7 @@ void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
+@@ -170,7 +290,7 @@ void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
          if (type == GST_MESSAGE_ERROR) {
              GUniqueOutPtr<GError> error;
              gst_message_parse_error(message, &error.outPtr(), nullptr);
@@ -209,7 +227,7 @@ index cc71366ab..cd3eac677 100644
          }
          gst_message_unref(message);
          if (type == GST_MESSAGE_ERROR || type == GST_MESSAGE_EOS)
-@@ -413,7 +519,7 @@ static GstFlowReturn webkitRemoteCaptureSrcCreate(GstPushSrc* pushSrc, GstBuffer
+@@ -413,7 +533,7 @@ static GstFlowReturn webkitRemoteCaptureSrcCreate(GstPushSrc* pushSrc, GstBuffer
      if (!next) {
          if (!hasEnded)
              return GST_FLOW_FLUSHING;
@@ -218,7 +236,7 @@ index cc71366ab..cd3eac677 100644
          return GST_FLOW_ERROR;
      }
      GStreamerRemoteCaptureClient::shared()->didTake(*identifier);
-@@ -495,7 +601,7 @@ GRefPtr<GstDevice> createRemoteCaptureDevice(CaptureDevice::DeviceType type, con
+@@ -495,7 +615,7 @@ GRefPtr<GstDevice> createRemoteCaptureDevice(CaptureDevice::DeviceType type, con
      if (!caps)
          return nullptr;
      GRefPtr<GstDevice> device = GST_DEVICE_CAST(gObjectNew(WEBKIT_TYPE_REMOTE_CAPTURE_DEVICE, "display-name", makeUTF8CString(description.label),
