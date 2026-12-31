@@ -42,6 +42,17 @@ Memory in software (`scripts/bench-memory.sh`), MB:
 | Ten tabs of five sites | **804** (786 to 812) | 1132 (1128 to 1143) | 1830 (1810 to 1862) |
 | ...70 seconds later | **607** (605 to 607) | 1075 (1051 to 1084) | 1805 (1781 to 1867) |
 
+On Windows 11 in a virtual machine on the same computer, with 6 of its 20 threads and no graphics card, three runs:
+
+| | R3DBrowser | Firefox |
+|---|---|---|
+| Speedometer 3.1 | 22.7 (22.1 to 24.5) | **23.6** (22.8 to 23.7) |
+| JetStream 2.2 | **383** (378 to 385) | 261 (257 to 263) |
+| Cold start, ms | **564** (528 to 583) | 617 (609 to 619) |
+
+There, a page left open that moves a little (Wikipedia has a dot that pulses) keeps two cores busy, where Edge takes
+one hundredth of one: without a graphics card the whole window is drawn again for each step. That is to be fixed.
+
 No other WebKit browser may run while memory is measured: it shares the libraries, and what is shared is split
 between them. An R3DBrowser left open had made ours look about 10% smaller, here and in earlier figures.
 
