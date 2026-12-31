@@ -842,7 +842,8 @@ PDFs are `0018`. WebKit brings PDF.js and shows a PDF with it on Linux; the opti
 that for Windows too, and the patch finds its files, which `build-webkit.py` puts into
 `WebKit.resources/pdfjs`. Printing is `0019`: WebKit lays a page out for paper everywhere, but for Windows it
 had no way to draw the sheets. The browser asks for them one by one, as images of up to 300 dots per inch
-(`windows/src/print.rs`), so text in a PDF that is printed, as with "Microsoft Print to PDF", cannot be selected.
+(`windows/src/print.rs`), so text in a PDF made by a printer, as "Microsoft Print to PDF", cannot be selected: our own window for
+printing (`widgets/src/print.rs`) leaves that one out and offers to save a PDF instead.
 
 Save as PDF makes the file in another way, `0067`: the page's process has Skia draw the printed pages into a PDF, as it
 does for WebKitGTK, and hands the file over in one piece (`windows/src/pdf.rs`). Skia's code for PDFs was in the build
