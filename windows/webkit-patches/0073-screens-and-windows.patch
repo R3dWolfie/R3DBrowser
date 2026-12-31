@@ -17,7 +17,7 @@ and takes the main screen: a page saw everything where the user had chosen one w
 What is captured is now asked back from the source before it starts, and it does not start if that is not what was chosen.
 
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
-index cc71366ab..74656e661 100644
+index cc71366ab..c356db49a 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
 @@ -20,14 +20,18 @@
@@ -143,8 +143,17 @@ index cc71366ab..74656e661 100644
          if (format.width <= 0 || format.height <= 0 || format.framesPerSecondNumerator < 0 || format.framesPerSecondDenominator <= 0)
              return nullptr;
          caps = adoptGRef(gst_caps_new_simple(format.isJPEG ? "image/jpeg" : "video/x-raw", "width", G_TYPE_INT, format.width, "height", G_TYPE_INT, format.height,
-@@ -76,6 +172,11 @@ static GRefPtr<GstCaps> capsFromFormat(CaptureDevice::DeviceType type, const Rem
+@@ -74,8 +170,20 @@ static GRefPtr<GstCaps> capsFromFormat(CaptureDevice::DeviceType type, const Rem
+     return caps;
+ }
  
++// The computer's clock, by which everything here is timed.
++static GstClockTime timeNow()
++{
++    GRefPtr clock = adoptGRef(gst_system_clock_obtain());
++    return gst_clock_get_time(clock.get());
++}
++
  std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(CaptureDevice::DeviceType type, const String& persistentID)
  {
 +    if (CaptureDevice::isVideoScreenShare(type)) {
@@ -155,7 +164,7 @@ index cc71366ab..74656e661 100644
      auto device = findDevice(type, persistentID);
      if (!device)
          return std::nullopt;
-@@ -89,17 +190,37 @@ std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(Capture
+@@ -89,17 +197,50 @@ std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(Capture
  RefPtr<GStreamerDeviceCapture> GStreamerDeviceCapture::create(CaptureDevice::DeviceType type, const String& persistentID, const RemoteCaptureFormat& format, DataHandler&& dataHandler, Function<void()>&& endHandler)
  {
      ASSERT(isMainThread());
@@ -169,11 +178,13 @@ index cc71366ab..74656e661 100644
          return nullptr;
  
 +    Function<GstElement*()> createSource;
++    HWND window = nullptr;
 +    if (CaptureDevice::isVideoScreenShare(type)) {
 +        // The page was told a size, and the window can have got another one since.
 +        auto display = findDisplay(type, persistentID);
 +        if (!display || format.isJPEG || format.format != "NV12"_s || format.width > maximumDisplayWidth || format.height > maximumDisplayHeight)
 +            return nullptr;
++        window = display->window;
 +        createSource = [display = *display] {
 +            return createDisplaySource(display);
 +        };
@@ -195,12 +206,23 @@ index cc71366ab..74656e661 100644
      Ref capture = adoptRef(*new GStreamerDeviceCapture(WTF::move(dataHandler), WTF::move(endHandler)));
 -    captureDevicesQueue().dispatch([capture, device = GRefPtr<GstDevice>(device->device()), caps = WTF::move(caps)] {
 -        capture->startPipeline(device.get(), caps.get());
++    if (window) {
++        capture->m_isWindow = true;
++        // GStreamer tells only one of those that capture the same window that it was closed.
++        capture->m_windowTimer = makeUnique<RunLoop::Timer>(RunLoop::mainSingleton(), "GStreamerDeviceCapture::WindowTimer"_s, [capture = capture.ptr(), window] {
++            if (IsWindow(window))
++                return;
++            capture->m_windowTimer->stop();
++            capture->didEnd();
++        });
++        capture->m_windowTimer->startRepeating(1_s);
++    }
 +    captureDevicesQueue().dispatch([capture, createSource = WTF::move(createSource), caps = WTF::move(caps)] {
 +        capture->startPipeline(createSource, caps.get());
      });
      return capture;
  }
-@@ -115,15 +236,14 @@ GStreamerDeviceCapture::~GStreamerDeviceCapture()
+@@ -115,15 +256,14 @@ GStreamerDeviceCapture::~GStreamerDeviceCapture()
      ASSERT(!m_pipeline);
  }
  
@@ -218,7 +240,22 @@ index cc71366ab..74656e661 100644
  
      auto* filter = gst_element_factory_make("capsfilter", nullptr);
      g_object_set(filter, "caps", caps, nullptr);
-@@ -170,7 +290,7 @@ void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
+@@ -143,8 +283,12 @@ void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
+             if (!buffer || capture.m_isStopped)
+                 return GST_FLOW_OK;
+             GstMappedBuffer mapped(buffer, GST_MAP_READ);
+-            if (mapped)
+-                capture.m_dataHandler(mapped.span<uint8_t>(), GST_BUFFER_PTS(buffer), GST_BUFFER_DURATION(buffer));
++            if (!mapped)
++                return GST_FLOW_OK;
++            // GStreamer's time for a picture of a window is that at which it began to wait for one, and a window that
++            // stands still can let it wait for seconds.
++            auto time = capture.m_isWindow ? timeNow() : GST_BUFFER_PTS(buffer);
++            capture.m_dataHandler(mapped.span<uint8_t>(), time, GST_BUFFER_DURATION(buffer));
+             return GST_FLOW_OK;
+         },
+         // new_event
+@@ -170,7 +314,7 @@ void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
          if (type == GST_MESSAGE_ERROR) {
              GUniqueOutPtr<GError> error;
              gst_message_parse_error(message, &error.outPtr(), nullptr);
@@ -227,7 +264,77 @@ index cc71366ab..74656e661 100644
          }
          gst_message_unref(message);
          if (type == GST_MESSAGE_ERROR || type == GST_MESSAGE_EOS)
-@@ -413,7 +533,7 @@ static GstFlowReturn webkitRemoteCaptureSrcCreate(GstPushSrc* pushSrc, GstBuffer
+@@ -196,6 +340,7 @@ void GStreamerDeviceCapture::didEnd()
+ void GStreamerDeviceCapture::stop()
+ {
+     ASSERT(isMainThread());
++    m_windowTimer = nullptr;
+     if (m_isStopped.exchange(true))
+         return;
+     captureDevicesQueue().dispatch([protectedThis = Ref { *this }] {
+@@ -250,17 +395,42 @@ void GStreamerRemoteCaptureQueue::setFlushing(bool isFlushing)
+     m_condition.notifyOne();
+ }
+ 
+-GRefPtr<GstBuffer> GStreamerRemoteCaptureQueue::take(bool& hasEnded)
++// How long nothing has to come until the last picture of a screen or a window is given again.
++static constexpr Seconds stillPictureInterval = 500_ms;
++
++GRefPtr<GstBuffer> GStreamerRemoteCaptureQueue::take(bool& hasEnded, bool& isAgain)
+ {
+     Locker locker { m_lock };
+-    m_condition.wait(m_lock, [&] {
++    auto isDone = [&] {
+         assertIsHeld(m_lock);
+         return m_isFlushing || m_hasEnded || !m_buffers.isEmpty();
+-    });
++    };
++    if (m_last)
++        isAgain = !m_condition.waitFor(m_lock, stillPictureInterval, isDone);
++    else {
++        isAgain = false;
++        m_condition.wait(m_lock, isDone);
++    }
+     hasEnded = m_hasEnded && !m_isFlushing;
+     if (m_isFlushing || m_hasEnded)
+         return nullptr;
+-    return m_buffers.takeFirst();
++
++    GRefPtr<GstBuffer> buffer;
++    if (isAgain) {
++        // Only the times are its own, what it shows is shared.
++        buffer = adoptGRef(gst_buffer_copy(m_last.get()));
++        GST_BUFFER_PTS(buffer.get()) = timeNow();
++    } else
++        buffer = m_buffers.takeFirst();
++    if (!m_repeats)
++        return buffer;
++
++    // One that was on its way while the last was given again is older than that.
++    if (m_last && GST_BUFFER_PTS(buffer.get()) <= GST_BUFFER_PTS(m_last.get()))
++        GST_BUFFER_PTS(buffer.get()) = GST_BUFFER_PTS(m_last.get()) + GST_MSECOND;
++    GST_BUFFER_DTS(buffer.get()) = GST_BUFFER_PTS(buffer.get());
++    m_last = adoptGRef(gst_buffer_copy(buffer.get()));
++    return buffer;
+ }
+ 
+ static GStreamerRemoteCaptureClient* sharedClient;
+@@ -370,7 +540,7 @@ static gboolean webkitRemoteCaptureSrcSetCaps(GstBaseSrc* base, GstCaps* caps)
+ 
+     stopCapture(src);
+     GST_INFO_OBJECT(src, "Asking the device for %" GST_PTR_FORMAT, caps);
+-    Ref queue = GStreamerRemoteCaptureQueue::create();
++    Ref queue = GStreamerRemoteCaptureQueue::create(src->priv->type);
+     auto identifier = client->start(src->priv->type, src->priv->persistentID, format, queue.copyRef());
+     Locker locker { src->priv->lock };
+     queue->setFlushing(src->priv->isFlushing);
+@@ -409,14 +579,16 @@ static GstFlowReturn webkitRemoteCaptureSrcCreate(GstPushSrc* pushSrc, GstBuffer
+         return GST_FLOW_NOT_NEGOTIATED;
+ 
+     bool hasEnded = false;
+-    auto next = queue->take(hasEnded);
++    bool isAgain = false;
++    auto next = queue->take(hasEnded, isAgain);
      if (!next) {
          if (!hasEnded)
              return GST_FLOW_FLUSHING;
@@ -235,8 +342,13 @@ index cc71366ab..74656e661 100644
 +        GST_ELEMENT_ERROR(src, RESOURCE, READ, ("The device gives nothing any more"), (nullptr));
          return GST_FLOW_ERROR;
      }
-     GStreamerRemoteCaptureClient::shared()->didTake(*identifier);
-@@ -495,7 +615,7 @@ GRefPtr<GstDevice> createRemoteCaptureDevice(CaptureDevice::DeviceType type, con
+-    GStreamerRemoteCaptureClient::shared()->didTake(*identifier);
++    if (!isAgain)
++        GStreamerRemoteCaptureClient::shared()->didTake(*identifier);
+     *buffer = next.leakRef();
+     return GST_FLOW_OK;
+ }
+@@ -495,7 +667,7 @@ GRefPtr<GstDevice> createRemoteCaptureDevice(CaptureDevice::DeviceType type, con
      if (!caps)
          return nullptr;
      GRefPtr<GstDevice> device = GST_DEVICE_CAST(gObjectNew(WEBKIT_TYPE_REMOTE_CAPTURE_DEVICE, "display-name", makeUTF8CString(description.label),
@@ -246,10 +358,18 @@ index cc71366ab..74656e661 100644
      WEBKIT_REMOTE_CAPTURE_DEVICE(device.get())->priv->persistentID = persistentID;
      return device;
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
-index 30fdc8c12..add82b6fa 100644
+index 30fdc8c12..f341ae644 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
-@@ -36,7 +36,7 @@ class SharedMemory;
+@@ -25,6 +25,7 @@
+ #include <wtf/Deque.h>
+ #include <wtf/Function.h>
+ #include <wtf/Lock.h>
++#include <wtf/RunLoop.h>
+ #include <wtf/ThreadSafeRefCounted.h>
+ #include <wtf/WorkQueue.h>
+ #include <wtf/glib/GRefPtr.h>
+@@ -36,7 +37,7 @@ class SharedMemory;
  
  // A page's process is in a sandbox on Windows, from which it can open neither a camera nor a microphone.
  // The graphics process opens them, once the browser has told it that this page may have them, and hands on what
@@ -258,7 +378,7 @@ index 30fdc8c12..add82b6fa 100644
  
  struct RemoteCaptureDescription {
      String label;
-@@ -73,7 +73,7 @@ public:
+@@ -73,34 +74,43 @@ public:
  
  private:
      GStreamerDeviceCapture(DataHandler&&, Function<void()>&&);
@@ -267,6 +387,46 @@ index 30fdc8c12..add82b6fa 100644
      void didEnd();
  
      DataHandler m_dataHandler;
+     Function<void()> m_endHandler;
+     std::atomic<bool> m_isStopped { false };
++    bool m_isWindow { false };
++    std::unique_ptr<RunLoop::Timer> m_windowTimer; // Only on the main thread.
+     GRefPtr<GstElement> m_pipeline; // Only on the queue for devices.
+ };
+ 
+ // In a page's process: what has come from one device and waits for the pipeline.
+ class GStreamerRemoteCaptureQueue final : public ThreadSafeRefCounted<GStreamerRemoteCaptureQueue> {
+ public:
+-    static Ref<GStreamerRemoteCaptureQueue> create() { return adoptRef(*new GStreamerRemoteCaptureQueue); }
++    static Ref<GStreamerRemoteCaptureQueue> create(CaptureDevice::DeviceType type) { return adoptRef(*new GStreamerRemoteCaptureQueue(CaptureDevice::isVideoScreenShare(type))); }
+ 
+     WEBCORE_EXPORT void append(std::span<const uint8_t>, uint64_t time, uint64_t duration);
+     WEBCORE_EXPORT void append(Ref<SharedMemory>&&, uint64_t time, uint64_t duration);
+     WEBCORE_EXPORT void end();
+     void setFlushing(bool);
+-    // Waits for the next one. None if it is flushing, or if nothing comes any more.
+-    GRefPtr<GstBuffer> take(bool& hasEnded);
++    // Waits for the next one. None if it is flushing, or if nothing comes any more. A window that stands still gives no
++    // pictures. Whoever joins a call later has to see it all the same, so the last one is given again from time to time.
++    GRefPtr<GstBuffer> take(bool& hasEnded, bool& isAgain);
+ 
+ private:
+-    GStreamerRemoteCaptureQueue() = default;
++    explicit GStreamerRemoteCaptureQueue(bool repeats)
++        : m_repeats(repeats)
++    {
++    }
++
+     void append(GRefPtr<GstBuffer>&&, uint64_t time, uint64_t duration);
+ 
+     Lock m_lock;
+     Condition m_condition;
+     Deque<GRefPtr<GstBuffer>> m_buffers WTF_GUARDED_BY_LOCK(m_lock);
++    const bool m_repeats;
++    GRefPtr<GstBuffer> m_last WTF_GUARDED_BY_LOCK(m_lock);
+     bool m_isFlushing WTF_GUARDED_BY_LOCK(m_lock) { false };
+     bool m_hasEnded WTF_GUARDED_BY_LOCK(m_lock) { false };
+ };
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
 index 5512f071e..a91bf8b3c 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
