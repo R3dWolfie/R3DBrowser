@@ -12,8 +12,8 @@ gvsbuild    2026.10.0 (fcc48112291b113683ac153104d95fd1c57fceb1), https://github
 plugins-rs  https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/0.15.3/gst-plugins-rs-0.15.3.tar.gz
 sha256      3d2da3ece81e7964ec37ad4f2efc99dae3d51d65ccafa9ac7c709e247ca30c39 (the AV1 decoder, dav1ddec, is in this one)
 
-address     https://github.com/R3dWolfie/R3DBrowser/releases/download/gstreamer-trial-1.28.8-3/gstreamer-win-x86_64-1.28.8-3.zip
-sha256      60c0da9a6cf4f05300fa1db38585ad8700f6a22e19f8f4b1b3e2ec45a21b74cd (a trial, published 30 December 2026 from run 52778811846)
+address     https://github.com/R3dWolfie/R3DBrowser/releases/download/gstreamer-trial-1.28.8-4/gstreamer-win-x86_64-1.28.8-4.zip
+sha256      a0976a9655fc39a77dcd290da1fe5292af11dd8061922df7cc776839361845d0 (a trial, published 31 December 2026 from run 52961990451)
 
 What it is built from, as gvsbuild's recipes at that commit name them and check them:
 
