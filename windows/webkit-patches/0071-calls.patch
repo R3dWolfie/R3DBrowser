@@ -13,6 +13,10 @@ The network process lacked its half of a call: which addresses this computer has
 it made up for a while are preferred), and looking up the name of a call's server, which was an empty function
 in curl's port.
 
+Two ends agreed on everything and then had no address to try. NetworkRTCSharedMonitor collects the list of them and tells the
+pages of another one that nobody ever fills: the same in WebKit's own code on 31 December 2026, where Macs take another
+way. And the names that stand for an address in a page without a camera were not remembered but on Macs and with GLib.
+
 WKPageSetPreferences is new: the browser gives a page calls only on the sites that may have them, as WebKitGTK's settings of a
 view do.
 
@@ -467,6 +471,26 @@ index 7d6642596..34af2f3cb 100644
  };
  
  using DNSResolveQueuePlatform = DNSResolveQueueCurl;
+diff --git a/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp b/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp
+index bd0c9bbe6..14ad00450 100644
+--- a/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp
+@@ -197,8 +197,13 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
+ {
+     auto name = makeString(WTF::UUID::createVersion4(), ".local"_s);
+ 
+-    MDNS_RELEASE_LOG("registerMDNSName not implemented");
+-    completionHandler(name, WebCore::MDNSRegisterError::NotImplemented);
++    // Known in here, for two ends of a call in one browser. Nobody else in the network can look it up: they
++    // find this end by the address it is seen under, or by the real one that a page with a camera gives.
++    m_registeredNames.add(name, ipAddress);
++    m_perDocumentRegisteredNames.ensure(documentIdentifier, [] {
++        return Vector<String>();
++    }).iterator->value.append(name);
++    completionHandler(name, { });
+ }
+ #endif // !USE(GLIB)
+ #endif // ENABLE_MDNS
 diff --git a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
 index 5857430d3..f5249ee40 100644
 --- a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
@@ -635,6 +659,27 @@ index 5857430d3..f5249ee40 100644
  bool NetworkRTCMonitor::isEqual(const RTCNetwork::InterfaceAddress& a, const RTCNetwork::InterfaceAddress& b)
  {
      return a.rtcAddress() == b.rtcAddress();
+diff --git a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
+index bc32a3371..348e9a826 100644
+--- a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
+@@ -134,7 +134,7 @@ void NetworkRTCSharedMonitor::onGatheredNetworks(RTCNetwork::IPAddress&& ipv4, R
+         for (auto& network : m_networkMap.values())
+             network.id = ++m_networkLastIndex;
+     } else {
+-        bool didChange = networkMap.size() != networkMap.size();
++        bool didChange = networkMap.size() != m_networkMap.size();
+         for (auto& keyValue : borrow(networkMap)) {
+             Borrow currentNetworkMap { m_networkMap };
+             auto iterator = currentNetworkMap->find(keyValue.key);
+@@ -167,6 +167,7 @@ void NetworkRTCSharedMonitor::onGatheredNetworks(RTCNetwork::IPAddress&& ipv4, R
+     int preference = std::max(127zu, networkList.size());
+     for (auto& network : networkList)
+         network.preference = preference--;
++    m_networkList = WTF::move(networkList);
+ 
+     m_observers.forEach([this](auto& observer) {
+         Ref { observer }->onNetworksChanged(m_networkList, m_ipv4, m_ipv6);
 diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
 index 8018fd991..38816ca3c 100644
 --- a/Source/WebKit/PlatformWin.cmake
