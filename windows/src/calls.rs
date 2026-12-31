@@ -109,15 +109,47 @@ mod tests {
                 pure = Math.abs(pitch - 440) < 5 && rough < 1.2;
                 last = `${film.videoWidth}x${film.videoHeight} ${[r, g, b]}, ${sound.state} ${pitch} Hz ${rough}`;
             }
+            // A second later it has gone on, and the page was told of each new picture, or of most.
             const played = film.currentTime;
+            let told = 0;
+            const count = () => { told++; film.requestVideoFrameCallback(count); };
+            film.requestVideoFrameCallback(count);
             await wait(1000);
-            const goes = film.currentTime > played;
+            const goes = film.currentTime > played && told > 5;
             // The player is told to let go of both while they still come in.
             a.close();
             b.close();
             sound.close();
             await wait(200);
-            return green && pure && goes ? codec + ' is seen and heard' : `${codec}: ${last} ${goes ? '' : 'stands still'}`;
+            return green && pure && goes ? codec + ' is seen and heard' : `${codec}: ${last} ${goes ? '' : 'stands still, told of ' + told}`;
+        };
+        // As rooms ask for it: a small one with fewer pictures a second among them. The far end is only told that it wants them.
+        const sizes = async (codec) => {
+            const large = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 }), pen = large.getContext('2d');
+            let turn = 0;
+            const paint = setInterval(() => { pen.fillStyle = `hsl(${turn++} 80% 50%)`; pen.fillRect(0, 0, 1280, 720); }, 40);
+            const [a, b] = [new RTCPeerConnection(), new RTCPeerConnection()];
+            a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+            b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+            const sent = a.addTransceiver(large.captureStream(25).getVideoTracks()[0], { direction: 'sendonly', sendEncodings: [
+                { rid: 'q', scaleResolutionDownBy: 4, maxBitrate: 160000, maxFramerate: 15 }, { rid: 'h', scaleResolutionDownBy: 2, maxBitrate: 450000 }, { rid: 'f', maxBitrate: 1200000 }] });
+            const all = RTCRtpSender.getCapabilities('video').codecs, first = (one) => one.mimeType === 'video/' + codec;
+            sent.setCodecPreferences([...all.filter(first), ...all.filter((one) => !first(one))]);
+            await a.setLocalDescription(await a.createOffer());
+            await b.setRemoteDescription(a.localDescription);
+            await b.setLocalDescription(await b.createAnswer());
+            const wants = ['q', 'h', 'f'].map((rid) => `a=rid:${rid} recv\\r\\n`).join('') + 'a=simulcast:recv q;h;f\\r\\n';
+            await a.setRemoteDescription({ type: 'answer', sdp: b.localDescription.sdp + wants });
+            let made = '';
+            for (let tries = 0; tries < 100 && made.split(' ').length < 4; tries++) {
+                await wait(200);
+                const stats = [...(await a.getStats()).values()], out = stats.filter((one) => one.type === 'outbound-rtp' && one.framesEncoded > 2);
+                made = [...new Set(out.map((one) => stats.find((other) => other.id === one.codecId)?.mimeType.slice(6))), ...out.map((one) => one.frameWidth).sort((x, y) => x - y)].join(' ');
+            }
+            clearInterval(paint);
+            a.close();
+            b.close();
+            return made;
         };
         </script>";
 
@@ -207,6 +239,11 @@ mod tests {
                 ask_page(&browser, &format!("window.said = ''; call('{codec}').then((now) => said = now, (why) => said = String(why)); return ''")).await;
                 until_page_says(&browser, "return String(said !== '')", "true").await;
                 assert_eq!(ask_page(&browser, "return said").await, format!("{codec} is seen and heard"));
+            }
+            for codec in ["VP8", "VP9"] {
+                ask_page(&browser, &format!("said = ''; sizes('{codec}').then((now) => said = now, (why) => said = String(why)); return ''")).await;
+                until_page_says(&browser, "return String(said !== '')", "true").await;
+                assert_eq!(ask_page(&browser, "return said").await, format!("{codec} 320 640 1280"));
             }
             app.quit();
         });

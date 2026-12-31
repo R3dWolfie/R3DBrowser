@@ -250,7 +250,7 @@ index 30fdc8c12..add82b6fa 100644
  
      DataHandler m_dataHandler;
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
-index 5512f071e..a0f1ee3b5 100644
+index 5512f071e..25f1d0993 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
 @@ -29,7 +29,9 @@
@@ -316,6 +316,23 @@ index 5512f071e..a0f1ee3b5 100644
      m_capturer->addObserver(*this);
  
      auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
+@@ -301,12 +325,15 @@ const RealtimeMediaSourceSettings& GStreamerVideoCaptureSource::settings()
+ 
+         RealtimeMediaSourceSupportedConstraints supportedConstraints;
+         supportedConstraints.setSupportsDeviceId(true);
+-        supportedConstraints.setSupportsFacingMode(true);
++        supportedConstraints.setSupportsFacingMode(m_deviceType == CaptureDevice::DeviceType::Camera);
++        supportedConstraints.setSupportsDisplaySurface(m_deviceType != CaptureDevice::DeviceType::Camera);
+         supportedConstraints.setSupportsWidth(true);
+         supportedConstraints.setSupportsHeight(true);
+         supportedConstraints.setSupportsAspectRatio(true);
+         supportedConstraints.setSupportsFrameRate(true);
+         settings.setSupportedConstraints(supportedConstraints);
++        if (m_deviceType != CaptureDevice::DeviceType::Camera)
++            settings.setDisplaySurface(m_deviceType == CaptureDevice::DeviceType::Window ? DisplaySurfaceType::Window : DisplaySurfaceType::Monitor);
+ 
+         m_currentSettings = WTF::move(settings);
+     }
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.h
 index 1706f092e..790526e29 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.h

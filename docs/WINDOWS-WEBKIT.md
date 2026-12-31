@@ -915,6 +915,8 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
   which the test `pictures_drawn_in_part_are_whole` reads: set it and visit a few sites after a change to this.
 - `0075`: the clock that WebKit's timers run on was the time of day, held still where that went back. A computer whose time is
   set right after it started could have timers that stand still for hours. It is the performance counter now, as in GStreamer.
+- `0076`: a `<video>` that shows a canvas' stream is seen (its pictures stayed in ordinary memory), and
+  `requestVideoFrameCallback()` calls back.
 
 - `0062`: WebKit's own timers (`RunLoop::Timer`) go off in the browser's process. They are looked at in `RunLoop::run()`, and
   GTK's loop runs in its place, so none ever had: what WebKit does there after a time (ending processes it keeps for

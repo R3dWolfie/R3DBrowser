@@ -36,7 +36,8 @@ gives it what libwebrtc has for that, which also takes away noise and evens out 
 page's process are about to play. Pages can switch it off with the constraint "echoCancellation".
 
 VP8 is made by libwebrtc's own encoder, as VP9 is. Rooms for several people get the picture in several sizes at once, and
-WebKitVideoEncoder makes one.
+WebKitVideoEncoder makes one. SimulcastEncoderAdapter stands before both: at different rates of pictures, or with VP9, it takes
+an encoder for each size. Which modes of scaling each knows is told as well, as pages ask for them.
 
 A page may have more than four AudioContexts, as everywhere else: the limit was for Windows alone, and libraries for calls
 open one for each person. An audio graph also hears when a stream goes on at another sampling rate, as telephones' codecs have.
@@ -860,31 +861,141 @@ index 545f3a94e..439321928 100644
  
      class SuspendableSocketFactory : public webrtc::PacketSocketFactory {
 diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp
-index 273e6f433..9a732b8ef 100644
+index 273e6f433..129941893 100644
 --- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp
 +++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp
-@@ -36,6 +36,7 @@
+@@ -35,14 +35,20 @@
+ #include "VideoEncoderScalabilityMode.h"
  #include "VideoFrameGStreamer.h"
  #include "webrtc/api/make_ref_counted.h"
++#include "webrtc/api/video_codecs/scalability_mode.h"
  #include "webrtc/api/video_codecs/vp9_profile.h"
++#include "webrtc/media/engine/simulcast_encoder_adapter.h"
 +#include "webrtc/modules/video_coding/codecs/vp8/include/vp8.h"
++#include "webrtc/modules/video_coding/codecs/vp8/vp8_scalability.h"
  #include "webrtc/modules/video_coding/codecs/vp9/include/vp9.h"
  #include "webrtc/modules/video_coding/include/video_codec_interface.h"
  #include "webrtc/modules/video_coding/include/video_error_codes.h"
-@@ -298,7 +299,12 @@ std::unique_ptr<webrtc::VideoEncoder> GStreamerVideoEncoderFactory::Create(const
++#include "webrtc/modules/video_coding/svc/scalability_mode_util.h"
+ 
+ #include <gst/video/video.h>
+ #include <wtf/HashMap.h>
+ #include <wtf/Lock.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/StdMap.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/MakeString.h>
+@@ -283,22 +289,44 @@ private:
+     HashMap<int64_t, uint32_t> m_rtpTimestamps;
+ };
+ 
++// What libvpx encodes, by libwebrtc's own hand. LibWebRTCGStreamerVideoEncoder makes one picture, and calls of several
++// people send it in several sizes at once.
++class LibvpxEncoderFactory final : public webrtc::VideoEncoderFactory {
++public:
++    std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const final { return { webrtc::SdpVideoFormat::VP8(), webrtc::SdpVideoFormat::VP9Profile0(), webrtc::SdpVideoFormat::VP9Profile2() }; }
++    std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment& environment, const webrtc::SdpVideoFormat& format) final
++    {
++        if (format.IsSameCodec(webrtc::SdpVideoFormat::VP8()))
++            return webrtc::CreateVp8Encoder(environment);
++        if (format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0()))
++            return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile0 });
++        if (format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile2()))
++            return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile2 });
++        return nullptr;
++    }
++};
++
++static LibvpxEncoderFactory& libvpxEncoderFactory()
++{
++    static LazyNeverDestroyed<LibvpxEncoderFactory> factory;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        factory.construct();
++    });
++    return factory;
++}
++
+ std::unique_ptr<webrtc::VideoEncoder> GStreamerVideoEncoderFactory::Create(const webrtc::Environment& environment, const webrtc::SdpVideoFormat& format)
+ {
+-    // FIXME: vp9enc doesn't support simulcast nor SVC. These shortcomings trigger webrtc/vp9.html
+-    // and webrtc/simulcast-h264.html timeouts and most likely bad UX in WPE/GTK browsers. So for
+-    // now we prefer to use LibWebRTC's VP9 encoders.
+-    if (format == webrtc::SdpVideoFormat::VP9Profile0()) {
+-        GST_INFO("Using VP9 P0 encoder from LibWebRTC.");
+-        return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile0 });
+-    }
+-    if (format == webrtc::SdpVideoFormat::VP9Profile2()) {
+-        GST_INFO("Using VP9 P2 encoder from LibWebRTC.");
+-        return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile2 });
++    // The adapter takes an encoder for each size where one cannot make them all: VP8's not at different rates of
++    // pictures, which is what rooms ask for, and VP9's not at all.
++    for (auto& ours : libvpxEncoderFactory().GetSupportedFormats()) {
++        if (format.IsSameCodec(ours))
++            return makeUniqueWithoutFastMallocCheck<webrtc::SimulcastEncoderAdapter>(environment, &libvpxEncoderFactory(), nullptr, format);
      }
  
      auto formatName = fromStdString(format.name);
 -    if (formatName == "VP8"_s || formatName == "H264"_s)
-+    // libvpx as well, and by libwebrtc's own hand: calls of several people send the picture in several sizes at once,
-+    // each with a rate of its own, and LibWebRTCGStreamerVideoEncoder makes only one.
-+    if (formatName == "VP8"_s)
-+        return webrtc::CreateVp8Encoder(environment);
-+
 +    if (formatName == "H264"_s)
          return makeUnique<LibWebRTCGStreamerVideoEncoder>(formatName, format);
  
      return nullptr;
+@@ -323,21 +351,39 @@ std::vector<webrtc::SdpVideoFormat> GStreamerVideoEncoderFactory::GetSupportedFo
+ 
+     auto& scanner = GStreamerRegistryScanner::singleton();
+     if (scanner.isCodecSupported(GStreamerRegistryScanner::Configuration::Encoding, "vp8"_s))
+-        supportedFormats.push_back(webrtc::SdpVideoFormat::VP8());
++        supportedFormats.push_back(webrtc::SdpVideoFormat(webrtc::SdpVideoFormat::VP8(), webrtc::kVP8SupportedScalabilityModes));
+ 
+     if (scanner.isCodecSupported(GStreamerRegistryScanner::Configuration::Encoding, "avc1"_s)) {
+         for (auto& format : supportedH264Formats())
+             supportedFormats.push_back(WTF::move(format));
+     }
+ 
++    absl::InlinedVector<webrtc::ScalabilityMode, webrtc::kScalabilityModeCount> vp9Modes;
++    for (auto mode : webrtc::kAllScalabilityModes) {
++        if (webrtc::VP9Encoder::SupportsScalabilityMode(mode))
++            vp9Modes.push_back(mode);
++    }
+     if (m_isSupportingVP9Profile0)
+-        supportedFormats.push_back(webrtc::SdpVideoFormat::VP9Profile0());
++        supportedFormats.push_back(webrtc::SdpVideoFormat(webrtc::SdpVideoFormat::VP9Profile0(), vp9Modes));
+     if (m_isSupportingVP9Profile2)
+-        supportedFormats.push_back(webrtc::SdpVideoFormat::VP9Profile2());
++        supportedFormats.push_back(webrtc::SdpVideoFormat(webrtc::SdpVideoFormat::VP9Profile2(), vp9Modes));
+ 
+     return supportedFormats;
+ }
+ 
++webrtc::VideoEncoderFactory::CodecSupport GStreamerVideoEncoderFactory::QueryCodecSupport(const webrtc::SdpVideoFormat& format, std::optional<std::string> scalabilityMode, std::optional<webrtc::Resolution>) const
++{
++    for (auto& supported : GetSupportedFormats()) {
++        if (!format.IsSameCodec(supported))
++            continue;
++        if (!scalabilityMode)
++            return { .is_supported = true };
++        auto mode = webrtc::ScalabilityModeFromString(*scalabilityMode);
++        return { .is_supported = mode && std::ranges::find(supported.scalability_modes, *mode) != supported.scalability_modes.end() };
++    }
++    return { };
++}
++
+ #undef GST_CAT_DEFAULT
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
+index 75d9eb79a..3f9187cb0 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
++++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
+@@ -34,6 +34,7 @@ public:
+     GStreamerVideoEncoderFactory(bool isSupportingVP9Profile0, bool isSupportingVP9Profile2);
+ 
+     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const final;
++    CodecSupport QueryCodecSupport(const webrtc::SdpVideoFormat&, std::optional<std::string>, std::optional<webrtc::Resolution>) const final;
+     std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment&, const webrtc::SdpVideoFormat&) final;
+ 
+ private:
 diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp
 index fd354edc0..187468f59 100644
 --- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp

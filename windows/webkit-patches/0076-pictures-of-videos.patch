@@ -1,0 +1,42 @@
+A video that shows a canvas' stream is seen, and pages are told of each new picture of a video.
+
+GStreamer's converter hands on pictures that are in the format of the screen already. A canvas makes such ones, in ordinary memory,
+and nobody took them to the graphics card: the page could read them, and the screen showed nothing. Asking for the texture as the
+graphics card's takes them there.
+
+requestVideoFrameCallback() never called back. The player counts its pictures where it hands them to the compositor of GTK and
+WPE, which is not in use here, and with none counted there was never a new one.
+
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index 5244ea944..76698f4f2 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -4480,6 +4480,11 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
+             // We're omitting a !previousBuffer assert here because on some embedded platforms the buffer can't be deep copied by flushCurrentBuffer().
+             isDuplicateSample = buffer == previousBuffer ? IsDuplicateSample::Yes : IsDuplicateSample::No;
+         }
++#if USE(GRAPHICS_LAYER_WC)
++        // For requestVideoFrameCallback(), as pushTextureToCompositor() counts them elsewhere.
++        if (isDuplicateSample == IsDuplicateSample::No)
++            ++m_sampleCount;
++#endif
+         // m_videoInfo must describe the video information about m_sample, so update both in tandem.
+         auto* caps = gst_sample_get_caps(sample.get());
+         if (caps && (!m_videoInfo || !m_sample || caps != gst_sample_get_caps(m_sample.get())))
+diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
+index 58b1284ba..f9303d4c6 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
+@@ -102,6 +102,12 @@ void VideoTexturesGStreamer::flush(GstBuffer* buffer)
+     if (!memory)
+         return;
+ 
++    // The converter hands on what is in the right format already, as the pictures of a canvas are. Those were written by
++    // the processor, and only go to the graphics card when it is asked for them.
++    GstMapInfo map;
++    if (gst_memory_map(GST_MEMORY_CAST(memory), &map, static_cast<GstMapFlags>(GST_MAP_READ | GST_MAP_D3D11)))
++        gst_memory_unmap(GST_MEMORY_CAST(memory), &map);
++
+     auto* device = memory->device;
+     if (m_queryDevice != device) {
+         if (m_query)
