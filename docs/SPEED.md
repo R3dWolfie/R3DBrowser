@@ -21,13 +21,26 @@ start test, so its two starts are of two runs.
 | Cold start, ms | **306** (284 to 309) | 317 (314 to 319) | 644 (629 to 645) |
 | Warm start, ms | **76** (68 to 84) | 119 (100 to 137) | 98 (97 to 112) |
 
-Pages that were open before, in software (`scripts/bench-speed.sh pages`), ms:
+Pages on the graphics card (`scripts/bench-speed.sh -g pages`), five runs, ms:
 
 | | R3DBrowser | Chromium | Firefox |
 |---|---|---|---|
-| Wikipedia | 237 (172 to 552) | 173 (172 to 395) | **156** (146 to 180) |
-| GitHub | 199 (189 to 203) | **183** (176 to 186) | 232 (228 to 256) |
-| ArchWiki | 196 (166 to 474) | 165 (162 to 166) | **141** (138 to 180) |
+| Wikipedia, first visit, first seen | **484** (463 to 511) | 504 (500 to 524) | 520 (508 to 547) |
+| GitHub, first visit, first seen | 636 (588 to 1038) | **440** (436 to 880) | 560 (482 to 628) |
+| ArchWiki, first visit, first seen | 594 (537 to 734) | **536** (524 to 624) | 575 (528 to 628) |
+| Wikipedia, first visit, all of it | 1364 (1328 to 1405) | **676** (673 to 758) | 757 (737 to 778) |
+| GitHub, first visit, all of it | 989 (894 to 1813) | **662** (649 to 2034) | 843 (801 to 1001) |
+| ArchWiki, first visit, all of it | 840 (775 to 974) | **672** (618 to 788) | 802 (734 to 864) |
+| Wikipedia again, first seen | **155** (145 to 157) | 172 (170 to 188) | 163 (154 to 169) |
+| GitHub again, first seen | **85** (72 to 113) | 148 (144 to 158) | 208 (58 to 241) |
+| ArchWiki again, first seen | 191 (158 to 202) | **86** (0 to 166) | 136 (132 to 140) |
+| Wikipedia again, all of it | **163** (155 to 166) | 180 (171 to 185) | 184 (180 to 190) |
+| GitHub again, all of it | 269 (232 to 279) | **173** (168 to 178) | 260 (216 to 290) |
+| ArchWiki again, all of it | 221 (199 to 231) | 177 (168 to 183) | **148** (132 to 154) |
+
+On a first visit WebKit has the last small pictures late, Wikipedia's most of all: it fetches those out of sight two at
+a time while a script is still awaited. Without that (`ResourceLoadScheduling` off) all of the article is there after
+980 ms and not 1320, but on a slow line a page is first seen after 1.85 s and not 0.9, so it stays.
 
 Memory on the graphics card (`scripts/bench-memory.sh -g`), MB, with what the card borrows from the computer:
 
