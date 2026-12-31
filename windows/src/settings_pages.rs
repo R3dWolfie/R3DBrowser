@@ -188,6 +188,13 @@ pub fn privacy(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
             let _ = WidgetExt::activate_action(&prefs.window, "win.autoplay", Some(&format!("{:?}", rules[at].1).to_variant()));
         }
     ));
+    let now = crate::calls::CHOICES.iter().position(|rule| rule.1 == host.settings.borrow().calls).unwrap_or_default();
+    let about = "A site that has it can learn this computer's addresses, behind some VPNs too. The lock in the address bar allows them on one site";
+    choice(&sites, "Calls in web pages (WebRTC)", about, &crate::calls::CHOICES.iter().map(|rule| rule.0).collect::<Vec<_>>(), now, clone!(
+        #[weak]
+        host,
+        move |at| host.change(|s| s.calls = crate::calls::CHOICES[at].1)
+    ));
     if let Some(browser) = prefs.browser() {
         sites.add(&crate::page_settings::other_browsers(&browser));
     }

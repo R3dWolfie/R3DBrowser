@@ -18,6 +18,7 @@ mod clipboard_tests;
 mod ask_tests;
 mod covers;
 mod browser;
+mod calls;
 mod containers;
 mod crash;
 mod default_browser;

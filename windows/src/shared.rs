@@ -39,6 +39,8 @@ pub struct Shared {
     pub protection: OnceCell<String>,
     /// What pages were last told: that the browser is dark, and the script that darkens light ones.
     pub dark: RefCell<Option<(bool, Option<String>)>>,
+    /// The scripts that pages were last given to take WebRTC away from them, for ordinary pages and for private ones.
+    pub calls: RefCell<(Option<String>, Option<String>)>,
     /// Crashes are being looked for, or asked about: not again until that is over.
     pub crashes: Cell<bool>,
     /// The printer and paper chosen last.
@@ -118,6 +120,7 @@ impl Shared {
             blocker: OnceCell::new(),
             protection: OnceCell::new(),
             dark: RefCell::default(),
+            calls: RefCell::default(),
             crashes: Cell::default(),
             print_settings: RefCell::default(),
             css,

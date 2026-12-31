@@ -85,6 +85,7 @@ api! {
     WKContextRegisterURLSchemeAsSecure(Ref, Ref);
     WKContextRegisterURLSchemeAsCORSEnabled(Ref, Ref);
     WKPreferencesCreate() -> Ref;
+    WKPreferencesCreateCopy(Ref) -> Ref;
     WKPreferencesSetMediaCapabilitiesEnabled(Ref, bool);
     WKPreferencesSetDeveloperExtrasEnabled(Ref, bool);
     WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(Ref, bool);
@@ -98,6 +99,7 @@ api! {
     WKPageConfigurationSetWebsiteDataStore(Ref, Ref);
     WKPageConfigurationSetContext(Ref, Ref);
     WKPageConfigurationSetPreferences(Ref, Ref);
+    WKPageSetPreferences(Ref, Ref);
     WKPageConfigurationSetUserContentController(Ref, Ref);
     WKPageConfigurationSetURLSchemeHandler(Ref, Ref, extern "C" fn(Ref, Ref, Ref, Ref, Info), Info);
     WKPageConfigurationSetCORSDisablingPatterns(Ref, Ref);
@@ -247,6 +249,7 @@ api! {
     WKWebsitePoliciesSetAutoplayPolicy(Ref, u32);
     WKWebsitePoliciesSetContentBlockersEnabled(Ref, bool);
     WKNavigationResponseCopyResponse(Ref) -> Ref;
+    WKURLResponseCopyURL(Ref) -> Ref;
     WKURLResponseIsAttachment(Ref) -> bool;
     WKURLResponseGetExpectedContentLength(Ref) -> c_longlong;
     WKNavigationResponseCopyFrameInfo(Ref) -> Ref;
@@ -584,6 +587,9 @@ pub trait Events {
     /// The title, address, progress, sound, or what Back and Forward can do has changed.
     fn changed(&self);
     fn started(&self);
+    /// The answer for the page at this address is there, and nothing of it is shown yet. Not for pages that come
+    /// whole from the tab's history.
+    fn answered(&self, _uri: &str) {}
     /// A page has begun to arrive and takes the place of the one before.
     fn arrived(&self);
     /// The page is there with all it asked for.
@@ -711,7 +717,10 @@ const ON: [&str; 28] = [
 
 /// The same the other way round. The screen is captured through a service of Linux desktops: here a page
 /// would ask the user for it and then get nothing.
-const OFF: [&str; 1] = ["ScreenCaptureEnabled"];
+const OFF: [&str; 2] = ["ScreenCaptureEnabled", CALLS];
+
+/// WebRTC, which only the pages get that may make calls: see calls.rs.
+const CALLS: &str = "PeerConnectionEnabled";
 
 /// An address a page is about to go to.
 pub struct Going<'a> {
@@ -1103,11 +1112,16 @@ extern "C" fn decide_action(_: Ref, action: Ref, listener: Ref, _: Ref, info: In
     wk!(WKFramePolicyListenerUseWithPolicies(listener, policies.0));
 }
 
-extern "C" fn decide_response(_: Ref, response: Ref, listener: Ref, _: Ref, _: Info) {
+extern "C" fn decide_response(_: Ref, response: Ref, listener: Ref, _: Ref, info: Info) {
     let frame = Owned(wk!(WKNavigationResponseCopyFrameInfo(response)));
     let details = Owned(wk!(WKNavigationResponseCopyResponse(response)));
-    let unknown_type = wk!(WKFrameInfoGetIsMainFrame(frame.0)) && !wk!(WKNavigationResponseCanShowMIMEType(response));
-    decide(listener, unknown_type || wk!(WKURLResponseIsAttachment(details.0)));
+    let whole_page = wk!(WKFrameInfoGetIsMainFrame(frame.0));
+    let unknown_type = whole_page && !wk!(WKNavigationResponseCanShowMIMEType(response));
+    let download = unknown_type || wk!(WKURLResponseIsAttachment(details.0));
+    if whole_page && !download && let Some(tab) = tab(info) {
+        tab.answered(&url_text(Owned(wk!(WKURLResponseCopyURL(details.0))).0));
+    }
+    decide(listener, download);
 }
 
 fn decide(listener: Ref, download: bool) {
@@ -1475,6 +1489,8 @@ pub struct Scripts<'a> {
     pub reject_cookies: bool,
     /// Darkens light pages, if any are to be.
     pub dark: Option<String>,
+    /// Takes WebRTC away from pages that may not make calls, for ordinary pages and for private ones.
+    pub calls: (Option<String>, Option<String>),
     /// Passkeys for pages: the script for the page's own world, and the one between it and the browser.
     pub passkeys: Option<(&'a str, &'a str)>,
 }
@@ -1636,6 +1652,8 @@ pub struct Engine {
     store: Owned,
     context: Owned,
     preferences: Owned,
+    /// The same with WebRTC, for pages that may make calls.
+    call_preferences: Owned,
     /// The same with cookies and site data that are only ever in memory: for each private window that
     /// is open, by its number.
     private: RefCell<HashMap<u32, Owned>>,
@@ -1692,6 +1710,9 @@ impl Engine {
         wk!(WKPreferencesSetFullScreenEnabled(preferences.0, true));
         wk!(WKPreferencesSetAsynchronousSpellCheckingEnabled(preferences.0, true)); // Typing does not wait for it.
 
+        let call_preferences = Owned(wk!(WKPreferencesCreateCopy(preferences.0)));
+        wk!(WKPreferencesSetBoolValueForKeyForTesting(call_preferences.0, true, string(CALLS).0));
+
         let content = Contents::new_controller();
         let configuration = Self::configure(&store, &context, &preferences, content.0);
         // Private pages do not have it: extensions are not there for them.
@@ -1711,7 +1732,7 @@ impl Engine {
             lists: RefCell::default(),
             extensions: RefCell::default(),
         };
-        Self { configuration, store, context, preferences, private: RefCell::default(), containers: Default::default(), agents: Default::default(), accepted: RefCell::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
+        Self { configuration, store, context, preferences, call_preferences, private: RefCell::default(), containers: Default::default(), agents: Default::default(), accepted: RefCell::default(), contents: Rc::new(contents), own_cookies_only: Cell::new(true) }
     }
 
     fn configure(store: &Owned, context: &Owned, preferences: &Owned, content: Ref) -> Owned {
@@ -1742,14 +1763,25 @@ impl Engine {
     /// Switches one of WebKit's own switches, by its name, for pages that are opened from then on.
     #[cfg(test)]
     pub fn pretend(&self, feature: &str, on: bool) {
-        wk!(WKPreferencesSetBoolValueForKeyForTesting(self.preferences.0, on, string(feature).0));
+        for preferences in [&self.preferences, &self.call_preferences] {
+            wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, on, string(feature).0));
+        }
+    }
+
+    /// Whether the documents that are made in `view` from now on find WebRTC. Those that are there keep what they have.
+    pub fn allow_calls(&self, view: &View, on: bool) {
+        if view.calls.replace(on) != on {
+            wk!(WKPageSetPreferences(view.page, if on { self.call_preferences.0 } else { self.preferences.0 }));
+        }
     }
 
     /// The size of text on pages that choose none, in pixels, and the smallest any page may show:
     /// 0 for no limit. Pages that are open follow.
     pub fn set_font_sizes(&self, size: u32, smallest: u32) {
-        wk!(WKPreferencesSetDefaultFontSize(self.preferences.0, size));
-        wk!(WKPreferencesSetMinimumFontSize(self.preferences.0, smallest));
+        for preferences in [&self.preferences, &self.call_preferences] {
+            wk!(WKPreferencesSetDefaultFontSize(preferences.0, size));
+            wk!(WKPreferencesSetMinimumFontSize(preferences.0, smallest));
+        }
     }
 
     /// Whether cookies of other sites than the one a page is of are refused: those follow people
@@ -1857,14 +1889,14 @@ impl Engine {
             ours.push(Piece::script(&source, AT_DOCUMENT_START, false, Some(consent::WORLD)));
         }
         // Every frame, and before the page's first script: it is looked at before it is drawn.
-        let seeds = |script: Option<std::borrow::Cow<str>>, dark: &Option<String>| {
-            let protection = script.map(|script| Piece::script(&script, AT_DOCUMENT_START, false, None));
+        let seeds = |script: Option<std::borrow::Cow<str>>, dark: &Option<String>, calls: &Option<String>| {
+            let own = [script, calls.as_deref().map(Into::into)].into_iter().flatten().map(|script| Piece::script(&script, AT_DOCUMENT_START, false, None));
             let dark = dark.as_ref().map(|dark| Piece::script(dark, AT_DOCUMENT_START, false, Some(WORLD)));
-            protection.into_iter().chain(dark).collect::<Vec<_>>()
+            own.chain(dark).collect::<Vec<_>>()
         };
-        self.contents.set_seeds(seeds(scripts.protection, &scripts.dark), seeds(scripts.private_protection, &scripts.private_dark));
-        let (of_container, container_dark) = (scripts.container_protection, scripts.dark.clone());
-        self.contents.set_container_seeds(Rc::new(move |id| seeds(of_container(id).map(Into::into), &container_dark)));
+        self.contents.set_seeds(seeds(scripts.protection, &scripts.dark, &scripts.calls.0), seeds(scripts.private_protection, &scripts.private_dark, &scripts.calls.1));
+        let (of_container, container_dark, container_calls) = (scripts.container_protection, scripts.dark.clone(), scripts.calls.0);
+        self.contents.set_container_seeds(Rc::new(move |id| seeds(of_container(id).map(Into::into), &container_dark, &container_calls)));
         if scripts.dark.is_some() || scripts.private_dark.is_some() {
             ours.push(Piece::sheet(r3dbrowser_core::dark::STYLE));
         }
@@ -1964,6 +1996,8 @@ pub struct View {
     id: usize,
     /// A page is on its way or still arriving.
     loading: Cell<bool>,
+    /// It has the preferences with WebRTC.
+    calls: Cell<bool>,
 }
 
 impl View {
@@ -2067,7 +2101,7 @@ impl View {
         wk!(WKViewSetIsInWindow(view.0, true));
         wk!(WKViewSetDragCallback(view.0, dragged, null()));
         wk!(WKViewSetPickerCallback(view.0, picker, info));
-        let this = Rc::new(Self { view, page, id, loading: Cell::default() });
+        let this = Rc::new(Self { view, page, id, loading: Cell::default(), calls: Cell::default() });
         VIEWS.with_borrow_mut(|views| views.insert(id, Rc::downgrade(&this)));
         this
     }
