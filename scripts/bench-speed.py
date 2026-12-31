@@ -114,7 +114,8 @@ def command(extra=()):
 
 
 def chromium_flags():
-    return [f"--user-data-dir={chromium_dir}", "--no-first-run", "--no-default-browser-check", "--disable-gpu",
+    drawing = "--ozone-platform=wayland" if os.environ.get("BENCH_CARD") else "--disable-gpu"
+    return [f"--user-data-dir={chromium_dir}", "--no-first-run", "--no-default-browser-check", drawing,
             "--hide-crash-restore-bubble", "--password-store=basic", "--window-size=1280,900"]
 
 

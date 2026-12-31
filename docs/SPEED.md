@@ -4,6 +4,49 @@ How fast R3DBrowser is beside Firefox and Chromium, how that is measured, what R
 features cost, and what is left to decide. Measured on 18 December 2026 with WebKitGTK 2.54.4,
 Firefox 162 and Chromium 159 on a computer with 20 processor threads.
 
+## Version 0.4.0
+
+What browser.r3dwolfie.com shows, measured on 31 December 2026 with WebKitGTK 2.54.4, Firefox 162.0 and
+Chromium 159.0.8154.58 on the computer below. The browsers took turns. R3DBrowser is the released file, as
+installed. Middle value, with the lowest and highest; the best in each row is bold.
+
+On the graphics card (`scripts/bench-speed.sh -g`), three runs, for Speedometer all runs of that night: 11 of
+R3DBrowser and Firefox, 8 of Chromium. Chromium did not start within two minutes in one of its three runs of the
+start test, so its two starts are of two runs.
+
+| | R3DBrowser | Chromium | Firefox |
+|---|---|---|---|
+| Speedometer 3.1 | 24.3 (23.9 to 24.9) | 25.9 (25.1 to 27.3) | **27.6** (25.6 to 32.5) |
+| JetStream 2.2 | 414 (412 to 416) | **440** (435 to 442) | 304 (303 to 307) |
+| Cold start, ms | **306** (284 to 309) | 317 (314 to 319) | 644 (629 to 645) |
+| Warm start, ms | **76** (68 to 84) | 119 (100 to 137) | 98 (97 to 112) |
+
+Pages that were open before, in software (`scripts/bench-speed.sh pages`), ms:
+
+| | R3DBrowser | Chromium | Firefox |
+|---|---|---|---|
+| Wikipedia | 237 (172 to 552) | 173 (172 to 395) | **156** (146 to 180) |
+| GitHub | 199 (189 to 203) | **183** (176 to 186) | 232 (228 to 256) |
+| ArchWiki | 196 (166 to 474) | 165 (162 to 166) | **141** (138 to 180) |
+
+Memory in software (`scripts/bench-memory.sh`), MB:
+
+| | R3DBrowser | Chromium | Firefox |
+|---|---|---|---|
+| New tab, second start | **204** (179 to 207) | 513 (512 to 519) | 840 (777 to 874) |
+| Wikipedia article | 607 (558 to 611) | **519** (518 to 525) | 871 (840 to 910) |
+| GitHub repository | 647 (604 to 661) | **568** (552 to 575) | 936 (934 to 952) |
+| YouTube | 994 (919 to 1001) | **759** (746 to 779) | 1082 (1051 to 1105) |
+| Claude sign-in | 1205 (1171 to 1259) | **676** (674 to 677) | 1267 (1261 to 1278) |
+| Five tabs of GitHub | 1237 (1203 to 1255) | **880** (872 to 890) | 1342 (1299 to 1363) |
+| Ten tabs of five sites | **804** (786 to 812) | 1132 (1128 to 1143) | 1830 (1810 to 1862) |
+| ...70 seconds later | **607** (605 to 607) | 1075 (1051 to 1084) | 1805 (1781 to 1867) |
+
+No other WebKit browser may run while memory is measured: it shares the libraries, and what is shared is split
+between them. An R3DBrowser left open had made ours look about 10% smaller, here and in earlier figures.
+
+The rest of this page is about 0.1 and 0.2.
+
 ## How It Is Measured
 
 `scripts/bench-speed.sh` runs four tests in each browser, the browsers taking turns, three times
