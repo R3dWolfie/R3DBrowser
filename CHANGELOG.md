@@ -18,6 +18,16 @@ release whose number is higher than its own.
   text that can be selected, now also when it is chosen while printing on Windows, where "Microsoft Print to PDF" got pictures.
 - Linux: files can be dragged onto a page and pasted into it, and whole folders sent to one, as on Windows. Before, the
   site got nothing: WebKitGTK does not pass them on.
+- Windows: video calls in web pages (WebRTC), with the others' voices taken out of what your microphone hears. Only sites for
+  calls find it, such as Google Meet and Discord, and those you allow under the lock; the settings can switch it off
+  completely. On Linux calls wait for WebKitGTK 2.56.
+- Windows: a site can record the screen or a single window. You choose which one, each time, and it sees nothing else.
+- Windows: the Pro Controller of the Switch works in games. Not tried with a real one yet: tell us if yours acts up.
+- Windows: only what changed on a page is drawn. Without a graphics card a small moving thing took more than two processor
+  cores, and takes half of one now.
+- Windows: a video that shows what a page draws itself is no longer black, as with an effect behind your picture in a call.
+  Pages can keep in step with a video, open more than four sound outputs, and make recordings that say how long they are.
+- Windows: a page no longer stands still when the computer's clock is set back.
 
 ## 0.4.0 (31 December 2026)
 

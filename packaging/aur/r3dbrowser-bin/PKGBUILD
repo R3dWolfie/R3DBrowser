@@ -11,7 +11,7 @@ url="https://github.com/R3dWolfie/R3DBrowser"
 license=('MPL-2.0' 'Apache-2.0')
 depends=('webkitgtk-6.0>=2.52' 'libadwaita>=1:1.6' 'gtk4>=1:4.18' 'libsecret' 'libsoup3' 'sqlite'
          'glib2' 'pango' 'cairo' 'graphene' 'libgcc' 'glibc')
-optdepends=('nss: import passwords from Firefox' 'gst-plugins-bad: video calls in web pages')
+optdepends=('nss: import passwords from Firefox' 'gst-plugins-bad: recording in web pages' 'gst-plugins-ugly: recording as MP4')
 provides=("r3dbrowser=$pkgver")
 conflicts=('r3dbrowser')
 # The program is stripped already, and is the file its signature was made for.
