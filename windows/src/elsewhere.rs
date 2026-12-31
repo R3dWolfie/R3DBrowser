@@ -128,7 +128,7 @@ impl Browser {
         };
         let text = match why {
             Why::Protected => format!("{service} plays only in browsers with a licence for its copy protection. {name} has one."),
-            Why::Calls => format!("Calls in web pages do not work well here yet. {name} can make them."),
+            Why::Calls => format!("Calls in web pages are switched off in the settings. {name} can make them."),
         };
         let label = format!("Open in {name}");
         tab.show_panel(PANEL, &format!("Open {service} in {name}?"), &text, vec![(&label, open(false)), ("Always", open(true))]);

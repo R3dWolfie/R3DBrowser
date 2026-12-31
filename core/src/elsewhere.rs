@@ -62,7 +62,7 @@ mod tests {
             assert_eq!(service(&Settings::default(), uri), name.map(|name| (name, Why::Protected)), "{uri}");
         }
         let meet = "https://meet.google.com/abc-defg-hij";
-        assert_eq!(service(&Settings::default(), meet), Some(("Google Meet", Why::Calls)));
+        assert_eq!(service(&Settings { calls: Calls::Off, ..Settings::default() }, meet), Some(("Google Meet", Why::Calls)));
         assert_eq!(service(&Settings { calls: Calls::CallSites, ..Settings::default() }, meet), None);
     }
 }

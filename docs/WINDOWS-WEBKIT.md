@@ -907,15 +907,14 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0074`: the Pro Controller of the Switch, the same way. By cable it sends nothing until it is greeted, so it is written to once.
   Written from what others found out and from Linux's driver, and not tried with a real one: somebody who has it should open
   a page such as hardwaretester.com/gamepad, by cable and by Bluetooth.
-
-- `0075`: the clock that WebKit's timers run on was the time of day, held still where that went back. A computer whose time is
-  set right after it started could have timers that stand still for hours. It is the performance counter now, as in GStreamer.
 - `0072`: a picture of the page is drawn only where it differs from the one before, and not at all where nothing does. The
   compositor drew the whole window for each update, which took two cores where there is no graphics card. Each layer notes
   where it will be and a number made from all it is drawn with (`TextureMapperLayer::drawn`), and `WCScene` compares the
   notes. Layers in space, reflections, backdrops and blurs still have everything drawn, and so has one picture a second.
   `R3D_WHOLE_PICTURES=1` switches it off. `R3D_CHECK_PICTURES=FILE` has the engine compare each picture with a whole one,
   which the test `pictures_drawn_in_part_are_whole` reads: set it and visit a few sites after a change to this.
+- `0075`: the clock that WebKit's timers run on was the time of day, held still where that went back. A computer whose time is
+  set right after it started could have timers that stand still for hours. It is the performance counter now, as in GStreamer.
 
 - `0062`: WebKit's own timers (`RunLoop::Timer`) go off in the browser's process. They are looked at in `RunLoop::run()`, and
   GTK's loop runs in its place, so none ever had: what WebKit does there after a time (ending processes it keeps for

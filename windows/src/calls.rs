@@ -144,9 +144,10 @@ mod tests {
                 println!("{site}{}", title(browser));
                 title(browser).split_once(": ").unwrap().1.to_string()
             };
+            assert_eq!(ends(&browser, &base).await, NONE, "an ordinary site finds nothing");
+            browser.change(|s| s.calls = Calls::Off);
             assert_eq!(ends(&browser, &base).await, NONE, "calls are off");
             browser.change(|s| s.calls = Calls::CallSites);
-            assert_eq!(ends(&browser, &base).await, NONE, "an ordinary site finds nothing");
             // The switch under the lock, for this site alone.
             let (content, popover) = (gtk::Box::default(), gtk::Popover::new());
             let switch = |site: &str| site_row(&browser, &format!("{site}/"), &content, &popover).unwrap();
