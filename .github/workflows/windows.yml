@@ -331,13 +331,13 @@ jobs:
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-      - name: Test cameras, microphones, recording and calls
+      - name: Test cameras, microphones, screens, recording and calls
         if: ${{ !cancelled() }}
         working-directory: windows
         timeout-minutes: 8
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
-          foreach ($test in "pages_see_hear_and_record", "real_devices_are_not_named", "calls_are_found_where_they_are_allowed") {
+          foreach ($test in "pages_see_hear_and_record", "real_devices_are_not_named", "calls_are_found_where_they_are_allowed", "a_page_records_what_was_chosen") {
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

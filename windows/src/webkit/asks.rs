@@ -6,17 +6,41 @@ use r3dbrowser_core::permissions::{InUse, Wish};
 
 // ---- The questions ----
 
+/// A screen or a window, by its number in Windows: that of its `HMONITOR` or its `HWND`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Display {
+    pub number: u64,
+    pub window: bool,
+}
+
+#[derive(PartialEq)]
+enum Said {
+    No,
+    Yes,
+    /// Yes to this one.
+    Share(Display),
+}
+
 /// A page wants something that it may only have if the user says so. Dropped without an answer, it
 /// may not.
 pub struct Asked {
     pub wish: Wish,
-    answer: Option<Box<dyn FnOnce(bool)>>,
+    answer: Option<Box<dyn FnOnce(Said)>>,
 }
 
 impl Asked {
-    pub fn answer(mut self, allow: bool) {
+    pub fn answer(self, allow: bool) {
+        self.say(if allow { Said::Yes } else { Said::No });
+    }
+
+    /// For a page that wants to record the screen.
+    pub fn share(self, display: Display) {
+        self.say(Said::Share(display));
+    }
+
+    fn say(mut self, what: Said) {
         if let Some(answer) = self.answer.take() {
-            answer(allow);
+            answer(what);
         }
     }
 }
@@ -24,12 +48,16 @@ impl Asked {
 impl Drop for Asked {
     fn drop(&mut self) {
         if let Some(answer) = self.answer.take() {
-            answer(false);
+            answer(Said::No);
         }
     }
 }
 
 fn hand_on(info: Info, wish: Wish, answer: impl FnOnce(bool) + 'static) {
+    hand_on_choice(info, wish, move |said| answer(said == Said::Yes));
+}
+
+fn hand_on_choice(info: Info, wish: Wish, answer: impl FnOnce(Said) + 'static) {
     let asked = Asked { wish, answer: Some(Box::new(answer)) };
     if let Some(tab) = tab(info) {
         tab.asks(asked);
@@ -57,6 +85,12 @@ pub(super) extern "C" fn capture(_: Ref, _: Ref, _: Ref, _: Ref, request: Ref, i
     let camera = !screen && wk!(WKUserMediaPermissionRequestRequiresCameraCapture(request));
     let microphone = !screen && wk!(WKUserMediaPermissionRequestRequiresMicrophoneCapture(request));
     let request = Owned::also(request);
+    if screen {
+        return hand_on_choice(info, Wish::Screen, move |said| match said {
+            Said::Share(display) => wk!(WKUserMediaPermissionRequestAllowDisplay(request.get(), display.number, display.window)),
+            _ => wk!(WKUserMediaPermissionRequestDeny(request.get(), DENIED)),
+        });
+    }
     hand_on(info, Wish::capture(camera, microphone), move |allow| {
         if !allow {
             return wk!(WKUserMediaPermissionRequestDeny(request.get(), DENIED));

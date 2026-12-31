@@ -64,8 +64,6 @@ fn pages_see_hear_and_record() {
             ask_page(&browser, &format!("run(() => record('{asked}')); return ''")).await;
             until_page_says(&browser, "return said", &format!("{made} full 1a45dfa3")).await;
         }
-        // There is no recording of the screen, and a page can see that.
-        assert_eq!(ask_page(&browser, "return String('getDisplayMedia' in navigator.mediaDevices)").await, "false");
         ask_page(&browser, "stream.getTracks().forEach((track) => track.stop()); return ''").await;
         until_page_says(&browser, "return stream.getTracks().map((track) => track.readyState).join()", "ended,ended").await;
         app.quit();

@@ -297,6 +297,7 @@ api! {
     WKUInt64Create(u64) -> Ref;
     WKUInt64GetValue(Ref) -> u64;
     WKUserMediaPermissionRequestAllow(Ref, Ref, Ref);
+    WKUserMediaPermissionRequestAllowDisplay(Ref, u64, bool);
     WKUserMediaPermissionRequestDeny(Ref, u32);
     WKUserMediaPermissionRequestRequiresCameraCapture(Ref) -> bool;
     WKUserMediaPermissionRequestRequiresMicrophoneCapture(Ref) -> bool;
@@ -684,7 +685,7 @@ pub trait Events {
 /// By their names in `UnifiedWebPreferences.yaml`: what WebKitGTK has on there and the Windows port off.
 /// Left out are those that need code which is built for neither, or for Linux alone, as scrolling on a thread of its
 /// own does. Whole folders for a site (`0064`) and canvases in workers (`0065`) are on in WebKit itself.
-const ON: [&str; 28] = [
+const ON: [&str; 29] = [
     "EventHandlerDrivenSmoothKeyboardScrollingEnabled", // Space and the arrow keys glide, as the wheel does.
     "TabsToLinks",                                      // The Tab key goes to links too.
     "ShouldPrintBackgrounds",
@@ -713,13 +714,10 @@ const ON: [&str; 28] = [
     "CSSFontVariantEmojiEnabled",
     "CSSTextTransformMathAutoEnabled",
     "MediaDevicesEnabled", // Cameras and microphones, if this WebKit was built with them.
+    "ScreenCaptureEnabled", // Off by itself, as WebKit's Windows has nothing for it but our patch `0073`.
 ];
 
-/// The same the other way round. The screen is captured through a service of Linux desktops: here a page
-/// would ask the user for it and then get nothing.
-const OFF: [&str; 2] = ["ScreenCaptureEnabled", CALLS];
-
-/// WebRTC, which only the pages get that may make calls: see calls.rs.
+/// WebRTC, which is on by itself, and which only the pages get that may make calls: see calls.rs.
 const CALLS: &str = "PeerConnectionEnabled";
 
 /// An address a page is about to go to.
@@ -1701,9 +1699,7 @@ impl Engine {
         for feature in ON {
             wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, true, string(feature).0));
         }
-        for feature in OFF {
-            wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, false, string(feature).0));
-        }
+        wk!(WKPreferencesSetBoolValueForKeyForTesting(preferences.0, false, string(CALLS).0));
         // Every window a page wants comes to `Events::new_page`, which holds back those nobody asked
         // for and says so. Off, WebKit would drop them without a word.
         wk!(WKPreferencesSetJavaScriptCanOpenWindowsAutomatically(preferences.0, true));
