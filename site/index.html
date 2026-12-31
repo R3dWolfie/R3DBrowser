@@ -58,7 +58,20 @@ Windows warns that it does not know the publisher.
 <tr><th scope="row">Load a GitHub repository</th><td>199</td><td class="best">183</td><td>232</td></tr>
 <tr><th scope="row">Load an ArchWiki article</th><td>196</td><td>165</td><td class="best">141</td></tr>
 </tbody></table></div>
-<p>R3DBrowser 0.4.0, Chromium 159 and Firefox 162 on Arch Linux, measured on 31 December 2026 on one PC (Intel i7-12700K, AMD Radeon RX 7900 XTX), taking turns.
+<h2>Speed on Windows</h2>
+<div class="scroll"><table class="numbers">
+<thead><tr><th scope="col">Score, more is better</th><th scope="col">R3DBrowser</th><th scope="col">Firefox</th></tr></thead>
+<tbody>
+<tr><th scope="row">Speedometer 3.1</th><td>22.7</td><td class="best">23.6</td></tr>
+<tr><th scope="row">JetStream 2.2</th><td class="best">383</td><td>261</td></tr>
+</tbody></table></div>
+<div class="scroll"><table class="numbers">
+<thead><tr><th scope="col">Milliseconds, less is better</th><th scope="col">R3DBrowser</th><th scope="col">Firefox</th></tr></thead>
+<tbody>
+<tr><th scope="row">Start</th><td class="best">564</td><td>617</td></tr>
+</tbody></table></div>
+<p>R3DBrowser 0.4.0, Chromium 159 and Firefox 162, measured on 31 December 2026 on one PC (Intel i7-12700K, AMD Radeon RX 7900 XTX), taking turns.
+Linux is Arch Linux. Windows is Windows 11 in a virtual machine on that PC, with 6 of its 20 threads and no graphics card, so its numbers are not to be compared with those of Linux.
 The best in each row is bold. Each number is the middle one of three runs; of two for Chromium's start and links, and of 8 to 11 for Speedometer, where Firefox went from 25.6 to 32.5.
 Memory was measured without a graphics card, 25 seconds after the last page was opened. Loading is for pages that were open before, also without a graphics card.
 <a href="https://github.com/R3dWolfie/R3DBrowser/tree/master/scripts">The scripts</a>,
