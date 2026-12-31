@@ -16,7 +16,8 @@ release whose number is higher than its own.
 - Dark pages: the name of a site that is drawn in dark letters on nothing, as Wikipedia's, can be read.
 - Printing opens the same window on Linux and Windows: a printer or a PDF, the paper, the pages and the copies. A PDF has
   text that can be selected, now also when it is chosen while printing on Windows, where "Microsoft Print to PDF" got pictures.
-- Linux: a whole folder can be sent to a site that asks for one, as on Windows. Before, the site got nothing.
+- Linux: files can be dragged onto a page and pasted into it, and whole folders sent to one, as on Windows. Before, the
+  site got nothing: WebKitGTK does not pass them on.
 
 ## 0.4.0 (31 December 2026)
 
