@@ -182,7 +182,8 @@ fn real_pages_load() {
             }
         });
         for (n, address) in pages.split_whitespace().enumerate() {
-            let mut times = Vec::new();
+            // When a visit's first words or pictures were on the screen, and when all of it was there.
+            let (mut times, mut seen) = (Vec::new(), Vec::new());
             for _ in 0..loads {
                 view.load_uri(address);
                 // The end of the load event, as the page counts it: what the other browsers are asked too.
@@ -198,12 +199,18 @@ fn real_pages_load() {
                 }
                 assert!(took > 0.0, "{address} did not load");
                 times.push(took);
+                let first = "performance.getEntriesByName('first-contentful-paint')[0]?.startTime ?? 0";
+                seen.push(testing::js(&view, first).await.parse::<f64>().unwrap_or(0.0));
                 view.load_uri("about:blank");
                 until("the page to be left", || !view.is_loading() && view.uri().as_deref() == Some("about:blank")).await;
             }
             let mut again = times.split_off(1);
             again.sort_by(f64::total_cmp);
             println!("RESULT page{n}-first-ms {:.0}", times[0]);
+            println!("RESULT page{n}-first-seen-ms {:.0}", seen[0]);
+            let mut seen_again = seen.split_off(1);
+            seen_again.sort_by(f64::total_cmp);
+            println!("RESULT page{n}-again-seen-ms {:.0}", seen_again[seen_again.len() / 2]);
             println!("RESULT page{n}-again-ms {:.0}", again[again.len() / 2]);
         }
         probe.remove();

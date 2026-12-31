@@ -3,7 +3,7 @@
 # How fast a browser is. Tests: speedometer (Speedometer 3.1's score and the ± it gives it),
 # jetstream (JetStream 2.2's score), startup (ms from starting the program to a local page drawn:
 # cold, and warm for a link opened in the browser that is already running) and pages (ms until
-# real pages have loaded: the first visit, and the median of the visits after it; for R3DBrowser
+# real pages have loaded, and until their first words are seen: the first visit, and the median of the visits after it; for R3DBrowser
 # also the longest its own main loop was held up while they loaded).
 # -b names a browser: the path of an R3DBrowser, "firefox" or "chromium". Without it, all three:
 # they take turns, -r times each (3), and the end shows each one's median, lowest and highest.
@@ -49,8 +49,9 @@ measure() {
   if [ "$test" = pages ] && [ "$path" != "$browser" ]; then
     # Its window is drawn without OpenGL here: in software one frame can take a quarter of a
     # second, and the longest hold-up is to be the browser's own. The page loads take as long.
-    GSK_RENDERER=cairo BENCH_PAGES="${pages[*]}" BENCH_LOADS=$number BENCH_DATA=$work/run/data/r3dbrowser PROFILE=$work/run \
-      scripts/headless.sh 900 cargo test --release -- --ignored --exact browser::bench::real_pages_load --nocapture 2> /dev/null
+    [ $display = gpu ] || export GSK_RENDERER=cairo
+    BENCH_PAGES="${pages[*]}" BENCH_LOADS=$number BENCH_DATA=$work/run/data/r3dbrowser PROFILE=$work/run \
+      scripts/$display.sh 900 cargo test --release -- --ignored --exact browser::bench::real_pages_load --nocapture 2> /dev/null
   else
     (cd "$work/cwd" && PROFILE=$work/run "$here/scripts/$display.sh" 2700 python3 "$here/scripts/bench-speed.py" "$path" "$test" "$dir" "$work/run" "$number" "${pages[@]}" 2> "$work/errors") \
       || cat "$work/errors" >&2
