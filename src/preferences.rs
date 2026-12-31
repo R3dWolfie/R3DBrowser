@@ -787,6 +787,16 @@ mod tests {
             assert_eq!(warnings(), ["The text is hard to read on the background"]);
             colours[2].set_rgba(&rgba("#ffcc88"));
 
+            // The font by its name; one that is not on this computer is shown as what stands in for it.
+            let font = all::<gtk::FontDialogButton>(&editor).remove(0);
+            let family = || font.font_desc().and_then(|desc| desc.family()).unwrap_or_default().to_string();
+            font.set_font_desc(&pango::FontDescription::from_string("DejaVu Sans Mono"));
+            assert_eq!((theme().font.as_str(), family().as_str()), ("DejaVu Sans Mono", "DejaVu Sans Mono"));
+            font.set_font_desc(&pango::FontDescription::from_string("No Such Font At All"));
+            assert_eq!(theme().font, "No Such Font At All");
+            assert!(!["", "No Such Font At All"].contains(&family().as_str()), "{}", family());
+            font.set_font_desc(&pango::FontDescription::from_string("Sans"));
+
             // Corners, and rules of the user's own: one that is wrong is told, and not used.
             let scales = all::<gtk::Scale>(&editor);
             scales[1].set_value(0.0);

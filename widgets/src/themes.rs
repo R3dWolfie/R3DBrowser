@@ -593,12 +593,18 @@ fn edit_theme<H: Host>(host: &Rc<H>, frame: &Rc<Frame>, name: &str, changed: &Rc
         .valign(gtk::Align::Center)
         .build();
     let usual = reset_button("The font of R3DBrowser");
+    // What the button was last told to show. Hearing that back, maybe after `syncing`, is no choice.
+    let told: Rc<RefCell<String>> = Rc::default();
     font.connect_font_desc_notify(clone!(
         #[weak]
         editor,
+        #[strong]
+        told,
         move |font| {
             let family = font.font_desc().and_then(|desc| desc.family()).unwrap_or_default().to_string();
-            editor.edit(&|theme| theme.font = family.clone());
+            if family != *told.borrow() {
+                editor.edit(&|theme| theme.font = family.clone());
+            }
         }
     ));
     usual.connect_clicked(clone!(
@@ -614,6 +620,11 @@ fn edit_theme<H: Host>(host: &Rc<H>, frame: &Rc<Frame>, name: &str, changed: &Rc
         move |theme| {
             let mut desc = pango::FontDescription::new();
             desc.set_family(if theme.font.is_empty() { "Sora" } else { &theme.font });
+            // By the name of what is really used: the computer may not have the font. The button
+            // would say "None", and then take the first font there is for the one chosen.
+            let used = font.pango_context().load_font(&desc).and_then(|font| font.describe().family().map(|name| name.to_string()));
+            desc.set_family(used.as_deref().unwrap_or("Sans"));
+            told.replace(desc.family().unwrap_or_default().into());
             font.set_font_desc(&desc);
             usual.set_visible(!theme.font.is_empty());
         }
