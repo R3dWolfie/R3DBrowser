@@ -171,7 +171,7 @@ impl<H: Host> Menu<H> {
         self.submenu(&main, "Tabs", "groups");
         self.action(&main, "Downloads", "downloads");
         self.action(&main, "Passwords", "passwords");
-        self.action(&main, "Extensions and Themes", "extensions");
+        self.action(&main, "Extensions", "extensions");
         self.action(&main, "Sync", "sync");
         separator(&main);
         self.action(&main, "Print…", "print");

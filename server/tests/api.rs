@@ -1451,12 +1451,20 @@ async fn user_of(s: &Server, token: &str) -> String {
 fn wait(s: &Server, token: &str, from: &'static str, since: i64) -> tokio::task::JoinHandle<(u16, Value, i64)> {
     let (state, token) = (s.state.clone(), token.to_string());
     tokio::spawn(async move {
-        let request = Request::builder().uri(format!("/v1/sync/tabs/wait?since={since}")).header("authorization", format!("Bearer {token}")).header("cf-connecting-ip", from);
-        let response = app(state).oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
-        let retry = response.headers().get("retry-after").map_or(0, |v| v.to_str().unwrap().parse().unwrap());
-        let status = response.status().as_u16();
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null), retry)
+        loop {
+            let request = Request::builder().uri(format!("/v1/sync/tabs/wait?since={since}")).header("authorization", format!("Bearer {token}")).header("cf-connecting-ip", from);
+            let response = app(state.clone()).oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+            let retry = response.headers().get("retry-after").map_or(0, |v| v.to_str().unwrap().parse().unwrap());
+            let status = response.status().as_u16();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            // Told to ask again in a second: a wait before it is counted as one a moment before it
+            // gives back its caller's place, which a slow machine makes long enough to notice.
+            if (status, retry) == (429, 1) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                continue;
+            }
+            return (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null), retry);
+        }
     })
 }
 

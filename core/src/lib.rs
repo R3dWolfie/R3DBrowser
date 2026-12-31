@@ -34,6 +34,7 @@ pub mod split;
 pub mod store;
 pub mod summarize;
 pub mod sync;
+pub mod theme;
 pub mod tidy;
 pub mod translate;
 pub mod update;

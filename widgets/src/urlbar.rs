@@ -1069,7 +1069,7 @@ mod tests {
         let host = Rc::new(Window { store, places: Places::new(&file).unwrap(), settings: RefCell::default(), went: RefCell::default() });
 
         let css = gtk::CssProvider::new();
-        css.load_from_string(&host.settings().css(true));
+        css.load_from_string(&host.settings().css(true, file.parent().unwrap()));
         let display = gtk::gdk::Display::default().unwrap();
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         let bar = UrlBar::new();

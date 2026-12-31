@@ -3,6 +3,13 @@
 Notable changes, newest first. Versions are `major.minor.patch`; the updater only installs a
 release whose number is higher than its own.
 
+## Unreleased
+
+- Themes, on Linux and Windows: seven more looks to choose from in the settings under Appearance, and your own: every
+  colour while dark and while light, the font and its size, how round corners are, a picture behind the new tab page,
+  and rules in CSS. The browser changes as you edit, and says when text gets hard to read. A theme can be saved as a
+  file and given away. A theme file can load nothing, and rules that come with one are asked about first.
+
 ## 0.4.0 (31 December 2026)
 
 The Windows version has what the Linux version has. Two things differ: only on Linux can a site record the screen,

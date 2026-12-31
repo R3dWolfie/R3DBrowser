@@ -18,6 +18,8 @@ pub trait Host: 'static {
     fn current_address(self: &Rc<Self>) -> Option<String>;
     /// Where downloads go unless the user is asked.
     fn download_folder(&self) -> PathBuf;
+    /// Where the pictures of the user's themes are.
+    fn theme_pictures(&self) -> PathBuf;
     /// Pages that were as large as pages are without a choice are to stay so. For a version whose
     /// `change` does not see to it.
     fn default_zoom_changed(&self, _old: f64, _new: f64) {}

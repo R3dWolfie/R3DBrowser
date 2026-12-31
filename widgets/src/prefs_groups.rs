@@ -361,7 +361,8 @@ pub fn dark_pages<H: Host>(host: &Rc<H>, page: &adw::PreferencesPage) {
     ));
 }
 
-pub fn accent<H: Host>(host: &Rc<H>, page: &adw::PreferencesPage) {
+/// The accent of a browser without a theme of its own colours. `changed` is called after each change.
+pub fn accent<H: Host>(host: &Rc<H>, page: &adw::PreferencesPage, changed: &Rc<dyn Fn()>) -> adw::PreferencesGroup {
     let group = group(page, "Accent Colour", "");
     let swatches = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).margin_top(10).margin_bottom(10).build();
     let hue = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 359.0, 1.0);
@@ -412,7 +413,10 @@ pub fn accent<H: Host>(host: &Rc<H>, page: &adw::PreferencesPage) {
         buttons,
         #[strong]
         syncing,
+        #[strong]
+        changed,
         move || {
+            changed();
             syncing.set(true);
             let now = host.settings().accent_hue;
             buttons.iter().for_each(|(hue, button)| button.set_active(*hue == now));
@@ -467,6 +471,7 @@ pub fn accent<H: Host>(host: &Rc<H>, page: &adw::PreferencesPage) {
     let custom = adw::ActionRow::builder().title("Any colour").build();
     custom.add_suffix(&hue);
     group.add(&custom);
+    group
 }
 
 /// Font sizes, the text of reader view if this version has one (the smallest and largest it can

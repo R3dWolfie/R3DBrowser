@@ -1,4 +1,5 @@
 //! Everything the user can change, kept in settings.json, and the theme made from it.
+use crate::theme::{self, Theme};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -76,6 +77,10 @@ pub struct Settings {
     pub dark_pages: DarkPages,
     /// The one number the whole R3D palette is built from, as on the R3D website.
     pub accent_hue: u16,
+    /// The name of the theme in use, one of `themes` or of those that come along. Empty for none.
+    pub theme: String,
+    /// The user's own, by name.
+    pub themes: Vec<Theme>,
     pub vertical_tabs: bool,
     /// Width of the tab sidebar, and whether it shows only icons.
     pub sidebar_width: i32,
@@ -205,6 +210,8 @@ impl Default for Settings {
             scheme: Scheme::Dark,
             dark_pages: DarkPages::WithDarkTheme,
             accent_hue: ACCENTS[0].1,
+            theme: String::new(),
+            themes: Vec::new(),
             vertical_tabs: false,
             sidebar_width: 240,
             sidebar_collapsed: false,
@@ -303,30 +310,24 @@ impl Settings {
         std::fs::rename(new, path) // So a crash midway cannot lose the old settings.
     }
 
-    /// The palette as CSS variables: R3D-Renderer-Website's dark inks, R3DPrints' light ones.
-    pub fn css(&self, dark: bool) -> String {
-        format!("{}{}", self.palette(dark), include_str!("style.css"))
+    /// The theme in use.
+    pub fn theme(&self) -> Theme {
+        self.themes.iter().find(|theme| theme.name == self.theme).cloned().or_else(|| theme::ready(&self.theme)).unwrap_or_default()
+    }
+
+    /// The stylesheet of all windows. `pictures` is the profile's folder for the themes' pictures.
+    pub fn css(&self, dark: bool, pictures: &Path) -> String {
+        let theme = self.theme();
+        // A name, not a path: settings.json may have come from elsewhere.
+        let file = Path::new(&theme.picture).file_name().map(|name| pictures.join(name)).filter(|file| file.is_file());
+        let picture = file.and_then(|file| glib::filename_to_uri(file, None).ok());
+        let own = if theme::check_css(&theme.css).is_ok() { theme.css.as_str() } else { "" };
+        format!("{}{}{}{own}\n", theme.palette(dark, self.accent_hue), include_str!("style.css"), theme.shape(picture.as_deref()))
     }
 
     /// The colours alone, for what is styled apart from the windows: reader view.
     pub fn palette(&self, dark: bool) -> String {
-        let hue = self.accent_hue;
-        let colors: &[(&str, &str, &str)] = &[
-            ("red-400", "0.66 0.185", "0.50 0.200"),
-            ("red-500", "0.58 0.190", "0.52 0.205"),
-            ("ink-0", "0.07 0.010", "0.98 0.005"),
-            ("ink-50", "0.10 0.012", "0.96 0.006"),
-            ("ink-100", "0.13 0.013", "0.93 0.007"),
-            ("ink-200", "0.17 0.014", "0.88 0.008"),
-            ("ink-300", "0.24 0.013", "0.82 0.010"),
-            ("ink-500", "0.64 0.008", "0.48 0.010"),
-            ("ink-800", "0.88 0.004", "0.20 0.010"),
-        ];
-        let vars: String = colors
-            .iter()
-            .map(|(name, d, l)| format!("--{name}: oklch({} {hue});\n", if dark { d } else { l }))
-            .collect();
-        format!(":root {{\n{vars}}}\n")
+        self.theme().palette(dark, self.accent_hue)
     }
 }
 
@@ -345,6 +346,23 @@ mod tests {
         settings.keys.insert("new-tab".into(), vec!["<Ctrl>n".into()]);
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
+    }
+
+    #[test]
+    fn a_theme_is_found_by_its_name() {
+        let pictures = Path::new("/nowhere");
+        let mut settings = Settings::default();
+        assert!(settings.css(true, pictures).contains("--ink-0: oklch(0.07 0.010 22);"));
+        settings.theme = "Nord".into();
+        assert!(settings.css(true, pictures).contains("--ink-0: #2e3440;") && settings.css(false, pictures).contains("--ink-0: #eceff4;"));
+        // The user's own comes before one that is named alike, and its rules after all others.
+        settings.themes = vec![Theme { name: "Nord".into(), css: "tab { opacity: 0.5; }".into(), ..Theme::default() }];
+        let css = settings.css(true, pictures);
+        assert!(css.contains("--ink-0: oklch(0.07 0.010 22);") && css.trim_end().ends_with("tab { opacity: 0.5; }"));
+        settings.themes[0].css = "tab { background: url('https://a.test/x.png'); }".into();
+        assert!(!settings.css(true, pictures).contains("a.test"));
+        settings.theme = "Gone".into();
+        assert_eq!(settings.theme(), Theme::default());
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub mod shortcuts;
 pub mod sidebar;
 pub mod sync;
 pub mod tabbar;
+pub mod themes;
 pub mod urlbar;
 pub mod wallet;
 

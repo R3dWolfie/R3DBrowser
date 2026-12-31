@@ -7,6 +7,7 @@ pub use r3dbrowser_core::address::host_of;
 pub use r3dbrowser_widgets::prefs::{Removable, choice, keep, switch};
 use r3dbrowser_widgets::prefs::Frame;
 use r3dbrowser_widgets::prefs_groups as groups;
+use r3dbrowser_widgets::themes;
 use crate::{default_browser, password_manager, privacy, shortcuts};
 use adw::prelude::*;
 use gtk::glib::clone;
@@ -162,6 +163,10 @@ impl r3dbrowser_widgets::prefs::Host for App {
         download_folder(&self.settings.borrow())
     }
 
+    fn theme_pictures(&self) -> PathBuf {
+        self.data_dir.join("themes")
+    }
+
     fn default_zoom_changed(&self, old: f64, new: f64) {
         for window in self.windows.borrow().iter() {
             window.default_zoom_changed(old, new);
@@ -310,8 +315,8 @@ fn appearance(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
     let app = &prefs.app;
     let page = adw::PreferencesPage::new();
     groups::theme(app, &page);
+    themes::groups(app, &prefs.frame, &page);
     groups::dark_pages(app, &page);
-    groups::accent(app, &page);
 
     let group = prefs.group(&page, "Layout", "");
     group.add(&switch(app, "Vertical tabs", "Tabs in a list at the side instead of a strip on top", |s| s.vertical_tabs, |s, on| s.vertical_tabs = on));
@@ -705,6 +710,140 @@ mod tests {
 
             prefs.window.close();
             assert!(OPEN.with(|open| open.borrow().is_none()));
+        });
+    }
+
+    /// Every widget of a kind in a window, in the order they are there.
+    fn all<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
+        let mut found = Vec::new();
+        walk(root.upcast_ref(), &mut |widget| {
+            found.extend(widget.clone().downcast::<T>().ok());
+            true
+        });
+        found
+    }
+
+    fn button(root: &impl IsA<gtk::Widget>, label: &str) -> gtk::Button {
+        all::<gtk::Button>(root).into_iter().find(|b| b.label().is_some_and(|l| l == label)).unwrap_or_else(|| panic!("no button {label}"))
+    }
+
+    /// `scripts/headless.sh 180 cargo test themes_are -- --ignored`, with SHOTS=directory for pictures.
+    #[gtk::test]
+    #[ignore]
+    fn themes_are_chosen_made_and_undone() {
+        use crate::testing::{app, pause, shot, until};
+        use r3dbrowser_core::theme::{Colour, READY, Theme};
+        glib::MainContext::default().block_on(async {
+            let data = tempfile::tempdir().unwrap();
+            let app = app(data.path()).await;
+            let browser = app.front();
+            // What the text of the browser's window is drawn in: the colour has reached the widgets.
+            let text = || {
+                let c = browser.window.color();
+                Colour([c.red(), c.green(), c.blue()].map(|part| (part * 255.0).round() as u8))
+            };
+            let prefs = open(&browser, "appearance");
+            let page = prefs.stack.child_by_name("appearance").unwrap();
+            let tile = |name: &str| all::<gtk::ToggleButton>(&page).into_iter().find(|b| b.tooltip_text().is_some_and(|t| t == name)).unwrap_or_else(|| panic!("no theme {name}"));
+            for (name, dark, _) in READY.into_iter().skip(1) {
+                tile(name).set_active(true);
+                assert_eq!(app.settings.borrow().theme, name);
+                until("the colours of a theme", || Some(text()) == dark.text).await;
+                shot(&format!("theme-{}", name.replace(' ', "-").to_lowercase())).await;
+            }
+            assert!(!all::<gtk::Scale>(&page).iter().any(|scale| scale.has_css_class("hue") && scale.is_mapped()), "a theme with an accent hides the slider for it");
+
+            // A file someone gave away, with a picture for the new tab page.
+            let given = Theme { name: "Gift".into(), ..r3dbrowser_core::theme::ready("Gruvbox").unwrap() }.export(Some(include_bytes!("../docs/screenshot.png"))).unwrap();
+            let (mut theme, picture) = Theme::import(&given).unwrap();
+            theme.picture = r3dbrowser_core::theme::keep_picture(&data.path().join("themes"), &picture.unwrap()).unwrap();
+            app.change(|s| {
+                s.themes.push(theme.clone());
+                s.theme = "Gift".into();
+            });
+            prefs.window.set_visible(false);
+            shot("theme-picture").await;
+            prefs.window.present();
+            app.change(|s| (s.theme, s.themes) = (String::new(), Vec::new()));
+
+            // One of the ready ones is copied before it is changed.
+            tile("Nord").set_active(true);
+            button(&page, "Customise…").emit_clicked();
+            assert_eq!(app.settings.borrow().theme, "My Nord");
+            let editor = gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().is_some_and(|t| t == "Edit Theme")).expect("the editor");
+            let theme = || app.settings.borrow().theme();
+            let colours = all::<gtk::ColorDialogButton>(&editor);
+            assert_eq!(colours.len(), 7);
+            let rgba = |hex: &str| gtk::gdk::RGBA::parse(hex).unwrap();
+            assert_eq!(colours[2].rgba(), rgba("#eceff4"), "the editor shows the theme's text");
+            colours[2].set_rgba(&rgba("#ffcc88"));
+            until("the text in its new colour", || text() == Colour([0xff, 0xcc, 0x88])).await;
+            assert_eq!(theme().dark.text, Colour::parse("#ffcc88"));
+            assert_eq!(theme().light, r3dbrowser_core::theme::ready("Nord").unwrap().light, "the other set stays");
+            let warnings = || all::<gtk::Label>(&editor).into_iter().filter(|l| l.has_css_class("warning") && l.is_visible()).map(|l| l.label().to_string()).collect::<Vec<_>>();
+            assert_eq!(warnings(), Vec::<String>::new());
+            shot("theme-editor").await;
+            colours[2].set_rgba(&rgba("#303540"));
+            assert_eq!(warnings(), ["The text is hard to read on the background"]);
+            colours[2].set_rgba(&rgba("#ffcc88"));
+
+            // The font by its name; one that is not on this computer is shown as what stands in for it.
+            let font = all::<gtk::FontDialogButton>(&editor).remove(0);
+            let family = || font.font_desc().and_then(|desc| desc.family()).unwrap_or_default().to_string();
+            let named = |name: &str| {
+                let mut desc = pango::FontDescription::new();
+                desc.set_family(name);
+                desc
+            };
+            // Any font that is there under its own name, and is not the one in use.
+            let context = font.pango_context();
+            let there = context.list_families().iter().map(|f| f.name().to_string()).find(|name| {
+                *name != family() && context.load_font(&named(name)).is_some_and(|f| f.describe().family().is_some_and(|f| f == name.as_str()))
+            });
+            let there = there.expect("a second font");
+            font.set_font_desc(&named(&there));
+            assert_eq!((theme().font.as_str(), family().as_str()), (there.as_str(), there.as_str()));
+            font.set_font_desc(&named("No Such Font At All"));
+            assert_eq!(theme().font, "No Such Font At All");
+            assert!(!["", "No Such Font At All"].contains(&family().as_str()), "{}", family());
+            font.set_font_desc(&named("Sans"));
+
+            // Corners, and rules of the user's own: one that is wrong is told, and not used.
+            let scales = all::<gtk::Scale>(&editor);
+            scales[1].set_value(0.0);
+            until("square corners", || theme().corners == 0).await;
+            let rules = all::<gtk::TextView>(&editor).remove(0).buffer();
+            rules.set_text("window { opacity: 1; }\nwindow { colour: red; }");
+            until("a mistake to be told", || warnings().iter().any(|w| w.starts_with("Line 2:"))).await;
+            rules.set_text("window { background: url('https://example.com/'); }");
+            until("a rule that loads something to be refused", || warnings().iter().any(|w| w.contains("cannot load"))).await;
+            assert_eq!(theme().css, "");
+            rules.set_text("window { color: #00ff00; }");
+            until("the rule to be used", || text() == Colour([0, 255, 0])).await;
+            shot("theme-own-rules").await;
+
+            // While light: the browser shows it, and goes back to dark when the editor closes.
+            let light = all::<gtk::ToggleButton>(&editor).into_iter().find(|b| b.label().is_some_and(|l| l == "While light")).unwrap();
+            light.set_active(true);
+            until("the editor to show the light colours", || !adw::StyleManager::default().is_dark() && colours[1].rgba() == rgba("#eceff4")).await;
+            rules.set_text("");
+            pause(700).await;
+            shot("theme-light").await;
+
+            // Back to how it was when the editor opened, then away with it.
+            button(&editor, "Undo All").emit_clicked();
+            pause(800).await;
+            assert_eq!(theme(), Theme { name: "My Nord".into(), ..r3dbrowser_core::theme::ready("Nord").unwrap() });
+            editor.close();
+            pause(200).await;
+            let saved = Settings::load(&data.path().join("settings.json"));
+            assert_eq!((saved.theme.as_str(), saved.themes.len(), saved.scheme), ("My Nord", 1, Scheme::Dark));
+            tile("My Nord");
+            button(&page, "Delete").emit_clicked();
+            assert_eq!((app.settings.borrow().theme.clone(), app.settings.borrow().themes.len()), (String::new(), 0));
+            until("the browser as it was", || text() == Theme::default().shown(true, 22)[2]).await;
+            shot("theme-none").await;
+            prefs.window.close();
         });
     }
 }
