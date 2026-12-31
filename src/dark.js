@@ -52,12 +52,14 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
   // A picture that an element's own style puts behind it is not to be turned around. They are
   // looked for a few times after something may have come: a rule of dark.css that looks into
   // styles would slow every script down that sets one.
-  const PICTURE = "r3d-picture", SOON = 500, LAST = 4000;
+  const PICTURE = "r3d-picture", LAYERS = "r3d-layers", SOON = 500, LAST = 4000;
   let pause = 0;
   const pictures = () => {
     for (const element of document.querySelectorAll(`[style*="url("], [${PICTURE}]`)) {
       element.toggleAttribute(PICTURE, element.style.backgroundImage.includes("url("));
     }
+    // What WebKit may put together by itself: dark.css says why that matters.
+    document.documentElement.toggleAttribute(LAYERS, !!document.querySelector("iframe, canvas, video, embed, object"));
   };
   const later = () => setTimeout(() => {
     pause = pause < LAST ? pause * 2 : 0;
@@ -90,6 +92,7 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
       if (was !== how) root.setAttribute(ATTRIBUTE, how);
     } else {
       root.removeAttribute(ATTRIBUTE);
+      root.removeAttribute(LAYERS);
     }
     // What holds for the frames in here hangs on this. Those of other sites are not to be reached.
     if (dark !== (was !== null) && !stopped) {

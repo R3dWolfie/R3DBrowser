@@ -8,8 +8,21 @@ use serde_json::{Map, Value};
 /// The name of a site's own answer in `Settings::permissions`.
 pub const KIND: &str = "dark";
 pub const CHOICES: &[(&str, DarkPages)] = &[("Off", DarkPages::Off), ("With a dark theme", DarkPages::WithDarkTheme), ("Always", DarkPages::Always)];
-/// For pages that `dark.js` has marked, and no others.
-pub const STYLE: &str = include_str!("../../src/dark.css");
+
+/// For pages that `dark.js` has marked, and no others. `card`: whether a graphics card draws them.
+pub fn style(card: bool) -> &'static str {
+    const PROCESSOR: &str = include_str!("../../src/dark.css");
+    const CARD: &str = concat!(include_str!("../../src/dark.css"), include_str!("../../src/dark-card.css"));
+    if card { CARD } else { PROCESSOR }
+}
+
+/// Whether the name of a graphics card, or of its driver, is of one that draws by itself: not of
+/// a screen that a virtual machine makes up, nor of what a system uses until it has a driver.
+pub fn draws(card: &str) -> bool {
+    let card = card.to_lowercase();
+    let made_up = ["basic display", "basic render", "remote display", "vmware", "vmwgfx", "virtualbox", "vbox", "qxl", "virtio", "red hat", "hyper-v", "hyperv", "parallels", "bochs", "cirrus", "vgem", "vkms", "simple-framebuffer", "simpledrm"];
+    !card.trim().is_empty() && !made_up.iter().any(|name| card.contains(name))
+}
 
 /// What the setting says for every site: dark pages or not.
 fn everywhere(settings: &Settings, dark_theme: bool) -> bool {
@@ -73,6 +86,17 @@ pub fn shared_script(settings: &Settings, dark_theme: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_made_up_card_does_not_draw() {
+        for real in ["amdgpu", "nvidia", "i915", "NVIDIA GeForce RTX 3060 Ti 32.0.15.6094", "Intel(R) UHD Graphics 31.0.101.2111", "AMD Radeon RX 7900 XTX"] {
+            assert!(draws(real), "{real}");
+        }
+        for not in ["", " ", "Microsoft Basic Display Adapter 10.0.26100.1", "Red Hat QXL controller", "virtio-pci", "VMware SVGA 3D", "Microsoft Remote Display Adapter"] {
+            assert!(!draws(not), "{not}");
+        }
+        assert!(style(true).starts_with(style(false)) && style(true).len() > style(false).len());
+    }
 
     #[test]
     fn the_setting_the_theme_and_the_site_decide() {

@@ -908,7 +908,7 @@ impl Browser {
         let dark = r3dbrowser_core::dark::shared_script(&settings, dark_theme);
         let private_dark = r3dbrowser_core::dark::shared_script(&Settings { permissions: Default::default(), ..settings.clone() }, dark_theme);
         let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
-        Scripts { protection: self.protection(), private_protection: self.private_protection(), container_protection: self.container_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, passkeys }
+        Scripts { protection: self.protection(), private_protection: self.private_protection(), container_protection: self.container_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, card: crate::crash::card(), passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded

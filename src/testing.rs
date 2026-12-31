@@ -171,6 +171,21 @@ impl Input {
     }
 }
 
+/// The colours at some places of a widget, as the screen has them. A page's own snapshot is painted
+/// anew for the picture; this is put together out of the page's layers, with their filters. Nothing
+/// before it was first drawn, and between two pictures of a page that moves.
+pub fn on_screen(widget: &impl IsA<gtk::Widget>, places: &[(usize, usize)]) -> Option<Vec<[u8; 3]>> {
+    let (width, height) = (widget.width() as usize, widget.height() as usize);
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(widget)).snapshot(&snapshot, width as f64, height as f64);
+    let area = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+    let picture = widget.native()?.renderer()?.render_texture(snapshot.to_node()?, Some(&area));
+    let mut pixels = vec![0u8; width * height * 4];
+    picture.download(&mut pixels, width * 4);
+    let at = |(x, y): &(usize, usize)| (y * width + x) * 4;
+    pixels.iter().any(|part| *part != 0).then(|| places.iter().map(at).map(|at| [pixels[at + 2], pixels[at + 1], pixels[at]]).collect())
+}
+
 /// With SHOTS=directory, saves a picture of the screen there, to look at.
 pub async fn shot(name: &str) {
     let Ok(dir) = std::env::var("SHOTS") else { return };
