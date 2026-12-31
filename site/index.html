@@ -67,9 +67,12 @@ Windows warns that it does not know the publisher.
 <tbody>
 <tr><th scope="row">Start</th><td class="best">306</td><td>317</td><td>644</td></tr>
 <tr><th scope="row">Open a link while running</th><td class="best">76</td><td>119</td><td>98</td></tr>
-<tr><th scope="row">Load a Wikipedia article</th><td>237</td><td>173</td><td class="best">156</td></tr>
-<tr><th scope="row">Load a GitHub repository</th><td>199</td><td class="best">183</td><td>232</td></tr>
-<tr><th scope="row">Load an ArchWiki article</th><td>196</td><td>165</td><td class="best">141</td></tr>
+<tr><th scope="row">See a Wikipedia article, first visit</th><td class="best">484</td><td>504</td><td>520</td></tr>
+<tr><th scope="row">See a GitHub repository, first visit</th><td>636</td><td class="best">440</td><td>560</td></tr>
+<tr><th scope="row">See an ArchWiki article, first visit</th><td>594</td><td class="best">536</td><td>575</td></tr>
+<tr><th scope="row">Load a Wikipedia article again</th><td class="best">163</td><td>180</td><td>184</td></tr>
+<tr><th scope="row">Load a GitHub repository again</th><td>269</td><td class="best">173</td><td>260</td></tr>
+<tr><th scope="row">Load an ArchWiki article again</th><td>221</td><td>177</td><td class="best">148</td></tr>
 </tbody></table></div>
 <h2>Speed on Windows</h2>
 <div class="scroll"><table class="numbers">
@@ -86,7 +89,7 @@ Windows warns that it does not know the publisher.
 <p>R3DBrowser 0.4.0, Chromium 159 and Firefox 162, measured on 31 December 2026 on one PC (Intel i7-12700K, AMD Radeon RX 7900 XTX), taking turns.
 Linux is Arch Linux. Windows is Windows 11 in a virtual machine on that PC, with 6 of its 20 threads and no graphics card, so its numbers are not to be compared with those of Linux.
 The best in each row is bold. Each number is the middle one of three runs; of two for Chromium's start and links, and of 8 to 11 for Speedometer, where Firefox went from 25.6 to 32.5.
-Memory was measured 25 seconds after the last page was opened. A computer whose graphics card has no memory of its own takes both from the same. Loading is for pages that were open before, without a graphics card.
+Memory was measured 25 seconds after the last page was opened. A computer whose graphics card has no memory of its own takes both from the same. A page counts as seen with its first words or pictures, and as loaded when all of it is there; both are of five runs.
 <a href="https://github.com/R3dWolfie/R3DBrowser/tree/master/scripts">The scripts</a>,
 <a href="https://github.com/R3dWolfie/R3DBrowser/blob/master/docs/SPEED.md">more numbers</a>.</p>
 </body>
