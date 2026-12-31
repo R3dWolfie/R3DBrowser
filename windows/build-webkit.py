@@ -49,8 +49,10 @@ OPTIONS = [
     "-DENABLE_MEDIA_SOURCE=ON",
     # The sounds of games and chat sites, which 0014-web-audio-on-windows.patch makes work.
     "-DENABLE_WEB_AUDIO=ON",
-    # Cameras, microphones and recording, which 0057 and 0058 make work. Not calls (WebRTC), see docs/CALLS.md.
+    # Cameras, microphones and recording, which 0057 and 0058 make work, and calls (WebRTC), for which 0071 does.
+    # The browser decides which sites find them: docs/CALLS.md.
     "-DENABLE_MEDIA_STREAM=ON",
+    "-DENABLE_WEB_RTC=ON",
     "-DENABLE_MEDIA_RECORDER=ON",
     # The viewer for PDFs, which 0018-pdf-viewer-on-windows.patch lets find its files.
     "-DENABLE_PDFJS=ON",
@@ -70,6 +72,11 @@ OPTIONS = [
 LINKER = (
     "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-win64.exe",
     "7a5386c26497db1691f320121e5b113364dd0274b98e55f15f4dbc00c0450113",
+)
+# Assembles parts of libvpx, which encodes and decodes the pictures of a call. Only runs here.
+ASSEMBLER = (
+    "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip",
+    "3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6",
 )
 # How that code begins as lld-link wrote it before the fix, and since: `check_thunks` looks for both.
 OLD_THUNK = bytes.fromhex("51 52 41 50 41 51 48 83 EC 48 66 0F 7F 04 24")
@@ -199,6 +206,30 @@ def profile(root):
             sys.exit(f"{address} is not the file that is named with it")
         file.write_bytes(content)
     return file
+
+
+def assembler(root):
+    """nasm.exe of the NASM that ASSEMBLER names, in build\\nasm, where it is kept with the tree."""
+    address, checksum = ASSEMBLER
+    folder = root / "build" / "nasm"
+    program, stamp = folder / "nasm.exe", folder / "made-from.txt"
+    if program.exists() and stamp.exists() and stamp.read_text(encoding="utf-8") == f"{address} {checksum}\n":
+        return program
+    print(f"Downloading {address}", flush=True)
+    with urllib.request.urlopen(address) as response:
+        content = response.read()
+    if hashlib.sha256(content).hexdigest() != checksum:
+        sys.exit(f"{address} is not the file that is named with it")
+    archive = root / "nasm.zip"
+    archive.write_bytes(content)
+    folder.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as files:
+        name = next(name for name in files.namelist() if name.endswith("/nasm.exe"))
+        program.write_bytes(files.read(name))
+    archive.unlink()
+    stamp.write_text(f"{address} {checksum}\n", encoding="utf-8")
+    print(f"The assembler is {output(str(program), '-v')}")
+    return program
 
 
 def linker(root):
@@ -404,6 +435,7 @@ def configure(root):
         "-DPORT=Win", "-DCMAKE_BUILD_TYPE=Release", "-DDEVELOPER_MODE=ON",
         f"-DCMAKE_C_COMPILER={compiler}", f"-DCMAKE_CXX_COMPILER={compiler}",
         f"-DCMAKE_LINKER={link.as_posix()}",
+        f"-DCMAKE_ASM_NASM_COMPILER={assembler(root).as_posix()}",
         # Libraries of what the compiler hands on for the linker to optimize need its own archiver.
         f"-DCMAKE_AR={clang().with_name('llvm-lib.exe').as_posix()}",
         f"-DCMAKE_TOOLCHAIN_FILE={Path(env['VCPKG_ROOT'], 'scripts', 'buildsystems', 'vcpkg.cmake').as_posix()}",

@@ -1,0 +1,363 @@
+Calls (WebRTC) can be built for Windows: ENABLE_WEB_RTC, which build-webkit.py switches on. The code is the one GTK
+and WPE use since they gave up GStreamer's: libwebrtc in WebKit's own tree, with GStreamer for cameras, sound and codecs (0057).
+
+libwebrtc's CMakeLists.txt knew Apple and Linux. Its list of files for Windows was appended to a misspelled name. For Windows
+it now leaves out what is of Linux (ALSA, PulseAudio, libevent), takes the Opus that comes with it, and libvpx with Chromium's
+settings for Windows. BoringSSL is built without its assembly for now, which wants files of its own for each assembler.
+
+Of WebKit itself little was missing: WEBRTC_WIN in place of WEBRTC_POSIX, a class exported as a whole and by its members, and
+two functions about addresses that are in a header for POSIX only. Windows' own StrCat is a macro, and abseil has a function
+of that name.
+
+diff --git a/Source/ThirdParty/libwebrtc/CMakeLists.txt b/Source/ThirdParty/libwebrtc/CMakeLists.txt
+index 7d20c7856..4da58d2ea 100644
+--- a/Source/ThirdParty/libwebrtc/CMakeLists.txt
++++ b/Source/ThirdParty/libwebrtc/CMakeLists.txt
+@@ -48,7 +48,7 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
+     endif ()
+ endmacro()
+ 
+-if (NOT APPLE)
++if (NOT APPLE AND NOT WIN32)
+     find_package(LibEvent)
+     if (NOT LIBEVENT_FOUND)
+         message(FATAL_ERROR "libevent is needed for USE_LIBWEBRTC.")
+@@ -1632,27 +1632,19 @@ if (APPLE)
+ endif ()
+ 
+ if (WIN32)
+-    list(APPEND websrc_SOURCES
+-        Source/webrtc/modules/audio_device/win/audio_device_core_win.cc
+-        Source/webrtc/modules/audio_device/win/audio_device_module_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_base_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_input_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_output_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_utility_win.cc
+-        Source/webrtc/modules/video_capture/windows/device_info_ds.cc
+-        Source/webrtc/modules/video_capture/windows/help_functions_ds.cc
+-        Source/webrtc/modules/video_capture/windows/sink_filter_ds.cc
+-        Source/webrtc/modules/video_capture/windows/video_capture_ds.cc
+-        Source/webrtc/modules/video_capture/windows/video_capture_factory_windows.cc
++    # Sound and cameras are WebCore's, so none of webrtc's own devices.
++    list(APPEND webrtc_SOURCES
+         Source/webrtc/rtc_base/task_queue_win.cc
+-        Source/webrtc/rtc_base/win/create_direct3d_device.cc
+-        Source/webrtc/rtc_base/win/get_activation_factory.cc
+-        Source/webrtc/rtc_base/win/hstring.cc
+-        Source/webrtc/rtc_base/win/scoped_com_initializer.cc
+         Source/webrtc/rtc_base/win/windows_version.cc
+         Source/webrtc/rtc_base/win32.cc
+     )
+-endif()
++    list(REMOVE_ITEM webrtc_SOURCES
++        Source/third_party/abseil-cpp/absl/base/internal/exception_safety_testing.cc
++        Source/third_party/abseil-cpp/absl/random/internal/nanobenchmark.cc
++        Source/webrtc/rtc_base/ifaddrs_android.cc
++        Source/webrtc/rtc_base/ifaddrs_converter.cc
++    )
++endif ()
+ 
+ # Libyuv.
+ list(APPEND webrtc_SOURCES
+@@ -2262,8 +2254,10 @@ if (APPLE AND WTF_CPU_ARM64)
+ endif ()
+ 
+ # TODO: _NASM support for platforms that require it.
+-list(APPEND webrtc_SOURCES ${BCM_SOURCES_ASM})
+-list(APPEND webrtc_SOURCES ${CRYPTO_SOURCES_ASM})
++if (NOT WIN32)
++    list(APPEND webrtc_SOURCES ${BCM_SOURCES_ASM})
++    list(APPEND webrtc_SOURCES ${CRYPTO_SOURCES_ASM})
++endif ()
+ 
+ if (WTF_CPU_ARM OR WTF_CPU_ARM64)
+     list(APPEND webrtc_neon_SOURCES
+@@ -2526,14 +2520,17 @@ else ()
+         Source/third_party/libyuv/source/scale.cc
+         Source/third_party/libyuv/source/scale_neon.cc
+         Source/third_party/libyuv/source/scale_neon64.cc
+-
+-        Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
+-        Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
+-        Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
+-        Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
+     )
+ 
+-    find_package(LibPulse)
++    if (NOT WIN32)
++        list(APPEND webrtc_SOURCES
++            Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
++            Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
++            Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
++            Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
++        )
++        find_package(LibPulse)
++    endif ()
+     if (NOT LIBPULSE_FOUND)
+         message(STATUS "libpulse is not found, not building support.")
+     else()
+@@ -2640,7 +2637,7 @@ target_compile_definitions(webrtc PRIVATE
+   HAVE_CONFIG_H
+   HAVE_LRINT
+   HAVE_LRINTF
+-  HAVE_NETINET_IN_H
++  $<$<NOT:$<BOOL:${WIN32}>>:HAVE_NETINET_IN_H>
+   HAVE_SCTP
+   HAVE_STDINT_H
+   HAVE_STDLIB_H
+@@ -2650,7 +2647,7 @@ target_compile_definitions(webrtc PRIVATE
+   JSON_USE_EXCEPTION=0
+   NON_WINDOWS_DEFINE
+   NO_MAIN_THREAD_WRAPPING
+-  OPENSSL_ASM
++  $<IF:$<BOOL:${WIN32}>,OPENSSL_NO_ASM,OPENSSL_ASM>
+   $<$<STREQUAL:${PORT},Cocoa>:OPENSSL_SMALL>
+   OPUS_BUILD
+   OPUS_EXPORT=
+@@ -2670,7 +2667,7 @@ target_compile_definitions(webrtc PRIVATE
+   WEBRTC_OPUS_SUPPORT_120MS_PTIME=0
+   WEBRTC_OPUS_VARIABLE_COMPLEXITY=0
+   WEBRTC_USE_BUILTIN_OPUS=1
+-  WEBRTC_POSIX
++  $<$<NOT:$<BOOL:${WIN32}>>:WEBRTC_POSIX>
+   WEBRTC_USE_BUILTIN_ISAC_FIX=1
+   WEBRTC_USE_BUILTIN_ISAC_FLOAT=0
+   WEBRTC_USE_H265=1
+@@ -2678,7 +2675,7 @@ target_compile_definitions(webrtc PRIVATE
+   RTC_ENABLE_H265
+   WTF_USE_DYNAMIC_ANNOTATIONS=1
+   _GNU_SOURCE
+-  HWAES
++  $<$<NOT:$<BOOL:${WIN32}>>:HWAES>
+ )
+ 
+ if (ENABLE_AV1)
+@@ -2713,6 +2710,14 @@ if (APPLE)
+     else ()
+         target_compile_definitions(webrtc PRIVATE WEBRTC_IOS)
+     endif ()
++elseif (WIN32)
++    target_compile_definitions(webrtc PRIVATE
++        NOMINMAX
++        WEBRTC_WIN
++        WIN32_LEAN_AND_MEAN
++        _USE_MATH_DEFINES
++        _WINSOCK_DEPRECATED_NO_WARNINGS
++    )
+ else ()
+     target_compile_definitions(webrtc PRIVATE
+         SCTP_PROCESS_LEVEL_LOCKS
+@@ -2790,6 +2795,8 @@ if (APPLE)
+     if (ENABLE_AV1)
+         target_link_libraries(webrtc aom dav1d)
+     endif ()
++elseif (WIN32)
++    target_link_libraries(webrtc opus crypt32 iphlpapi secur32 winmm ws2_32)
+ else ()
+     target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+     target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
+@@ -2853,13 +2860,15 @@ add_library(libsrtp OBJECT ${libsrtp_SOURCES})
+ 
+ target_compile_definitions(libsrtp PRIVATE
+     GCM
+-    HAVE_ARPA_INET_H
++    $<$<NOT:$<BOOL:${WIN32}>>:HAVE_ARPA_INET_H>
+     HAVE_CONFIG_H
+     HAVE_INT16_T
+     HAVE_INT32_T
+     HAVE_INT8_T
+     HAVE_INTTYPES_H
+-    HAVE_NETINET_IN_H
++    $<$<NOT:$<BOOL:${WIN32}>>:HAVE_NETINET_IN_H>
++    $<$<BOOL:${WIN32}>:HAVE_WINSOCK2_H>
++    $<$<BOOL:${WIN32}>:WIN32_LEAN_AND_MEAN>
+     HAVE_STDINT_H
+     HAVE_STDLIB_H
+     HAVE_STRING_H
+@@ -2868,7 +2877,7 @@ target_compile_definitions(libsrtp PRIVATE
+     HAVE_UINT32_T
+     HAVE_UINT64_T
+     HAVE_UINT8_T
+-    HAVE_UNISTD_H
++    $<$<NOT:$<BOOL:${WIN32}>>:HAVE_UNISTD_H>
+     OPENSSL
+     PACKAGE_STRING="libsrtp2 2.1.0-pre"
+     PACKAGE_VERSION="2.1.0-pre"
+@@ -2912,7 +2921,7 @@ target_include_directories(sframe PRIVATE
+     Source/third_party/sframe/src/include
+ )
+ 
+-if (APPLE)
++if (APPLE OR WIN32)
+     set(opus_SOURCES
+         Source/third_party/opus/src/celt/kiss_fft.c
+         Source/third_party/opus/src/celt/rate.c
+@@ -3140,6 +3149,9 @@ if (APPLE)
+         )
+     endif ()
+ 
++endif ()
++
++if (APPLE)
+     add_library(yuv STATIC
+         Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/scale.cc
+         Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/compare.cc
+@@ -3717,12 +3729,16 @@ if (APPLE)
+         )
+     endif ()
+ else ()
++    set(vpx_CONFIG_SYSTEM linux)
++    if (WIN32)
++        set(vpx_CONFIG_SYSTEM win)
++    endif ()
+     if (WTF_CPU_X86_64)
+         list(APPEND vpx_INCLUDE_DIRECTORIES
+-            Source/third_party/libvpx/source/config/linux/x64
++            Source/third_party/libvpx/source/config/${vpx_CONFIG_SYSTEM}/x64
+         )
+         list(APPEND vpx_SOURCES
+-            Source/third_party/libvpx/source/config/linux/x64/vpx_config.c
++            Source/third_party/libvpx/source/config/${vpx_CONFIG_SYSTEM}/x64/vpx_config.c
+         )
+     elseif (WTF_CPU_ARM64)
+         list(APPEND vpx_INCLUDE_DIRECTORIES
+diff --git a/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h b/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h
+index 8bb94df73..3367f1ee6 100644
+--- a/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h
++++ b/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h
+@@ -26,6 +26,7 @@ extern "C" {
+ #define NOMINMAX
+ #undef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
++#include <errno.h>
+ #include <process.h>  // NOLINT
+ #include <stddef.h>   // NOLINT
+ #include <windows.h>  // NOLINT
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
+index 7a5d2da71..3ee0f09ce 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
++++ b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
+@@ -41,7 +41,11 @@
+ #endif
+ 
+ #define WEBRTC_WEBKIT_BUILD 1
++#if OS(WINDOWS)
++#define WEBRTC_WIN 1
++#else
+ #define WEBRTC_POSIX 1
++#endif
+ #define _COMMON_INCLUDED_
+ 
+ #define WEBRTC_NON_STATIC_TRACE_EVENT_HANDLERS 0
+@@ -51,6 +55,12 @@
+ #if USE(APPLE_INTERNAL_SDK) && __has_include(<CoreUtils/CommonServices.h>)
+ #include <CoreUtils/CommonServices.h>
+ #endif
++#if OS(WINDOWS)
++// So does Windows' own, which abseil has a function of the same name as.
++#include <windows.h>
++#include <shlwapi.h>
++#undef StrCat
++#endif
+ #undef IsPowerOf2
+ #undef RoundTo
+ #undef Read8
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp
+index 557d018cf..e5969ed4d 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp
+@@ -38,7 +38,9 @@
+ #include "PlatformMediaDecodingConfiguration.h"
+ #include "PlatformMediaEncodingConfiguration.h"
+ #include "ProcessQualified.h"
++#if !OS(WINDOWS)
+ #include <dlfcn.h>
++#endif
+ #include <wtf/TZoneMallocInlines.h>
+ 
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h
+index 545f3a94e..439321928 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h
++++ b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h
+@@ -27,6 +27,7 @@
+ 
+ #if USE(LIBWEBRTC)
+ 
++#include <WebCore/LibWebRTCAudioModule.h>
+ #include <WebCore/LibWebRTCMacros.h>
+ #include <WebCore/LibWebRTCRefWrappers.h>
+ #include <WebCore/ScriptExecutionContextIdentifier.h>
+@@ -107,15 +108,15 @@ public:
+ 
+     virtual void setLoggingLevel(WTFLogLevel);
+ 
+-    WEBCORE_EXPORT virtual void setVP9HardwareSupportForTesting(std::optional<bool> value) { m_supportsVP9VTBForTesting = value; }
++    virtual void setVP9HardwareSupportForTesting(std::optional<bool> value) { m_supportsVP9VTBForTesting = value; }
+     virtual bool isSupportingVP9HardwareDecoder() const { return m_supportsVP9VTBForTesting.value_or(false); }
+ 
+     virtual bool isSupportingAV1HardwareDecoder() const { return false; }
+ 
+-    NODELETE WEBCORE_EXPORT void disableEnumeratingAllNetworkInterfaces();
+-    NODELETE WEBCORE_EXPORT void enableEnumeratingAllNetworkInterfaces();
++    NODELETE void disableEnumeratingAllNetworkInterfaces();
++    NODELETE void enableEnumeratingAllNetworkInterfaces();
+     NODELETE bool isEnumeratingAllNetworkInterfacesEnabled() const;
+-    NODELETE WEBCORE_EXPORT void enableEnumeratingVisibleNetworkInterfaces();
++    NODELETE void enableEnumeratingVisibleNetworkInterfaces();
+     bool isEnumeratingVisibleNetworkInterfacesEnabled() const { return m_enableEnumeratingVisibleNetworkInterfaces; }
+ 
+     class SuspendableSocketFactory : public webrtc::PacketSocketFactory {
+diff --git a/Source/WebKit/Shared/RTCNetwork.cpp b/Source/WebKit/Shared/RTCNetwork.cpp
+index 1d775f043..75dbe22e6 100644
+--- a/Source/WebKit/Shared/RTCNetwork.cpp
++++ b/Source/WebKit/Shared/RTCNetwork.cpp
+@@ -32,10 +32,30 @@
+ #include <wtf/Borrow.h>
+ #include <wtf/CrossThreadCopier.h>
+ #include <wtf/StdLibExtras.h>
++#if OS(WINDOWS)
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#else
+ #include <wtf/posix/SocketPOSIX.h>
++#endif
+ 
+ namespace WebKit {
+ 
++#if OS(WINDOWS)
++// As in SocketPOSIX.h, the rest of which is not for Windows.
++static const struct sockaddr_in& asIPV4SocketAddress(const struct sockaddr& socket)
++{
++    RELEASE_ASSERT(socket.sa_family == AF_INET);
++    SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const struct sockaddr_in*>(&socket);
++}
++
++static const struct sockaddr_in6& asIPV6SocketAddress(const struct sockaddr& socket)
++{
++    RELEASE_ASSERT(socket.sa_family == AF_INET6);
++    SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const struct sockaddr_in6*>(&socket);
++}
++#endif
++
+ /*
+ static_assert
+  enum class EcnMarking : int {
+diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
+index 48a7fa371..9a4793fc9 100644
+--- a/Source/cmake/OptionsWin.cmake
++++ b/Source/cmake/OptionsWin.cmake
+@@ -134,7 +134,12 @@ SET_AND_EXPOSE_TO_BUILD(USE_THEME_ADWAITA ON)
+ if (USE_GSTREAMER)
+     # GLib as a library only: the event loop, files and sockets stay the Windows ones.
+     find_package(GLib 2.70.0 REQUIRED COMPONENTS Object Gio Module)
+-    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS app audio d3d11 fft pbutils tag video)
++    set(GSTREAMER_COMPONENTS app audio d3d11 fft pbutils tag video)
++    if (ENABLE_WEB_RTC)
++        SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC TRUE)
++        list(APPEND GSTREAMER_COMPONENTS codecparsers)
++    endif ()
++    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS ${GSTREAMER_COMPONENTS})
+     # For every target: headers that all of them include (SharedBuffer.h, wtf/glib/GRefPtr.h)
+     # include GLib's and GStreamer's.
+     include_directories(SYSTEM ${GLib_INCLUDE_DIRS} ${GSTREAMER_INCLUDE_DIRS})
