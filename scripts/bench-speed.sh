@@ -14,18 +14,17 @@
 # Speedometer's tests and their steps, in ms.
 # Every browser runs in scripts/headless.sh with a profile of its own that has been started once:
 # without a graphics card, so all numbers are lower than on the desktop. Compare the browsers.
-# -g runs them in scripts/gpu.sh instead, on the graphics card, and compares R3DBrowser with
-# Firefox; Chromium, if named, keeps drawing in software. Not while the card is busy with a stream.
+# -g runs them in scripts/gpu.sh instead, on the graphics card. Not while the card is busy with a
+# stream.
 # "pages" measures the R3DBrowser of this folder through its tests, whatever -b says.
 cd "$(dirname "$0")/.." || exit
 browsers=() runs=3 number=0 settings= dir=${XDG_CACHE_HOME:-$HOME/.cache}/r3dbrowser-bench display=headless
 while getopts b:r:n:d:s:vg option; do
-  case $option in b) browsers+=("$OPTARG");; r) runs=$OPTARG;; n) number=$OPTARG;; d) dir=$OPTARG;; s) settings=$OPTARG;; v) export BENCH_VERBOSE=1;; g) display=gpu;; *) exit 2;; esac
+  case $option in b) browsers+=("$OPTARG");; r) runs=$OPTARG;; n) number=$OPTARG;; d) dir=$OPTARG;; s) settings=$OPTARG;; v) export BENCH_VERBOSE=1;; g) display=gpu; export BENCH_CARD=1;; *) exit 2;; esac
 done
 shift $((OPTIND - 1))
 [ $# -gt 0 ] || set -- speedometer jetstream startup pages
-[ ${#browsers[@]} -gt 0 ] || [ $display = gpu ] || browsers=(target/release/R3DBrowser firefox chromium)
-[ ${#browsers[@]} -gt 0 ] || browsers=(target/release/R3DBrowser firefox)
+[ ${#browsers[@]} -gt 0 ] || browsers=(target/release/R3DBrowser firefox chromium)
 pages=(https://en.wikipedia.org/wiki/Rust https://github.com/WebKit/WebKit https://wiki.archlinux.org/title/Firefox)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 dir=$(mkdir -p "$dir" && realpath "$dir") here=$PWD
