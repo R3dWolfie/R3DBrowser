@@ -1,12 +1,11 @@
 //! Save as PDF. WebKit makes the file (our patch `0067`), with the page's text as text and its links;
 //! what print.rs sends to a printer are pictures of the pages. The dialog is that of the Linux version.
 use crate::browser::Browser;
-use crate::print::PICTURES;
-use crate::tab::windows_name;
-use crate::webkit::View;
-use adw::prelude::*;
+use crate::print::{Onto, PICTURES};
+use crate::webkit::{Frame, View};
 use gtk::{gio, glib};
-use r3dbrowser_widgets::pdf::{Wanted, ask};
+use r3dbrowser_widgets::print::Wanted;
+use std::path::Path;
 use std::rc::Rc;
 
 /// The margins of a sheet, from the top clockwise, as somebody sees them who reads it. GTK gives those of the paper
@@ -24,30 +23,30 @@ impl Browser {
     pub fn save_pdf(self: &Rc<Self>) {
         let Some(tab) = self.current().filter(|tab| !tab.failed()) else { return };
         let Some(view) = tab.view() else { return };
-        let title = tab.page().title();
-        let this = self.clone();
-        ask(self.window().upcast_ref(), &windows_name(&format!("{title}.pdf")), move |wanted| this.write_pdf(&view, &title, wanted));
+        self.ask_to_print(&view, None, &tab.page().title(), false);
     }
 
     /// Saves the page as it was asked for, and says so.
-    pub fn write_pdf(self: &Rc<Self>, view: &Rc<View>, title: &str, wanted: Wanted) {
+    pub fn write_pdf(self: &Rc<Self>, view: &Rc<View>, frame: Option<Frame>, title: &str, file: &Path, wanted: &Wanted) {
         if self.printing.replace(true) {
             return; // It is laid out for something else just now.
         }
         let (this, page, title) = (self.clone(), view.clone(), title.to_string());
+        let (setup, ranges, file) = (wanted.setup.clone(), wanted.ranges.clone(), file.to_path_buf());
         view.call(PICTURES, &[], move |_| {
-            let (setup, points) = (&wanted.setup, gtk::Unit::Points);
+            let points = gtk::Unit::Points;
             let area = (setup.page_width(points), setup.page_height(points));
             let margins = turned([setup.top_margin(points), setup.right_margin(points), setup.bottom_margin(points), setup.left_margin(points)], setup.orientation());
             let made = {
-                let (this, page, file, all) = (this.clone(), page.clone(), wanted.file.clone(), wanted.ranges.is_empty());
+                let (this, page, file, all) = (this.clone(), page.clone(), file.clone(), ranges.is_empty());
                 // Later: this is called from inside WebKit.
                 move |pdf| drop(glib::spawn_future_local(async move { this.pdf_made(&page, pdf, file, all).await }))
             };
-            if !page.pdf(&page.main_frame(), area, margins, &wanted.ranges, made) {
+            let frame = frame.unwrap_or_else(|| page.main_frame());
+            if !page.pdf(&frame, area, margins, &ranges, made) {
                 // An older build of WebKit: pictures of all pages, as a printer gets them.
                 this.printing.set(false);
-                this.print(&page, None, &title, Some(&wanted.file));
+                this.print(&page, Some(frame), &title, Onto::File(&file));
             }
         });
     }
@@ -71,7 +70,8 @@ impl Browser {
 mod tests {
     use super::*;
     use crate::accounts_tests::{go, passed, pause, serve, start, until};
-    use std::path::Path;
+    use gtk::prelude::*;
+    use r3dbrowser_widgets::print::To;
 
     /// The sheets of a PDF by their width and height in points, as Skia writes them.
     fn sheets(pdf: &[u8]) -> Vec<(f64, f64)> {
@@ -83,11 +83,11 @@ mod tests {
         text.split("/MediaBox [").skip(1).map(sheet).collect()
     }
 
-    fn wanted(file: &Path, landscape: bool, ranges: Vec<(u32, u32)>) -> Wanted {
+    fn wanted(landscape: bool, ranges: Vec<(u32, u32)>) -> Wanted {
         let setup = gtk::PageSetup::new();
         setup.set_paper_size_and_default_margins(&gtk::PaperSize::new(Some("iso_a4")));
         setup.set_orientation(if landscape { gtk::PageOrientation::Landscape } else { gtk::PageOrientation::Portrait });
-        Wanted { setup, ranges, file: file.into() }
+        Wanted { setup, ranges, to: To::System }
     }
 
     /// GTK takes the paper's margins at the top and bottom off the width of a page that lies on its side.
@@ -117,7 +117,7 @@ mod tests {
             go(&browser, &format!("{site}/?one")).await;
             let view = browser.current().unwrap().view().unwrap();
             let file = data.path().join("all.pdf");
-            browser.write_pdf(&view, "Parts", wanted(&file, false, vec![]));
+            browser.write_pdf(&view, None, "Parts", &file, &wanted(false, vec![]));
             until("the PDF is there", || !browser.printing.get() && file.exists()).await;
             pause(500).await;
             let pdf = std::fs::read(&file).unwrap();
@@ -133,16 +133,31 @@ mod tests {
             println!("ok: its links lead to their pages");
 
             let second = data.path().join("second.pdf");
-            browser.write_pdf(&view, "Parts", wanted(&second, true, vec![(1, 1)]));
+            browser.write_pdf(&view, None, "Parts", &second, &wanted(true, vec![(1, 1)]));
             until("the second page is there", || !browser.printing.get() && second.exists()).await;
             pause(500).await;
             assert_eq!(sheets(&std::fs::read(&second).unwrap()), [(842.0, 595.0)]);
             println!("ok: one page alone, on a sheet that lies on its side");
             let none = data.path().join("none.pdf");
-            browser.write_pdf(&view, "Parts", wanted(&none, false, vec![(90, 95)]));
+            browser.write_pdf(&view, None, "Parts", &none, &wanted(false, vec![(90, 95)]));
             until("a page that is not there is refused", || !browser.printing.get()).await;
             pause(500).await;
             assert!(!none.exists());
+
+            // The page itself asks to be printed, more than once: one window of ours, with the printers there are.
+            let open = || gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).filter(|w| w.is_visible() && w.title().is_some_and(|t| t == "Print")).collect::<Vec<_>>();
+            view.call_in(None, "print(); print(); return ''", &[], |_| {});
+            until("the window that asks where to", || !open().is_empty()).await;
+            pause(500).await;
+            assert_eq!(open().len(), 1);
+            println!("ok: a page that asks to be printed gets our window");
+            open()[0].close();
+            until("it is closed", || open().is_empty() && browser.asking_to_print.borrow().upgrade().is_none()).await;
+            let printers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let found = printers.clone();
+            crate::print::find_printers(Box::new(move |name, usual| found.borrow_mut().push((name.to_string(), usual))));
+            println!("printers: {:?}", printers.borrow());
+            assert!(printers.borrow().iter().all(|(name, _)| !name.is_empty() && name != "Microsoft Print to PDF"));
             // The page is laid out for the screen again, and still there.
             go(&browser, &format!("{site}/?two")).await;
         });

@@ -823,7 +823,7 @@ impl Events for Link {
     fn print(&self, frame: Frame) {
         self.with(|tab, browser| {
             if let Some(view) = tab.view() {
-                browser.print(&view, Some(frame), &tab.page().title(), None);
+                browser.ask_to_print(&view, Some(frame), &tab.page().title(), true);
             }
         });
     }

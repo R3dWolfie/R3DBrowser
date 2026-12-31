@@ -214,6 +214,8 @@ pub struct Browser {
     pub closed: RefCell<Vec<(String, String, Option<u32>)>>,
     /// There is a print dialog, or something is being printed.
     pub printing: Cell<bool>,
+    /// The window that asks where a page is printed to is open for as long as this is there.
+    pub asking_to_print: RefCell<std::rc::Weak<()>>,
     /// Whether the page in front is still loading.
     loading: Cell<bool>,
     /// The buttons of reader view and the like.
@@ -406,6 +408,7 @@ impl Browser {
             notes: Cell::default(),
             closed: RefCell::default(),
             printing: Cell::default(),
+            asking_to_print: RefCell::default(),
             loading: Cell::default(),
             tools,
         });
@@ -3269,7 +3272,7 @@ mod tests {
             view.end_printing();
 
             let file = data.path().join("printed.pdf");
-            browser.print(&view, None, "A page", Some(&file));
+            browser.print(&view, None, "A page", crate::print::Onto::File(&file));
             until("it is printed", || !browser.printing.get() && file.exists()).await;
             let printed = std::fs::read(&file).unwrap();
             println!("{} bytes", printed.len());

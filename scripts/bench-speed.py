@@ -205,6 +205,7 @@ def startup():
 
 # The time from asking for a page to the end of its load event, as the page itself counts it.
 LOADED = "performance.getEntriesByType('navigation')[0].loadEventEnd"
+SEEN = "performance.getEntriesByName('first-contentful-paint')[0]?.startTime"
 
 
 def marionette():
@@ -273,7 +274,7 @@ def pages(addresses):
     visit to a site seen before."""
     process, load, run = marionette() if browser == "firefox" else chromedriver()
     for n, address in enumerate(addresses):
-        times = []
+        times, seen = [], []
         for _ in range(number or 5):
             load(address)
             for _ in range(100):
@@ -281,9 +282,12 @@ def pages(addresses):
                     break
                 time.sleep(0.1)
             times.append(took)
+            seen.append(run(SEEN) or 0)
             load("about:blank")
         result(f"page{n}-first-ms", round(times[0]))
         result(f"page{n}-again-ms", round(statistics.median(times[1:])))
+        result(f"page{n}-first-seen-ms", round(seen[0]))
+        result(f"page{n}-again-seen-ms", round(statistics.median(seen[1:])))
     stop(process)
 
 

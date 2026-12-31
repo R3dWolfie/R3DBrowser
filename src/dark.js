@@ -49,6 +49,47 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
     return found > 0.5;
   };
 
+  // Dark ink and nothing behind it, as many a site's name is drawn: turned back it would be dark on
+  // dark, so it stays turned around with the page. Told by a look at 32 x 32 points of it. A picture
+  // of another site is not to be read, and a photograph has more colours than ink.
+  const INK = "r3d-ink", SIDE = 32, seen = new WeakMap();
+  let pen = null;
+  const isInk = (image) => {
+    const from = image.currentSrc;
+    if (/\.jpe?g($|\?)/i.test(from) || !(from.startsWith("data:") || from.startsWith(location.origin + "/"))) return false;
+    if (image.naturalWidth * image.naturalHeight > 2e6) return false;
+    pen ??= Object.assign(document.createElement("canvas"), { width: SIDE, height: SIDE }).getContext("2d", { willReadFrequently: true });
+    let points;
+    try {
+      pen.clearRect(0, 0, SIDE, SIDE);
+      pen.drawImage(image, 0, 0, SIDE, SIDE);
+      points = pen.getImageData(0, 0, SIDE, SIDE).data;
+    } catch {
+      pen = null; // It took in what is not to be read, and stays shut.
+      return false;
+    }
+    let clear = 0, ink = 0, dark = 0;
+    const colours = new Map();
+    for (let i = 0; i < points.length; i += 4) {
+      const [red, green, blue, there] = points.subarray(i, i + 4);
+      if (there < 25) {
+        clear++;
+        continue;
+      }
+      const colour = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3);
+      colours.set(colour, (colours.get(colour) || 0) + there);
+      ink += there;
+      if (0.299 * red + 0.587 * green + 0.114 * blue < 115) dark += there;
+    }
+    const most = [...colours.values()].sort((a, b) => b - a).slice(0, 4).reduce((sum, one) => sum + one, 0);
+    return clear > (SIDE * SIDE) / 5 && ink > 1000 && dark > ink * 0.9 && most > ink * 0.7;
+  };
+  const findInk = (image) => {
+    if (!image.complete || !image.naturalWidth || seen.get(image) === image.currentSrc) return;
+    seen.set(image, image.currentSrc);
+    image.toggleAttribute(INK, isInk(image));
+  };
+
   // A picture that an element's own style puts behind it is not to be turned around. They are
   // looked for a few times after something may have come: a rule of dark.css that looks into
   // styles would slow every script down that sets one.
@@ -58,6 +99,7 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
     for (const element of document.querySelectorAll(`[style*="url("], [${PICTURE}]`)) {
       element.toggleAttribute(PICTURE, element.style.backgroundImage.includes("url("));
     }
+    for (const image of document.images) findInk(image);
     // What WebKit may put together by itself: dark-layers.css says why that matters.
     document.documentElement.toggleAttribute(LAYERS, !!document.querySelector("iframe, canvas, video, embed, object"));
   };
@@ -147,6 +189,11 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
   for (const event of ["scroll", "click", "keydown", "load", "visibilitychange"]) {
     document.addEventListener(event, () => document.documentElement?.hasAttribute(ATTRIBUTE) && picturesSoon(), { capture: true, passive: true });
   }
+
+  // Before it is first drawn.
+  document.addEventListener("load", (event) => {
+    if (event.target.localName === "img" && document.documentElement.hasAttribute(ATTRIBUTE)) findInk(event.target);
+  }, true);
 
   // The next page in this frame says for itself what it is.
   addEventListener("pagehide", () => holder()?.removeAttribute(WITH_PAGE));
