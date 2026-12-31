@@ -38,7 +38,7 @@ mod elsewhere;
 mod errors;
 mod gestures;
 mod panels;
-mod pdf;
+mod print;
 mod reader;
 pub use reader::SIZES as READER_SIZES;
 mod screenshot;
@@ -943,6 +943,13 @@ impl Browser {
             Some(child.upcast())
         }));
         view.connect_close(on!(|this, tab, _| this.close(&tab)));
+        view.connect_print(on!(false, |this, tab, _, job| {
+            // A page nobody looks at asks in vain, and one that asks twice has one window.
+            if this.on_screen(&tab) && !tab.controlled() && this.window.visible_dialog().is_none() {
+                this.ask_to_print(Some(job.clone()), true);
+            }
+            true
+        }));
         view.connect_context_menu(on!(false, |this, tab, _, menu, hit| {
             if tab.controlled() {
                 return false;
@@ -1452,12 +1459,6 @@ impl Browser {
         if !self.private && !host.is_empty() {
             let _ = self.app.store.set_zoom(&host, ((level - default).abs() > 0.001).then_some(level));
         }
-    }
-
-    pub fn print(&self) {
-        self.with_view(|v| {
-            webkit6::PrintOperation::new(v).run_dialog(Some(&self.window));
-        });
     }
 
     pub fn save_page(self: &Rc<Self>) {

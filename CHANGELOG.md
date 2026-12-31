@@ -14,6 +14,8 @@ release whose number is higher than its own.
 - Linux: dark pages take far less of the graphics card's memory: 130 MB instead of 220 for an article with pictures.
 - The ad blocker slows pages down less: some 300 rules about links are one rule now. Speedometer 3.1 is 3% faster.
 - Dark pages: the name of a site that is drawn in dark letters on nothing, as Wikipedia's, can be read.
+- Printing opens the same window on Linux and Windows: a printer or a PDF, the paper, the pages and the copies. A PDF has
+  text that can be selected, now also when it is chosen while printing on Windows, where "Microsoft Print to PDF" got pictures.
 
 ## 0.4.0 (31 December 2026)
 
