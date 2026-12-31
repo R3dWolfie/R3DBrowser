@@ -165,17 +165,23 @@ fn registry(key: &str, name: &str) -> Option<String> {
     (found == 0).then(|| number.to_string())
 }
 
+const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+
+/// Which build of Windows this is, which tells what it can do: 18362 is Windows 10 of May 2019, 22000 the first Windows 11.
+pub fn windows_build() -> u32 {
+    registry(WINDOWS, "CurrentBuild").and_then(|build| build.parse().ok()).unwrap_or_default()
+}
+
 /// What every report from here has: the version, Windows' own, WebKit's and the graphics cards.
 fn system() -> System {
-    let windows = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    let build = registry(windows, "CurrentBuild").unwrap_or_default();
-    let mut name = registry(windows, "ProductName").unwrap_or_else(|| "Windows".into());
+    let build = windows_build();
+    let mut name = registry(WINDOWS, "ProductName").unwrap_or_else(|| "Windows".into());
     // Windows 11 still calls itself Windows 10 there.
-    if build.parse::<u32>().is_ok_and(|build| build >= 22000) {
+    if build >= 22000 {
         name = name.replace("Windows 10", "Windows 11");
     }
-    let release = registry(windows, "DisplayVersion").or_else(|| registry(windows, "ReleaseId")).unwrap_or_default();
-    let update = registry(windows, "UBR").map(|n| format!(".{n}")).unwrap_or_default();
+    let release = registry(WINDOWS, "DisplayVersion").or_else(|| registry(WINDOWS, "ReleaseId")).unwrap_or_default();
+    let update = registry(WINDOWS, "UBR").map(|n| format!(".{n}")).unwrap_or_default();
     let os = format!("{name} {release} ({build}{update})").replace("  ", " ");
     // The display adapters' class: one key for each, "0000" and on.
     let class = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";

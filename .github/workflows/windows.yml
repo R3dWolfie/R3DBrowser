@@ -331,16 +331,18 @@ jobs:
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-      - name: Test cameras, microphones and recording
+      - name: Test cameras, microphones, screens, recording and calls
         if: ${{ !cancelled() }}
         working-directory: windows
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
-          foreach ($test in "pages_see_hear_and_record", "real_devices_are_not_named") {
+          $failed = 0
+          foreach ($test in "pages_see_hear_and_record", "real_devices_are_not_named", "calls_are_found_where_they_are_allowed", "a_call_carries_picture_and_sound", "a_page_records_what_was_chosen", "streams_go_on_in_a_tab_that_is_seen_again") {
             cargo test --locked -- --ignored --nocapture $test
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($LASTEXITCODE) { $failed = $LASTEXITCODE }
           }
+          exit $failed
       - name: Test copying, pasting and dropping
         if: ${{ !cancelled() }}
         working-directory: windows
@@ -350,14 +352,14 @@ jobs:
           cargo test --locked -- --ignored --nocapture pages_copy_and_paste
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked -- --ignored --nocapture things_are_dropped_on_pages
-      - name: Test controllers, whole folders, and canvases that a worker draws
+      - name: Test controllers, whole folders, canvases that a worker draws, and pictures drawn in part
         if: ${{ !cancelled() }}
         # The machine has no controller, so of those only that pages find the functions.
         working-directory: windows
         timeout-minutes: 8
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
-          foreach ($test in "pages_find_controllers", "a_whole_folder_goes_to_a_page", "a_worker_draws_a_canvas", "a_page_that_hangs_can_be_closed") {
+          foreach ($test in "pages_find_controllers", "a_whole_folder_goes_to_a_page", "a_worker_draws_a_canvas", "a_page_that_hangs_can_be_closed", "pictures_drawn_in_part_are_whole") {
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

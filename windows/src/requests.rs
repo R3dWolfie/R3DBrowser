@@ -118,7 +118,7 @@ fn field(under: &gtk::Box, caption: &str, entry: &impl IsA<gtk::Widget>) {
 
 impl Tab {
     /// Shows a window that belongs to the page: now if the tab is on screen, or else once it is.
-    fn show_request(self: &Rc<Self>, browser: &Rc<Browser>, window: adw::Window) {
+    pub fn show_request(self: &Rc<Self>, browser: &Rc<Browser>, window: adw::Window) {
         window.connect_unmap(clone!(
             #[weak(rename_to = tab)]
             self,
@@ -390,6 +390,9 @@ impl Browser {
             return; // Without an answer it is refused.
         }
         let wish = asked.wish;
+        if wish == Wish::Screen {
+            return self.choose_screen(tab, asked);
+        }
         let settle = move |asked: Asked, allow: bool| {
             if allow && wish == Wish::Location {
                 crate::location::joined();

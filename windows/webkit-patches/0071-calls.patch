@@ -1,0 +1,1493 @@
+Calls (WebRTC) can be built for Windows: ENABLE_WEB_RTC, which build-webkit.py switches on. The code is the one GTK
+and WPE use since they gave up GStreamer's: libwebrtc in WebKit's own tree, with GStreamer for cameras, sound and codecs (0057).
+
+libwebrtc's CMakeLists.txt knew Apple and Linux. Its list of files for Windows was appended to a misspelled name. For Windows
+it now leaves out what is of Linux (ALSA, PulseAudio, libevent), takes the Opus that comes with it, and libvpx with Chromium's
+settings for Windows. BoringSSL is built without its assembly for now, which wants files of its own for each assembler.
+
+Of WebKit itself little was missing: WEBRTC_WIN in place of WEBRTC_POSIX, a class exported as a whole and by its members, and
+two functions about addresses that are in a header for POSIX only. Windows' own StrCat is a macro, and abseil has a function
+of that name.
+
+The network process lacked its half of a call: which addresses this computer has (Windows is asked in its own way, and addresses
+it made up for a while are preferred), and looking up the name of a call's server, which was an empty function
+in curl's port.
+
+Two ends agreed on everything and then had no address to try. NetworkRTCSharedMonitor collects the list of them and tells the
+pages of another one that nobody ever fills: the same in WebKit's own code on 31 December 2026, where Macs take another
+way. And the names that stand for an address in a page without a camera were not remembered but on Macs and with GLib.
+
+WKPageSetPreferences is new: the browser gives a page calls only on the sites that may have them, as WebKitGTK's settings of a
+view do.
+
+libwebrtc asks each socket whether select() could wait for it, which means a number below 1024 in WebKit's copy. Windows' sockets
+have larger numbers and are not waited for that way: each one was closed again, and only TCP was left to try.
+
+Sound that Web Audio makes comes one channel after the other. It was read as one frame after the other, and past its end: noise.
+Most pages that make calls send the microphone through Web Audio. Incoming sound is placed on the player's clock again where it
+has fallen behind, as after sleep: the player would drop all that comes later.
+
+H.264 is not offered for sending. Media Foundation has encoders, and WebKit does not drive them: nothing arrived. (GStreamer's
+element for them begins anew with a whole picture at each change of the rate, and a call changes that all the time.) It is
+received.
+
+The microphone said that it cancels echo and did not: with loudspeakers everybody heard themselves. GStreamerVoiceProcessor
+gives it what libwebrtc has for that, which also takes away noise and evens out how loud a voice is. It hears what all calls of the
+page's process are about to play. Pages can switch it off with the constraint "echoCancellation".
+
+VP8 is made by libwebrtc's own encoder, as VP9 is. Rooms for several people get the picture in several sizes at once, and
+WebKitVideoEncoder makes one. SimulcastEncoderAdapter stands before both: at different rates of pictures, or with VP9, it takes
+an encoder for each size. Which modes of scaling each knows is told as well, as pages ask for them.
+
+A page may have more than four AudioContexts, as everywhere else: the limit was for Windows alone, and libraries for calls
+open one for each person. An audio graph also hears when a stream goes on at another sampling rate, as telephones' codecs have.
+
+diff --git a/Source/ThirdParty/libwebrtc/CMakeLists.txt b/Source/ThirdParty/libwebrtc/CMakeLists.txt
+index 7d20c7856..c9f1d790f 100644
+--- a/Source/ThirdParty/libwebrtc/CMakeLists.txt
++++ b/Source/ThirdParty/libwebrtc/CMakeLists.txt
+@@ -48,7 +48,7 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
+     endif ()
+ endmacro()
+ 
+-if (NOT APPLE)
++if (NOT APPLE AND NOT WIN32)
+     find_package(LibEvent)
+     if (NOT LIBEVENT_FOUND)
+         message(FATAL_ERROR "libevent is needed for USE_LIBWEBRTC.")
+@@ -1632,27 +1632,21 @@ if (APPLE)
+ endif ()
+ 
+ if (WIN32)
+-    list(APPEND websrc_SOURCES
+-        Source/webrtc/modules/audio_device/win/audio_device_core_win.cc
+-        Source/webrtc/modules/audio_device/win/audio_device_module_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_base_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_input_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_output_win.cc
+-        Source/webrtc/modules/audio_device/win/core_audio_utility_win.cc
+-        Source/webrtc/modules/video_capture/windows/device_info_ds.cc
+-        Source/webrtc/modules/video_capture/windows/help_functions_ds.cc
+-        Source/webrtc/modules/video_capture/windows/sink_filter_ds.cc
+-        Source/webrtc/modules/video_capture/windows/video_capture_ds.cc
+-        Source/webrtc/modules/video_capture/windows/video_capture_factory_windows.cc
++    # Sound and cameras are WebCore's, so none of webrtc's own devices.
++    list(APPEND webrtc_SOURCES
++        Source/third_party/abseil-cpp/absl/synchronization/internal/win32_waiter.cc
++        Source/third_party/abseil-cpp/absl/time/internal/cctz/src/time_zone_name_win.cc
+         Source/webrtc/rtc_base/task_queue_win.cc
+-        Source/webrtc/rtc_base/win/create_direct3d_device.cc
+-        Source/webrtc/rtc_base/win/get_activation_factory.cc
+-        Source/webrtc/rtc_base/win/hstring.cc
+-        Source/webrtc/rtc_base/win/scoped_com_initializer.cc
+         Source/webrtc/rtc_base/win/windows_version.cc
+         Source/webrtc/rtc_base/win32.cc
+     )
+-endif()
++    list(REMOVE_ITEM webrtc_SOURCES
++        Source/third_party/abseil-cpp/absl/base/internal/exception_safety_testing.cc
++        Source/third_party/abseil-cpp/absl/random/internal/nanobenchmark.cc
++        Source/webrtc/rtc_base/ifaddrs_android.cc
++        Source/webrtc/rtc_base/ifaddrs_converter.cc
++    )
++endif ()
+ 
+ # Libyuv.
+ list(APPEND webrtc_SOURCES
+@@ -2262,8 +2256,10 @@ if (APPLE AND WTF_CPU_ARM64)
+ endif ()
+ 
+ # TODO: _NASM support for platforms that require it.
+-list(APPEND webrtc_SOURCES ${BCM_SOURCES_ASM})
+-list(APPEND webrtc_SOURCES ${CRYPTO_SOURCES_ASM})
++if (NOT WIN32)
++    list(APPEND webrtc_SOURCES ${BCM_SOURCES_ASM})
++    list(APPEND webrtc_SOURCES ${CRYPTO_SOURCES_ASM})
++endif ()
+ 
+ if (WTF_CPU_ARM OR WTF_CPU_ARM64)
+     list(APPEND webrtc_neon_SOURCES
+@@ -2526,14 +2522,17 @@ else ()
+         Source/third_party/libyuv/source/scale.cc
+         Source/third_party/libyuv/source/scale_neon.cc
+         Source/third_party/libyuv/source/scale_neon64.cc
+-
+-        Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
+-        Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
+-        Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
+-        Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
+     )
+ 
+-    find_package(LibPulse)
++    if (NOT WIN32)
++        list(APPEND webrtc_SOURCES
++            Source/webrtc/modules/audio_device/linux/alsasymboltable_linux.cc
++            Source/webrtc/modules/audio_device/linux/audio_device_alsa_linux.cc
++            Source/webrtc/modules/audio_device/linux/audio_mixer_manager_alsa_linux.cc
++            Source/webrtc/modules/audio_device/linux/latebindingsymboltable_linux.cc
++        )
++        find_package(LibPulse)
++    endif ()
+     if (NOT LIBPULSE_FOUND)
+         message(STATUS "libpulse is not found, not building support.")
+     else()
+@@ -2640,7 +2639,7 @@ target_compile_definitions(webrtc PRIVATE
+   HAVE_CONFIG_H
+   HAVE_LRINT
+   HAVE_LRINTF
+-  HAVE_NETINET_IN_H
++  $<$<NOT:$<BOOL:${WIN32}>>:HAVE_NETINET_IN_H>
+   HAVE_SCTP
+   HAVE_STDINT_H
+   HAVE_STDLIB_H
+@@ -2650,7 +2649,7 @@ target_compile_definitions(webrtc PRIVATE
+   JSON_USE_EXCEPTION=0
+   NON_WINDOWS_DEFINE
+   NO_MAIN_THREAD_WRAPPING
+-  OPENSSL_ASM
++  $<IF:$<BOOL:${WIN32}>,OPENSSL_NO_ASM,OPENSSL_ASM>
+   $<$<STREQUAL:${PORT},Cocoa>:OPENSSL_SMALL>
+   OPUS_BUILD
+   OPUS_EXPORT=
+@@ -2670,7 +2669,7 @@ target_compile_definitions(webrtc PRIVATE
+   WEBRTC_OPUS_SUPPORT_120MS_PTIME=0
+   WEBRTC_OPUS_VARIABLE_COMPLEXITY=0
+   WEBRTC_USE_BUILTIN_OPUS=1
+-  WEBRTC_POSIX
++  $<$<NOT:$<BOOL:${WIN32}>>:WEBRTC_POSIX>
+   WEBRTC_USE_BUILTIN_ISAC_FIX=1
+   WEBRTC_USE_BUILTIN_ISAC_FLOAT=0
+   WEBRTC_USE_H265=1
+@@ -2678,7 +2677,7 @@ target_compile_definitions(webrtc PRIVATE
+   RTC_ENABLE_H265
+   WTF_USE_DYNAMIC_ANNOTATIONS=1
+   _GNU_SOURCE
+-  HWAES
++  $<$<NOT:$<BOOL:${WIN32}>>:HWAES>
+ )
+ 
+ if (ENABLE_AV1)
+@@ -2713,6 +2712,14 @@ if (APPLE)
+     else ()
+         target_compile_definitions(webrtc PRIVATE WEBRTC_IOS)
+     endif ()
++elseif (WIN32)
++    target_compile_definitions(webrtc PRIVATE
++        NOMINMAX
++        WEBRTC_WIN
++        WIN32_LEAN_AND_MEAN
++        _USE_MATH_DEFINES
++        _WINSOCK_DEPRECATED_NO_WARNINGS
++    )
+ else ()
+     target_compile_definitions(webrtc PRIVATE
+         SCTP_PROCESS_LEVEL_LOCKS
+@@ -2790,11 +2797,18 @@ if (APPLE)
+     if (ENABLE_AV1)
+         target_link_libraries(webrtc aom dav1d)
+     endif ()
++elseif (WIN32)
++    target_link_libraries(webrtc opus crypt32 iphlpapi secur32 winmm ws2_32)
+ else ()
+     target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
+     target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
+ endif ()
+ 
++if (WIN32)
++    # Other ports have the system's libvpx.
++    list(APPEND webrtc_INCLUDE_DIRECTORIES PRIVATE Source/third_party/libvpx/source/libvpx)
++endif ()
++
+ target_include_directories(webrtc ${webrtc_INCLUDE_DIRECTORIES})
+ WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCPrefix.h PREFIX_LANGUAGES CXX)
+ WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCObjCPrefix.h PREFIX_LANGUAGES OBJCXX)
+@@ -2853,13 +2867,15 @@ add_library(libsrtp OBJECT ${libsrtp_SOURCES})
+ 
+ target_compile_definitions(libsrtp PRIVATE
+     GCM
+-    HAVE_ARPA_INET_H
++    $<$<NOT:$<BOOL:${WIN32}>>:HAVE_ARPA_INET_H>
+     HAVE_CONFIG_H
+     HAVE_INT16_T
+     HAVE_INT32_T
+     HAVE_INT8_T
+     HAVE_INTTYPES_H
+-    HAVE_NETINET_IN_H
++    $<$<NOT:$<BOOL:${WIN32}>>:HAVE_NETINET_IN_H>
++    $<$<BOOL:${WIN32}>:HAVE_WINSOCK2_H>
++    $<$<BOOL:${WIN32}>:WIN32_LEAN_AND_MEAN>
+     HAVE_STDINT_H
+     HAVE_STDLIB_H
+     HAVE_STRING_H
+@@ -2868,7 +2884,7 @@ target_compile_definitions(libsrtp PRIVATE
+     HAVE_UINT32_T
+     HAVE_UINT64_T
+     HAVE_UINT8_T
+-    HAVE_UNISTD_H
++    $<$<NOT:$<BOOL:${WIN32}>>:HAVE_UNISTD_H>
+     OPENSSL
+     PACKAGE_STRING="libsrtp2 2.1.0-pre"
+     PACKAGE_VERSION="2.1.0-pre"
+@@ -2912,7 +2928,7 @@ target_include_directories(sframe PRIVATE
+     Source/third_party/sframe/src/include
+ )
+ 
+-if (APPLE)
++if (APPLE OR WIN32)
+     set(opus_SOURCES
+         Source/third_party/opus/src/celt/kiss_fft.c
+         Source/third_party/opus/src/celt/rate.c
+@@ -3140,6 +3156,9 @@ if (APPLE)
+         )
+     endif ()
+ 
++endif ()
++
++if (APPLE)
+     add_library(yuv STATIC
+         Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/scale.cc
+         Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/compare.cc
+@@ -3586,6 +3605,12 @@ if (WTF_CPU_X86_64)
+         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/vpx_subpixel_bilinear_sse2.asm
+         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/vpx_subpixel_bilinear_ssse3.asm
+     )
++    if (WIN32)
++        # Windows' compilers have no way to write this in C.
++        list(APPEND vpx_ASSEMBLY_SOURCES
++            Source/third_party/libvpx/source/libvpx/vpx_ports/float_control_word.asm
++        )
++    endif ()
+ 
+     if (NOT APPLE)
+         set_source_files_properties(${vpx_ASSEMBLY_SOURCES} PROPERTIES LANGUAGE ASM_NASM)
+@@ -3717,12 +3742,16 @@ if (APPLE)
+         )
+     endif ()
+ else ()
++    set(vpx_CONFIG_SYSTEM linux)
++    if (WIN32)
++        set(vpx_CONFIG_SYSTEM win)
++    endif ()
+     if (WTF_CPU_X86_64)
+         list(APPEND vpx_INCLUDE_DIRECTORIES
+-            Source/third_party/libvpx/source/config/linux/x64
++            Source/third_party/libvpx/source/config/${vpx_CONFIG_SYSTEM}/x64
+         )
+         list(APPEND vpx_SOURCES
+-            Source/third_party/libvpx/source/config/linux/x64/vpx_config.c
++            Source/third_party/libvpx/source/config/${vpx_CONFIG_SYSTEM}/x64/vpx_config.c
+         )
+     elseif (WTF_CPU_ARM64)
+         list(APPEND vpx_INCLUDE_DIRECTORIES
+diff --git a/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h b/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h
+index 8bb94df73..3367f1ee6 100644
+--- a/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h
++++ b/Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/libvpx/vpx_util/vpx_pthread.h
+@@ -26,6 +26,7 @@ extern "C" {
+ #define NOMINMAX
+ #undef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
++#include <errno.h>
+ #include <process.h>  // NOLINT
+ #include <stddef.h>   // NOLINT
+ #include <windows.h>  // NOLINT
+diff --git a/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h b/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h
+index 14fa4be25..4580295ca 100644
+--- a/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h
++++ b/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h
+@@ -17,6 +17,11 @@
+ #include "modules/portal/pipewire_utils.h"
+ #endif
+ 
++#if defined(WEBRTC_WIN)
++// wingdi.h has a macro of this name.
++#undef ERROR
++#endif
++
+ namespace webrtc {
+ 
+ #if defined(WEBRTC_USE_PIPEWIRE)
+diff --git a/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc b/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc
+index 7986af4ea..0bae9b580 100644
+--- a/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc
++++ b/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc
+@@ -893,7 +893,8 @@ SocketDispatcher::~SocketDispatcher() {
+ 
+ bool SocketDispatcher::Initialize() {
+   RTC_DCHECK(s_ != INVALID_SOCKET);
+-#if defined(WEBRTC_WEBKIT_BUILD)
++#if defined(WEBRTC_WEBKIT_BUILD) && !defined(WEBRTC_WIN)
++  // Windows' sockets have large numbers, and are not waited for with select().
+   if (s_ < 0 || s_ >= FD_SETSIZE) {
+     RTC_LOG_ERR(LS_ERROR) << "SocketDispatcher::Initialize, file descriptor is invalid";
+     return false;
+diff --git a/Source/WebCore/Modules/webaudio/AudioContext.cpp b/Source/WebCore/Modules/webaudio/AudioContext.cpp
+index 2230d4ccb..a07c656bc 100644
+--- a/Source/WebCore/Modules/webaudio/AudioContext.cpp
++++ b/Source/WebCore/Modules/webaudio/AudioContext.cpp
+@@ -78,17 +78,8 @@ namespace WebCore {
+ 
+ #define AUDIOCONTEXT_RELEASE_LOG(fmt, ...) RELEASE_LOG(Media, "%p - AudioContext::" fmt, this, ##__VA_ARGS__)
+ 
+-#if OS(WINDOWS)
+-// Don't allow more than this number of simultaneous AudioContexts talking to hardware.
+-constexpr unsigned maxHardwareContexts = 4;
+-#endif
+-
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(AudioContext);
+ 
+-#if OS(WINDOWS)
+-static unsigned hardwareContextCount;
+-#endif
+-
+ NODELETE static std::optional<float>& defaultSampleRateForTesting()
+ {
+     static std::optional<float> sampleRate;
+@@ -113,11 +104,7 @@ void AudioContext::setDefaultSampleRateForTesting(std::optional<float> sampleRat
+ ExceptionOr<Ref<AudioContext>> AudioContext::create(Document& document, AudioContextOptions&& contextOptions)
+ {
+     ASSERT(isMainThread());
+-#if OS(WINDOWS)
+-    if (hardwareContextCount >= maxHardwareContexts)
+-        return Exception { ExceptionCode::QuotaExceededError, "Reached maximum number of hardware contexts on this platform"_s };
+-#endif
+-    
++
+     if (!document.isFullyActive())
+         return Exception { ExceptionCode::InvalidStateError, "Document is not fully active"_s };
+     
+@@ -192,11 +179,6 @@ void AudioContext::uninitialize()
+ 
+     BaseAudioContext::uninitialize();
+ 
+-#if OS(WINDOWS)
+-    ASSERT(hardwareContextCount);
+-    --hardwareContextCount;
+-#endif
+-
+     setState(State::Closed);
+ }
+ 
+@@ -697,9 +679,6 @@ void AudioContext::lazyInitialize()
+             // NOTE: for now default AudioContext does not need an explicit startRendering() call from JavaScript.
+             // We may want to consider requiring it for symmetry with OfflineAudioContext.
+             startRendering();
+-#if OS(WINDOWS)
+-            ++hardwareContextCount;
+-#endif
+         }
+     }
+ }
+diff --git a/Source/WebCore/page/Page.cpp b/Source/WebCore/page/Page.cpp
+index 43b7602ca..b2430b551 100644
+--- a/Source/WebCore/page/Page.cpp
++++ b/Source/WebCore/page/Page.cpp
+@@ -5350,7 +5350,11 @@ void Page::configureLoggingChannel(const String& channelName, WTFLogChannelState
+ 
+ #if USE(LIBWEBRTC)
+         RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_mainFrame.get());
+-        if (channel == &LogWebRTC && localMainFrame && localMainFrame->document() && isAlwaysOnLoggingAllowed() && (m_settings->webCodecsVideoEnabled() || m_settings->peerConnectionEnabled()))
++        bool usesWebRTC = m_settings->peerConnectionEnabled();
++#if ENABLE(WEB_CODECS)
++        usesWebRTC |= m_settings->webCodecsVideoEnabled();
++#endif
++        if (channel == &LogWebRTC && localMainFrame && localMainFrame->document() && isAlwaysOnLoggingAllowed() && usesWebRTC)
+             webRTCProvider().setLoggingLevel(LogWebRTC.level);
+ #endif
+     }
+diff --git a/Source/WebCore/platform/SourcesGStreamer.txt b/Source/WebCore/platform/SourcesGStreamer.txt
+index a261b1277..bb490d54c 100644
+--- a/Source/WebCore/platform/SourcesGStreamer.txt
++++ b/Source/WebCore/platform/SourcesGStreamer.txt
+@@ -123,6 +123,7 @@ platform/mediastream/gstreamer/GStreamerMockDevice.cpp
+ platform/mediastream/gstreamer/GStreamerMockDeviceProvider.cpp
+ platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
+ platform/mediastream/gstreamer/GStreamerVideoCapturer.cpp
++platform/mediastream/gstreamer/GStreamerVoiceProcessor.cpp
+ platform/mediastream/gstreamer/PipeWireCaptureDeviceManager.cpp
+ platform/mediastream/gstreamer/MockDisplayCaptureSourceGStreamer.cpp
+ platform/mediastream/gstreamer/MockRealtimeAudioSourceGStreamer.cpp
+diff --git a/Source/WebCore/platform/audio/gstreamer/AudioSourceProviderGStreamer.cpp b/Source/WebCore/platform/audio/gstreamer/AudioSourceProviderGStreamer.cpp
+index 7a6d406e6..306b1c13d 100644
+--- a/Source/WebCore/platform/audio/gstreamer/AudioSourceProviderGStreamer.cpp
++++ b/Source/WebCore/platform/audio/gstreamer/AudioSourceProviderGStreamer.cpp
+@@ -539,8 +539,10 @@ void AudioSourceProviderGStreamer::determineSampleRate(const GstCaps* caps)
+     if (gst_caps_is_empty(caps) || gst_caps_is_any(caps)) [[unlikely]]
+         return;
+ 
+-    m_deinterleaveConfiguredSourcePads++;
+-    if (m_deinterleaveConfiguredSourcePads != m_deinterleaveSourcePads)
++    // Once all pads are there each change counts: incoming sound of a call can go on at another rate.
++    if (m_deinterleaveConfiguredSourcePads < m_deinterleaveSourcePads)
++        m_deinterleaveConfiguredSourcePads++;
++    if (m_deinterleaveConfiguredSourcePads < m_deinterleaveSourcePads)
+         return;
+ 
+     const auto structure = gst_caps_get_structure(caps, 0);
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+index 3556e7159..f1c5da3ef 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+@@ -825,6 +825,12 @@ GStreamerRegistryScanner::CodecLookupResult GStreamerRegistryScanner::isCodecSup
+     auto codecName = caseSensitive == CaseSensitiveCodecName::Yes ? subType : subType.convertToASCIILowercase();
+ 
+     CodecLookupResult result;
++#if OS(WINDOWS)
++    // As for recordings: WebKitVideoEncoder does not drive Media Foundation's encoders, a call would show nothing.
++    if (configuration == Configuration::Encoding && (codecName.startsWith("avc1"_s) || codecName.startsWith("hev1"_s) || codecName.startsWith("hvc1"_s)))
++        result = { false, nullptr };
++    else
++#endif
+     if (codecName.startsWith("avc1"_s))
+         result = isAVC1CodecSupported(configuration, codecName, shouldCheckForHardwareUse);
+     else if (codecName.startsWith("hev1"_s) || codecName.startsWith("hvc1"_s))
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.cpp
+index 4b61ce73e..4b0c391d9 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.cpp
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.cpp
+@@ -67,6 +67,10 @@ CaptureSourceOrError GStreamerAudioCaptureSource::create(String&& deviceID, Medi
+     }
+ 
+     auto source = adoptRef(*new GStreamerAudioCaptureSource(WTF::move(*device), WTF::move(hashSalts)));
++#if USE(LIBWEBRTC)
++    // As in other browsers, for pages that do not say.
++    source->initializeEchoCancellation(true);
++#endif
+ 
+     if (constraints) {
+         if (auto result = source->applyConstraints(*constraints))
+@@ -129,15 +133,32 @@ void GStreamerAudioCaptureSource::startProducingData()
+ {
+     m_capturer->setupPipeline();
+     m_capturer->setSampleRate(sampleRate());
++#if USE(LIBWEBRTC)
++    m_voiceProcessor = makeUnique<GStreamerVoiceProcessor>();
++    m_processesVoice = echoCancellation();
++#endif
+     m_capturer->setSinkAudioCallback([this](auto&& sample, auto&& presentationTime) {
+-        auto bufferSize = gst_buffer_get_size(gst_sample_get_buffer(sample.get()));
+-        GStreamerAudioData frames(WTF::move(sample));
+-        GStreamerAudioStreamDescription description(frames.getAudioInfo());
+-        audioSamplesAvailable(presentationTime, frames, description, bufferSize / description.getInfo().bpf);
++#if USE(LIBWEBRTC)
++        if (m_processesVoice) {
++            m_voiceProcessor->process(sample, presentationTime, [this](auto&& sample, auto& presentationTime) {
++                deliver(WTF::move(sample), presentationTime);
++            });
++            return;
++        }
++#endif
++        deliver(WTF::move(sample), presentationTime);
+     });
+     m_capturer->start();
+ }
+ 
++void GStreamerAudioCaptureSource::deliver(GRefPtr<GstSample>&& sample, const MediaTime& presentationTime)
++{
++    auto bufferSize = gst_buffer_get_size(gst_sample_get_buffer(sample.get()));
++    GStreamerAudioData frames(WTF::move(sample));
++    GStreamerAudioStreamDescription description(frames.getAudioInfo());
++    audioSamplesAvailable(presentationTime, frames, description, bufferSize / description.getInfo().bpf);
++}
++
+ void GStreamerAudioCaptureSource::stopProducingData()
+ {
+     m_capturer->stop();
+@@ -163,6 +184,10 @@ void GStreamerAudioCaptureSource::settingsDidChange(OptionSet<RealtimeMediaSourc
+ {
+     if (settings.contains(RealtimeMediaSourceSettings::Flag::SampleRate))
+         m_capturer->setSampleRate(sampleRate());
++#if USE(LIBWEBRTC)
++    if (settings.contains(RealtimeMediaSourceSettings::Flag::EchoCancellation))
++        m_processesVoice = echoCancellation();
++#endif
+ }
+ 
+ const RealtimeMediaSourceSettings& GStreamerAudioCaptureSource::settings()
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.h
+index a56ef984c..93d7666d7 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.h
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerAudioCaptureSource.h
+@@ -27,6 +27,11 @@
+ #include "GStreamerAudioCapturer.h"
+ #include "GStreamerCaptureDevice.h"
+ #include "RealtimeMediaSource.h"
++#include <atomic>
++
++#if USE(LIBWEBRTC)
++#include "GStreamerVoiceProcessor.h"
++#endif
+ 
+ namespace WebCore {
+ 
+@@ -70,8 +75,13 @@ private:
+ 
+     bool isCaptureSource() const final { return true; }
+     void settingsDidChange(OptionSet<RealtimeMediaSourceSettings::Flag>) final;
++    void deliver(GRefPtr<GstSample>&&, const MediaTime&);
+ 
+     const RefPtr<GStreamerAudioCapturer> m_capturer;
++#if USE(LIBWEBRTC)
++    std::unique_ptr<GStreamerVoiceProcessor> m_voiceProcessor;
++    std::atomic<bool> m_processesVoice { false };
++#endif
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVoiceProcessor.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVoiceProcessor.cpp
+new file mode 100644
+index 000000000..d595aab49
+--- /dev/null
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVoiceProcessor.cpp
+@@ -0,0 +1,138 @@
++/*
++ *  Copyright (C) 2026 R3dWolfie. All rights reserved.
++ *
++ *  This library is free software; you can redistribute it and/or
++ *  modify it under the terms of the GNU Lesser General Public
++ *  License as published by the Free Software Foundation; either
++ *  version 2 of the License, or (at your option) any later version.
++ *
++ *  This library is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ *  Lesser General Public License for more details.
++ *
++ *  You should have received a copy of the GNU Lesser General Public
++ *  License along with this library; if not, write to the Free Software
++ *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
++ */
++
++#include "config.h"
++#include "GStreamerVoiceProcessor.h"
++
++#if ENABLE(MEDIA_STREAM) && USE(LIBWEBRTC) && USE(GSTREAMER)
++
++#include "GStreamerCommon.h"
++#include "LibWebRTCAudioFormat.h"
++#include <wtf/Lock.h>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/StdLibExtras.h>
++#include <wtf/TZoneMallocInlines.h>
++
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <webrtc/api/audio/builtin_audio_processing_builder.h>
++#include <webrtc/api/environment/environment_factory.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++
++namespace WebCore {
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(GStreamerVoiceProcessor);
++
++static constexpr size_t playedChannels = 2;
++
++static Lock activeLock;
++static Vector<webrtc::scoped_refptr<webrtc::AudioProcessing>>& active() WTF_REQUIRES_LOCK(activeLock)
++{
++    static NeverDestroyed<Vector<webrtc::scoped_refptr<webrtc::AudioProcessing>>> processors;
++    return processors;
++}
++
++static webrtc::scoped_refptr<webrtc::AudioProcessing> createProcessing()
++{
++    webrtc::AudioProcessing::Config config;
++    config.high_pass_filter.enabled = true;
++    config.echo_canceller.enabled = true;
++    config.noise_suppression.enabled = true;
++    config.noise_suppression.level = webrtc::AudioProcessing::Config::NoiseSuppression::kHigh;
++    config.gain_controller2.enabled = true;
++    config.gain_controller2.adaptive_digital.enabled = true;
++    return webrtc::BuiltinAudioProcessingBuilder(config).Build(webrtc::CreateEnvironment());
++}
++
++GStreamerVoiceProcessor::GStreamerVoiceProcessor()
++    : m_processing(createProcessing())
++{
++    gst_audio_info_init(&m_inputInfo);
++    gst_audio_info_set_format(&m_outputInfo, GST_AUDIO_FORMAT_S16LE, LibWebRTCAudioFormat::sampleRate, 1, nullptr);
++    m_outputCaps = adoptGRef(gst_audio_info_to_caps(&m_outputInfo));
++
++    Locker locker { activeLock };
++    active().append(m_processing);
++}
++
++GStreamerVoiceProcessor::~GStreamerVoiceProcessor()
++{
++    Locker locker { activeLock };
++    active().removeFirst(m_processing);
++}
++
++void GStreamerVoiceProcessor::willPlay(std::span<const int16_t> samples)
++{
++    ASSERT(samples.size() == LibWebRTCAudioFormat::chunkSampleCount * playedChannels);
++
++    Locker locker { activeLock };
++    for (auto& processing : active()) {
++        webrtc::StreamConfig format(LibWebRTCAudioFormat::sampleRate, playedChannels);
++        std::array<int16_t, LibWebRTCAudioFormat::chunkSampleCount * playedChannels> unused;
++        processing->ProcessReverseStream(samples.data(), format, format, unused.data());
++    }
++}
++
++void GStreamerVoiceProcessor::process(const GRefPtr<GstSample>& sample, const MediaTime& time, NOESCAPE const Callback& callback)
++{
++    GstAudioInfo info;
++    if (!gst_audio_info_from_caps(&info, gst_sample_get_caps(sample.get())))
++        return;
++
++    if (!m_converter || !gst_audio_info_is_equal(&m_inputInfo, &info)) {
++        m_inputInfo = info;
++        m_converter.reset(gst_audio_converter_new(GST_AUDIO_CONVERTER_FLAG_NONE, &m_inputInfo, &m_outputInfo, nullptr));
++        m_waiting.shrink(0);
++    }
++    if (!m_converter)
++        return;
++
++    auto start = time - MediaTime(m_waiting.size(), LibWebRTCAudioFormat::sampleRate);
++    {
++        GstMappedBuffer map(gst_sample_get_buffer(sample.get()), GST_MAP_READ);
++        gpointer converted = nullptr;
++        gsize size = 0;
++        if (!map || !gst_audio_converter_convert(m_converter.get(), GST_AUDIO_CONVERTER_FLAG_NONE, map.data(), map.size(), &converted, &size))
++            return;
++        GUniquePtr<int16_t> owned(static_cast<int16_t*>(converted));
++        m_waiting.append(unsafeMakeSpan(owned.get(), size / sizeof(int16_t)));
++    }
++
++    constexpr auto piece = LibWebRTCAudioFormat::chunkSampleCount;
++    auto ready = m_waiting.size() / piece * piece;
++    if (!ready)
++        return;
++
++    webrtc::StreamConfig format(LibWebRTCAudioFormat::sampleRate, 1);
++    for (size_t offset = 0; offset < ready; offset += piece) {
++        auto samples = m_waiting.mutableSpan().subspan(offset, piece);
++        // How long what is played takes to come back is found out from the sound itself. This only has to be there.
++        m_processing->set_stream_delay_ms(0);
++        m_processing->ProcessStream(samples.data(), format, format, samples.data());
++    }
++
++    GRefPtr buffer = adoptGRef(gst_buffer_new_memdup(m_waiting.span().data(), ready * sizeof(int16_t)));
++    m_waiting.removeAt(0, ready);
++    GST_BUFFER_PTS(buffer.get()) = toGstClockTime(start);
++    GST_BUFFER_DURATION(buffer.get()) = gst_util_uint64_scale(ready, GST_SECOND, LibWebRTCAudioFormat::sampleRate);
++    gst_buffer_add_audio_meta(buffer.get(), &m_outputInfo, ready, nullptr);
++    callback(adoptGRef(gst_sample_new(buffer.get(), m_outputCaps.get(), nullptr, nullptr)), start);
++}
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(LIBWEBRTC) && USE(GSTREAMER)
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVoiceProcessor.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVoiceProcessor.h
+new file mode 100644
+index 000000000..a83aaa8f0
+--- /dev/null
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVoiceProcessor.h
+@@ -0,0 +1,67 @@
++/*
++ *  Copyright (C) 2026 R3dWolfie. All rights reserved.
++ *
++ *  This library is free software; you can redistribute it and/or
++ *  modify it under the terms of the GNU Lesser General Public
++ *  License as published by the Free Software Foundation; either
++ *  version 2 of the License, or (at your option) any later version.
++ *
++ *  This library is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ *  Lesser General Public License for more details.
++ *
++ *  You should have received a copy of the GNU Lesser General Public
++ *  License along with this library; if not, write to the Free Software
++ *  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
++ */
++
++#pragma once
++
++#if ENABLE(MEDIA_STREAM) && USE(LIBWEBRTC) && USE(GSTREAMER)
++
++#include "GRefPtrGStreamer.h"
++#include "GUniquePtrGStreamer.h"
++#include "LibWebRTCMacros.h"
++#include <gst/audio/audio.h>
++#include <wtf/Function.h>
++#include <wtf/MediaTime.h>
++#include <wtf/Noncopyable.h>
++#include <wtf/TZoneMalloc.h>
++#include <wtf/Vector.h>
++
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <webrtc/api/audio/audio_processing.h>
++#include <webrtc/api/scoped_refptr.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++
++namespace WebCore {
++
++// Makes of what a microphone hears what the others in a call are to hear: without their own voices, which come back out
++// of the loudspeakers, without noise, and neither too loud nor too quiet. It is what libwebrtc has for that.
++class GStreamerVoiceProcessor {
++    WTF_MAKE_TZONE_ALLOCATED(GStreamerVoiceProcessor);
++    WTF_MAKE_NONCOPYABLE(GStreamerVoiceProcessor);
++public:
++    GStreamerVoiceProcessor();
++    ~GStreamerVoiceProcessor();
++
++    // Hands on whole pieces of 10 ms with one channel, once there are any.
++    using Callback = Function<void(GRefPtr<GstSample>&&, const MediaTime&)>;
++    void process(const GRefPtr<GstSample>&, const MediaTime&, NOESCAPE const Callback&);
++
++    // 10 ms of all that the calls of this process are about to play: two channels, in the way of LibWebRTCAudioFormat.
++    static void willPlay(std::span<const int16_t>);
++
++private:
++    const webrtc::scoped_refptr<webrtc::AudioProcessing> m_processing;
++    GstAudioInfo m_inputInfo;
++    GstAudioInfo m_outputInfo;
++    GRefPtr<GstCaps> m_outputCaps;
++    GUniquePtr<GstAudioConverter> m_converter;
++    Vector<int16_t> m_waiting;
++};
++
++} // namespace WebCore
++
++#endif // ENABLE(MEDIA_STREAM) && USE(LIBWEBRTC) && USE(GSTREAMER)
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCAudioModule.cpp b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCAudioModule.cpp
+index b7f5f8c50..136bd6355 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCAudioModule.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCAudioModule.cpp
+@@ -30,11 +30,16 @@
+ 
+ #include "LibWebRTCAudioFormat.h"
+ #include "Logging.h"
++#include <wtf/StdLibExtras.h>
+ 
+ #if PLATFORM(COCOA)
+ #include "IncomingAudioMediaStreamTrackRendererUnit.h"
+ #endif
+ 
++#if USE(GSTREAMER)
++#include "GStreamerVoiceProcessor.h"
++#endif
++
+ namespace WebCore {
+ 
+ LibWebRTCAudioModule::LibWebRTCAudioModule()
+@@ -140,8 +145,11 @@ void LibWebRTCAudioModule::pollFromSource()
+     for (unsigned i = 0; i < PollSamplesCount; i++) {
+         int64_t elapsedTime = -1;
+         int64_t ntpTime = -1;
+-        char data[LibWebRTCAudioFormat::sampleByteSize * channels * LibWebRTCAudioFormat::chunkSampleCount];
++        alignas(int16_t) char data[LibWebRTCAudioFormat::sampleByteSize * channels * LibWebRTCAudioFormat::chunkSampleCount];
+         m_audioTransport->PullRenderData(LibWebRTCAudioFormat::sampleByteSize * 8, LibWebRTCAudioFormat::sampleRate, channels, LibWebRTCAudioFormat::chunkSampleCount, data, &elapsedTime, &ntpTime);
++#if USE(GSTREAMER)
++        GStreamerVoiceProcessor::willPlay(spanReinterpretCast<const int16_t>(std::span { data }));
++#endif
+ #if PLATFORM(COCOA)
+         if (m_isRenderingIncomingAudioCounter)
+             m_incomingAudioMediaStreamTrackRendererUnit->newAudioChunkPushed(m_currentAudioSampleCount);
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
+index 7a5d2da71..3ee0f09ce 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
++++ b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
+@@ -41,7 +41,11 @@
+ #endif
+ 
+ #define WEBRTC_WEBKIT_BUILD 1
++#if OS(WINDOWS)
++#define WEBRTC_WIN 1
++#else
+ #define WEBRTC_POSIX 1
++#endif
+ #define _COMMON_INCLUDED_
+ 
+ #define WEBRTC_NON_STATIC_TRACE_EVENT_HANDLERS 0
+@@ -51,6 +55,12 @@
+ #if USE(APPLE_INTERNAL_SDK) && __has_include(<CoreUtils/CommonServices.h>)
+ #include <CoreUtils/CommonServices.h>
+ #endif
++#if OS(WINDOWS)
++// So does Windows' own, which abseil has a function of the same name as.
++#include <windows.h>
++#include <shlwapi.h>
++#undef StrCat
++#endif
+ #undef IsPowerOf2
+ #undef RoundTo
+ #undef Read8
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp
+index 557d018cf..e5969ed4d 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.cpp
+@@ -38,7 +38,9 @@
+ #include "PlatformMediaDecodingConfiguration.h"
+ #include "PlatformMediaEncodingConfiguration.h"
+ #include "ProcessQualified.h"
++#if !OS(WINDOWS)
+ #include <dlfcn.h>
++#endif
+ #include <wtf/TZoneMallocInlines.h>
+ 
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h
+index 545f3a94e..439321928 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h
++++ b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCProvider.h
+@@ -27,6 +27,7 @@
+ 
+ #if USE(LIBWEBRTC)
+ 
++#include <WebCore/LibWebRTCAudioModule.h>
+ #include <WebCore/LibWebRTCMacros.h>
+ #include <WebCore/LibWebRTCRefWrappers.h>
+ #include <WebCore/ScriptExecutionContextIdentifier.h>
+@@ -107,15 +108,15 @@ public:
+ 
+     virtual void setLoggingLevel(WTFLogLevel);
+ 
+-    WEBCORE_EXPORT virtual void setVP9HardwareSupportForTesting(std::optional<bool> value) { m_supportsVP9VTBForTesting = value; }
++    virtual void setVP9HardwareSupportForTesting(std::optional<bool> value) { m_supportsVP9VTBForTesting = value; }
+     virtual bool isSupportingVP9HardwareDecoder() const { return m_supportsVP9VTBForTesting.value_or(false); }
+ 
+     virtual bool isSupportingAV1HardwareDecoder() const { return false; }
+ 
+-    NODELETE WEBCORE_EXPORT void disableEnumeratingAllNetworkInterfaces();
+-    NODELETE WEBCORE_EXPORT void enableEnumeratingAllNetworkInterfaces();
++    NODELETE void disableEnumeratingAllNetworkInterfaces();
++    NODELETE void enableEnumeratingAllNetworkInterfaces();
+     NODELETE bool isEnumeratingAllNetworkInterfacesEnabled() const;
+-    NODELETE WEBCORE_EXPORT void enableEnumeratingVisibleNetworkInterfaces();
++    NODELETE void enableEnumeratingVisibleNetworkInterfaces();
+     bool isEnumeratingVisibleNetworkInterfacesEnabled() const { return m_enableEnumeratingVisibleNetworkInterfaces; }
+ 
+     class SuspendableSocketFactory : public webrtc::PacketSocketFactory {
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp
+index 273e6f433..129941893 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.cpp
+@@ -35,14 +35,20 @@
+ #include "VideoEncoderScalabilityMode.h"
+ #include "VideoFrameGStreamer.h"
+ #include "webrtc/api/make_ref_counted.h"
++#include "webrtc/api/video_codecs/scalability_mode.h"
+ #include "webrtc/api/video_codecs/vp9_profile.h"
++#include "webrtc/media/engine/simulcast_encoder_adapter.h"
++#include "webrtc/modules/video_coding/codecs/vp8/include/vp8.h"
++#include "webrtc/modules/video_coding/codecs/vp8/vp8_scalability.h"
+ #include "webrtc/modules/video_coding/codecs/vp9/include/vp9.h"
+ #include "webrtc/modules/video_coding/include/video_codec_interface.h"
+ #include "webrtc/modules/video_coding/include/video_error_codes.h"
++#include "webrtc/modules/video_coding/svc/scalability_mode_util.h"
+ 
+ #include <gst/video/video.h>
+ #include <wtf/HashMap.h>
+ #include <wtf/Lock.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/StdMap.h>
+ #include <wtf/TZoneMallocInlines.h>
+ #include <wtf/text/MakeString.h>
+@@ -283,22 +289,44 @@ private:
+     HashMap<int64_t, uint32_t> m_rtpTimestamps;
+ };
+ 
++// What libvpx encodes, by libwebrtc's own hand. LibWebRTCGStreamerVideoEncoder makes one picture, and calls of several
++// people send it in several sizes at once.
++class LibvpxEncoderFactory final : public webrtc::VideoEncoderFactory {
++public:
++    std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const final { return { webrtc::SdpVideoFormat::VP8(), webrtc::SdpVideoFormat::VP9Profile0(), webrtc::SdpVideoFormat::VP9Profile2() }; }
++    std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment& environment, const webrtc::SdpVideoFormat& format) final
++    {
++        if (format.IsSameCodec(webrtc::SdpVideoFormat::VP8()))
++            return webrtc::CreateVp8Encoder(environment);
++        if (format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile0()))
++            return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile0 });
++        if (format.IsSameCodec(webrtc::SdpVideoFormat::VP9Profile2()))
++            return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile2 });
++        return nullptr;
++    }
++};
++
++static LibvpxEncoderFactory& libvpxEncoderFactory()
++{
++    static LazyNeverDestroyed<LibvpxEncoderFactory> factory;
++    static std::once_flag onceFlag;
++    std::call_once(onceFlag, [] {
++        factory.construct();
++    });
++    return factory;
++}
++
+ std::unique_ptr<webrtc::VideoEncoder> GStreamerVideoEncoderFactory::Create(const webrtc::Environment& environment, const webrtc::SdpVideoFormat& format)
+ {
+-    // FIXME: vp9enc doesn't support simulcast nor SVC. These shortcomings trigger webrtc/vp9.html
+-    // and webrtc/simulcast-h264.html timeouts and most likely bad UX in WPE/GTK browsers. So for
+-    // now we prefer to use LibWebRTC's VP9 encoders.
+-    if (format == webrtc::SdpVideoFormat::VP9Profile0()) {
+-        GST_INFO("Using VP9 P0 encoder from LibWebRTC.");
+-        return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile0 });
+-    }
+-    if (format == webrtc::SdpVideoFormat::VP9Profile2()) {
+-        GST_INFO("Using VP9 P2 encoder from LibWebRTC.");
+-        return webrtc::CreateVp9Encoder(environment, { webrtc::VP9Profile::kProfile2 });
++    // The adapter takes an encoder for each size where one cannot make them all: VP8's not at different rates of
++    // pictures, which is what rooms ask for, and VP9's not at all.
++    for (auto& ours : libvpxEncoderFactory().GetSupportedFormats()) {
++        if (format.IsSameCodec(ours))
++            return makeUniqueWithoutFastMallocCheck<webrtc::SimulcastEncoderAdapter>(environment, &libvpxEncoderFactory(), nullptr, format);
+     }
+ 
+     auto formatName = fromStdString(format.name);
+-    if (formatName == "VP8"_s || formatName == "H264"_s)
++    if (formatName == "H264"_s)
+         return makeUnique<LibWebRTCGStreamerVideoEncoder>(formatName, format);
+ 
+     return nullptr;
+@@ -323,21 +351,39 @@ std::vector<webrtc::SdpVideoFormat> GStreamerVideoEncoderFactory::GetSupportedFo
+ 
+     auto& scanner = GStreamerRegistryScanner::singleton();
+     if (scanner.isCodecSupported(GStreamerRegistryScanner::Configuration::Encoding, "vp8"_s))
+-        supportedFormats.push_back(webrtc::SdpVideoFormat::VP8());
++        supportedFormats.push_back(webrtc::SdpVideoFormat(webrtc::SdpVideoFormat::VP8(), webrtc::kVP8SupportedScalabilityModes));
+ 
+     if (scanner.isCodecSupported(GStreamerRegistryScanner::Configuration::Encoding, "avc1"_s)) {
+         for (auto& format : supportedH264Formats())
+             supportedFormats.push_back(WTF::move(format));
+     }
+ 
++    absl::InlinedVector<webrtc::ScalabilityMode, webrtc::kScalabilityModeCount> vp9Modes;
++    for (auto mode : webrtc::kAllScalabilityModes) {
++        if (webrtc::VP9Encoder::SupportsScalabilityMode(mode))
++            vp9Modes.push_back(mode);
++    }
+     if (m_isSupportingVP9Profile0)
+-        supportedFormats.push_back(webrtc::SdpVideoFormat::VP9Profile0());
++        supportedFormats.push_back(webrtc::SdpVideoFormat(webrtc::SdpVideoFormat::VP9Profile0(), vp9Modes));
+     if (m_isSupportingVP9Profile2)
+-        supportedFormats.push_back(webrtc::SdpVideoFormat::VP9Profile2());
++        supportedFormats.push_back(webrtc::SdpVideoFormat(webrtc::SdpVideoFormat::VP9Profile2(), vp9Modes));
+ 
+     return supportedFormats;
+ }
+ 
++webrtc::VideoEncoderFactory::CodecSupport GStreamerVideoEncoderFactory::QueryCodecSupport(const webrtc::SdpVideoFormat& format, std::optional<std::string> scalabilityMode, std::optional<webrtc::Resolution>) const
++{
++    for (auto& supported : GetSupportedFormats()) {
++        if (!format.IsSameCodec(supported))
++            continue;
++        if (!scalabilityMode)
++            return { .is_supported = true };
++        auto mode = webrtc::ScalabilityModeFromString(*scalabilityMode);
++        return { .is_supported = mode && std::ranges::find(supported.scalability_modes, *mode) != supported.scalability_modes.end() };
++    }
++    return { };
++}
++
+ #undef GST_CAT_DEFAULT
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
+index 75d9eb79a..3f9187cb0 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
++++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
+@@ -34,6 +34,7 @@ public:
+     GStreamerVideoEncoderFactory(bool isSupportingVP9Profile0, bool isSupportingVP9Profile2);
+ 
+     std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const final;
++    CodecSupport QueryCodecSupport(const webrtc::SdpVideoFormat&, std::optional<std::string>, std::optional<webrtc::Resolution>) const final;
+     std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment&, const webrtc::SdpVideoFormat&) final;
+ 
+ private:
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp
+index fd354edc0..187468f59 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp
+@@ -94,10 +94,16 @@ void RealtimeIncomingAudioSourceLibWebRTC::OnData(const void* audioData, int, in
+     gst_buffer_add_audio_meta(buffer.get(), &info, numberOfFrames, nullptr);
+     GRefPtr caps = adoptGRef(gst_audio_info_to_caps(&info));
+ 
+-    if (m_baseTime == MediaTime::invalidTime())
+-        m_baseTime = MediaTime::createWithSeconds(MonotonicTime::now().secondsSinceEpoch());
+-
+-    MediaTime mediaTime = m_baseTime + MediaTime((m_numberOfFrames * G_USEC_PER_SEC) / sampleRate, G_USEC_PER_SEC);
++    // The player runs on GStreamer's clock. The sound counts on from piece to piece, but where the computer
++    // slept or was too busy it would be late from then on, and the player drops what is late.
++    GRefPtr clock = adoptGRef(gst_system_clock_obtain());
++    auto now = fromGstClockTime(gst_clock_get_time(clock.get()));
++    auto mediaTime = m_baseTime + MediaTime((m_numberOfFrames * G_USEC_PER_SEC) / sampleRate, G_USEC_PER_SEC);
++    if (m_baseTime.isInvalid() || abs(now - mediaTime) > MediaTime(200, 1000)) {
++        m_baseTime = now;
++        m_numberOfFrames = 0;
++        mediaTime = now;
++    }
+     GST_BUFFER_PTS(buffer.get()) = toGstUnsigned64Time(mediaTime);
+ 
+     GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp
+index 15e8cdd36..abd9e8417 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp
+@@ -72,15 +72,41 @@ static inline GstAudioInfo libwebrtcAudioFormat(int sampleRate, size_t channelCo
+     return info;
+ }
+ 
++// Web Audio hands over one channel after the other. The adapter and the converter below take a frame at a time.
++static GRefPtr<GstBuffer> interleavedBuffer(const GRefPtr<GstBuffer>& buffer, const GstAudioInfo& info)
++{
++    size_t channels = GST_AUDIO_INFO_CHANNELS(&info);
++    size_t sampleSize = GST_AUDIO_INFO_BPS(&info);
++    size_t frames = gst_buffer_get_size(buffer.get()) / (channels * sampleSize);
++    GRefPtr result = adoptGRef(gst_buffer_new_and_alloc(frames * channels * sampleSize));
++    {
++        GstMappedBuffer source(buffer, GST_MAP_READ);
++        GstMappedBuffer destination(result, GST_MAP_WRITE);
++        auto from = source.span<uint8_t>();
++        auto to = destination.mutableSpan<uint8_t>();
++        for (size_t channel = 0; channel < channels; ++channel) {
++            for (size_t frame = 0; frame < frames; ++frame)
++                memcpySpan(to.subspan((frame * channels + channel) * sampleSize, sampleSize), from.subspan((channel * frames + frame) * sampleSize, sampleSize));
++        }
++    }
++    return result;
++}
++
+ void RealtimeOutgoingAudioSourceLibWebRTC::audioSamplesAvailable(const MediaTime&, const PlatformAudioData& audioData, const AudioStreamDescription& streamDescription, size_t /* sampleCount */)
+ {
+     DisableMallocRestrictionsForCurrentThreadScope disableMallocRestrictions;
+     auto data = static_cast<const GStreamerAudioData&>(audioData);
+     auto desc = static_cast<const GStreamerAudioStreamDescription&>(streamDescription);
++    auto info = desc.getInfo();
++    GRefPtr buffer = gst_sample_get_buffer(data.getSample().get());
++    if (GST_AUDIO_INFO_LAYOUT(&info) == GST_AUDIO_LAYOUT_NON_INTERLEAVED) {
++        buffer = interleavedBuffer(buffer, info);
++        GST_AUDIO_INFO_LAYOUT(&info) = GST_AUDIO_LAYOUT_INTERLEAVED;
++    }
+ 
+     {
+         Locker locker { m_sampleConverterLock };
+-        if (m_sampleConverter && !gst_audio_info_is_equal(&m_inputStreamDescription, &desc.getInfo())) {
++        if (m_sampleConverter && !gst_audio_info_is_equal(&m_inputStreamDescription, &info)) {
+             GST_DEBUG("Audio format changed, clearing audio buffers cache and sample converter");
+             {
+                 Locker locker { m_adapterLock };
+@@ -90,7 +116,7 @@ void RealtimeOutgoingAudioSourceLibWebRTC::audioSamplesAvailable(const MediaTime
+         }
+ 
+         if (!m_sampleConverter) {
+-            m_inputStreamDescription = desc.getInfo();
++            m_inputStreamDescription = info;
+             m_outputStreamDescription = libwebrtcAudioFormat(LibWebRTCAudioFormat::sampleRate, desc.numberOfChannels());
+ #ifndef GST_DISABLE_GST_DEBUG
+             GRefPtr inputCaps = adoptGRef(gst_audio_info_to_caps(&m_inputStreamDescription));
+@@ -104,9 +130,7 @@ void RealtimeOutgoingAudioSourceLibWebRTC::audioSamplesAvailable(const MediaTime
+ 
+     {
+         Locker locker { m_adapterLock };
+-        const auto& sample = data.getSample();
+-        auto* buffer = gst_sample_get_buffer(sample.get());
+-        gst_adapter_push(m_adapter.get(), gst_buffer_ref(buffer));
++        gst_adapter_push(m_adapter.get(), buffer.leakRef());
+     }
+ 
+     LibWebRTCProvider::signalingThread().BlockingCall([protectedThis = protect(*this)] {
+diff --git a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp
+index 0a21c0979..5c0b0be44 100644
+--- a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp
++++ b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp
+@@ -29,7 +29,12 @@
+ #if USE(CURL)
+ 
+ #include "NotImplemented.h"
++#include <wtf/CompletionHandler.h>
++#include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/WorkQueue.h>
++#include <wtf/text/win/WCharStringExtras.h>
+ 
+ namespace WebCore {
+ 
+@@ -45,14 +50,51 @@ void DNSResolveQueueCurl::platformResolve(const String& /* hostname */)
+     notImplemented();
+ }
+ 
+-void DNSResolveQueueCurl::resolve(const String& /* hostname */, uint64_t /* identifier */, DNSCompletionHandler&& /* completionHandler */)
++// curl looks up the names of pages by itself. This is for names that are wanted for something else: the servers of a call.
++static DNSAddressesOrError lookUp(const String& hostname)
+ {
+-    notImplemented();
++    ADDRINFOW hints { };
++    hints.ai_family = AF_UNSPEC;
++    hints.ai_socktype = SOCK_DGRAM;
++    ADDRINFOW* found = nullptr;
++    if (GetAddrInfoW(hostname.wideCharacters().span().data(), nullptr, &hints, &found) || !found)
++        return std::unexpected(DNSError::CannotResolve);
++
++    Vector<IPAddress> addresses;
++    for (auto* entry = found; entry; entry = entry->ai_next) {
++        if (entry->ai_family == AF_INET)
++            addresses.append(IPAddress { reinterpret_cast<const sockaddr_in*>(entry->ai_addr)->sin_addr });
++        else if (entry->ai_family == AF_INET6)
++            addresses.append(IPAddress { reinterpret_cast<const sockaddr_in6*>(entry->ai_addr)->sin6_addr });
++    }
++    FreeAddrInfoW(found);
++    if (addresses.isEmpty())
++        return std::unexpected(DNSError::CannotResolve);
++    return addresses;
+ }
+ 
+-void DNSResolveQueueCurl::stopResolve(uint64_t /* identifier */)
++void DNSResolveQueueCurl::resolve(const String& hostname, uint64_t identifier, DNSCompletionHandler&& completionHandler)
+ {
+-    notImplemented();
++    ASSERT(isMainThread());
++    if (m_requests.contains(identifier))
++        return completionHandler(std::unexpected(DNSError::Unknown));
++    m_requests.add(identifier, WTF::move(completionHandler));
++
++    // Windows only answers once it knows, which can take seconds: not on the thread that loads pages.
++    static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue = ConcurrentWorkQueue::create("DNS lookups"_s);
++    queue.get()->dispatch([this, hostname, identifier] {
++        callOnMainThread([this, identifier, result = lookUp(hostname)] mutable {
++            if (auto completionHandler = m_requests.take(identifier))
++                completionHandler(WTF::move(result));
++        });
++    });
++}
++
++void DNSResolveQueueCurl::stopResolve(uint64_t identifier)
++{
++    ASSERT(isMainThread());
++    if (auto completionHandler = m_requests.take(identifier))
++        completionHandler(std::unexpected(DNSError::Cancelled));
+ }
+ 
+ }
+diff --git a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h
+index 7d6642596..34af2f3cb 100644
+--- a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h
++++ b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h
+@@ -26,6 +26,7 @@
+ #pragma once
+ 
+ #include "DNSResolveQueue.h"
++#include <wtf/HashMap.h>
+ 
+ namespace WebCore {
+ 
+@@ -40,6 +41,8 @@ public:
+ private:
+     void updateIsUsingProxy() final;
+     void platformResolve(const String&) final;
++
++    HashMap<uint64_t, DNSCompletionHandler> m_requests;
+ };
+ 
+ using DNSResolveQueuePlatform = DNSResolveQueueCurl;
+diff --git a/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp b/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp
+index bd0c9bbe6..14ad00450 100644
+--- a/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/NetworkMDNSRegister.cpp
+@@ -197,8 +197,13 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
+ {
+     auto name = makeString(WTF::UUID::createVersion4(), ".local"_s);
+ 
+-    MDNS_RELEASE_LOG("registerMDNSName not implemented");
+-    completionHandler(name, WebCore::MDNSRegisterError::NotImplemented);
++    // Known in here, for two ends of a call in one browser. Nobody else in the network can look it up: they
++    // find this end by the address it is seen under, or by the real one that a page with a camera gives.
++    m_registeredNames.add(name, ipAddress);
++    m_perDocumentRegisteredNames.ensure(documentIdentifier, [] {
++        return Vector<String>();
++    }).iterator->value.append(name);
++    completionHandler(name, { });
+ }
+ #endif // !USE(GLIB)
+ #endif // ENABLE_MDNS
+diff --git a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
+index 5857430d3..f5249ee40 100644
+--- a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
+@@ -34,8 +34,6 @@
+ #include "NetworkRTCSharedMonitor.h"
+ #include "WebRTCMonitorMessages.h"
+ #include <WebCore/Timer.h>
+-#include <ifaddrs.h>
+-#include <net/if.h>
+ #include <ranges>
+ #include <wtf/Borrow.h>
+ #include <wtf/Function.h>
+@@ -45,7 +43,16 @@
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/WeakHashSet.h>
+ #include <wtf/WorkQueue.h>
++
++#if OS(WINDOWS)
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include <iphlpapi.h>
++#else
++#include <ifaddrs.h>
++#include <net/if.h>
+ #include <wtf/posix/SocketPOSIX.h>
++#endif
+ 
+ #if PLATFORM(COCOA)
+ #include <pal/spi/cocoa/NetworkSPI.h>
+@@ -57,6 +64,128 @@ namespace WebKit {
+ 
+ #define RTC_RELEASE_LOG(fmt, ...) RELEASE_LOG(Network, "%p - NetworkRTCMonitor::" fmt, this, ##__VA_ARGS__)
+ 
++#if OS(WINDOWS)
++
++static webrtc::AdapterType adapterType(const IP_ADAPTER_ADDRESSES& adapter)
++{
++    switch (adapter.IfType) {
++    case IF_TYPE_SOFTWARE_LOOPBACK:
++        return webrtc::ADAPTER_TYPE_LOOPBACK;
++    case IF_TYPE_ETHERNET_CSMACD:
++        return webrtc::ADAPTER_TYPE_ETHERNET;
++    case IF_TYPE_IEEE80211:
++        return webrtc::ADAPTER_TYPE_WIFI;
++    case IF_TYPE_WWANPP:
++    case IF_TYPE_WWANPP2:
++        return webrtc::ADAPTER_TYPE_CELLULAR;
++    case IF_TYPE_PPP:
++    case IF_TYPE_PROP_VIRTUAL:
++    case IF_TYPE_TUNNEL:
++        return webrtc::ADAPTER_TYPE_VPN;
++    default:
++        return webrtc::ADAPTER_TYPE_UNKNOWN;
++    }
++}
++
++HashMap<String, RTCNetwork> NetworkRTCMonitor::gatherNetworkMap()
++{
++    constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
++    ULONG size = 16 * KB;
++    Vector<std::max_align_t> buffer;
++    IP_ADAPTER_ADDRESSES* adapters = nullptr;
++    ULONG error = ERROR_BUFFER_OVERFLOW;
++    // There can be more by the time it is asked again.
++    for (int attempt = 0; attempt < 4 && error == ERROR_BUFFER_OVERFLOW; ++attempt) {
++        buffer.resize(size / sizeof(std::max_align_t) + 1);
++        size = buffer.sizeInBytes();
++        adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.mutableSpan().data());
++        error = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, adapters, &size);
++    }
++    if (error != ERROR_SUCCESS)
++        return { };
++
++    HashMap<String, RTCNetwork> networkMap;
++    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
++        if (adapter->OperStatus != IfOperStatusUp)
++            continue;
++
++        // Its number says enough: what the adapter is called is nobody's business.
++        auto name = String::number(adapter->Ipv6IfIndex ? adapter->Ipv6IfIndex : adapter->IfIndex);
++        for (auto* entry = adapter->FirstUnicastAddress; entry; entry = entry->Next) {
++            auto& socketAddress = *entry->Address.lpSockaddr;
++            if (socketAddress.sa_family != AF_INET && socketAddress.sa_family != AF_INET6)
++                continue;
++            // The others are not checked yet, or taken by another computer.
++            if (entry->DadState != IpDadStatePreferred && entry->DadState != IpDadStateDeprecated)
++                continue;
++
++            int scopeID = 0;
++            int addressFlags = webrtc::IPV6_ADDRESS_FLAG_NONE;
++            if (socketAddress.sa_family == AF_INET6) {
++                scopeID = reinterpret_cast<const sockaddr_in6*>(&socketAddress)->sin6_scope_id;
++                // Those made up for a while are preferred, as they do not name the computer.
++                if (entry->PrefixOrigin == IpPrefixOriginRouterAdvertisement && entry->SuffixOrigin == IpSuffixOriginRandom)
++                    addressFlags |= webrtc::IPV6_ADDRESS_FLAG_TEMPORARY;
++                if (entry->DadState == IpDadStateDeprecated)
++                    addressFlags |= webrtc::IPV6_ADDRESS_FLAG_DEPRECATED;
++            }
++
++            RTCNetwork::IPAddress address { socketAddress };
++            int prefixLength = entry->OnLinkPrefixLength;
++            auto prefix = webrtc::TruncateIP(address.rtcAddress(), prefixLength);
++            auto prefixString = prefix.ToString();
++            auto networkKey = makeString(name, '-', prefixLength, '-', std::span { prefixString });
++
++            networkMap.ensure(networkKey, [&] {
++                return RTCNetwork { String { name }, String { networkKey }, RTCNetwork::IPAddress { prefix }, prefixLength, adapterType(*adapter), 0, 0, true, false, scopeID, { } };
++            }).iterator->value.ips.append(RTCNetwork::InterfaceAddress { address, addressFlags });
++        }
++    }
++
++    return networkMap;
++}
++
++std::optional<RTCNetwork::IPAddress> NetworkRTCMonitor::getDefaultIPAddress(bool useIPv4)
++{
++    SOCKET socket = ::socket(useIPv4 ? AF_INET : AF_INET6, SOCK_DGRAM, 0);
++    if (socket == INVALID_SOCKET) {
++        RELEASE_LOG_ERROR(WebRTC, "getDefaultIPAddress socket creation failed, useIPv4=%d", useIPv4);
++        return { };
++    }
++
++    auto scope = makeScopeExit([socket] {
++        ::closesocket(socket);
++    });
++
++    // Connecting a socket of this kind sends nothing. It only has Windows choose the address it would send from.
++    SOCKADDR_INET address { };
++    int size = 0;
++    if (useIPv4) {
++        size = sizeof(address.Ipv4);
++        address.Ipv4.sin_family = AF_INET;
++        address.Ipv4.sin_port = htons(53);
++        ::inet_pton(AF_INET, "8.8.8.8", &address.Ipv4.sin_addr);
++    } else {
++        size = sizeof(address.Ipv6);
++        address.Ipv6.sin6_family = AF_INET6;
++        address.Ipv6.sin6_port = htons(53);
++        ::inet_pton(AF_INET6, "2001:4860:4860::8888", &address.Ipv6.sin6_addr);
++    }
++    if (::connect(socket, reinterpret_cast<sockaddr*>(&address), size)) {
++        RELEASE_LOG_ERROR(WebRTC, "getDefaultIPAddress connect failed, useIPv4=%d", useIPv4);
++        return { };
++    }
++
++    size = sizeof(address);
++    if (::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &size)) {
++        RELEASE_LOG_ERROR(WebRTC, "getDefaultIPAddress getsockname failed, useIPv4=%d", useIPv4);
++        return { };
++    }
++    return RTCNetwork::IPAddress { *reinterpret_cast<const sockaddr*>(&address) };
++}
++
++#else
++
+ static std::optional<std::pair<RTCNetwork::InterfaceAddress, RTCNetwork::IPAddress>> addressFromInterface(const struct ifaddrs& interface)
+ {
+     RTCNetwork::IPAddress address { *interface.ifa_addr };
+@@ -187,6 +316,8 @@ std::optional<RTCNetwork::IPAddress> NetworkRTCMonitor::getDefaultIPAddress(bool
+     return getSocketLocalAddress(socket, useIPv4);
+ }
+ 
++#endif // OS(WINDOWS)
++
+ bool NetworkRTCMonitor::isEqual(const RTCNetwork::InterfaceAddress& a, const RTCNetwork::InterfaceAddress& b)
+ {
+     return a.rtcAddress() == b.rtcAddress();
+diff --git a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
+index bc32a3371..348e9a826 100644
+--- a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
+@@ -134,7 +134,7 @@ void NetworkRTCSharedMonitor::onGatheredNetworks(RTCNetwork::IPAddress&& ipv4, R
+         for (auto& network : m_networkMap.values())
+             network.id = ++m_networkLastIndex;
+     } else {
+-        bool didChange = networkMap.size() != networkMap.size();
++        bool didChange = networkMap.size() != m_networkMap.size();
+         for (auto& keyValue : borrow(networkMap)) {
+             Borrow currentNetworkMap { m_networkMap };
+             auto iterator = currentNetworkMap->find(keyValue.key);
+@@ -167,6 +167,7 @@ void NetworkRTCSharedMonitor::onGatheredNetworks(RTCNetwork::IPAddress&& ipv4, R
+     int preference = std::max(127zu, networkList.size());
+     for (auto& network : networkList)
+         network.preference = preference--;
++    m_networkList = WTF::move(networkList);
+ 
+     m_observers.forEach([this](auto& observer) {
+         Ref { observer }->onNetworksChanged(m_networkList, m_ipv4, m_ipv6);
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 8018fd991..38816ca3c 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -13,6 +13,11 @@ list(APPEND WebKit_SOURCES
+     GPUProcess/win/GPUProcessMainWin.cpp
+     GPUProcess/win/GPUProcessWin.cpp
+ 
++    NetworkProcess/webrtc/LibWebRTCSocketClient.cpp
++    NetworkProcess/webrtc/NetworkRTCMonitor.cpp
++    NetworkProcess/webrtc/NetworkRTCProvider.cpp
++    NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
++
+     NetworkProcess/NetworkDataTaskDataURL.cpp
+ 
+     NetworkProcess/Classifier/WebResourceLoadStatisticsStore.cpp
+diff --git a/Source/WebKit/Shared/RTCNetwork.cpp b/Source/WebKit/Shared/RTCNetwork.cpp
+index 1d775f043..75dbe22e6 100644
+--- a/Source/WebKit/Shared/RTCNetwork.cpp
++++ b/Source/WebKit/Shared/RTCNetwork.cpp
+@@ -32,10 +32,30 @@
+ #include <wtf/Borrow.h>
+ #include <wtf/CrossThreadCopier.h>
+ #include <wtf/StdLibExtras.h>
++#if OS(WINDOWS)
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#else
+ #include <wtf/posix/SocketPOSIX.h>
++#endif
+ 
+ namespace WebKit {
+ 
++#if OS(WINDOWS)
++// As in SocketPOSIX.h, the rest of which is not for Windows.
++static const struct sockaddr_in& asIPV4SocketAddress(const struct sockaddr& socket)
++{
++    RELEASE_ASSERT(socket.sa_family == AF_INET);
++    SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const struct sockaddr_in*>(&socket);
++}
++
++static const struct sockaddr_in6& asIPV6SocketAddress(const struct sockaddr& socket)
++{
++    RELEASE_ASSERT(socket.sa_family == AF_INET6);
++    SUPPRESS_MEMORY_UNSAFE_CAST return *reinterpret_cast<const struct sockaddr_in6*>(&socket);
++}
++#endif
++
+ /*
+ static_assert
+  enum class EcnMarking : int {
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index dad63e3e6..81bc1582a 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -533,6 +533,12 @@ void WKPageSetCustomUserAgent(WKPageRef pageRef, WKStringRef userAgentRef)
+     protect(toImpl(pageRef))->setCustomUserAgent(toWTFString(userAgentRef));
+ }
+ 
++void WKPageSetPreferences(WKPageRef pageRef, WKPreferencesRef preferencesRef)
++{
++    CRASH_IF_SUSPENDED;
++    protect(toImpl(pageRef))->setPreferences(*protect(toImpl(preferencesRef)));
++}
++
+ bool WKPageSupportsTextEncoding(WKPageRef pageRef)
+ {
+     return protect(toImpl(pageRef))->supportsTextEncoding();
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.h b/Source/WebKit/UIProcess/API/C/WKPage.h
+index 13faacd89..f4809d4f9 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.h
++++ b/Source/WebKit/UIProcess/API/C/WKPage.h
+@@ -127,6 +127,9 @@ WK_EXPORT void WKPageSetApplicationNameForUserAgent(WKPageRef page, WKStringRef
+ 
+ WK_EXPORT WKStringRef WKPageCopyCustomUserAgent(WKPageRef page);
+ WK_EXPORT void WKPageSetCustomUserAgent(WKPageRef page, WKStringRef userAgent);
++
++// From here on the page follows these, as WebKitGTK's webkit_web_view_set_settings has it. For what holds for some sites only.
++WK_EXPORT void WKPageSetPreferences(WKPageRef page, WKPreferencesRef preferences);
+     
+ WK_EXPORT bool WKPageSupportsTextEncoding(WKPageRef page);
+ WK_EXPORT WKStringRef WKPageCopyCustomTextEncodingName(WKPageRef page);
+diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
+index 48a7fa371..9a4793fc9 100644
+--- a/Source/cmake/OptionsWin.cmake
++++ b/Source/cmake/OptionsWin.cmake
+@@ -134,7 +134,12 @@ SET_AND_EXPOSE_TO_BUILD(USE_THEME_ADWAITA ON)
+ if (USE_GSTREAMER)
+     # GLib as a library only: the event loop, files and sockets stay the Windows ones.
+     find_package(GLib 2.70.0 REQUIRED COMPONENTS Object Gio Module)
+-    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS app audio d3d11 fft pbutils tag video)
++    set(GSTREAMER_COMPONENTS app audio d3d11 fft pbutils tag video)
++    if (ENABLE_WEB_RTC)
++        SET_AND_EXPOSE_TO_BUILD(USE_LIBWEBRTC TRUE)
++        list(APPEND GSTREAMER_COMPONENTS codecparsers)
++    endif ()
++    find_package(GStreamer 1.20.0 REQUIRED COMPONENTS ${GSTREAMER_COMPONENTS})
+     # For every target: headers that all of them include (SharedBuffer.h, wtf/glib/GRefPtr.h)
+     # include GLib's and GStreamer's.
+     include_directories(SYSTEM ${GLib_INCLUDE_DIRS} ${GSTREAMER_INCLUDE_DIRS})

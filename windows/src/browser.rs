@@ -841,6 +841,7 @@ impl Browser {
             crate::location::attach();
             crate::notices::attach(self);
             engine.set_scripts(self.scripts());
+            self.calls.replace(crate::calls::scripts(&self.settings.borrow()));
             self.restore_certificates(&engine);
             let settings = self.settings.borrow();
             engine.check_spelling(settings.spell_check.then(spelling::languages).as_deref());
@@ -911,7 +912,7 @@ impl Browser {
         let dark = r3dbrowser_core::dark::shared_script(&settings, dark_theme);
         let private_dark = r3dbrowser_core::dark::shared_script(&Settings { permissions: Default::default(), ..settings.clone() }, dark_theme);
         let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
-        Scripts { protection: self.protection(), private_protection: self.private_protection(), container_protection: self.container_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, passkeys }
+        Scripts { protection: self.protection(), private_protection: self.private_protection(), container_protection: self.container_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, calls: crate::calls::scripts(&settings), passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded
@@ -997,7 +998,7 @@ impl Browser {
     }
 
     /// A line in what is told about a site, with a switch that also closes it.
-    fn site_switch(self: &Rc<Self>, content: &gtk::Box, popover: &gtk::Popover, text: &str, on: bool, set: impl Fn(&Rc<Self>, bool) + 'static) -> gtk::Switch {
+    pub fn site_switch(self: &Rc<Self>, content: &gtk::Box, popover: &gtk::Popover, text: &str, on: bool, set: impl Fn(&Rc<Self>, bool) + 'static) -> gtk::Switch {
         let switch = gtk::Switch::builder().active(on).valign(gtk::Align::Center).build();
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         line.append(&gtk::Label::builder().label(text).xalign(0.0).hexpand(true).build());
@@ -1043,7 +1044,7 @@ impl Browser {
         glib::idle_add_local_once(move || if forward { this.with_view(|view| view.forward()) } else { this.go_back() });
     }
 
-    fn with_view(&self, act: impl FnOnce(&View)) {
+    pub fn with_view(&self, act: impl FnOnce(&View)) {
         if let Some(view) = self.current().and_then(|tab| tab.view()) {
             act(&view);
         }
@@ -1904,6 +1905,7 @@ impl Host for Browser {
                     this.renew_scripts(); // A page keeps what it was given when it loaded.
                 });
             }
+            crate::calls::site_row(self, &uri, content, popover);
             self.site_switch(content, popover, "Dark pages on this site", dark, move |this, on| {
                 r3dbrowser_core::dark::set_site(&mut this.settings.borrow_mut(), &uri, on, dark_theme);
                 this.save_settings();

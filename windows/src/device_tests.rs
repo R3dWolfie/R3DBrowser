@@ -252,3 +252,70 @@ fn a_page_that_hangs_can_be_closed() {
     });
     passed("a_page_that_hangs_can_be_closed");
 }
+
+/// Things that move, fade, turn, scroll, are clipped, masked, coloured and painted again, each step another one, by
+/// numbers that are the same every time. Now and then some of what the engine cannot tell the reach of.
+const MOVING: &str = "<!doctype html><title>Moving</title><style>
+    body { margin: 0; background: #234; color: #fff; font: 16px sans-serif; overflow: hidden }
+    .box { position: absolute; width: 90px; height: 60px; will-change: transform; background: #c33 }
+    .round { position: absolute; left: 40px; top: 40px; width: 200px; height: 140px; overflow: hidden; border-radius: 40px; will-change: transform; background: #474 }
+    .scroll { position: absolute; left: 300px; top: 60px; width: 180px; height: 160px; overflow: auto; background: #666 }
+    .masked { position: absolute; left: 60px; top: 260px; width: 160px; height: 90px; background: #cc3; will-change: transform; -webkit-mask-image: linear-gradient(#000, transparent) }
+    .coloured { position: absolute; left: 260px; top: 260px; width: 160px; height: 90px; background: #3ac; will-change: transform; filter: invert(1) hue-rotate(90deg) }
+    </style><body><div class=round><div class=box style='background:#fa0'></div></div><div class=scroll><div style='height:900px;background:linear-gradient(red,blue)'>long</div></div>
+    <div class=masked><div class=box></div></div><div class=coloured><div class=box></div></div><p id=text style='position:absolute;left:20px;bottom:10px'>0</p><canvas id=pen width=80 height=80 style='position:absolute;right:20px;top:20px'></canvas>
+    <script>
+    let seed = 7, step = 0;
+    const roll = (n) => (seed = (seed * 48271) % 2147483647) % n, pick = (list) => list[roll(list.length)], all = (what) => [...document.querySelectorAll(what)];
+    for (let i = 0; i < 12; i++) document.body.append(Object.assign(document.createElement('div'), { className: 'box', style: `left:${roll(500)}px;top:${roll(320)}px;background:hsl(${roll(360)} 70% 50%)` }));
+    const steps = [
+        () => pick(all('.box')).style.transform = `translate(${roll(80) - 40}px, ${roll(80) - 40}px) rotate(${roll(360)}deg)`,
+        () => pick(all('.box')).style.opacity = roll(10) / 10,
+        () => pick(all('.box')).style.background = `hsl(${roll(360)} 70% 50%)`,
+        () => pick(all('.round, .masked, .coloured')).style.transform = `translate(${roll(60)}px, ${roll(60)}px) scale(${0.5 + roll(10) / 10})`,
+        () => pick(all('.masked, .coloured, .round')).style.opacity = 0.3 + roll(7) / 10,
+        () => document.querySelector('.scroll').scrollTop = roll(700),
+        () => text.textContent = step,
+        () => { const draw = pen.getContext('2d'); draw.fillStyle = `hsl(${roll(360)} 90% 60%)`; draw.fillRect(roll(60), roll(60), 20, 20); },
+        () => { const box = pick(all('body > .box')); box.remove(); document.body.append(box); },
+        () => pick(all('.box')).style.zIndex = roll(5),
+        () => pick(all('.box')).style.visibility = pick(['hidden', 'visible']),
+        () => pick(all('.round')).style.borderRadius = `${roll(60)}px`,
+        () => pick(all('.box')).style.width = `${30 + roll(120)}px`,
+        () => {},
+    ];
+    const reaching = [['filter', 'blur(3px)', ''], ['transform', 'perspective(300px) rotateY(40deg)', ''], ['backdropFilter', 'blur(4px)', '']];
+    const next = () => {
+        for (let i = roll(3); i >= 0; i--) pick(steps)();
+        if (step % 50 === 30) { const [name, value] = pick(reaching), box = pick(all('body > .box')); box.style[name] = value; setTimeout(() => box.style[name] = '', 100); }
+        if (++step < 300) requestAnimationFrame(next); else document.title = 'Still';
+    };
+    onclick = () => requestAnimationFrame(next);
+    </script>";
+
+/// What the page looks like after each step when only what changed was drawn, against all of it drawn anew: the engine
+/// compares them itself (`0072`).
+#[test]
+#[ignore]
+fn pictures_drawn_in_part_are_whole() {
+    let folder = tempfile::tempdir().unwrap();
+    let notes = folder.path().join("pictures.txt");
+    // SAFETY: nothing else runs yet that could read it. The engine's processes get it from this one.
+    unsafe { std::env::set_var("R3D_CHECK_PICTURES", &notes) };
+    let (_data, app, browser) = start();
+    let site = serve(|_| html(MOVING));
+    glib::MainContext::default().block_on(async {
+        go(&browser, &site, "Moving").await;
+        ask_page(&browser, "onclick(); return ''").await;
+        until("the page has made its steps", || crate::page_tests::title(&browser) == "Still").await;
+        app.quit();
+    });
+    let notes = std::fs::read_to_string(&notes).expect("the engine compares pictures");
+    let (same, wrong): (Vec<&str>, Vec<&str>) = notes.lines().partition(|line| line.starts_with("same: "));
+    let nothing = same.iter().filter(|line| line.contains(" 0x0 of ")).count();
+    println!("{} pictures drawn in part, {nothing} of them not at all, {} wrong", notes.lines().count(), wrong.len());
+    wrong.iter().take(10).for_each(|line| println!("{line}"));
+    assert!(wrong.is_empty());
+    assert!(same.len() > 100 && nothing > 0, "most pictures are drawn in part");
+    passed("pictures_drawn_in_part_are_whole");
+}

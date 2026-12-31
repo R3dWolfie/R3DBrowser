@@ -581,9 +581,17 @@ impl Events for Link {
         });
     }
 
+    fn answered(&self, uri: &str) {
+        self.with(|tab, browser| {
+            crate::calls::update(&browser);
+            crate::calls::settle(&browser, &tab, uri);
+        });
+    }
+
     fn arrived(&self) {
         self.with(|tab, browser| {
             if let Some(view) = tab.view() {
+                crate::calls::settle(&browser, &tab, &view.shown());
                 backdrop::arrived(view.window());
                 let before = tab.here.replace(view.shown());
                 browser.zoom_for(&view, &before);

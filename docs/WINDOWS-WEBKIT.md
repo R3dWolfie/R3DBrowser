@@ -904,8 +904,20 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
   process lists them for it, and only what the user gave the page. `windows/src/requests.rs` offers folders then.
 - `0065`: `OffscreenCanvas`, in workers too. Such a canvas is painted with the page, and gets its pictures through the
   page's main thread one at a time. WebGL is there on the page and not in workers, as in WebKitGTK.
-- `0066`: the controllers of the PlayStation 4 and 5, through Raw Input, without rumble. The ones of the Switch would take
-  more: by cable they send nothing until they are talked to, and by Bluetooth their sticks have to be measured first.
+- `0066`: the controllers of the PlayStation 4 and 5, through Raw Input, without rumble.
+- `0074`: the Pro Controller of the Switch, the same way. By cable it sends nothing until it is greeted, so it is written to once.
+  Written from what others found out and from Linux's driver, and not tried with a real one: somebody who has it should open
+  a page such as hardwaretester.com/gamepad, by cable and by Bluetooth.
+- `0072`: a picture of the page is drawn only where it differs from the one before, and not at all where nothing does. The
+  compositor drew the whole window for each update, which took two cores where there is no graphics card. Each layer notes
+  where it will be and a number made from all it is drawn with (`TextureMapperLayer::drawn`), and `WCScene` compares the
+  notes. Layers in space, reflections, backdrops and blurs still have everything drawn, and so has one picture a second.
+  `R3D_WHOLE_PICTURES=1` switches it off. `R3D_CHECK_PICTURES=FILE` has the engine compare each picture with a whole one,
+  which the test `pictures_drawn_in_part_are_whole` reads: set it and visit a few sites after a change to this.
+- `0075`: the clock that WebKit's timers run on was the time of day, held still where that went back. A computer whose time is
+  set right after it started could have timers that stand still for hours. It is the performance counter now, as in GStreamer.
+- `0076`: a `<video>` that shows a canvas' stream is seen (its pictures stayed in ordinary memory), and
+  `requestVideoFrameCallback()` calls back.
 
 - `0062`: WebKit's own timers (`RunLoop::Timer`) go off in the browser's process. They are looked at in `RunLoop::run()`, and
   GTK's loop runs in its place, so none ever had: what WebKit does there after a time (ending processes it keeps for
@@ -915,8 +927,8 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 
 ### Cameras, microphones and recording
 
-`0057` and `0058`, with the options `ENABLE_MEDIA_STREAM` and `ENABLE_MEDIA_RECORDER`. WebRTC stays off, as `docs/CALLS.md`
-says why.
+`0057` and `0058`, with the options `ENABLE_MEDIA_STREAM` and `ENABLE_MEDIA_RECORDER`. Screens and windows are `0073`, and calls
+`0071`: `docs/CALLS.md`.
 
 **Who opens the devices.** A page's process is in an AppContainer without capabilities, and Windows gives such a process
 neither a camera nor a microphone. Giving the container the capabilities `webcam` and `microphone` would let every page's
@@ -932,6 +944,8 @@ hands on what comes out (`GPUProcess/win/RemoteMediaCaptureProxy.cpp`, `WebProce
 - What a page wants (size, rate, format) goes out of the sandbox as numbers and one name, not as text in GStreamer's language.
 - A camera's JPEG pictures are decoded in the page's process, and there is where everything else happens, by the code
   that Linux uses. Its pipeline starts with an element of ours, `webkitremotecapturesrc`, in place of the camera's.
+- A screen or a window goes the same way. The browser asks with small pictures of them (`windows/src/screens.rs`) and names the
+  one that was chosen to the graphics process, which gives a page's process no other (`AllowCaptureOfDisplay`).
 - Pictures go over in shared memory, sound in the message itself. A page that is busy gets fewer pictures: four may be
   on their way at most.
 

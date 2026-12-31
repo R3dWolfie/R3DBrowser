@@ -1,0 +1,95 @@
+A video that shows a canvas' stream is seen, and pages are told of each new picture of a video.
+
+GStreamer's converter hands on pictures that are in the format of the screen already. A canvas makes such ones, in ordinary memory,
+and nobody took them to the graphics card: the page could read them, and the screen showed nothing. Asking for the texture as the
+graphics card's takes them there.
+
+requestVideoFrameCallback() never called back. The player counts its pictures where it hands them to the compositor of GTK and
+WPE, which is not in use here, and with none counted there was never a new one.
+
+A stream is given to the player before the page is laid out, when the video is in view of nobody. The player took no word of
+later changes from a stream, and such a video stayed black.
+
+GStreamer's player starts a stream on its own. When it was quicker than WebKit's own start, WebKit did not note that the video
+plays. Videos without sound rest while their tab is hidden, and only those that are noted go on afterwards: of ten people in a
+call, two stood still.
+
+A recording said that it is as long as the computer has been running, as its pictures and sounds come with the time of that clock.
+It begins at zero now. WebKitGTK 2.54 has the same fault.
+
+diff --git a/Source/WebCore/html/HTMLMediaElement.cpp b/Source/WebCore/html/HTMLMediaElement.cpp
+index fbe03c55c..b5028951a 100644
+--- a/Source/WebCore/html/HTMLMediaElement.cpp
++++ b/Source/WebCore/html/HTMLMediaElement.cpp
+@@ -7158,6 +7158,12 @@ void HTMLMediaElement::updatePlayState()
+             notifySpatialPortalVideoDidUpdate(*this);
+ #endif
+         }
++#if USE(GSTREAMER)
++        // GStreamer's player starts a stream on its own. The session has to know all the same, or it does not go on
++        // with it when the page was hidden and is seen again.
++        else if (mediaSession->state() != PlatformMediaSession::State::Playing && mediaSession->state() != PlatformMediaSession::State::Interrupted && !mediaSession->preparingToPlay())
++            mediaSession->clientWillBeginPlayback();
++#endif
+ 
+         startPlaybackProgressTimer();
+         setPlaying(true);
+diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+index 5244ea944..abe446015 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
+@@ -4480,6 +4480,11 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
+             // We're omitting a !previousBuffer assert here because on some embedded platforms the buffer can't be deep copied by flushCurrentBuffer().
+             isDuplicateSample = buffer == previousBuffer ? IsDuplicateSample::Yes : IsDuplicateSample::No;
+         }
++#if USE(GRAPHICS_LAYER_WC)
++        // For requestVideoFrameCallback(), as pushTextureToCompositor() counts them elsewhere.
++        if (isDuplicateSample == IsDuplicateSample::No)
++            ++m_sampleCount;
++#endif
+         // m_videoInfo must describe the video information about m_sample, so update both in tandem.
+         auto* caps = gst_sample_get_caps(sample.get());
+         if (caps && (!m_videoInfo || !m_sample || caps != gst_sample_get_caps(m_sample.get())))
+@@ -4635,7 +4640,8 @@ void MediaPlayerPrivateGStreamer::setViewportVisibility(ViewportVisibility visib
+ 
+     GST_DEBUG_OBJECT(pipeline(), "Player is now %svisible in the viewport", isVisible ? "" : "not ");
+ 
+-    if (isMediaStreamPlayer() || isVisible == m_isVisibleInViewport)
++    // Of a stream, too, though it is never suspended: it can have been out of view when it was given to the player.
++    if (isVisible == m_isVisibleInViewport)
+         return;
+ 
+     m_isVisibleInViewport = isVisible;
+diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
+index 58b1284ba..f9303d4c6 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
+@@ -102,6 +102,12 @@ void VideoTexturesGStreamer::flush(GstBuffer* buffer)
+     if (!memory)
+         return;
+ 
++    // The converter hands on what is in the right format already, as the pictures of a canvas are. Those were written by
++    // the processor, and only go to the graphics card when it is asked for them.
++    GstMapInfo map;
++    if (gst_memory_map(GST_MEMORY_CAST(memory), &map, static_cast<GstMapFlags>(GST_MAP_READ | GST_MAP_D3D11)))
++        gst_memory_unmap(GST_MEMORY_CAST(memory), &map);
++
+     auto* device = memory->device;
+     if (m_queryDevice != device) {
+         if (m_query)
+diff --git a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
+index 5ae2bdd3d..e30956b12 100644
+--- a/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
++++ b/Source/WebCore/platform/mediarecorder/MediaRecorderPrivateGStreamer.cpp
+@@ -560,6 +560,11 @@ bool MediaRecorderPrivateBackend::preparePipeline()
+             return;
+         }
+ 
++        // Pictures and sounds come with the time of the computer's clock, which starts with the computer. A recording said that it
++        // is as long as that.
++        if (gstObjectHasProperty(element, "offset-to-zero"_s))
++            g_object_set(element, "offset-to-zero", TRUE, nullptr);
++
+         String elementClass = String::fromLatin1(unsafeSpan(gst_element_get_metadata(element, GST_ELEMENT_METADATA_KLASS)));
+         auto classifiers = elementClass.split('/');
+         if (classifiers.contains("Audio"_s) && classifiers.contains("Codec"_s) && classifiers.contains("Encoder"_s))

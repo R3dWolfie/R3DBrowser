@@ -137,6 +137,10 @@ impl Events for Watch {
         self.grant.control.load_started();
     }
 
+    fn answered(&self, uri: &str) {
+        self.inner.answered(uri);
+    }
+
     fn arrived(&self) {
         self.inner.arrived();
         self.grant.control.changed();

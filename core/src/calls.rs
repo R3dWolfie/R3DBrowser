@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn calls_are_for_the_sites_that_make_them() {
-        assert!(!allowed(&Settings::default(), "https://discord.com/", false), "off unless switched on");
+        assert_eq!(allowed(&Settings::default(), "https://discord.com/", false), cfg!(windows), "only where they connect");
         let mut settings = Settings { calls: Calls::CallSites, ..Settings::default() };
         let (call, news) = ("https://discord.com/channels/1/2", "https://news.test/today");
         assert!(allowed(&settings, call, false) && allowed(&settings, call, true));

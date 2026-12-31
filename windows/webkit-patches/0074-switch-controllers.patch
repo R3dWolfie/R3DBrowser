@@ -1,0 +1,660 @@
+The Pro Controller of the Nintendo Switch works in pages, by cable and Bluetooth. Needs 0063 and 0066.
+
+XInput does not know it. Windows hands on what it sends (Raw Input), as it does for the PlayStation's. Over Bluetooth it sends a
+simple report by itself. By cable it sends nothing before it was greeted, and it says that it is a joystick there. So it is written
+to when it comes: the greeting, that it is to send full reports, and what its memory says about its sticks, which are all
+a little different: where they rest and how far they go.
+
+NintendoReports.h has all that is Nintendo's and nothing of WebKit's. It was tried with made-up reports, and its numbers
+compared with https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering and Linux's hid-nintendo.c. No controller was at
+hand. The buttons go by their place, as sites expect: the lowest of the four is the first, whatever letter is on it.
+
+It does not shake, and the two halves for one hand each (Joy-Con) are not known.
+
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index d6be4f018..d8e9fef2f 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -51,6 +51,7 @@ list(APPEND WebKit_SOURCES
+     UIProcess/CoordinatedGraphics/DrawingAreaProxyCoordinatedGraphics.cpp
+ 
+     UIProcess/Gamepad/win/GamepadProviderWin.cpp
++    UIProcess/Gamepad/win/PlatformGamepadNintendo.cpp
+     UIProcess/Gamepad/win/PlatformGamepadSony.cpp
+     UIProcess/Gamepad/win/UIGamepadProviderWin.cpp
+ 
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
+index e0cdffded..3ae5df189 100644
+--- a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
++++ b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.cpp
+@@ -28,6 +28,7 @@
+ #if ENABLE(GAMEPAD)
+ 
+ #include "APIPageConfiguration.h"
++#include "PlatformGamepadNintendo.h"
+ #include "PlatformGamepadSony.h"
+ #include "UIGamepadProvider.h"
+ #include "WebPageProxy.h"
+@@ -483,6 +484,7 @@ LRESULT CALLBACK GamepadProviderWin::deviceWindowProcedure(HWND window, UINT mes
+ // What Windows calls game pads among the devices for the desktop.
+ static constexpr USHORT genericDesktopPage = 0x01;
+ static constexpr USHORT gamePadUsage = 0x05;
++static constexpr USHORT joystickUsage = 0x04;
+ 
+ void GamepadProviderWin::startListeningToDevices()
+ {
+@@ -501,8 +503,12 @@ void GamepadProviderWin::startListeningToDevices()
+             return;
+     }
+ 
+-    RAWINPUTDEVICE gamePads { genericDesktopPage, gamePadUsage, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, m_deviceWindow };
+-    if (!::RegisterRawInputDevices(&gamePads, 1, sizeof(gamePads)))
++    // Nintendo's says by cable that it is a joystick. Those that are one are not known here, and are left alone.
++    std::array<RAWINPUTDEVICE, 2> gamePads { {
++        { genericDesktopPage, gamePadUsage, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, m_deviceWindow },
++        { genericDesktopPage, joystickUsage, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, m_deviceWindow },
++    } };
++    if (!::RegisterRawInputDevices(gamePads.data(), gamePads.size(), sizeof(RAWINPUTDEVICE)))
+         return;
+     m_isListeningToDevices = true;
+ 
+@@ -531,8 +537,11 @@ void GamepadProviderWin::stopListeningToDevices()
+     if (!std::exchange(m_isListeningToDevices, false))
+         return;
+ 
+-    RAWINPUTDEVICE gamePads { genericDesktopPage, gamePadUsage, RIDEV_REMOVE, nullptr };
+-    ::RegisterRawInputDevices(&gamePads, 1, sizeof(gamePads));
++    std::array<RAWINPUTDEVICE, 2> gamePads { {
++        { genericDesktopPage, gamePadUsage, RIDEV_REMOVE, nullptr },
++        { genericDesktopPage, joystickUsage, RIDEV_REMOVE, nullptr },
++    } };
++    ::RegisterRawInputDevices(gamePads.data(), gamePads.size(), sizeof(RAWINPUTDEVICE));
+ }
+ 
+ void GamepadProviderWin::connectDevice(HANDLE device)
+@@ -541,7 +550,9 @@ void GamepadProviderWin::connectDevice(HANDLE device)
+     if (!m_isListeningToDevices || !device || m_devices.contains(device))
+         return;
+ 
+-    auto gamepad = PlatformGamepadSony::create(device, nextIndex());
++    std::unique_ptr<PlatformGamepadDevice> gamepad = PlatformGamepadSony::create(device, nextIndex());
++    if (!gamepad)
++        gamepad = PlatformGamepadNintendo::create(device, nextIndex());
+     if (!gamepad)
+         return;
+     didConnect(*m_devices.add(device, WTF::move(gamepad)).iterator->value);
+@@ -575,9 +586,9 @@ void GamepadProviderWin::didReceiveReport(HRAWINPUT handle)
+     auto& reports = input.data.hid;
+     for (DWORD i = 0; i < reports.dwCount; ++i) {
+         auto change = device->value->update(std::span { reports.bRawData + i * reports.dwSizeHid, reports.dwSizeHid });
+-        if (change == PlatformGamepadSony::Change::ByTheUser)
++        if (change == PlatformGamepadDevice::Change::ByTheUser)
+             setShouldMakeGamepadsVisibile();
+-        m_didDeviceChange |= change != PlatformGamepadSony::Change::None;
++        m_didDeviceChange |= change != PlatformGamepadDevice::Change::None;
+     }
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
+index 684be0cb3..423b49646 100644
+--- a/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
++++ b/Source/WebKit/UIProcess/Gamepad/win/GamepadProviderWin.h
+@@ -39,7 +39,7 @@
+ 
+ namespace WebKit {
+ 
+-class PlatformGamepadSony;
++class PlatformGamepadDevice;
+ class PlatformGamepadWin;
+ struct GamepadReading;
+ 
+@@ -47,7 +47,7 @@ struct GamepadReading;
+ // XInput, only to ask. So it is asked, on a thread of its own, for as long as the page in front uses gamepads and no
+ // longer: every 8 ms with a controller, and twice a second without one.
+ //
+-// PlayStation controllers, which XInput does not know, send by themselves (PlatformGamepadSony.h), to a window that is
++// Controllers of the PlayStation and the Switch, which XInput does not know, send by themselves (PlatformGamepadDevice.h), to a window that is
+ // there for nothing else. Pages hear of it with the next reading, and nobody listens when that has stopped.
+ //
+ // No RunLoop::Timer is used here. They go off only in RunLoop::run(), and an application may well run a message loop of
+@@ -104,7 +104,7 @@ private:
+     Vector<WeakPtr<WebCore::PlatformGamepad>> m_gamepadVector;
+     MonotonicTime m_nextSearchTime;
+     unsigned m_nextControllerToSearch { 0 };
+-    HashMap<HANDLE, std::unique_ptr<PlatformGamepadSony>> m_devices;
++    HashMap<HANDLE, std::unique_ptr<PlatformGamepadDevice>> m_devices;
+     HWND m_deviceWindow { nullptr };
+     bool m_isListeningToDevices { false };
+     bool m_didDeviceChange { false };
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/NintendoReports.h b/Source/WebKit/UIProcess/Gamepad/win/NintendoReports.h
+new file mode 100644
+index 000000000..dfed994a3
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/NintendoReports.h
+@@ -0,0 +1,219 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <optional>
++#include <span>
++
++// What the Pro Controller of the Nintendo Switch sends and is told. Nintendo does not say; this is as
++// https://github.com/dekuNukem/Nintendo_Switch_Reverse_Engineering and Linux's hid-nintendo.c have it. Nothing of WebKit's is
++// needed here, so that it can be tried by itself.
++namespace NintendoReports {
++
++// How far a stick goes: its place at rest, and from there to the ends, of 4096. First across, then up.
++struct Calibration {
++    std::array<int, 2> center { 2000, 2000 };
++    std::array<int, 2> below { 1500, 1500 };
++    std::array<int, 2> above { 1500, 1500 };
++
++    double position(int value, unsigned axis) const
++    {
++        int distance = value - center[axis];
++        return std::clamp(distance / static_cast<double>(std::max(1, distance < 0 ? below[axis] : above[axis])), -1., 1.);
++    }
++};
++
++struct State {
++    // One bit each, in the order of https://www.w3.org/TR/gamepad/#dfn-standard-gamepad, and then the one for pictures.
++    uint32_t buttons { 0 };
++    // Left across and down, right across and down.
++    std::array<double, 4> sticks { 0, 0, 0, 0 };
++
++    friend bool operator==(const State&, const State&) = default;
++};
++constexpr unsigned numberOfButtons = 18;
++
++// Two numbers of twelve bits are in three bytes.
++constexpr std::array<int, 2> pair(std::span<const uint8_t> bytes)
++{
++    return { bytes[0] | (bytes[1] & 0x0F) << 8, bytes[1] >> 4 | bytes[2] << 4 };
++}
++
++class Reader {
++public:
++    std::optional<State> read(std::span<const uint8_t> report)
++    {
++        if (report.empty())
++            return std::nullopt;
++        // Answers have the same beginning as the full report.
++        if ((report[0] == 0x30 || report[0] == 0x21) && report.size() >= 13) {
++            if (report[0] == 0x21)
++                readAnswer(report);
++            return readFull(report);
++        }
++        // What it sends over Bluetooth before it is asked for more.
++        if (report[0] == 0x3F && report.size() >= 12)
++            return readSimple(report);
++        return std::nullopt;
++    }
++
++private:
++    struct Place {
++        uint8_t byte;
++        uint8_t mask;
++    };
++
++    // The buttons go by their place, not by their letter: the lowest of the four is the first, as with any other controller.
++    static uint32_t buttonsAt(std::span<const uint8_t> report, const std::array<Place, numberOfButtons>& places)
++    {
++        uint32_t buttons = 0;
++        for (unsigned i = 0; i < numberOfButtons; ++i) {
++            if (report[places[i].byte] & places[i].mask)
++                buttons |= 1u << i;
++        }
++        return buttons;
++    }
++
++    State readFull(std::span<const uint8_t> report) const
++    {
++        static constexpr std::array<Place, numberOfButtons> places { {
++            { 3, 0x04 }, { 3, 0x08 }, { 3, 0x01 }, { 3, 0x02 }, // B, A, Y, X
++            { 5, 0x40 }, { 3, 0x40 }, { 5, 0x80 }, { 3, 0x80 }, // L, R, ZL, ZR
++            { 4, 0x01 }, { 4, 0x02 }, { 4, 0x08 }, { 4, 0x04 }, // minus, plus, the sticks pressed
++            { 5, 0x02 }, { 5, 0x01 }, { 5, 0x08 }, { 5, 0x04 }, // up, down, left, right
++            { 4, 0x10 }, { 4, 0x20 }, // home, the one for pictures
++        } };
++        State state { buttonsAt(report, places) };
++        for (unsigned stick = 0; stick < 2; ++stick) {
++            auto values = pair(report.subspan(6 + 3 * stick, 3));
++            state.sticks[2 * stick] = m_calibrations[stick].position(values[0], 0);
++            // Up is more there, and down is more for a page.
++            state.sticks[2 * stick + 1] = -m_calibrations[stick].position(values[1], 1);
++        }
++        return state;
++    }
++
++    State readSimple(std::span<const uint8_t> report) const
++    {
++        static constexpr std::array<Place, numberOfButtons> places { {
++            { 1, 0x01 }, { 1, 0x02 }, { 1, 0x04 }, { 1, 0x08 },
++            { 1, 0x10 }, { 1, 0x20 }, { 1, 0x40 }, { 1, 0x80 },
++            { 2, 0x01 }, { 2, 0x02 }, { 2, 0x04 }, { 2, 0x08 },
++            { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 },
++            { 2, 0x10 }, { 2, 0x20 },
++        } };
++        State state { buttonsAt(report, places) };
++        // Eight directions, clockwise from the top. Eight itself stands for none.
++        constexpr unsigned up = 1 << 12, down = 1 << 13, left = 1 << 14, right = 1 << 15;
++        static constexpr std::array<uint32_t, 8> directions { up, up | right, right, down | right, down, down | left, left, up | left };
++        if (report[3] < directions.size())
++            state.buttons |= directions[report[3]];
++        // Sixteen bits, of which the lowest four say nothing. Down is more here, already.
++        for (unsigned axis = 0; axis < 4; ++axis) {
++            int value = report[4 + 2 * axis] | report[5 + 2 * axis] << 8;
++            state.sticks[axis] = std::clamp((value - 0x8000) / static_cast<double>(0x6000), -1., 1.);
++        }
++        return state;
++    }
++
++    void readAnswer(std::span<const uint8_t> report)
++    {
++        // To a question for its memory: from where, how much, and what is there.
++        if (report.size() < 20 || !(report[13] & 0x80) || report[14] != 0x10)
++            return;
++        unsigned address = report[15] | report[16] << 8 | report[17] << 16 | static_cast<unsigned>(report[18]) << 24;
++        size_t size = report[19];
++        if (report.size() < 20 + size)
++            return;
++        auto data = report.subspan(20, size);
++        if (address == factoryCalibration && size == factoryCalibrationSize) {
++            setCalibration(0, data.first(9), false);
++            setCalibration(1, data.subspan(9, 9), false);
++        } else if (address == ownCalibration && size == ownCalibrationSize) {
++            // Two bytes say of each stick whether somebody has measured it again.
++            auto isThere = [&](size_t at) { return data[at] == 0xB2 && data[at + 1] == 0xA1; };
++            if (isThere(0))
++                setCalibration(0, data.subspan(2, 9), true);
++            if (isThere(11))
++                setCalibration(1, data.subspan(13, 9), true);
++        }
++    }
++
++    void setCalibration(unsigned stick, std::span<const uint8_t> data, bool isOwn)
++    {
++        if (m_hasOwnCalibration[stick] && !isOwn)
++            return;
++        std::array<std::array<int, 2>, 3> parts { pair(data.first(3)), pair(data.subspan(3, 3)), pair(data.subspan(6, 3)) };
++        // Nothing but ones is memory that nobody wrote to.
++        for (auto& part : parts) {
++            for (int value : part) {
++                if (!value || value == 0xFFF)
++                    return;
++            }
++        }
++        // The two sticks have them in different orders.
++        m_calibrations[stick] = stick ? Calibration { parts[0], parts[1], parts[2] } : Calibration { parts[1], parts[2], parts[0] };
++        m_hasOwnCalibration[stick] = isOwn;
++    }
++
++public:
++    // Places in its memory.
++    static constexpr unsigned factoryCalibration = 0x603D;
++    static constexpr uint8_t factoryCalibrationSize = 18;
++    static constexpr unsigned ownCalibration = 0x8010;
++    static constexpr uint8_t ownCalibrationSize = 22;
++
++private:
++    std::array<Calibration, 2> m_calibrations;
++    std::array<bool, 2> m_hasOwnCalibration { false, false };
++};
++
++// ---- What it is told ----
++
++// By cable it says nothing before it was greeted: hello, talk faster, hello again, and leave Bluetooth alone.
++constexpr std::array<std::array<uint8_t, 2>, 4> greetings { { { 0x80, 0x02 }, { 0x80, 0x03 }, { 0x80, 0x02 }, { 0x80, 0x04 } } };
++
++constexpr size_t commandSize = 16;
++
++// A command, with motors that stand still.
++constexpr std::array<uint8_t, commandSize> command(uint8_t number, uint8_t which, std::array<uint8_t, 5> arguments = { })
++{
++    return { 0x01, static_cast<uint8_t>(number & 0x0F), 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, which, arguments[0], arguments[1], arguments[2], arguments[3], arguments[4] };
++}
++
++constexpr std::array<uint8_t, commandSize> commandToRead(uint8_t number, unsigned address, uint8_t size)
++{
++    return command(number, 0x10, { static_cast<uint8_t>(address), static_cast<uint8_t>(address >> 8), static_cast<uint8_t>(address >> 16), static_cast<uint8_t>(address >> 24), size });
++}
++
++constexpr std::array<uint8_t, commandSize> commandToSendAll(uint8_t number)
++{
++    return command(number, 0x03, { 0x30 });
++}
++
++} // namespace NintendoReports
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadDevice.h b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadDevice.h
+new file mode 100644
+index 000000000..1c75c1d29
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadDevice.h
+@@ -0,0 +1,46 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(GAMEPAD)
++
++#include <WebCore/PlatformGamepad.h>
++#include <span>
++
++namespace WebKit {
++
++// A controller that XInput does not know. Windows hands on what it sends as it is (Raw Input).
++class PlatformGamepadDevice : public WebCore::PlatformGamepad {
++public:
++    enum class Change : uint8_t { None, Some, ByTheUser };
++    virtual Change update(std::span<const uint8_t> report) = 0;
++
++protected:
++    using WebCore::PlatformGamepad::PlatformGamepad;
++};
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadNintendo.cpp b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadNintendo.cpp
+new file mode 100644
+index 000000000..e75176d45
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadNintendo.cpp
+@@ -0,0 +1,137 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "PlatformGamepadNintendo.h"
++
++#if ENABLE(GAMEPAD)
++
++#include <cmath>
++#include <wtf/NeverDestroyed.h>
++#include <wtf/TZoneMallocInlines.h>
++#include <wtf/WorkQueue.h>
++
++namespace WebKit {
++using namespace WebCore;
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(PlatformGamepadNintendo);
++
++// What is written has to be as long as the longest report that the device takes, which is not the same for both ways.
++static constexpr size_t lengthOverCable = 64;
++static constexpr size_t lengthOverBluetooth = 49;
++
++static bool write(HANDLE file, std::span<const uint8_t> bytes, size_t length)
++{
++    std::array<uint8_t, lengthOverCable> report { };
++    std::ranges::copy(bytes, report.begin());
++    DWORD written = 0;
++    bool isWritten = ::WriteFile(file, report.data(), static_cast<DWORD>(length), &written, nullptr);
++    // It answers before it takes the next one, and nobody waits for that here.
++    ::Sleep(50);
++    return isWritten;
++}
++
++// Asks for full reports, and where its sticks stand at rest and end. The answers come as reports.
++static void greet(const Vector<wchar_t>& path, bool isOverCable)
++{
++    HANDLE file = ::CreateFileW(path.span().data(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
++    if (file == INVALID_HANDLE_VALUE)
++        return;
++
++    size_t length = isOverCable ? lengthOverCable : lengthOverBluetooth;
++    if (isOverCable) {
++        for (auto& greeting : NintendoReports::greetings)
++            write(file, greeting, length);
++    }
++    using NintendoReports::Reader;
++    uint8_t number = 0;
++    // Twice, as one can get lost on the air.
++    for (unsigned i = 0; i < 2; ++i) {
++        write(file, NintendoReports::commandToSendAll(number++), length);
++        write(file, NintendoReports::commandToRead(number++, Reader::factoryCalibration, Reader::factoryCalibrationSize), length);
++        write(file, NintendoReports::commandToRead(number++, Reader::ownCalibration, Reader::ownCalibrationSize), length);
++    }
++    ::CloseHandle(file);
++}
++
++std::unique_ptr<PlatformGamepadNintendo> PlatformGamepadNintendo::create(HANDLE device, unsigned index)
++{
++    RID_DEVICE_INFO info { };
++    info.cbSize = sizeof(info);
++    UINT size = sizeof(info);
++    if (static_cast<int>(::GetRawInputDeviceInfoW(device, RIDI_DEVICEINFO, &info, &size)) <= 0 || info.dwType != RIM_TYPEHID)
++        return nullptr;
++
++    constexpr DWORD nintendo = 0x057E;
++    constexpr DWORD proController = 0x2009;
++    if (info.hid.dwVendorId != nintendo || info.hid.dwProductId != proController)
++        return nullptr;
++
++    UINT length = 0;
++    ::GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, nullptr, &length);
++    Vector<wchar_t> path(FillWith { }, length + 1, L'\0');
++    if (length && static_cast<int>(::GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, path.mutableSpan().data(), &length)) > 0) {
++        // The path of one over Bluetooth names the service of Bluetooth that it is.
++        bool isOverCable = !wcsstr(path.span().data(), L"{00001124-");
++        // Writing waits for the device.
++        static NeverDestroyed<Ref<WorkQueue>> queue = WorkQueue::create("Controllers that are greeted"_s);
++        queue.get()->dispatch([path = WTF::move(path), isOverCable] {
++            greet(path, isOverCable);
++        });
++    }
++    return std::unique_ptr<PlatformGamepadNintendo>(new PlatformGamepadNintendo(index));
++}
++
++PlatformGamepadNintendo::PlatformGamepadNintendo(unsigned index)
++    : PlatformGamepadDevice(index)
++    , m_axisValues(4)
++    , m_buttonValues(NintendoReports::numberOfButtons)
++{
++    m_connectTime = m_lastUpdateTime = MonotonicTime::now();
++    // As sites know it from other browsers on Windows.
++    m_id = "Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)"_s;
++    m_mapping = "standard"_s;
++}
++
++auto PlatformGamepadNintendo::update(std::span<const uint8_t> report) -> Change
++{
++    auto state = m_reader.read(report);
++    if (!state || std::exchange(m_state, *state) == *state)
++        return Change::None;
++    m_lastUpdateTime = MonotonicTime::now();
++
++    for (size_t i = 0; i < m_buttonValues.size(); ++i)
++        m_buttonValues[i].setValue(state->buttons & (1u << i) ? 1. : 0.);
++    // As with the others: a stick that does not lie quite still does not show a page that there is a gamepad.
++    bool isByTheUser = state->buttons;
++    for (size_t i = 0; i < state->sticks.size(); ++i) {
++        m_axisValues[i].setValue(state->sticks[i]);
++        isByTheUser |= std::abs(state->sticks[i]) > 0.5;
++    }
++    return isByTheUser ? Change::ByTheUser : Change::Some;
++}
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadNintendo.h b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadNintendo.h
+new file mode 100644
+index 000000000..f3a86cdaa
+--- /dev/null
++++ b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadNintendo.h
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 The R3DBrowser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES,
++ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
++ * FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
++ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
++ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
++ * OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if ENABLE(GAMEPAD)
++
++#include "NintendoReports.h"
++#include "PlatformGamepadDevice.h"
++#include <WebCore/SharedGamepadValue.h>
++#include <windows.h>
++#include <wtf/TZoneMalloc.h>
++
++namespace WebKit {
++
++// The Pro Controller of the Nintendo Switch, by cable or Bluetooth. By cable it sends nothing until it is greeted, so it is
++// written to once, when it comes. It does not shake.
++class PlatformGamepadNintendo final : public PlatformGamepadDevice {
++    WTF_MAKE_TZONE_ALLOCATED(PlatformGamepadNintendo);
++    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PlatformGamepadNintendo);
++public:
++    // Nothing if the device is another one.
++    static std::unique_ptr<PlatformGamepadNintendo> create(HANDLE device, unsigned index);
++
++    Change update(std::span<const uint8_t> report) final;
++
++private:
++    explicit PlatformGamepadNintendo(unsigned index);
++
++    const Vector<WebCore::SharedGamepadValue>& axisValues() const LIFETIME_BOUND final { return m_axisValues; }
++    const Vector<WebCore::SharedGamepadValue>& buttonValues() const LIFETIME_BOUND final { return m_buttonValues; }
++
++    NintendoReports::Reader m_reader;
++    NintendoReports::State m_state;
++    Vector<WebCore::SharedGamepadValue> m_axisValues;
++    Vector<WebCore::SharedGamepadValue> m_buttonValues;
++};
++
++} // namespace WebKit
++
++#endif // ENABLE(GAMEPAD)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.cpp b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.cpp
+index 7323e2a1b..e2669029d 100644
+--- a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.cpp
++++ b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.cpp
+@@ -67,7 +67,7 @@ std::unique_ptr<PlatformGamepadSony> PlatformGamepadSony::create(HANDLE device,
+ }
+ 
+ PlatformGamepadSony::PlatformGamepadSony(Model model, unsigned product, unsigned index)
+-    : PlatformGamepad(index)
++    : PlatformGamepadDevice(index)
+     , m_model(model)
+     , m_axisValues(4)
+     , m_buttonValues(17)
+diff --git a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.h b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.h
+index b1cb7a81e..b61b1c6a4 100644
+--- a/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.h
++++ b/Source/WebKit/UIProcess/Gamepad/win/PlatformGamepadSony.h
+@@ -26,7 +26,7 @@
+ 
+ #if ENABLE(GAMEPAD)
+ 
+-#include <WebCore/PlatformGamepad.h>
++#include "PlatformGamepadDevice.h"
+ #include <WebCore/SharedGamepadValue.h>
+ #include <array>
+ #include <optional>
+@@ -38,15 +38,14 @@ namespace WebKit {
+ 
+ // The controllers of the PlayStation 4 and 5, by cable or Bluetooth. XInput does not know them. Windows hands on what
+ // they send as it is (Raw Input), and it is read here. They do not shake: that would have to be written to the device.
+-class PlatformGamepadSony final : public WebCore::PlatformGamepad {
++class PlatformGamepadSony final : public PlatformGamepadDevice {
+     WTF_MAKE_TZONE_ALLOCATED(PlatformGamepadSony);
+     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(PlatformGamepadSony);
+ public:
+     // Nothing if the device is another one.
+     static std::unique_ptr<PlatformGamepadSony> create(HANDLE device, unsigned index);
+ 
+-    enum class Change : uint8_t { None, Some, ByTheUser };
+-    Change update(std::span<const uint8_t> report);
++    Change update(std::span<const uint8_t> report) final;
+ 
+ private:
+     enum class Model : bool { DualShock4, DualSense };

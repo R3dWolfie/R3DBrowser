@@ -1,0 +1,633 @@
+On Windows a picture of the page is drawn only where it differs from the one before, and not at all where nothing does.
+
+The compositor drew the whole window for each update of a page, sixty times a second for a small turning wheel, and also
+for a page whose script runs with each picture and changes nothing. Without a graphics card that is the processor's
+work: two cores were busy with it. With one it is power for nothing.
+
+Before a picture is drawn, each layer now leaves a note of where it will be in the window, which part of it was painted
+again, and a number made from all else that it is drawn with: its opacity, the clips and filters around it, its place.
+Compared with the notes of the last picture that gives one rectangle, which is drawn alone (a scissor) and shown alone
+(eglPostSubBufferNV). ANGLE draws in a texture of its own and copies from it, so the rest of the picture is still there.
+
+The whole window is drawn where the rectangles do not tell what a change touches: with layers in space, reflections,
+backdrops, and filters that reach out of their layer, such as a blur. Also when the page is shown again or gets another
+size, and in any case once a second while something changes, so that nothing wrong could stay.
+
+R3D_WHOLE_PICTURES=1 has everything drawn as before. R3D_CHECK_PICTURES=FILE compares each picture that was drawn in
+part with one that is drawn whole, and writes a line for each: the test `pictures_drawn_in_part_are_whole` reads it.
+
+diff --git a/Source/WebCore/platform/graphics/egl/GLContext.cpp b/Source/WebCore/platform/graphics/egl/GLContext.cpp
+index 333a07bdd..a04fad0a8 100644
+--- a/Source/WebCore/platform/graphics/egl/GLContext.cpp
++++ b/Source/WebCore/platform/graphics/egl/GLContext.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include "GLDisplay.h"
+ #include "GraphicsContextGL.h"
++#include "IntRect.h"
+ #include "Logging.h"
+ #include "PlatformDisplay.h"
+ #include <wtf/StringPrintStream.h>
+@@ -585,6 +586,28 @@ void GLContext::swapBuffers()
+         eglSwapBuffers(display->eglDisplay(), m_surface);
+ }
+ 
++#if OS(WINDOWS)
++void GLContext::swapBuffers(const IntRect& changed)
++{
++    static auto postSubBuffer = reinterpret_cast<PFNEGLPOSTSUBBUFFERNVPROC>(eglGetProcAddress("eglPostSubBufferNV"));
++    RefPtr display = m_display.get();
++    if (!postSubBuffer || m_surface == EGL_NO_SURFACE || !display)
++        return swapBuffers();
++    postSubBuffer(display->eglDisplay(), m_surface, changed.x(), surfaceSize().height() - changed.maxY(), changed.width(), changed.height());
++}
++
++IntSize GLContext::surfaceSize() const
++{
++    EGLint width = 0;
++    EGLint height = 0;
++    if (RefPtr display = m_display.get(); display && m_surface != EGL_NO_SURFACE) {
++        eglQuerySurface(display->eglDisplay(), m_surface, EGL_WIDTH, &width);
++        eglQuerySurface(display->eglDisplay(), m_surface, EGL_HEIGHT, &height);
++    }
++    return { width, height };
++}
++#endif
++
+ GCGLContext GLContext::platformContext() const
+ {
+     return m_context;
+diff --git a/Source/WebCore/platform/graphics/egl/GLContext.h b/Source/WebCore/platform/graphics/egl/GLContext.h
+index 16995f8a0..04ff7250a 100644
+--- a/Source/WebCore/platform/graphics/egl/GLContext.h
++++ b/Source/WebCore/platform/graphics/egl/GLContext.h
+@@ -48,6 +48,7 @@ typedef void* EGLSurface;
+ 
+ namespace WebCore {
+ class GLDisplay;
++class IntRect;
+ class PlatformDisplay;
+ 
+ class GLContext final : public GLContextWrapper
+@@ -94,6 +95,12 @@ public:
+     WEBCORE_EXPORT bool makeContextCurrent();
+     bool unmakeContextCurrent();
+     WEBCORE_EXPORT void swapBuffers();
++#if OS(WINDOWS)
++    // Shows this part of the window, counted from its top left corner. The rest stays as it was shown last, and what
++    // was drawn stays there to be drawn on: ANGLE keeps the picture in a texture of its own.
++    WEBCORE_EXPORT void swapBuffers(const IntRect&);
++    WEBCORE_EXPORT IntSize surfaceSize() const;
++#endif
+     GCGLContext platformContext() const;
+ 
+     struct GLExtensions {
+diff --git a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
+index 015b06f6d..5cd15962a 100644
+--- a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
++++ b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.cpp
+@@ -27,6 +27,7 @@
+ #include "Region.h"
+ #include "TextureMapper.h"
+ #include "TextureMapperLayer3DRenderingContext.h"
++#include <bit>
+ #include <wtf/MathExtras.h>
+ #include <wtf/Scope.h>
+ #include <wtf/SetForScope.h>
+@@ -364,6 +365,114 @@ void TextureMapperLayer::paint(TextureMapper& textureMapper)
+     destroyFlattenedDescendantLayers();
+ }
+ 
++#if USE(GRAPHICS_LAYER_WC)
++
++// No two layers and no two looks of one ever have the same. All layers are of one thread.
++uint64_t TextureMapperLayer::nextVersion()
++{
++    static uint64_t last;
++    return ++last;
++}
++
++void TextureMapperLayer::didChange()
++{
++    m_version = nextVersion();
++}
++
++static void mix(uint64_t& look, uint64_t value)
++{
++    look = (look ^ value) * 0x9e3779b97f4a7c15;
++    look ^= look >> 32;
++}
++
++static void mix(uint64_t& look, const TransformationMatrix& matrix)
++{
++    for (double value : { matrix.m11(), matrix.m12(), matrix.m13(), matrix.m14(), matrix.m21(), matrix.m22(), matrix.m23(), matrix.m24(),
++        matrix.m31(), matrix.m32(), matrix.m33(), matrix.m34(), matrix.m41(), matrix.m42(), matrix.m43(), matrix.m44() })
++        mix(look, std::bit_cast<uint64_t>(value));
++}
++
++static void mix(uint64_t& look, const FloatRect& rect)
++{
++    for (float value : { rect.x(), rect.y(), rect.width(), rect.height() })
++        mix(look, std::bit_cast<uint32_t>(value));
++}
++
++std::optional<Vector<TextureMapperLayer::Drawn>> TextureMapperLayer::drawn(TextureMapper& textureMapper, const IntRect& window)
++{
++    prepareForPainting(textureMapper);
++    Vector<Drawn> drawn;
++    bool isKnown = collectDrawn(drawn, window, 0);
++    destroyFlattenedDescendantLayers();
++    if (!isKnown)
++        return std::nullopt;
++    return drawn;
++}
++
++// Goes where paintRecursive() goes. `look` is what the layers around this one do to it.
++bool TextureMapperLayer::collectDrawn(Vector<Drawn>& drawn, const IntRect& clip, uint64_t look)
++{
++    if (!isVisible())
++        return true;
++
++    auto& matrix = m_layerTransforms.combined;
++    if (m_state.preserves3D || m_state.replicaLayer || m_state.backdropLayer || m_flattenedLayer || m_currentFilters.hasOutsets()
++        || !matrix.isAffine() || m_state.showDebugBorders || m_state.showRepaintCounter)
++        return false;
++
++    mix(look, m_version);
++    mix(look, std::bit_cast<uint32_t>(m_currentOpacity));
++    if (auto* mask = m_state.maskLayer.get()) {
++        if (!mask->m_children.isEmpty())
++            return false;
++        // This one is not drawn by itself, so its new contents make a new look.
++        if (!std::exchange(mask->m_repainted, { }).isEmpty())
++            mask->didChange();
++        mix(look, mask->m_version);
++        mix(look, mask->m_layerTransforms.combined);
++    }
++
++    // With a pixel around it for soft edges.
++    auto onScreen = [&](const FloatRect& rect) {
++        auto mapped = enclosingIntRect(matrix.mapRect(rect));
++        mapped.inflate(1);
++        mapped.intersect(clip);
++        return mapped;
++    };
++
++    auto repainted = std::exchange(m_repainted, { });
++    if (m_state.visible && m_state.contentsVisible && !layerRect().isEmpty()) {
++        IntRect rect;
++        if (m_backingStore || m_state.backgroundColor.isValid())
++            rect = onScreen(layerRect());
++        if (m_contentsLayer || m_state.solidColor.isVisible())
++            rect.unite(onScreen(m_state.contentsRect));
++        if (!rect.isEmpty()) {
++            auto ownLook = look;
++            mix(ownLook, matrix);
++            drawn.append({ this, rect, repainted.isEmpty() ? IntRect { } : onScreen(repainted), ownLook });
++        }
++    }
++
++    auto childClip = clip;
++    if (m_state.masksToBounds || m_state.contentsRectClipsDescendants) {
++        auto rect = m_state.contentsRectClipsDescendants ? m_state.contentsClippingRect.rect() : FloatRect { m_state.boundsOrigin, m_state.size };
++        childClip = onScreen(rect);
++        if (childClip.isEmpty())
++            return true;
++        // The clip can move while what is in it stays where it is.
++        mix(look, matrix);
++        mix(look, rect);
++    }
++    for (auto* child : m_children) {
++        if (!child->collectDrawn(drawn, childClip, look))
++            return false;
++    }
++    return true;
++}
++
++#endif // USE(GRAPHICS_LAYER_WC)
++
+ void TextureMapperLayer::paintSelf(TextureMapperPaintOptions& options)
+ {
+     if (!m_state.visible || !m_state.contentsVisible)
+diff --git a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h
+index a3e458992..eb5a7a237 100644
+--- a/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h
++++ b/Source/WebCore/platform/graphics/texmap/TextureMapperLayer.h
+@@ -109,6 +109,23 @@ public:
+     WEBCORE_EXPORT void prepareForPainting(TextureMapper&);
+     WEBCORE_EXPORT void paint(TextureMapper&);
+ 
++#if USE(GRAPHICS_LAYER_WC)
++    // A layer as it is drawn in one picture, to tell what is different in the next one.
++    struct Drawn {
++        const TextureMapperLayer* layer { nullptr }; // Only to compare: it can be gone.
++        IntRect rect;
++        IntRect repainted; // Where it only got new contents since the picture before.
++        uint64_t look { 0 }; // All else that makes it look as it does.
++    };
++    // What the next picture shows of this layer and those in it, from the back to the front. Nothing where the
++    // rectangles do not say what a change touches: layers in space, reflections, backdrops, and filters that reach out.
++    WEBCORE_EXPORT std::optional<Vector<Drawn>> drawn(TextureMapper&, const IntRect& window);
++    // It looks different, for another reason than its place or its opacity.
++    WEBCORE_EXPORT void didChange();
++    // It got new contents within this rectangle of itself.
++    void didRepaint(const FloatRect& rect) { m_repainted.unite(rect); }
++#endif
++
+     void addChild(TextureMapperLayer*);
+ 
+     FloatRect effectiveLayerRect() const;
+@@ -262,6 +279,13 @@ private:
+     bool m_isBackdrop { false };
+     bool m_isReplica { false };
+ 
++#if USE(GRAPHICS_LAYER_WC)
++    bool collectDrawn(Vector<Drawn>&, const IntRect& clip, uint64_t look);
++    static uint64_t nextVersion();
++    uint64_t m_version { nextVersion() };
++    FloatRect m_repainted;
++#endif
++
+     struct {
+         TransformationMatrix localTransform;
+         TransformationMatrix combined;
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+index 205ef4e96..90fecd70d 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.cpp
+@@ -138,10 +138,12 @@ public:
+     {
+         contentBuffer = nullptr;
+         texmapLayer->setContentsLayer(nullptr);
++        texmapLayer->didChange();
+     }
+ 
+     const UniqueRef<WebCore::TextureMapperLayer> texmapLayer { makeUniqueRef<WebCore::TextureMapperLayer>() };
+     std::unique_ptr<WebCore::TextureMapperSparseBackingStore> backingStore;
++    WebCore::IntSize backingStoreSize;
+ 
+     // Frames that came past the page. The graphics card may still be drawing the one before the
+     // shown one.
+@@ -256,6 +258,7 @@ bool WCScene::showNextVideoFrames()
+                 bool isOpen = layer->videoLayer->setTexture(frame.textureHandle, frame.textureNumber, frame.size);
+                 m_failedVideoTextures = isOpen ? 0 : m_failedVideoTextures + 1;
+             }
++            layer->texmapLayer->didChange();
+             layer->shownFrameNumber = frame.number;
+             done(std::exchange(layer->previousFrame, std::exchange(layer->shownFrame, WTF::move(frame))));
+             break;
+@@ -299,6 +302,104 @@ void WCScene::compositeOncePerRefresh()
+     });
+ }
+ 
++// Where one picture differs from the other. Nothing if that cannot be told.
++static std::optional<WebCore::IntRect> differenceBetween(const Vector<WebCore::TextureMapperLayer::Drawn>& before, const Vector<WebCore::TextureMapperLayer::Drawn>& now)
++{
++    HashMap<const WebCore::TextureMapperLayer*, size_t> places;
++    for (size_t i = 0; i < before.size(); ++i)
++        places.add(before[i].layer, i);
++
++    WebCore::IntRect changed;
++    size_t next = 0;
++    for (auto& layer : now) {
++        auto place = places.find(layer.layer);
++        if (place == places.end()) {
++            changed.unite(layer.rect);
++            continue;
++        }
++        size_t index = place->value;
++        places.remove(place);
++        // One came in front of another.
++        if (index < next)
++            return std::nullopt;
++        next = index + 1;
++        if (before[index].rect == layer.rect && before[index].look == layer.look)
++            changed.unite(layer.repainted);
++        else
++            changed.unite(unionRect(before[index].rect, layer.rect));
++    }
++    for (size_t index : places.values())
++        changed.unite(before[index].rect);
++    return changed;
++}
++
++// The part of the window that does not show what it should.
++WebCore::IntRect WCScene::takeChanges(WebCore::TextureMapperLayer& rootLayer)
++{
++    static const bool alwaysWhole = getenv("R3D_WHOLE_PICTURES");
++    // Should anything ever be missed here, or lost from the window, it is not for long.
++    constexpr auto maximumTimeOfParts = 1_s;
++
++    WebCore::IntRect window { { }, m_viewport };
++    auto drawn = rootLayer.drawn(*m_textureMapper, window);
++    auto before = std::exchange(m_drawn, WTF::move(drawn));
++    auto now = WebCore::counterNow();
++    bool isKnown = std::exchange(m_isWindowKnown, true) && m_context->windowSize() == window.size();
++    if (isKnown && before && m_drawn && now - m_lastWholeTime < maximumTimeOfParts && !m_hasRemoteFrames && !m_fpsCounter.isActive() && !alwaysWhole) {
++        if (auto changed = differenceBetween(*before, *m_drawn)) {
++            changed->intersect(window);
++            return *changed;
++        }
++    }
++    m_lastWholeTime = now;
++    return window;
++}
++
++void WCScene::paint(WebCore::TextureMapperLayer& rootLayer, const WebCore::IntRect& part)
++{
++    bool isWhole = part.size() == m_viewport;
++    m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, nullptr);
++    if (!isWhole)
++        m_textureMapper->beginClip(WebCore::TransformationMatrix(), WebCore::FloatRoundedRect(part));
++    rootLayer.paint(*m_textureMapper);
++    if (!isWhole)
++        m_textureMapper->endClip();
++    m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
++    m_textureMapper->endPainting();
++}
++
++// For tests: with R3D_CHECK_PICTURES=FILE every picture that was not drawn as a whole is compared with one that is,
++// and the file gets a line for each.
++void WCScene::checkPicture(WebCore::TextureMapperLayer& rootLayer, const WebCore::IntRect& changed)
++{
++    static const char* path = getenv("R3D_CHECK_PICTURES");
++    if (!path || changed.size() == m_viewport)
++        return;
++    auto read = [&] {
++        Vector<uint8_t> pixels(static_cast<size_t>(m_viewport.width()) * m_viewport.height() * 4);
++        glReadPixels(0, 0, m_viewport.width(), m_viewport.height(), GL_RGBA, GL_UNSIGNED_BYTE, pixels.mutableSpan().data());
++        return pixels;
++    };
++    auto inParts = read();
++    paint(rootLayer, { { }, m_viewport });
++    auto whole = read();
++
++    // Where a part begins, edges can be rounded another way.
++    constexpr int tolerance = 3;
++    WebCore::IntRect wrong;
++    for (size_t i = 0; i < whole.size(); ++i) {
++        if (i % 4 == 3 || std::abs(whole[i] - inParts[i]) <= tolerance)
++            continue;
++        int pixel = i / 4;
++        wrong.unite(WebCore::IntRect { pixel % m_viewport.width(), m_viewport.height() - 1 - pixel / m_viewport.width(), 1, 1 });
++    }
++    if (FILE* file = fopen(path, "a")) {
++        fprintf(file, "%s: drew %d,%d %dx%d of %dx%d, differs in %d,%d %dx%d\n", wrong.isEmpty() ? "same" : "WRONG", changed.x(), changed.y(), changed.width(), changed.height(),
++            m_viewport.width(), m_viewport.height(), wrong.x(), wrong.y(), wrong.width(), wrong.height());
++        fclose(file);
++    }
++}
++
+ void WCScene::composite()
+ {
+     bool isWaiting = false;
+@@ -310,15 +411,18 @@ void WCScene::composite()
+ 
+         glViewport(0, 0, m_viewport.width(), m_viewport.height());
+         auto start = WebCore::WCFrameTimes::nowIfEnabled();
+-        m_textureMapper->beginPainting(WebCore::TextureMapper::FlipY::No, nullptr);
+-        rootLayer->texmapLayer->paint(*m_textureMapper);
+-        m_fpsCounter.updateFPSAndDisplay(*m_textureMapper);
+-        m_textureMapper->endPainting();
++        auto changed = takeChanges(rootLayer->texmapLayer.get());
++        if (!changed.isEmpty())
++            paint(rootLayer->texmapLayer.get(), changed);
++        checkPicture(rootLayer->texmapLayer.get(), changed);
+         waitForGPUIfMeasuring();
+         WebCore::WCFrameTimes::addSince("composite", frameTime, start);
+-        {
++        if (!changed.isEmpty()) {
+             WebCore::WCFrameTimes::Step step("swap", frameTime);
+-            m_context->swapBuffers();
++            if (changed.size() == m_viewport)
++                m_context->swapBuffers();
++            else
++                m_context->swapBuffers(changed);
+         }
+         WebCore::WCFrameTimes::addScreenRefresh(frameTime);
+     }
+@@ -348,8 +452,13 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+         m_layers.add(id, WTF::move(layer));
+     }
+ 
++    // What the layers of a picture and their places tell by themselves.
++    constexpr OptionSet<WCLayerChange> changesOfPlace { WCLayerChange::Children, WCLayerChange::Position, WCLayerChange::AnchorPoint,
++        WCLayerChange::BoundsOrigin, WCLayerChange::Transform, WCLayerChange::ChildrenTransform, WCLayerChange::Opacity };
++
+     for (auto& layerUpdate : update.changedLayers) {
+         auto layer = m_layers.get(layerUpdate.id);
++        auto changesOfLook = layerUpdate.changes - changesOfPlace;
+         if (layerUpdate.changes & WCLayerChange::Children) {
+             layer->texmapLayer->setChildren(WTF::map(layerUpdate.children, [&](auto id) {
+                 return &m_layers.get(id)->texmapLayer.get();
+@@ -391,6 +500,9 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+             layer->texmapLayer->setMasksToBounds(layerUpdate.masksToBounds);
+         if (layerUpdate.changes & WCLayerChange::Background) {
+             if (layerUpdate.background.hasBackingStore) {
++                // Most often only a part of it was painted again.
++                bool isOnlyRepainted = layer->backingStore && layer->backingStoreSize == layerUpdate.background.backingStoreSize;
++                layer->backingStoreSize = layerUpdate.background.backingStoreSize;
+                 if (!layer->backingStore) {
+                     layer->backingStore = makeUnique<WebCore::TextureMapperSparseBackingStore>();
+                     auto& backingStore = *layer->backingStore;
+@@ -400,9 +512,14 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                 auto& backingStore = *layer->backingStore;
+                 backingStore.setSize(layerUpdate.background.backingStoreSize);
+                 for (auto& tileUpdate : layerUpdate.background.tileUpdates) {
+-                    if (tileUpdate.willRemove)
++                    if (tileUpdate.willRemove) {
+                         backingStore.removeTile(tileUpdate.index);
+-                    else {
++                        isOnlyRepainted = false;
++                    } else {
++                        WebCore::FloatRect repainted { tileUpdate.dirtyRect };
++                        auto size = layer->texmapLayer->size();
++                        repainted.scale(size.width() / layer->backingStoreSize.width(), size.height() / layer->backingStoreSize.height());
++                        layer->texmapLayer->didRepaint(repainted);
+                         auto bitmap = tileUpdate.backingStore.bitmap();
+                         if (bitmap) {
+                             WebCore::WCFrameTimes::Step step("upload-tile");
+@@ -411,6 +528,8 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                         }
+                     }
+                 }
++                if (isOnlyRepainted)
++                    changesOfLook.remove(WCLayerChange::Background);
+             } else {
+                 layer->texmapLayer->setBackgroundColor(layerUpdate.background.color);
+                 layer->texmapLayer->setBackingStore(nullptr);
+@@ -516,7 +635,10 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+                 WCRemoteFrameHostLayerManager::singleton().releaseRemoteFrameHostLayer(*layer->hostIdentifier);
+             }
+             layer->hostIdentifier = layerUpdate.hostIdentifier;
++            m_hasRemoteFrames = true;
+         }
++        if (changesOfLook)
++            layer->texmapLayer->didChange();
+     }
+ 
+     for (auto id : update.removedLayers) {
+@@ -527,8 +649,12 @@ std::optional<UpdateInfo> WCScene::update(WCUpdateInfo&& update)
+ 
+     m_rootLayer = *update.rootLayer;
+     m_viewport = update.viewport;
++    if (update.isShownAnew)
++        m_isWindowKnown = false;
+ 
+     if (!update.remoteContextHostedIdentifier && !m_usesOffscreenRendering) {
++        if (m_context->scene() != this)
++            m_isWindowKnown = false;
+         m_context->setScene(this);
+         // Without a video the updates themselves come once for each refresh. With one they join the
+         // drawing of its frames, and the page does not wait for that: it would miss the next refresh.
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCScene.h b/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
+index e6af74f57..e078eb87e 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCScene.h
+@@ -37,6 +37,7 @@
+ #include <wtf/Function.h>
+ #include <wtf/HashMap.h>
+ #include <wtf/Seconds.h>
++#include <WebCore/TextureMapperLayer.h>
+ #include <wtf/TZoneMalloc.h>
+ #include <wtf/ThreadSafeRefCounted.h>
+ #include <wtf/Vector.h>
+@@ -93,6 +94,9 @@ private:
+     void scheduleComposite();
+     void compositeOncePerRefresh();
+     void composite();
++    WebCore::IntRect takeChanges(WebCore::TextureMapperLayer&);
++    void paint(WebCore::TextureMapperLayer&, const WebCore::IntRect&);
++    void checkPicture(WebCore::TextureMapperLayer&, const WebCore::IntRect& changed);
+ 
+     WebCore::ProcessIdentifier m_webProcessIdentifier;
+     WCSceneContext* m_context { nullptr };
+@@ -110,6 +114,12 @@ private:
+     Seconds m_lastVideoFrameTime;
+     Seconds m_lastCompositeTime;
+     bool m_isCompositeScheduled { false };
++
++    // What the window shows, if that is known.
++    std::optional<Vector<WebCore::TextureMapperLayer::Drawn>> m_drawn;
++    bool m_isWindowKnown { false };
++    bool m_hasRemoteFrames { false };
++    Seconds m_lastWholeTime;
+ };
+ 
+ } // namespace WebKit
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.cpp b/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.cpp
+index c93e34087..f36b58565 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.cpp
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.cpp
+@@ -61,6 +61,16 @@ void WCSceneContext::swapBuffers()
+     m_glContext->swapBuffers();
+ }
+ 
++void WCSceneContext::swapBuffers(const WebCore::IntRect& changed)
++{
++    m_glContext->swapBuffers(changed);
++}
++
++WebCore::IntSize WCSceneContext::windowSize() const
++{
++    return m_glContext->surfaceSize();
++}
++
+ } // namespace WebKit
+ 
+ #endif // USE(GRAPHICS_LAYER_WC)
+diff --git a/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h b/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h
+index e1b51566b..c975fd888 100644
+--- a/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h
++++ b/Source/WebKit/GPUProcess/graphics/wc/WCSceneContext.h
+@@ -31,6 +31,8 @@
+ 
+ namespace WebCore {
+ class GLContext;
++class IntRect;
++class IntSize;
+ class TextureMapper;
+ }
+ 
+@@ -47,6 +49,8 @@ public:
+     bool makeContextCurrent();
+     std::unique_ptr<WebCore::TextureMapper> createTextureMapper();
+     void swapBuffers();
++    void swapBuffers(const WebCore::IntRect&);
++    WebCore::IntSize windowSize() const;
+ 
+     // The one the page was last drawn from. Another one can still be there for the same window: the
+     // one of the page before.
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+index dc48205b0..8d859bbee 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.cpp
+@@ -84,6 +84,7 @@ void DrawingAreaWC::updateRootLayers()
+         }
+         rootLayer.layer->setChildren(WTF::move(children));
+     }
++    m_updateInfo.isShownAnew = true;
+     triggerRenderingUpdate();
+ }
+ 
+@@ -142,6 +143,15 @@ void DrawingAreaWC::setLayerTreeStateIsFrozen(bool isFrozen)
+     }
+ }
+ 
++void DrawingAreaWC::activityStateDidChange(OptionSet<ActivityState> changed, ActivityStateChangeID, CompletionHandler<void()>&& completionHandler)
++{
++    if (changed.containsAny({ ActivityState::IsVisible, ActivityState::IsInWindow })) {
++        m_updateInfo.isShownAnew = true;
++        triggerRenderingUpdate();
++    }
++    completionHandler();
++}
++
+ void DrawingAreaWC::updateGeometryWC(uint64_t backingStoreStateID, IntSize viewSize, float deviceScaleFactor, float intrinsicDeviceScaleFactor)
+ {
+     m_backingStoreStateID = backingStoreStateID;
+@@ -155,6 +165,7 @@ void DrawingAreaWC::setNeedsDisplay()
+     m_dirtyRegion = m_webPage->bounds();
+     m_scrollRect = { };
+     m_scrollOffset = { };
++    m_updateInfo.isShownAnew = true;
+     triggerRenderingUpdate();
+ }
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h
+index 251433777..f995806dc 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/DrawingAreaWC.h
+@@ -59,6 +59,7 @@ private:
+     void triggerRenderingUpdate() override;
+     bool enterAcceleratedCompositingModeIfNeeded() override { return false; }
+     void setLayerTreeStateIsFrozen(bool) override;
++    void activityStateDidChange(OptionSet<WebCore::ActivityState>, ActivityStateChangeID, CompletionHandler<void()>&&) override;
+     bool layerTreeStateIsFrozen() const override { return m_isRenderingSuspended; }
+ #if USE(GRAPHICS_LAYER_TEXTURE_MAPPER)    
+     void updateGeometry(const WebCore::IntSize&, CompletionHandler<void()>&&) override { }
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+index 2ae102bc0..b8e741018 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.h
+@@ -132,6 +132,8 @@ struct WCLayerUpdateInfo {
+ 
+ struct WCUpdateInfo {
+     WebCore::IntSize viewport;
++    // The window may have lost what was drawn in it.
++    bool isShownAnew { false };
+     Markable<WebCore::LayerHostingContextIdentifier> remoteContextHostedIdentifier;
+     Markable<WebCore::PlatformLayerIdentifier> rootLayer;
+     Vector<WebCore::PlatformLayerIdentifier> addedLayers;
+diff --git a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+index 193d27a47..6379bfadd 100644
+--- a/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
++++ b/Source/WebKit/WebProcess/WebPage/wc/WCUpdateInfo.serialization.in
+@@ -119,6 +119,7 @@ header: "WCUpdateInfo.h"
+ 
+ struct WebKit::WCUpdateInfo {
+     WebCore::IntSize viewport;
++    bool isShownAnew;
+     Markable<WebCore::LayerHostingContextIdentifier> remoteContextHostedIdentifier;
+     Markable<WebCore::PlatformLayerIdentifier> rootLayer;
+     Vector<WebCore::PlatformLayerIdentifier> addedLayers;

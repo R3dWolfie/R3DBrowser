@@ -1,0 +1,1025 @@
+Pages can record a screen or a window. Needs 0058.
+
+WebKitGTK leaves the choice to the desktop's portal and gets the pictures from PipeWire, neither of which Windows has. Here
+the browser asks with a window of its own and says which one it is to be (WKUserMediaPermissionRequestAllowDisplay): by
+its number, an HMONITOR or an HWND.
+
+The graphics process films it, as it does with cameras. It is told by the browser which page's process may have which
+screen or window (AllowCaptureOfDisplay), and gives no other to it, whatever that process asks for. That ends five seconds
+after no page of the process says any more that it records one.
+
+d3d11screencapturesrc takes the pictures, d3d11convert makes them smaller and NV12 on the graphics card. At most 2560 x 1600
+points go to the page's process, each picture in shared memory. The page is told "Screen" or "Window", and not what a window is
+called. When it is closed, the track ends.
+
+Where Windows' way to capture one window is missing, or was not built into GStreamer, d3d11screencapturesrc does not know windows
+and takes the main screen: a page saw everything where the user had chosen one window. That was found before any release.
+What is captured is now asked back from the source before it starts, and it does not start if that is not what was chosen.
+
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
+index cc71366ab..c356db49a 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.cpp
+@@ -20,14 +20,18 @@
+ #include "GStreamerCaptureDeviceManager.h"
+ #include "GStreamerCommon.h"
+ #include "GUniquePtrGStreamer.h"
++#include "IntSize.h"
+ #include "SharedMemory.h"
+ #include <gst/app/gstappsink.h>
+ #include <gst/base/gstpushsrc.h>
++#include <windows.h>
+ #include <wtf/MainThread.h>
+ #include <wtf/NeverDestroyed.h>
+ #include <wtf/glib/GLibExtras.h>
+ #include <wtf/glib/GMallocString.h>
+ #include <wtf/glib/WTFGType.h>
++#include <wtf/text/MakeString.h>
++#include <wtf/text/StringToIntegerConversion.h>
+ 
+ using namespace WebCore;
+ 
+@@ -53,10 +57,102 @@ static std::optional<GStreamerCaptureDevice> findDevice(CaptureDevice::DeviceTyp
+     return std::nullopt;
+ }
+ 
++// ---- Screens and windows, which are no devices of GStreamer's ----
++
++struct Display {
++    HMONITOR monitor { nullptr };
++    HWND window { nullptr };
++    IntSize size;
++};
++
++// The browser names the one that was chosen by its number in Windows.
++static std::optional<Display> findDisplay(CaptureDevice::DeviceType type, const String& persistentID)
++{
++    auto number = parseInteger<uint64_t>(persistentID);
++    if (!number)
++        return std::nullopt;
++
++    if (type == CaptureDevice::DeviceType::Window) {
++        auto window = reinterpret_cast<HWND>(static_cast<uintptr_t>(*number));
++        RECT rect { };
++        if (!IsWindow(window) || !GetWindowRect(window, &rect) || rect.right <= rect.left || rect.bottom <= rect.top)
++            return std::nullopt;
++        return Display { nullptr, window, { rect.right - rect.left, rect.bottom - rect.top } };
++    }
++
++    auto monitor = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(*number));
++    MONITORINFOEXW info { };
++    info.cbSize = sizeof(info);
++    DEVMODEW mode { };
++    mode.dmSize = sizeof(mode);
++    if (!GetMonitorInfoW(monitor, &info) || !EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode))
++        return std::nullopt;
++    return Display { monitor, nullptr, { static_cast<int>(mode.dmPelsWidth), static_cast<int>(mode.dmPelsHeight) } };
++}
++
++// Every picture is copied to the page's process. This is enough to read small print by.
++static constexpr int maximumDisplayWidth = 2560;
++static constexpr int maximumDisplayHeight = 1600;
++
++static RemoteCaptureDescription describeDisplay(CaptureDevice::DeviceType type, const Display& display)
++{
++    double scale = std::min({ 1., static_cast<double>(maximumDisplayWidth) / display.size.width(), static_cast<double>(maximumDisplayHeight) / display.size.height() });
++    // Two points share a colour in both directions.
++    auto even = [&](int length) {
++        return std::max(2, static_cast<int>(length * scale) / 2 * 2);
++    };
++    // What a window is called is for the person who chooses it, not for the page.
++    return { type == CaptureDevice::DeviceType::Window ? "Window"_s : "Screen"_s,
++        makeString("video/x-raw, format=(string)NV12, width=(int)"_s, even(display.size.width()), ", height=(int)"_s, even(display.size.height()), ", framerate=(fraction)[ 1/1, 60/1 ]"_s), true };
++}
++
++// Names what is captured. False if the source does not know such things, as it knows no windows where Windows' own way to
++// capture them was not built in or is not there: it would take the main screen then, and that is not what the user chose.
++static bool setDisplay(GstElement* source, const Display& display)
++{
++    if (!source)
++        return false;
++    auto* name = display.window ? "window-handle" : "monitor-handle";
++    auto number = static_cast<guint64>(display.window ? reinterpret_cast<uintptr_t>(display.window) : reinterpret_cast<uintptr_t>(display.monitor));
++    auto* properties = G_OBJECT_GET_CLASS(source);
++    if (!number || !g_object_class_find_property(properties, name) || (display.window && !g_object_class_find_property(properties, "capture-api"))) {
++        WTFLogAlways("A %s cannot be captured here.", display.window ? "window" : "screen");
++        return false;
++    }
++    // A window can only be had by the one way, whatever lies over it. A screen can on every Windows by the other.
++    if (g_object_class_find_property(properties, "capture-api"))
++        gst_util_set_object_arg(G_OBJECT(source), "capture-api", display.window ? "wgc" : "dxgi");
++    guint64 taken = 0;
++    g_object_set(source, name, number, "show-cursor", TRUE, nullptr);
++    g_object_get(source, name, &taken, nullptr);
++    return taken == number;
++}
++
++// Pictures of a screen or a window, made smaller and turned into NV12 on the graphics card.
++static GstElement* createDisplaySource(const Display& display)
++{
++    auto* source = makeGStreamerElement("d3d11screencapturesrc"_s);
++    auto* convert = makeGStreamerElement("d3d11convert"_s);
++    auto* download = makeGStreamerElement("d3d11download"_s);
++    if (!setDisplay(source, display) || !convert || !download) {
++        for (auto* element : { source, convert, download }) {
++            if (element)
++                gst_object_unref(gst_object_ref_sink(element));
++        }
++        return nullptr;
++    }
++    auto* bin = gst_bin_new(nullptr);
++    gst_bin_add_many(GST_BIN_CAST(bin), source, convert, download, nullptr);
++    gst_element_link_many(source, convert, download, nullptr);
++    GRefPtr pad = adoptGRef(gst_element_get_static_pad(download, "src"));
++    gst_element_add_pad(bin, gst_ghost_pad_new("src", pad.get()));
++    return bin;
++}
++
+ static GRefPtr<GstCaps> capsFromFormat(CaptureDevice::DeviceType type, const RemoteCaptureFormat& format)
+ {
+     GRefPtr<GstCaps> caps;
+-    if (type == CaptureDevice::DeviceType::Camera) {
++    if (type != CaptureDevice::DeviceType::Microphone) {
+         if (format.width <= 0 || format.height <= 0 || format.framesPerSecondNumerator < 0 || format.framesPerSecondDenominator <= 0)
+             return nullptr;
+         caps = adoptGRef(gst_caps_new_simple(format.isJPEG ? "image/jpeg" : "video/x-raw", "width", G_TYPE_INT, format.width, "height", G_TYPE_INT, format.height,
+@@ -74,8 +170,20 @@ static GRefPtr<GstCaps> capsFromFormat(CaptureDevice::DeviceType type, const Rem
+     return caps;
+ }
+ 
++// The computer's clock, by which everything here is timed.
++static GstClockTime timeNow()
++{
++    GRefPtr clock = adoptGRef(gst_system_clock_obtain());
++    return gst_clock_get_time(clock.get());
++}
++
+ std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(CaptureDevice::DeviceType type, const String& persistentID)
+ {
++    if (CaptureDevice::isVideoScreenShare(type)) {
++        auto display = findDisplay(type, persistentID);
++        return display ? std::optional { describeDisplay(type, *display) } : std::nullopt;
++    }
++
+     auto device = findDevice(type, persistentID);
+     if (!device)
+         return std::nullopt;
+@@ -89,17 +197,50 @@ std::optional<RemoteCaptureDescription> GStreamerDeviceCapture::describe(Capture
+ RefPtr<GStreamerDeviceCapture> GStreamerDeviceCapture::create(CaptureDevice::DeviceType type, const String& persistentID, const RemoteCaptureFormat& format, DataHandler&& dataHandler, Function<void()>&& endHandler)
+ {
+     ASSERT(isMainThread());
+-    auto device = findDevice(type, persistentID);
+     auto caps = capsFromFormat(type, format);
+-    if (!device || !caps)
+-        return nullptr;
+-    auto deviceCaps = device->caps();
+-    if (!deviceCaps || !gst_caps_can_intersect(deviceCaps.get(), caps.get()))
++    if (!caps)
+         return nullptr;
+ 
++    Function<GstElement*()> createSource;
++    HWND window = nullptr;
++    if (CaptureDevice::isVideoScreenShare(type)) {
++        // The page was told a size, and the window can have got another one since.
++        auto display = findDisplay(type, persistentID);
++        if (!display || format.isJPEG || format.format != "NV12"_s || format.width > maximumDisplayWidth || format.height > maximumDisplayHeight)
++            return nullptr;
++        window = display->window;
++        createSource = [display = *display] {
++            return createDisplaySource(display);
++        };
++    } else {
++        auto device = findDevice(type, persistentID);
++        if (!device)
++            return nullptr;
++        auto deviceCaps = device->caps();
++        if (!deviceCaps || !gst_caps_can_intersect(deviceCaps.get(), caps.get()))
++            return nullptr;
++        createSource = [device = GRefPtr<GstDevice>(device->device())] {
++            auto* source = gst_device_create_element(device.get(), nullptr);
++            if (source)
++                g_object_set(source, "do-timestamp", TRUE, nullptr);
++            return source;
++        };
++    }
++
+     Ref capture = adoptRef(*new GStreamerDeviceCapture(WTF::move(dataHandler), WTF::move(endHandler)));
+-    captureDevicesQueue().dispatch([capture, device = GRefPtr<GstDevice>(device->device()), caps = WTF::move(caps)] {
+-        capture->startPipeline(device.get(), caps.get());
++    if (window) {
++        capture->m_isWindow = true;
++        // GStreamer tells only one of those that capture the same window that it was closed.
++        capture->m_windowTimer = makeUnique<RunLoop::Timer>(RunLoop::mainSingleton(), "GStreamerDeviceCapture::WindowTimer"_s, [capture = capture.ptr(), window] {
++            if (IsWindow(window))
++                return;
++            capture->m_windowTimer->stop();
++            capture->didEnd();
++        });
++        capture->m_windowTimer->startRepeating(1_s);
++    }
++    captureDevicesQueue().dispatch([capture, createSource = WTF::move(createSource), caps = WTF::move(caps)] {
++        capture->startPipeline(createSource, caps.get());
+     });
+     return capture;
+ }
+@@ -115,15 +256,14 @@ GStreamerDeviceCapture::~GStreamerDeviceCapture()
+     ASSERT(!m_pipeline);
+ }
+ 
+-void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
++void GStreamerDeviceCapture::startPipeline(const Function<GstElement*()>& createSource, GstCaps* caps)
+ {
+     if (m_isStopped)
+         return;
+ 
+-    auto* source = gst_device_create_element(device, nullptr);
++    auto* source = createSource();
+     if (!source)
+         return didEnd();
+-    g_object_set(source, "do-timestamp", TRUE, nullptr);
+ 
+     auto* filter = gst_element_factory_make("capsfilter", nullptr);
+     g_object_set(filter, "caps", caps, nullptr);
+@@ -143,8 +283,12 @@ void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
+             if (!buffer || capture.m_isStopped)
+                 return GST_FLOW_OK;
+             GstMappedBuffer mapped(buffer, GST_MAP_READ);
+-            if (mapped)
+-                capture.m_dataHandler(mapped.span<uint8_t>(), GST_BUFFER_PTS(buffer), GST_BUFFER_DURATION(buffer));
++            if (!mapped)
++                return GST_FLOW_OK;
++            // GStreamer's time for a picture of a window is that at which it began to wait for one, and a window that
++            // stands still can let it wait for seconds.
++            auto time = capture.m_isWindow ? timeNow() : GST_BUFFER_PTS(buffer);
++            capture.m_dataHandler(mapped.span<uint8_t>(), time, GST_BUFFER_DURATION(buffer));
+             return GST_FLOW_OK;
+         },
+         // new_event
+@@ -170,7 +314,7 @@ void GStreamerDeviceCapture::startPipeline(GstDevice* device, GstCaps* caps)
+         if (type == GST_MESSAGE_ERROR) {
+             GUniqueOutPtr<GError> error;
+             gst_message_parse_error(message, &error.outPtr(), nullptr);
+-            WTFLogAlways("A camera or microphone stopped: %s", error ? error->message : "");
++            WTFLogAlways("What was captured stopped: %s", error ? error->message : "");
+         }
+         gst_message_unref(message);
+         if (type == GST_MESSAGE_ERROR || type == GST_MESSAGE_EOS)
+@@ -196,6 +340,7 @@ void GStreamerDeviceCapture::didEnd()
+ void GStreamerDeviceCapture::stop()
+ {
+     ASSERT(isMainThread());
++    m_windowTimer = nullptr;
+     if (m_isStopped.exchange(true))
+         return;
+     captureDevicesQueue().dispatch([protectedThis = Ref { *this }] {
+@@ -250,17 +395,42 @@ void GStreamerRemoteCaptureQueue::setFlushing(bool isFlushing)
+     m_condition.notifyOne();
+ }
+ 
+-GRefPtr<GstBuffer> GStreamerRemoteCaptureQueue::take(bool& hasEnded)
++// How long nothing has to come until the last picture of a screen or a window is given again.
++static constexpr Seconds stillPictureInterval = 500_ms;
++
++GRefPtr<GstBuffer> GStreamerRemoteCaptureQueue::take(bool& hasEnded, bool& isAgain)
+ {
+     Locker locker { m_lock };
+-    m_condition.wait(m_lock, [&] {
++    auto isDone = [&] {
+         assertIsHeld(m_lock);
+         return m_isFlushing || m_hasEnded || !m_buffers.isEmpty();
+-    });
++    };
++    if (m_last)
++        isAgain = !m_condition.waitFor(m_lock, stillPictureInterval, isDone);
++    else {
++        isAgain = false;
++        m_condition.wait(m_lock, isDone);
++    }
+     hasEnded = m_hasEnded && !m_isFlushing;
+     if (m_isFlushing || m_hasEnded)
+         return nullptr;
+-    return m_buffers.takeFirst();
++
++    GRefPtr<GstBuffer> buffer;
++    if (isAgain) {
++        // Only the times are its own, what it shows is shared.
++        buffer = adoptGRef(gst_buffer_copy(m_last.get()));
++        GST_BUFFER_PTS(buffer.get()) = timeNow();
++    } else
++        buffer = m_buffers.takeFirst();
++    if (!m_repeats)
++        return buffer;
++
++    // One that was on its way while the last was given again is older than that.
++    if (m_last && GST_BUFFER_PTS(buffer.get()) <= GST_BUFFER_PTS(m_last.get()))
++        GST_BUFFER_PTS(buffer.get()) = GST_BUFFER_PTS(m_last.get()) + GST_MSECOND;
++    GST_BUFFER_DTS(buffer.get()) = GST_BUFFER_PTS(buffer.get());
++    m_last = adoptGRef(gst_buffer_copy(buffer.get()));
++    return buffer;
+ }
+ 
+ static GStreamerRemoteCaptureClient* sharedClient;
+@@ -370,7 +540,7 @@ static gboolean webkitRemoteCaptureSrcSetCaps(GstBaseSrc* base, GstCaps* caps)
+ 
+     stopCapture(src);
+     GST_INFO_OBJECT(src, "Asking the device for %" GST_PTR_FORMAT, caps);
+-    Ref queue = GStreamerRemoteCaptureQueue::create();
++    Ref queue = GStreamerRemoteCaptureQueue::create(src->priv->type);
+     auto identifier = client->start(src->priv->type, src->priv->persistentID, format, queue.copyRef());
+     Locker locker { src->priv->lock };
+     queue->setFlushing(src->priv->isFlushing);
+@@ -409,14 +579,16 @@ static GstFlowReturn webkitRemoteCaptureSrcCreate(GstPushSrc* pushSrc, GstBuffer
+         return GST_FLOW_NOT_NEGOTIATED;
+ 
+     bool hasEnded = false;
+-    auto next = queue->take(hasEnded);
++    bool isAgain = false;
++    auto next = queue->take(hasEnded, isAgain);
+     if (!next) {
+         if (!hasEnded)
+             return GST_FLOW_FLUSHING;
+-        GST_ELEMENT_ERROR(src, RESOURCE, READ, ("The camera or microphone gives nothing any more"), (nullptr));
++        GST_ELEMENT_ERROR(src, RESOURCE, READ, ("The device gives nothing any more"), (nullptr));
+         return GST_FLOW_ERROR;
+     }
+-    GStreamerRemoteCaptureClient::shared()->didTake(*identifier);
++    if (!isAgain)
++        GStreamerRemoteCaptureClient::shared()->didTake(*identifier);
+     *buffer = next.leakRef();
+     return GST_FLOW_OK;
+ }
+@@ -495,7 +667,7 @@ GRefPtr<GstDevice> createRemoteCaptureDevice(CaptureDevice::DeviceType type, con
+     if (!caps)
+         return nullptr;
+     GRefPtr<GstDevice> device = GST_DEVICE_CAST(gObjectNew(WEBKIT_TYPE_REMOTE_CAPTURE_DEVICE, "display-name", makeUTF8CString(description.label),
+-        "device-class", type == CaptureDevice::DeviceType::Camera ? "Video/Source" : "Audio/Source", "caps", caps.get()));
++        "device-class", type == CaptureDevice::DeviceType::Microphone ? "Audio/Source" : "Video/Source", "caps", caps.get()));
+     WEBKIT_REMOTE_CAPTURE_DEVICE(device.get())->priv->type = type;
+     WEBKIT_REMOTE_CAPTURE_DEVICE(device.get())->priv->persistentID = persistentID;
+     return device;
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
+index 30fdc8c12..f341ae644 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerRemoteCapture.h
+@@ -25,6 +25,7 @@
+ #include <wtf/Deque.h>
+ #include <wtf/Function.h>
+ #include <wtf/Lock.h>
++#include <wtf/RunLoop.h>
+ #include <wtf/ThreadSafeRefCounted.h>
+ #include <wtf/WorkQueue.h>
+ #include <wtf/glib/GRefPtr.h>
+@@ -36,7 +37,7 @@ class SharedMemory;
+ 
+ // A page's process is in a sandbox on Windows, from which it can open neither a camera nor a microphone.
+ // The graphics process opens them, once the browser has told it that this page may have them, and hands on what
+-// comes out as it comes. Pictures are decoded and scaled in the page's process, as on the other systems.
++// comes out as it comes. The same goes for a screen or a window, each by itself: it is known by its number in Windows. Pictures are decoded and scaled in the page's process, as on the other systems.
+ 
+ struct RemoteCaptureDescription {
+     String label;
+@@ -73,34 +74,43 @@ public:
+ 
+ private:
+     GStreamerDeviceCapture(DataHandler&&, Function<void()>&&);
+-    void startPipeline(GstDevice*, GstCaps*);
++    void startPipeline(const Function<GstElement*()>& createSource, GstCaps*);
+     void didEnd();
+ 
+     DataHandler m_dataHandler;
+     Function<void()> m_endHandler;
+     std::atomic<bool> m_isStopped { false };
++    bool m_isWindow { false };
++    std::unique_ptr<RunLoop::Timer> m_windowTimer; // Only on the main thread.
+     GRefPtr<GstElement> m_pipeline; // Only on the queue for devices.
+ };
+ 
+ // In a page's process: what has come from one device and waits for the pipeline.
+ class GStreamerRemoteCaptureQueue final : public ThreadSafeRefCounted<GStreamerRemoteCaptureQueue> {
+ public:
+-    static Ref<GStreamerRemoteCaptureQueue> create() { return adoptRef(*new GStreamerRemoteCaptureQueue); }
++    static Ref<GStreamerRemoteCaptureQueue> create(CaptureDevice::DeviceType type) { return adoptRef(*new GStreamerRemoteCaptureQueue(CaptureDevice::isVideoScreenShare(type))); }
+ 
+     WEBCORE_EXPORT void append(std::span<const uint8_t>, uint64_t time, uint64_t duration);
+     WEBCORE_EXPORT void append(Ref<SharedMemory>&&, uint64_t time, uint64_t duration);
+     WEBCORE_EXPORT void end();
+     void setFlushing(bool);
+-    // Waits for the next one. None if it is flushing, or if nothing comes any more.
+-    GRefPtr<GstBuffer> take(bool& hasEnded);
++    // Waits for the next one. None if it is flushing, or if nothing comes any more. A window that stands still gives no
++    // pictures. Whoever joins a call later has to see it all the same, so the last one is given again from time to time.
++    GRefPtr<GstBuffer> take(bool& hasEnded, bool& isAgain);
+ 
+ private:
+-    GStreamerRemoteCaptureQueue() = default;
++    explicit GStreamerRemoteCaptureQueue(bool repeats)
++        : m_repeats(repeats)
++    {
++    }
++
+     void append(GRefPtr<GstBuffer>&&, uint64_t time, uint64_t duration);
+ 
+     Lock m_lock;
+     Condition m_condition;
+     Deque<GRefPtr<GstBuffer>> m_buffers WTF_GUARDED_BY_LOCK(m_lock);
++    const bool m_repeats;
++    GRefPtr<GstBuffer> m_last WTF_GUARDED_BY_LOCK(m_lock);
+     bool m_isFlushing WTF_GUARDED_BY_LOCK(m_lock) { false };
+     bool m_hasEnded WTF_GUARDED_BY_LOCK(m_lock) { false };
+ };
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
+index 5512f071e..a91bf8b3c 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
+@@ -29,7 +29,9 @@
+ #include "GStreamerCaptureDeviceManager.h"
+ #include "GStreamerCommon.h"
+ #include "PipeWireCaptureDevice.h"
+-#if !OS(WINDOWS)
++#if OS(WINDOWS)
++#include "GStreamerRemoteCapture.h"
++#else
+ #include "PipeWireCaptureDeviceManager.h"
+ #endif
+ #include <wtf/text/MakeString.h>
+@@ -88,12 +90,12 @@ CaptureSourceOrError GStreamerVideoCaptureDeviceManager::createVideoCaptureSourc
+ }
+ 
+ #if OS(WINDOWS)
+-// Recording the screen or a window is left out there: getDisplayMedia() is not offered to pages, and finds nothing.
++// The browser asks which screen or window it is to be, and shows them itself. So there is no list of them here.
+ class GStreamerDisplayCaptureSourceFactory final : public DisplayCaptureFactory, private DisplayCaptureManager {
+ public:
+-    CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*, std::optional<PageIdentifier>) final
++    CaptureSourceOrError createDisplayCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier>) final
+     {
+-        return CaptureSourceOrError({ { }, MediaAccessDenialReason::PermissionDenied });
++        return GStreamerVideoCaptureSource::createRemoteDisplaySource(device, WTF::move(hashSalts), constraints);
+     }
+     DisplayCaptureManager& displayCaptureDeviceManager() final { return *this; }
+     const Vector<CaptureDevice>& captureDevices() final { return m_devices; }
+@@ -129,6 +131,35 @@ CaptureSourceOrError GStreamerVideoCaptureSource::create(String&& deviceID, Medi
+     return CaptureSourceOrError(WTF::move(source));
+ }
+ 
++#if OS(WINDOWS)
++CaptureSourceOrError GStreamerVideoCaptureSource::createRemoteDisplaySource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
++{
++    ensureGStreamerInitialized();
++    auto* client = GStreamerRemoteCaptureClient::shared();
++    auto description = client ? client->describe(device.type(), device.persistentId()) : std::nullopt;
++    auto remoteDevice = description ? createRemoteCaptureDevice(device.type(), device.persistentId(), *description) : nullptr;
++    if (!remoteDevice)
++        return CaptureSourceOrError({ "The screen or window is not there any more"_s, MediaAccessDenialReason::HardwareError });
++
++    GStreamerCaptureDevice captureDevice(WTF::move(remoteDevice), device.persistentId(), device.type(), description->label);
++    captureDevice.setEnabled(true);
++    auto source = adoptRef(*new GStreamerVideoCaptureSource(WTF::move(captureDevice), WTF::move(hashSalts)));
++    // It comes in one size, which is known from the start. PipeWire tells it later, see sourceCapsChanged().
++    if (auto caps = protect(source->m_capturer)->caps(); caps && gst_caps_get_size(caps.get())) {
++        const auto* structure = gst_caps_get_structure(caps.get(), 0);
++        auto width = gstStructureGet<int>(structure, "width"_s);
++        auto height = gstStructureGet<int>(structure, "height"_s);
++        if (width && height)
++            source->setIntrinsicSize({ *width, *height }, false);
++    }
++    if (constraints) {
++        if (auto result = source->applyConstraints(*constraints))
++            return CaptureSourceOrError(CaptureSourceError { result->invalidConstraint });
++    }
++    return CaptureSourceOrError(WTF::move(source));
++}
++#endif
++
+ CaptureSourceOrError GStreamerVideoCaptureSource::createPipewireSource(const PipeWireCaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
+ {
+     auto source = adoptRef(*new GStreamerVideoCaptureSource(device, WTF::move(hashSalts)));
+@@ -169,6 +200,7 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&
+     , m_deviceType(CaptureDevice::DeviceType::Camera)
+ {
+     initializeVideoCaptureSourceDebugCategory();
++    m_deviceType = m_capturer->deviceType();
+     m_capturer->addObserver(*this);
+ 
+     auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
+@@ -301,12 +333,15 @@ const RealtimeMediaSourceSettings& GStreamerVideoCaptureSource::settings()
+ 
+         RealtimeMediaSourceSupportedConstraints supportedConstraints;
+         supportedConstraints.setSupportsDeviceId(true);
+-        supportedConstraints.setSupportsFacingMode(true);
++        supportedConstraints.setSupportsFacingMode(m_deviceType == CaptureDevice::DeviceType::Camera);
++        supportedConstraints.setSupportsDisplaySurface(m_deviceType != CaptureDevice::DeviceType::Camera);
+         supportedConstraints.setSupportsWidth(true);
+         supportedConstraints.setSupportsHeight(true);
+         supportedConstraints.setSupportsAspectRatio(true);
+         supportedConstraints.setSupportsFrameRate(true);
+         settings.setSupportedConstraints(supportedConstraints);
++        if (m_deviceType != CaptureDevice::DeviceType::Camera)
++            settings.setDisplaySurface(m_deviceType == CaptureDevice::DeviceType::Window ? DisplaySurfaceType::Window : DisplaySurfaceType::Monitor);
+ 
+         m_currentSettings = WTF::move(settings);
+     }
+diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.h b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.h
+index 1706f092e..790526e29 100644
+--- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.h
++++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.h
+@@ -36,6 +36,9 @@ class GStreamerVideoCaptureSource final : public RealtimeVideoCaptureSource, GSt
+ public:
+     static CaptureSourceOrError create(String&& deviceID, MediaDeviceHashSalts&&, const MediaConstraints*);
+     static CaptureSourceOrError createPipewireSource(const PipeWireCaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
++#if OS(WINDOWS)
++    static CaptureSourceOrError createRemoteDisplaySource(const CaptureDevice&, MediaDeviceHashSalts&&, const MediaConstraints*);
++#endif
+ 
+     WEBCORE_EXPORT static VideoCaptureFactory& factory();
+ 
+diff --git a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
+index e470e741e..37c982018 100644
+--- a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
++++ b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.cpp
+@@ -1394,14 +1394,30 @@ RemoteMediaCaptureProxy& GPUConnectionToWebProcess::mediaCaptureProxy()
+     return *m_mediaCaptureProxy;
+ }
+ 
+-void GPUConnectionToWebProcess::endCaptureAccess(bool microphone, bool camera)
++void GPUConnectionToWebProcess::allowCaptureOfDisplay(CaptureDevice::DeviceType type, const String& persistentID)
+ {
++    m_displaysToCapture.append({ type, persistentID });
++}
++
++bool GPUConnectionToWebProcess::allowsCaptureOfDisplay(CaptureDevice::DeviceType type, const String& persistentID) const
++{
++    return m_displaysToCapture.containsIf([&](auto& display) {
++        return display.first == type && display.second == persistentID;
++    });
++}
++
++void GPUConnectionToWebProcess::endCaptureAccess(bool microphone, bool camera, bool display)
++{
++    if (display) {
++        m_allowsDisplayCapture = false;
++        m_displaysToCapture.clear();
++    }
+     if (microphone)
+         m_allowsAudioCapture = false;
+     if (camera)
+         m_allowsVideoCapture = false;
+     if (RefPtr mediaCaptureProxy = m_mediaCaptureProxy)
+-        mediaCaptureProxy->endAll(camera, microphone);
++        mediaCaptureProxy->endAll(camera, microphone, display);
+ }
+ #endif
+ 
+diff --git a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h
+index b4dbdef75..5d4773e42 100644
+--- a/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h
++++ b/Source/WebKit/GPUProcess/GPUConnectionToWebProcess.h
+@@ -38,6 +38,7 @@
+ #include "ScopedActiveMessageReceiveQueue.h"
+ #include "SharedPreferencesForWebProcess.h"
+ #include "StreamServerConnection.h"
++#include <WebCore/CaptureDevice.h>
+ #include <WebCore/ImageBuffer.h>
+ #include <WebCore/IntDegrees.h>
+ #include <WebCore/NowPlayingManager.h>
+@@ -232,7 +233,9 @@ public:
+     bool allowsVideoCapture() const { return m_allowsVideoCapture; }
+     bool allowsDisplayCapture() const { return m_allowsDisplayCapture; }
+ #if PLATFORM(WIN)
+-    void endCaptureAccess(bool microphone, bool camera);
++    void endCaptureAccess(bool microphone, bool camera, bool display);
++    void allowCaptureOfDisplay(WebCore::CaptureDevice::DeviceType, const String& persistentID);
++    bool allowsCaptureOfDisplay(WebCore::CaptureDevice::DeviceType, const String& persistentID) const;
+ #endif
+ #endif
+ #if ENABLE(VIDEO)
+@@ -441,6 +444,9 @@ private:
+     bool m_allowsAudioCapture { false };
+     bool m_allowsVideoCapture { false };
+     bool m_allowsDisplayCapture { false };
++#if PLATFORM(WIN)
++    Vector<std::pair<WebCore::CaptureDevice::DeviceType, String>> m_displaysToCapture;
++#endif
+ #if PLATFORM(WIN)
+     const RefPtr<RemoteMediaCaptureProxy> m_mediaCaptureProxy;
+ #endif
+diff --git a/Source/WebKit/GPUProcess/GPUProcess.cpp b/Source/WebKit/GPUProcess/GPUProcess.cpp
+index 13a642733..611c88f2b 100644
+--- a/Source/WebKit/GPUProcess/GPUProcess.cpp
++++ b/Source/WebKit/GPUProcess/GPUProcess.cpp
+@@ -145,6 +145,10 @@ void GPUProcess::createGPUConnectionToWebProcess(WebCore::ProcessIdentifier iden
+     // FIXME: We should refactor code to go from WebProcess -> GPUProcess -> UIProcess when getUserMedia is called instead of going from WebProcess -> UIProcess directly.
+     auto access = m_mediaCaptureAccessMap.take(identifier);
+     newConnection->updateCaptureAccess(access.allowAudioCapture, access.allowVideoCapture, access.allowDisplayCapture, access.willUseEchoCancellation);
++#if PLATFORM(WIN)
++    if (access.display)
++        newConnection->allowCaptureOfDisplay(access.display->first, access.display->second);
++#endif
+     newConnection->setOrientationForMediaCapture(m_orientation);
+ #endif
+ 
+diff --git a/Source/WebKit/GPUProcess/GPUProcess.h b/Source/WebKit/GPUProcess/GPUProcess.h
+index 634118ba4..829f7f3e2 100644
+--- a/Source/WebKit/GPUProcess/GPUProcess.h
++++ b/Source/WebKit/GPUProcess/GPUProcess.h
+@@ -31,6 +31,7 @@
+ #include "GPUProcessPreferences.h"
+ #include "ImageBufferBackendHandle.h"
+ #include "RemoteSerializedImageBufferIdentifier.h"
++#include <WebCore/CaptureDevice.h>
+ #include <WebCore/ColorSpace.h>
+ #include <WebCore/ImageBufferTransferIdentifier.h>
+ #include "RemoteSnapshotIdentifier.h"
+@@ -309,7 +310,8 @@ private:
+     void rotationAngleForCaptureDeviceChanged(const String&, WebCore::VideoFrameRotation);
+     void updateCaptureAccess(bool allowAudioCapture, bool allowVideoCapture, bool allowDisplayCapture, bool willUseEchoCancellation, WebCore::ProcessIdentifier, CompletionHandler<void()>&&);
+ #if PLATFORM(WIN)
+-    void endCaptureAccess(bool microphone, bool camera, WebCore::ProcessIdentifier);
++    void allowCaptureOfDisplay(WebCore::CaptureDevice::DeviceType, const String& persistentID, WebCore::ProcessIdentifier);
++    void endCaptureAccess(bool microphone, bool camera, bool display, WebCore::ProcessIdentifier);
+     void validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest&, WebCore::MediaDeviceHashSalts&&, WebCore::RealtimeMediaSourceCenter::ValidateHandler&&);
+     void getMediaStreamDevices(bool withCapabilities, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&&);
+ #endif
+@@ -387,6 +389,7 @@ private:
+         bool allowVideoCapture { false };
+         bool allowDisplayCapture { false };
+         bool willUseEchoCancellation { false };
++        std::optional<std::pair<WebCore::CaptureDevice::DeviceType, String>> display;
+     };
+     HashMap<WebCore::ProcessIdentifier, MediaCaptureAccess> m_mediaCaptureAccessMap;
+ #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
+diff --git a/Source/WebKit/GPUProcess/GPUProcess.messages.in b/Source/WebKit/GPUProcess/GPUProcess.messages.in
+index c31775404..4b68fe929 100644
+--- a/Source/WebKit/GPUProcess/GPUProcess.messages.in
++++ b/Source/WebKit/GPUProcess/GPUProcess.messages.in
+@@ -55,7 +55,8 @@ messages -> GPUProcess : AuxiliaryProcess {
+     UpdateCaptureAccess(bool allowAudioCapture, bool allowVideoCapture, bool allowDisplayCapture, bool willUseEchoCancellation, WebCore::ProcessIdentifier processID) -> ()
+     UpdateCaptureOrigin(WebCore::SecurityOriginData originData, WebCore::ProcessIdentifier processID)
+ #if PLATFORM(WIN)
+-    EndCaptureAccess(bool microphone, bool camera, WebCore::ProcessIdentifier processID)
++    AllowCaptureOfDisplay(enum:uint16_t WebCore::CaptureDevice::DeviceType type, String persistentID, WebCore::ProcessIdentifier processID)
++    EndCaptureAccess(bool microphone, bool camera, bool display, WebCore::ProcessIdentifier processID)
+     ValidateUserMediaRequestConstraints(struct WebCore::MediaStreamRequest request, struct WebCore::MediaDeviceHashSalts hashSalts) -> (std::expected<WebCore::RealtimeMediaSourceCenter::ValidDevices, WebCore::MediaConstraintType> result)
+     GetMediaStreamDevices(bool withCapabilities) -> (Vector<WebCore::CaptureDeviceWithCapabilities> devices)
+ #endif
+diff --git a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.cpp b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.cpp
+index c24e58ac0..c72a2a997 100644
+--- a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.cpp
++++ b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.cpp
+@@ -79,55 +79,65 @@ void RemoteMediaCaptureProxy::close()
+         capture.device->stop();
+ }
+ 
+-void RemoteMediaCaptureProxy::endAll(bool cameras, bool microphones)
++void RemoteMediaCaptureProxy::endAll(bool cameras, bool microphones, bool displays)
+ {
+     Vector<RealtimeMediaSourceIdentifier> identifiers;
+     for (auto& [identifier, capture] : m_captures) {
+-        if (capture.isCamera ? cameras : microphones)
++        if (CaptureDevice::isVideoScreenShare(capture.type) ? displays : capture.type == CaptureDevice::DeviceType::Camera ? cameras : microphones)
+             identifiers.append(identifier);
+     }
+     for (auto identifier : identifiers)
+         didEnd(identifier);
+ }
+ 
+-bool RemoteMediaCaptureProxy::isAllowed(bool isCamera) const
++bool RemoteMediaCaptureProxy::isAllowed(CaptureDevice::DeviceType type, const String& persistentID) const
+ {
+     RefPtr connection = m_connection.get();
+-    return connection && (isCamera ? connection->allowsVideoCapture() : connection->allowsAudioCapture());
+-}
+-
+-static CaptureDevice::DeviceType deviceType(bool isCamera)
+-{
+-    return isCamera ? CaptureDevice::DeviceType::Camera : CaptureDevice::DeviceType::Microphone;
++    if (!connection)
++        return false;
++    switch (type) {
++    case CaptureDevice::DeviceType::Camera:
++        return connection->allowsVideoCapture();
++    case CaptureDevice::DeviceType::Microphone:
++        return connection->allowsAudioCapture();
++    case CaptureDevice::DeviceType::Screen:
++    case CaptureDevice::DeviceType::Window:
++        // One screen was chosen, or one window, and no other.
++        return connection->allowsCaptureOfDisplay(type, persistentID);
++    default:
++        return false;
++    }
+ }
+ 
+-static void findDevices(bool isCamera, CompletionHandler<void()>&& completionHandler)
++static void findDevices(CaptureDevice::DeviceType type, CompletionHandler<void()>&& completionHandler)
+ {
++    if (CaptureDevice::isVideoScreenShare(type))
++        return completionHandler();
+     Ref center = RealtimeMediaSourceCenter::singleton();
+-    auto& manager = isCamera ? center->videoCaptureFactory().videoCaptureDeviceManager() : center->audioCaptureFactory().audioCaptureDeviceManager();
++    auto& manager = type == CaptureDevice::DeviceType::Camera ? center->videoCaptureFactory().videoCaptureDeviceManager() : center->audioCaptureFactory().audioCaptureDeviceManager();
+     manager.computeCaptureDevices(WTF::move(completionHandler));
+ }
+ 
+-void RemoteMediaCaptureProxy::describeDevice(bool isCamera, const String& persistentID, CompletionHandler<void(std::optional<RemoteCaptureDescription>&&)>&& completionHandler)
++void RemoteMediaCaptureProxy::describeDevice(CaptureDevice::DeviceType type, const String& persistentID, CompletionHandler<void(std::optional<RemoteCaptureDescription>&&)>&& completionHandler)
+ {
+-    if (!isAllowed(isCamera) || !ensureGStreamerInitialized())
++    if (!isAllowed(type, persistentID) || !ensureGStreamerInitialized())
+         return completionHandler(std::nullopt);
+     // They are known, unless this process was started anew since the browser asked.
+-    findDevices(isCamera, [isCamera, persistentID, completionHandler = WTF::move(completionHandler)]() mutable {
+-        completionHandler(GStreamerDeviceCapture::describe(deviceType(isCamera), persistentID));
++    findDevices(type, [type, persistentID, completionHandler = WTF::move(completionHandler)]() mutable {
++        completionHandler(GStreamerDeviceCapture::describe(type, persistentID));
+     });
+ }
+ 
+-void RemoteMediaCaptureProxy::start(RealtimeMediaSourceIdentifier identifier, bool isCamera, const String& persistentID, RemoteCaptureFormat&& format)
++void RemoteMediaCaptureProxy::start(RealtimeMediaSourceIdentifier identifier, CaptureDevice::DeviceType type, const String& persistentID, RemoteCaptureFormat&& format)
+ {
+     RefPtr connection = m_connection.get();
+     if (!connection)
+         return;
+-    if (!isAllowed(isCamera) || m_captures.contains(identifier) || m_captures.size() >= maximumCaptures || !ensureGStreamerInitialized())
++    if (!isAllowed(type, persistentID) || m_captures.contains(identifier) || m_captures.size() >= maximumCaptures || !ensureGStreamerInitialized())
+         return didEnd(identifier);
+ 
+     Ref onTheWay = adoptRef(*new OnTheWay);
+-    auto maximumOnTheWay = isCamera ? maximumPicturesOnTheWay : maximumSoundsOnTheWay;
++    auto maximumOnTheWay = type == CaptureDevice::DeviceType::Microphone ? maximumSoundsOnTheWay : maximumPicturesOnTheWay;
+     // On a thread of GStreamer's.
+     auto send = [ipc = Ref { connection->connection() }, onTheWay, maximumOnTheWay, identifier](std::span<const uint8_t> data, uint64_t time, uint64_t duration) {
+         if (onTheWay->count >= maximumOnTheWay)
+@@ -147,13 +157,13 @@ void RemoteMediaCaptureProxy::start(RealtimeMediaSourceIdentifier identifier, bo
+         }
+         ipc->send(Messages::RemoteMediaCapture::DidCaptureToMemory(identifier, WTF::move(*handle), time, duration), 0);
+     };
+-    RefPtr device = GStreamerDeviceCapture::create(deviceType(isCamera), persistentID, format, WTF::move(send), [weakThis = WeakPtr { *this }, identifier] {
++    RefPtr device = GStreamerDeviceCapture::create(type, persistentID, format, WTF::move(send), [weakThis = WeakPtr { *this }, identifier] {
+         if (RefPtr protectedThis = weakThis.get())
+             protectedThis->didEnd(identifier);
+     });
+     if (!device)
+         return didEnd(identifier);
+-    m_captures.add(identifier, Capture { isCamera, device.releaseNonNull(), WTF::move(onTheWay) });
++    m_captures.add(identifier, Capture { type, device.releaseNonNull(), WTF::move(onTheWay) });
+ }
+ 
+ void RemoteMediaCaptureProxy::didTake(RealtimeMediaSourceIdentifier identifier)
+@@ -238,15 +248,25 @@ void GPUProcess::getMediaStreamDevices(bool withCapabilities, CompletionHandler<
+     });
+ }
+ 
+-void GPUProcess::endCaptureAccess(bool microphone, bool camera, ProcessIdentifier processID)
++void GPUProcess::allowCaptureOfDisplay(CaptureDevice::DeviceType type, const String& persistentID, ProcessIdentifier processID)
++{
++    if (RefPtr connection = webProcessConnection(processID))
++        return connection->allowCaptureOfDisplay(type, persistentID);
++
++    m_mediaCaptureAccessMap.add(processID, MediaCaptureAccess { }).iterator->value.display = { type, persistentID };
++}
++
++void GPUProcess::endCaptureAccess(bool microphone, bool camera, bool display, ProcessIdentifier processID)
+ {
+     if (RefPtr connection = webProcessConnection(processID))
+-        return connection->endCaptureAccess(microphone, camera);
++        return connection->endCaptureAccess(microphone, camera, display);
+ 
+     // It may not have come here yet.
+     if (auto access = m_mediaCaptureAccessMap.find(processID); access != m_mediaCaptureAccessMap.end()) {
+         access->value.allowAudioCapture &= !microphone;
+         access->value.allowVideoCapture &= !camera;
++        if (display)
++            access->value.display = std::nullopt;
+     }
+ }
+ 
+diff --git a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.h b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.h
+index 97d8282d3..c307d3a8c 100644
+--- a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.h
++++ b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.h
+@@ -28,6 +28,7 @@
+ #if ENABLE(GPU_PROCESS) && ENABLE(MEDIA_STREAM) && PLATFORM(WIN)
+ 
+ #include "MessageReceiver.h"
++#include <WebCore/CaptureDevice.h>
+ #include <WebCore/RealtimeMediaSourceIdentifier.h>
+ #include <atomic>
+ #include <optional>
+@@ -48,7 +49,7 @@ namespace WebKit {
+ 
+ class GPUConnectionToWebProcess;
+ 
+-// Cameras and microphones for one page's process, which cannot open them itself. It gets those that the
++// Cameras, microphones, screens and windows for one page's process, which cannot open them itself. It gets those that the
+ // browser has said it may have, for as long as the browser sees it use them, and learns of no others.
+ class RemoteMediaCaptureProxy final : public RefCounted<RemoteMediaCaptureProxy>, public IPC::MessageReceiver {
+     WTF_MAKE_TZONE_ALLOCATED(RemoteMediaCaptureProxy);
+@@ -63,7 +64,7 @@ public:
+     void didReceiveSyncMessageFromWebProcess(IPC::Connection& connection, IPC::Decoder& decoder, UniqueRef<IPC::Encoder>& replyEncoder) { didReceiveSyncMessage(connection, decoder, replyEncoder); }
+ 
+     void close();
+-    void endAll(bool cameras, bool microphones);
++    void endAll(bool cameras, bool microphones, bool displays);
+     bool isCapturing() const { return !m_captures.isEmpty(); }
+ 
+ private:
+@@ -73,12 +74,12 @@ private:
+     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) final;
+     void didReceiveSyncMessage(IPC::Connection&, IPC::Decoder&, UniqueRef<IPC::Encoder>&) final;
+ 
+-    void describeDevice(bool isCamera, const String& persistentID, CompletionHandler<void(std::optional<WebCore::RemoteCaptureDescription>&&)>&&);
+-    void start(WebCore::RealtimeMediaSourceIdentifier, bool isCamera, const String& persistentID, WebCore::RemoteCaptureFormat&&);
++    void describeDevice(WebCore::CaptureDevice::DeviceType, const String& persistentID, CompletionHandler<void(std::optional<WebCore::RemoteCaptureDescription>&&)>&&);
++    void start(WebCore::RealtimeMediaSourceIdentifier, WebCore::CaptureDevice::DeviceType, const String& persistentID, WebCore::RemoteCaptureFormat&&);
+     void didTake(WebCore::RealtimeMediaSourceIdentifier);
+     void stop(WebCore::RealtimeMediaSourceIdentifier);
+ 
+-    bool isAllowed(bool isCamera) const;
++    bool isAllowed(WebCore::CaptureDevice::DeviceType, const String& persistentID) const;
+     void didEnd(WebCore::RealtimeMediaSourceIdentifier);
+ 
+     // How much is on its way to the page. Read on GStreamer's threads.
+@@ -86,7 +87,7 @@ private:
+         std::atomic<int> count { 0 };
+     };
+     struct Capture {
+-        bool isCamera;
++        WebCore::CaptureDevice::DeviceType type;
+         Ref<WebCore::GStreamerDeviceCapture> device;
+         Ref<OnTheWay> onTheWay;
+     };
+diff --git a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.messages.in b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.messages.in
+index 183c270b8..17d335358 100644
+--- a/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.messages.in
++++ b/Source/WebKit/GPUProcess/win/RemoteMediaCaptureProxy.messages.in
+@@ -29,8 +29,8 @@
+     ExceptionForEnabledBy
+ ]
+ messages -> RemoteMediaCaptureProxy {
+-    DescribeDevice(bool isCamera, String persistentID) -> (struct std::optional<WebCore::RemoteCaptureDescription> description) Synchronous
+-    Start(WebCore::RealtimeMediaSourceIdentifier identifier, bool isCamera, String persistentID, struct WebCore::RemoteCaptureFormat format)
++    DescribeDevice(enum:uint16_t WebCore::CaptureDevice::DeviceType type, String persistentID) -> (struct std::optional<WebCore::RemoteCaptureDescription> description) Synchronous
++    Start(WebCore::RealtimeMediaSourceIdentifier identifier, enum:uint16_t WebCore::CaptureDevice::DeviceType type, String persistentID, struct WebCore::RemoteCaptureFormat format)
+     DidTake(WebCore::RealtimeMediaSourceIdentifier identifier)
+     Stop(WebCore::RealtimeMediaSourceIdentifier identifier)
+ }
+diff --git a/Source/WebKit/Scripts/webkit/messages.py b/Source/WebKit/Scripts/webkit/messages.py
+index 34e3f5c29..f5cabac21 100644
+--- a/Source/WebKit/Scripts/webkit/messages.py
++++ b/Source/WebKit/Scripts/webkit/messages.py
+@@ -1630,6 +1630,7 @@ def headers_for_type(type, for_implementation_file=False):
+         'WebCore::AccessibilityRemoteToken': ['<WebCore/AccessibilityRemoteToken.h>'],
+         'WebCore::AccessibilitySearchCriteriaIPC': ['<WebCore/AXSearchManager.h>'],
+         'WebCore::AriaNotifyData': ['<WebCore/AXAnnouncementTypes.h>'],
++        'WebCore::CaptureDevice::DeviceType': ['<WebCore/CaptureDevice.h>'],
+         'WebCore::LiveRegionAnnouncementData': ['<WebCore/AXAnnouncementTypes.h>'],
+         'WebCore::AlternativeTextType': ['<WebCore/AlternativeTextClient.h>'],
+         'WebCore::ApplyTrackingPrevention': ['<WebCore/TrackingPreventionTypes.h>'],
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.cpp b/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.cpp
+index ebf037865..92a394345 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.cpp
+@@ -105,6 +105,23 @@ bool WKUserMediaPermissionRequestRequiresDisplayCapture(WKUserMediaPermissionReq
+     return toImpl(userMediaPermissionRequestRef)->requiresDisplayCapture();
+ }
+ 
++void WKUserMediaPermissionRequestAllowDisplay(WKUserMediaPermissionRequestRef userMediaPermissionRequestRef, uint64_t display, bool isWindow)
++{
++#if ENABLE(MEDIA_STREAM)
++    using WebCore::CaptureDevice;
++    Ref request = *toImpl(userMediaPermissionRequestRef);
++    if (!request->requiresDisplayCapture())
++        return request->deny();
++    CaptureDevice device { String::number(display), isWindow ? CaptureDevice::DeviceType::Window : CaptureDevice::DeviceType::Screen, isWindow ? "Window"_s : "Screen"_s, emptyString(), true };
++    request->setEligibleVideoDevices({ WTF::move(device) });
++    request->allow();
++#else
++    UNUSED_PARAM(userMediaPermissionRequestRef);
++    UNUSED_PARAM(display);
++    UNUSED_PARAM(isWindow);
++#endif
++}
++
+ bool WKUserMediaPermissionRequestRequiresMicrophoneCapture(WKUserMediaPermissionRequestRef userMediaPermissionRequestRef)
+ {
+     return toImpl(userMediaPermissionRequestRef)->requiresAudioCapture();
+diff --git a/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.h b/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.h
+index 5aeb6780e..dd7bf5a75 100644
+--- a/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.h
++++ b/Source/WebKit/UIProcess/API/C/WKUserMediaPermissionRequest.h
+@@ -44,6 +44,8 @@ WK_EXPORT void WKUserMediaPermissionRequestDeny(WKUserMediaPermissionRequestRef,
+ 
+ WK_EXPORT bool WKUserMediaPermissionRequestRequiresCameraCapture(WKUserMediaPermissionRequestRef);
+ WK_EXPORT bool WKUserMediaPermissionRequestRequiresDisplayCapture(WKUserMediaPermissionRequestRef);
++// Allows a request for a display with the one that was chosen: the number of a window (HWND) or a monitor (HMONITOR).
++WK_EXPORT void WKUserMediaPermissionRequestAllowDisplay(WKUserMediaPermissionRequestRef, uint64_t display, bool isWindow);
+ WK_EXPORT bool WKUserMediaPermissionRequestRequiresMicrophoneCapture(WKUserMediaPermissionRequestRef);
+ WK_EXPORT WKArrayRef WKUserMediaPermissionRequestVideoDeviceUIDs(WKUserMediaPermissionRequestRef);
+ WK_EXPORT WKArrayRef WKUserMediaPermissionRequestAudioDeviceUIDs(WKUserMediaPermissionRequestRef);
+diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
+index 0144e979e..7914f6ec0 100644
+--- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
+@@ -467,9 +467,14 @@ void GPUProcessProxy::updateCaptureAccess(bool allowAudioCapture, bool allowVide
+ }
+ 
+ #if PLATFORM(WIN)
+-void GPUProcessProxy::endCaptureAccess(bool microphone, bool camera, WebCore::ProcessIdentifier processID)
++void GPUProcessProxy::allowCaptureOfDisplay(const CaptureDevice& display, WebCore::ProcessIdentifier processID)
+ {
+-    send(Messages::GPUProcess::EndCaptureAccess { microphone, camera, processID }, 0);
++    send(Messages::GPUProcess::AllowCaptureOfDisplay { display.type(), display.persistentId(), processID }, 0);
++}
++
++void GPUProcessProxy::endCaptureAccess(bool microphone, bool camera, bool display, WebCore::ProcessIdentifier processID)
++{
++    send(Messages::GPUProcess::EndCaptureAccess { microphone, camera, display, processID }, 0);
+ }
+ 
+ void GPUProcessProxy::captureDevicesChanged()
+diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
+index 0f0e0015a..af84ab7ea 100644
+--- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
++++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.h
+@@ -135,7 +135,8 @@ public:
+     void stopMonitoringCaptureDeviceRotation(WebCore::PageIdentifier, const String&, RotationMonitoringReason);
+     void updateCaptureAccess(bool allowAudioCapture, bool allowVideoCapture, bool allowDisplayCapture, bool willUseEchoCancellation, WebCore::ProcessIdentifier, WebPageProxyIdentifier, CompletionHandler<void()>&&);
+ #if PLATFORM(WIN)
+-    void endCaptureAccess(bool microphone, bool camera, WebCore::ProcessIdentifier);
++    void allowCaptureOfDisplay(const WebCore::CaptureDevice&, WebCore::ProcessIdentifier);
++    void endCaptureAccess(bool microphone, bool camera, bool display, WebCore::ProcessIdentifier);
+ #endif
+     void updateCaptureOrigin(const WebCore::SecurityOriginData&, WebCore::ProcessIdentifier);
+     void addMockMediaDevice(const WebCore::MockMediaDevice&);
+diff --git a/Source/WebKit/UIProcess/UserMediaProcessManager.cpp b/Source/WebKit/UIProcess/UserMediaProcessManager.cpp
+index 1eb99d65a..b5a16a697 100644
+--- a/Source/WebKit/UIProcess/UserMediaProcessManager.cpp
++++ b/Source/WebKit/UIProcess/UserMediaProcessManager.cpp
+@@ -268,9 +268,11 @@ void UserMediaProcessManager::revokeSandboxExtensionsIfNeeded(WebProcessProxy& p
+ 
+         bool usesMicrophone = false;
+         bool usesCamera = false;
++        bool usesDisplay = false;
+         for (Ref page : process->mainPages()) {
+             usesMicrophone |= page->isCapturingAudio();
+-            usesCamera |= page->isCapturingVideo();
++            usesCamera |= page->reportedMediaState().containsAny(WebCore::MediaProducer::VideoCaptureMask);
++            usesDisplay |= page->reportedMediaState().containsAny(WebCore::MediaProducer::DisplayCaptureMask);
+             if (RefPtr manager = page->userMediaPermissionRequestManagerIfExists(); manager && manager->hasPendingCapture())
+                 return;
+         }
+@@ -279,12 +281,13 @@ void UserMediaProcessManager::revokeSandboxExtensionsIfNeeded(WebProcessProxy& p
+             if (!remotePage)
+                 continue;
+             usesMicrophone |= remotePage->mediaState().containsAny(WebCore::MediaProducer::IsCapturingAudioMask);
+-            usesCamera |= remotePage->mediaState().containsAny(WebCore::MediaProducer::IsCapturingVideoMask);
++            usesCamera |= remotePage->mediaState().containsAny(WebCore::MediaProducer::VideoCaptureMask);
++            usesDisplay |= remotePage->mediaState().containsAny(WebCore::MediaProducer::DisplayCaptureMask);
+         }
+-        if (usesMicrophone && usesCamera)
++        if (usesMicrophone && usesCamera && usesDisplay)
+             return;
+         if (RefPtr gpuProcess = process->processPool().gpuProcess())
+-            gpuProcess->endCaptureAccess(!usesMicrophone, !usesCamera, process->coreProcessIdentifier());
++            gpuProcess->endCaptureAccess(!usesMicrophone, !usesCamera, !usesDisplay, process->coreProcessIdentifier());
+     });
+ #endif
+ }
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index 5d40c7245..55f048434 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -19670,6 +19670,10 @@ void WebPageProxy::willStartCapture(UserMediaPermissionRequestProxy& request, Co
+ 
+     if (RefPtr frame = WebFrameProxy::webFrame(request.frameID())) {
+         auto webProcessIdentifier = frame->process().coreProcessIdentifier();
++#if PLATFORM(WIN)
++        if (request.requiresDisplayCapture())
++            gpuProcess->allowCaptureOfDisplay(request.videoDevice(), webProcessIdentifier);
++#endif
+         gpuProcess->updateCaptureAccess(request.requiresAudioCapture(), request.requiresVideoCapture(), request.requiresDisplayCapture(), request.willUseEchoCancellation(), webProcessIdentifier, identifier(), WTF::move(callback));
+         gpuProcess->updateCaptureOrigin(request.topLevelDocumentSecurityOrigin().data(), webProcessIdentifier);
+     } else
+diff --git a/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.cpp b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.cpp
+index 54936b169..a0f81121d 100644
+--- a/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.cpp
++++ b/Source/WebKit/WebProcess/GPU/win/RemoteMediaCapture.cpp
+@@ -76,7 +76,7 @@ std::optional<RemoteCaptureDescription> RemoteMediaCapture::describe(CaptureDevi
+         connection->addWorkQueueMessageReceiver(Messages::RemoteMediaCapture::messageReceiverName(), queue.get(), *this);
+     }
+ 
+-    auto result = connection->sendSync(Messages::RemoteMediaCaptureProxy::DescribeDevice(type == CaptureDevice::DeviceType::Camera, persistentID), 0, timeoutForDescription);
++    auto result = connection->sendSync(Messages::RemoteMediaCaptureProxy::DescribeDevice(type, persistentID), 0, timeoutForDescription);
+     auto [description] = result.takeReplyOr(std::nullopt);
+     return description;
+ }
+@@ -93,7 +93,7 @@ RealtimeMediaSourceIdentifier RemoteMediaCapture::start(CaptureDevice::DeviceTyp
+         return identifier;
+     }();
+     if (connection)
+-        connection->send(Messages::RemoteMediaCaptureProxy::Start(identifier, type == CaptureDevice::DeviceType::Camera, persistentID, format), 0);
++        connection->send(Messages::RemoteMediaCaptureProxy::Start(identifier, type, persistentID, format), 0);
+     else
+         queue->end();
+     return identifier;

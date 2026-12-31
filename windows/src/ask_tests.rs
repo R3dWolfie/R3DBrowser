@@ -213,7 +213,6 @@ fn sites_ask_for_the_camera() {
             app.quit();
             passed(NAME);
         }
-        assert_eq!(ask_page(&browser, "return typeof navigator.mediaDevices.getDisplayMedia").await, "undefined", "the screen cannot be captured here, so no page is told that it can");
         let tab = browser.current().unwrap();
         let icon = || tab.page().indicator_icon().and_then(|icon| IconExt::to_string(&icon)).map(String::from).unwrap_or_default();
         answer(&browser, CAMERA, "use your camera and microphone", "Block", false).await;

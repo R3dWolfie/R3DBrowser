@@ -134,6 +134,8 @@ pub struct Settings {
     pub spell_check: bool,
     /// Netflix and the like.
     pub elsewhere: Elsewhere,
+    /// Windows did not ask about it up to 0.4 and wrote down "Off" all the same: under a name of its own that is no answer.
+    #[cfg_attr(windows, serde(rename = "web_calls"))]
     pub calls: Calls,
     /// Sites can differ, with "autoplay" in `permissions`.
     pub autoplay: Autoplay,
@@ -247,8 +249,8 @@ impl Default for Settings {
             reject_cookies: true,
             spell_check: true,
             elsewhere: Elsewhere::Ask,
-            // WebKitGTK 2.54 finds no way to the servers most calls go through (docs/CALLS.md).
-            calls: Calls::Off,
+            // WebKitGTK 2.54 finds no way to the servers most calls go through (docs/CALLS.md). Our own WebKit does.
+            calls: if cfg!(windows) { Calls::CallSites } else { Calls::Off },
             autoplay: Autoplay::BlockAudio,
             fingerprinting: Fingerprinting::Standard,
             permissions: BTreeMap::new(),

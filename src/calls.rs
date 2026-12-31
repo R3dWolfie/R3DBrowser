@@ -119,23 +119,7 @@ mod tests {
 
     /// Two ends of a call in one page, which have to find each other and talk. Says what there is
     /// of WebRTC, in the page and in frames and a window it makes on the spot, and then what was heard.
-    const CALL: &str = "<title>waiting</title><body><script>const say = (what) => document.title = location.pathname + ': ' + what; (async () => {
-        const add = (to, more) => to.body.appendChild(Object.assign(document.createElement('iframe'), more)).contentWindow;
-        const frame = add(document, {}), inner = add(frame.document, {}), written = add(document, { srcdoc: '<p>x' }), data = add(document, { sandbox: 'allow-scripts allow-same-origin' });
-        const others = [frame, inner, written, data];
-        const names = (w) => Object.getOwnPropertyNames(w).filter((name) => /^(webkit)?RTC/.test(name));
-        if (!('RTCPeerConnection' in window)) return say(`none ${names(window)} / ${others.flatMap(names)}`);
-        const [a, b] = [new RTCPeerConnection(), new RTCPeerConnection()];
-        a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
-        b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
-        b.ondatachannel = (e) => e.channel.onmessage = (m) => say('heard ' + m.data);
-        const channel = a.createDataChannel('words');
-        channel.onopen = () => channel.send('hello');
-        await a.setLocalDescription(await a.createOffer());
-        await b.setRemoteDescription(a.localDescription);
-        await b.setLocalDescription(await b.createAnswer());
-        await a.setRemoteDescription(b.localDescription);
-    })().catch((why) => say('failed ' + why))</script>";
+    const CALL: &str = include_str!("calls-test.html");
     const NONE: &str = "none /";
 
     /// Where the installed WebKit has no WebRTC, only that nothing is there. Arch's has it since 14

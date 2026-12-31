@@ -119,6 +119,11 @@ $there = foreach ($element in 'd3d11h264dec', 'd3d11vp9dec', 'd3d11av1dec', 'd3d
     "$element $(if (Has $element) { 'yes' } else { 'no' })"
 }
 Say "Depends on this PC: $($there -join ', ')"
+# Built without d3d11-wgc, or on a Windows that cannot, it knows no windows and would take the main screen for one.
+if (Has 'd3d11screencapturesrc') {
+    if ((Tool 'gst-inspect-1.0.exe d3d11screencapturesrc').Text -match 'window-handle') { Say 'A single window can be captured' }
+    else { Fail 'd3d11screencapturesrc cannot capture a single window' }
+} else { Say 'A single window: not tried, this PC offers no d3d11screencapturesrc' }
 if ((Has 'mfh264enc') -and (Has 'mfaacenc')) {
     $made = Launch "videotestsrc num-buffers=50 ! video/x-raw,width=320,height=180,framerate=25/1 ! videoconvert ! mfh264enc ! h264parse ! queue ! mp4mux name=m ! filesink location=$w/h264-aac.mp4 audiotestsrc num-buffers=100 samplesperbuffer=960 ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! mfaacenc ! aacparse ! queue ! m."
     if (-not $made.Ok) { Say "H.264 + AAC: Windows could not make a test file: $(LastLines $made.Text)" }

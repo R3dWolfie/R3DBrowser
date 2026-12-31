@@ -19,7 +19,8 @@ pkgbase = r3dbrowser-bin
 	depends = libgcc
 	depends = glibc
 	optdepends = nss: import passwords from Firefox
-	optdepends = gst-plugins-bad: video calls in web pages
+	optdepends = gst-plugins-bad: recording in web pages
+	optdepends = gst-plugins-ugly: recording as MP4
 	provides = r3dbrowser=0.4.0
 	conflicts = r3dbrowser
 	options = !strip
