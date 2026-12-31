@@ -241,6 +241,48 @@ mod tests {
         glib::MainContext::default().block_on(colours_on_screen(true));
     }
 
+    /// A site's name in dark letters on nothing would be dark on dark, were it turned back like a photograph.
+    #[gtk::test]
+    #[ignore]
+    fn dark_ink_stays_readable() {
+        let data = tempfile::tempdir().unwrap();
+        let drawing = |inside: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='120' height='40'>{inside}</svg>");
+        let (_server, base, _) = serve(move |path, message| {
+            let picture = match path {
+                "/name.svg" => drawing("<text x='4' y='28' font-size='26' fill='#111'>Name</text>"),
+                "/blue.svg" => drawing("<text x='4' y='28' font-size='26' fill='#024'>Na<tspan fill='#05a'>me</tspan></text>"),
+                "/light.svg" => drawing("<text x='4' y='28' font-size='26' fill='#fc3'>Name</text>"),
+                "/night.svg" => drawing("<rect width='120' height='40' fill='#123'/>"),
+                "/shades.svg" => drawing("<linearGradient id='g'><stop stop-color='#000'/><stop offset='1' stop-color='#666'/></linearGradient><ellipse cx='60' cy='20' rx='40' ry='14' fill='url(#g)'/>"),
+                _ => {
+                    let other = "http://localhost:".to_string() + message.uri().unwrap().port().to_string().as_str();
+                    let images = ["/name.svg", "/blue.svg", "/light.svg", "/night.svg", "/shades.svg"].map(|image| format!("<img src='{image}'>")).concat();
+                    return page(message, &format!("<!doctype html><title>ink</title><body style='background:#fff'>{images}<img src='{other}/name.svg'>"));
+                }
+            };
+            message.set_response(Some("image/svg+xml"), soup::MemoryUse::Copy, picture.as_bytes());
+        });
+        glib::MainContext::default().block_on(async {
+            let app = testing::app(data.path()).await;
+            let browser = app.front();
+            browser.navigate(&base);
+            let view = browser.current_view().unwrap();
+            until("the page", || !view.is_loading() && view.title().is_some_and(|t| t == "ink")).await;
+            let ink = "[...document.images].map(image => image.hasAttribute('r3d-ink') && getComputedStyle(image).filter === 'none' ? 'ink' : '-').join(' ')";
+            assert_eq!(js(&view, ink).await, "ink ink - - - -");
+            // One that takes the place of another, and one that comes later.
+            js(&view, "document.images[2].src = '/name.svg'; document.images[0].src = '/light.svg'; const more = new Image(); more.src = '/blue.svg'; document.body.append(more)").await;
+            for _ in 0..40 {
+                if js(&view, ink).await == "- ink ink - - - ink" {
+                    break;
+                }
+                pause(50).await;
+            }
+            assert_eq!(js(&view, ink).await, "- ink ink - - - ink");
+            testing::shot("dark-ink").await;
+        });
+    }
+
     #[gtk::test]
     #[ignore]
     fn light_pages_are_darkened_and_dark_ones_left_alone() {

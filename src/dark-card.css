@@ -5,5 +5,5 @@
 @media not print {
   :root[r3d-dark]:not([r3d-dark="inside"]) { filter: invert(1) hue-rotate(180deg) drop-shadow(0 0 0 transparent) !important; }
   :root[r3d-dark] img, :root[r3d-dark] video, :root[r3d-dark] canvas { will-change: filter !important; }
-  :root[r3d-dark] [r3d-picture] img, :root[r3d-dark] [r3d-picture] video, :root[r3d-dark] [r3d-picture] canvas { will-change: auto !important; }
+  :root[r3d-dark] img[r3d-ink], :root[r3d-dark] [r3d-picture] img, :root[r3d-dark] [r3d-picture] video, :root[r3d-dark] [r3d-picture] canvas { will-change: auto !important; }
 }
