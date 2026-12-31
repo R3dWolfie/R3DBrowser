@@ -130,6 +130,8 @@ pub struct Settings {
     pub block_third_party_cookies: bool,
     /// Answer cookie pop-ups with "reject".
     pub reject_cookies: bool,
+    /// Take out of links what only tells a site where a visitor came from.
+    pub clean_links: bool,
     /// Check the spelling of what is typed on pages, in the languages the system is set to.
     pub spell_check: bool,
     /// Netflix and the like.
@@ -245,6 +247,7 @@ impl Default for Settings {
             https_only: false,
             block_third_party_cookies: true,
             reject_cookies: true,
+            clean_links: true,
             spell_check: true,
             elsewhere: Elsewhere::Ask,
             // WebKitGTK 2.54 finds no way to the servers most calls go through (docs/CALLS.md).

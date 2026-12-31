@@ -213,7 +213,8 @@ fn main() -> glib::ExitCode {
                 let any = shared.windows.borrow().last().cloned();
                 let Some(browser) = shared.front().or_else(|| any.map(|private| private.open_window(false))) else { return };
                 for address in &addresses {
-                    browser.open_or_fill(address);
+                    let address = r3dbrowser_core::links::clean(&shared.settings.borrow(), address);
+                    browser.open_or_fill(&address);
                 }
                 browser.present();
             }

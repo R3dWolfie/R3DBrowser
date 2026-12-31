@@ -1473,6 +1473,8 @@ pub struct Scripts<'a> {
     /// Take YouTube's ads out of what its player is given: they come from where its videos do.
     pub block_ads: bool,
     pub reject_cookies: bool,
+    /// Takes out of links what follows a visitor, if it is to be.
+    pub links: Option<String>,
     /// Darkens light pages, if any are to be.
     pub dark: Option<String>,
     /// Passkeys for pages: the script for the page's own world, and the one between it and the browser.
@@ -1855,6 +1857,9 @@ impl Engine {
             // Every frame: some platforms show their pop-up in one of their own.
             let source = format!("if (/^https?:$/.test(location.protocol)) {}", consent::script());
             ours.push(Piece::script(&source, AT_DOCUMENT_START, false, Some(consent::WORLD)));
+        }
+        if let Some(source) = scripts.links {
+            ours.push(Piece::script(&source, AT_DOCUMENT_START, false, Some(WORLD)));
         }
         // Every frame, and before the page's first script: it is looked at before it is drawn.
         let seeds = |script: Option<std::borrow::Cow<str>>, dark: &Option<String>| {

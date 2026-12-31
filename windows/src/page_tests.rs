@@ -1,6 +1,7 @@
 //! Tests of what one does with a page, each with a browser and a site of its own on this computer.
 //! They open a window for some seconds and need our own build of WebKit.
 //! usage: dot-source env.ps1, then cargo test -- --ignored --nocapture NAME
+use crate::accounts_tests::{click_at, press};
 use crate::browser::Browser;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -9,6 +10,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 
 /// A browser with an empty profile and without filter lists, so that it stays off the internet.
 pub fn start() -> (tempfile::TempDir, adw::Application, Rc<Browser>) {
@@ -806,4 +808,47 @@ mod overview {
         });
         passed("a_tab_that_is_left_keeps_a_picture_of_its_page");
     }
+}
+
+/// The same cases as on Linux, where it is in `src/links.rs`.
+#[test]
+#[ignore]
+fn links_lose_what_follows_a_visitor() {
+    let cases: Vec<(String, String)> = serde_json::from_str(include_str!("../../src/links-test.json")).unwrap();
+    let (_data, app, browser) = start();
+    let site = serve(|path| {
+        html(if path.starts_with("/next") {
+            "<title>next</title>"
+        } else {
+            "<title>links</title><a href='/next?utm_source=here&id=1' style='position: fixed; inset: 0'>next</a><script>
+            const tried = (address, type, more) => { const a = Object.assign(document.createElement('a'), { href: address, textContent: 'x' }); document.body.append(a);
+                a.addEventListener('click', (event) => event.preventDefault()); a.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, composed: true, ...more })); return a.href; };
+            </script>"
+        })
+    });
+    glib::MainContext::default().block_on(async {
+        go(&browser, &site, "links").await;
+        assert_eq!(ask_page(&browser, "return tried('https://news.test/a?gclid=1', 'click')").await, "https://news.test/a?gclid=1", "nobody has pressed anything");
+        press(&browser, VK_RETURN).await;
+        for (address, wanted) in &cases {
+            assert_eq!(&ask_page(&browser, &format!("return tried({}, 'click')", serde_json::to_string(address).unwrap())).await, wanted);
+        }
+        for how in ["'auxclick', {button: 1}", "'contextmenu', {button: 2}"] {
+            assert_eq!(ask_page(&browser, &format!("return tried('https://news.test/a?gclid=1', {how})")).await, "https://news.test/a", "{how}");
+        }
+        click_at(&browser, 100).await;
+        let shown = || browser.current().and_then(|tab| tab.view()).map(|view| view.shown()).unwrap_or_default();
+        until("the next page", || title(&browser) == "next").await;
+        assert_eq!(shown(), format!("{site}/next?id=1"));
+        // An address that is typed or pasted.
+        browser.navigate(&format!("{site}/next?fbclid=1&id=3"));
+        until("the address without it", || shown() == format!("{site}/next?id=3")).await;
+        browser.change(|s| s.clean_links = false);
+        browser.renew_scripts();
+        go(&browser, &site, "links").await;
+        press(&browser, VK_RETURN).await;
+        assert_eq!(ask_page(&browser, "return tried('https://news.test/a?gclid=1', 'click')").await, "https://news.test/a?gclid=1");
+        app.quit();
+    });
+    passed("links_lose_what_follows_a_visitor");
 }

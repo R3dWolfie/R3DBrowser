@@ -18,6 +18,8 @@ release whose number is higher than its own.
   text that can be selected, now also when it is chosen while printing on Windows, where "Microsoft Print to PDF" got pictures.
 - Linux: files can be dragged onto a page and pasted into it, and whole folders sent to one, as on Windows. Before, the
   site got nothing: WebKitGTK does not pass them on.
+- Links lose what only tells a site where you came from, such as `utm_source` and `fbclid`: as they are clicked or copied,
+  and when an address is pasted or comes from another program. The settings can switch it off.
 
 ## 0.4.0 (31 December 2026)
 
