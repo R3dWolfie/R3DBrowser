@@ -36,6 +36,7 @@ mod containers;
 mod context;
 mod elsewhere;
 mod errors;
+mod folders;
 mod gestures;
 mod panels;
 mod print;
@@ -183,6 +184,8 @@ pub struct Tab {
     /// The service this tab last offered to open in another browser.
     offered_elsewhere: Cell<&'static str>,
     passkeys: passkeys::State,
+    /// A page used a field for a folder, and WebKit has not asked for the files yet.
+    folder: RefCell<Option<folders::Asked>>,
     /// The small window the tab's video plays in, while it does.
     pip: RefCell<Option<pip::Pip>>,
     /// Small windows in the page's corner that wait for an answer, such as the offer to save a
@@ -472,6 +475,7 @@ impl Browser {
             translate: Default::default(),
             offered_elsewhere: Cell::default(),
             passkeys: Default::default(),
+            folder: Default::default(),
             pip: RefCell::default(),
             panels,
             recorded: RefCell::default(),
@@ -728,6 +732,7 @@ impl Browser {
         let content = UserContentManager::new();
         if tab.control.borrow().is_none() && !agent::headless() {
             self.connect_passwords(tab, &content);
+            folders::connect(tab, &content);
         }
         crate::consent::connect(tab, &content);
         tab.from_page.set(opener.is_some());
@@ -943,6 +948,7 @@ impl Browser {
             Some(child.upcast())
         }));
         view.connect_close(on!(|this, tab, _| this.close(&tab)));
+        view.connect_run_file_chooser(on!(false, |this, tab, _, request| this.wants_folder(&tab, request)));
         view.connect_print(on!(false, |this, tab, _, job| {
             // A page nobody looks at asks in vain, and one that asks twice has one window.
             if this.on_screen(&tab) && !tab.controlled() && this.window.visible_dialog().is_none() {
