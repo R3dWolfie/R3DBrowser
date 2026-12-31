@@ -9,11 +9,15 @@ Of WebKit itself little was missing: WEBRTC_WIN in place of WEBRTC_POSIX, a clas
 two functions about addresses that are in a header for POSIX only. Windows' own StrCat is a macro, and abseil has a function
 of that name.
 
+The network process lacked its half of a call: which addresses this computer has (Windows is asked in its own way, and addresses
+it made up for a while are preferred), and looking up the name of a call's server, which was an empty function
+in curl's port.
+
 WKPageSetPreferences is new: the browser gives a page calls only on the sites that may have them, as WebKitGTK's settings of a
 view do.
 
 diff --git a/Source/ThirdParty/libwebrtc/CMakeLists.txt b/Source/ThirdParty/libwebrtc/CMakeLists.txt
-index 7d20c7856..84701ea26 100644
+index 7d20c7856..879adecdf 100644
 --- a/Source/ThirdParty/libwebrtc/CMakeLists.txt
 +++ b/Source/ThirdParty/libwebrtc/CMakeLists.txt
 @@ -48,7 +48,7 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
@@ -25,7 +29,7 @@ index 7d20c7856..84701ea26 100644
      find_package(LibEvent)
      if (NOT LIBEVENT_FOUND)
          message(FATAL_ERROR "libevent is needed for USE_LIBWEBRTC.")
-@@ -1632,27 +1632,19 @@ if (APPLE)
+@@ -1632,27 +1632,21 @@ if (APPLE)
  endif ()
  
  if (WIN32)
@@ -43,6 +47,8 @@ index 7d20c7856..84701ea26 100644
 -        Source/webrtc/modules/video_capture/windows/video_capture_factory_windows.cc
 +    # Sound and cameras are WebCore's, so none of webrtc's own devices.
 +    list(APPEND webrtc_SOURCES
++        Source/third_party/abseil-cpp/absl/synchronization/internal/win32_waiter.cc
++        Source/third_party/abseil-cpp/absl/time/internal/cctz/src/time_zone_name_win.cc
          Source/webrtc/rtc_base/task_queue_win.cc
 -        Source/webrtc/rtc_base/win/create_direct3d_device.cc
 -        Source/webrtc/rtc_base/win/get_activation_factory.cc
@@ -62,7 +68,7 @@ index 7d20c7856..84701ea26 100644
  
  # Libyuv.
  list(APPEND webrtc_SOURCES
-@@ -2262,8 +2254,10 @@ if (APPLE AND WTF_CPU_ARM64)
+@@ -2262,8 +2256,10 @@ if (APPLE AND WTF_CPU_ARM64)
  endif ()
  
  # TODO: _NASM support for platforms that require it.
@@ -75,7 +81,7 @@ index 7d20c7856..84701ea26 100644
  
  if (WTF_CPU_ARM OR WTF_CPU_ARM64)
      list(APPEND webrtc_neon_SOURCES
-@@ -2526,14 +2520,17 @@ else ()
+@@ -2526,14 +2522,17 @@ else ()
          Source/third_party/libyuv/source/scale.cc
          Source/third_party/libyuv/source/scale_neon.cc
          Source/third_party/libyuv/source/scale_neon64.cc
@@ -99,7 +105,7 @@ index 7d20c7856..84701ea26 100644
      if (NOT LIBPULSE_FOUND)
          message(STATUS "libpulse is not found, not building support.")
      else()
-@@ -2640,7 +2637,7 @@ target_compile_definitions(webrtc PRIVATE
+@@ -2640,7 +2639,7 @@ target_compile_definitions(webrtc PRIVATE
    HAVE_CONFIG_H
    HAVE_LRINT
    HAVE_LRINTF
@@ -108,7 +114,7 @@ index 7d20c7856..84701ea26 100644
    HAVE_SCTP
    HAVE_STDINT_H
    HAVE_STDLIB_H
-@@ -2650,7 +2647,7 @@ target_compile_definitions(webrtc PRIVATE
+@@ -2650,7 +2649,7 @@ target_compile_definitions(webrtc PRIVATE
    JSON_USE_EXCEPTION=0
    NON_WINDOWS_DEFINE
    NO_MAIN_THREAD_WRAPPING
@@ -117,7 +123,7 @@ index 7d20c7856..84701ea26 100644
    $<$<STREQUAL:${PORT},Cocoa>:OPENSSL_SMALL>
    OPUS_BUILD
    OPUS_EXPORT=
-@@ -2670,7 +2667,7 @@ target_compile_definitions(webrtc PRIVATE
+@@ -2670,7 +2669,7 @@ target_compile_definitions(webrtc PRIVATE
    WEBRTC_OPUS_SUPPORT_120MS_PTIME=0
    WEBRTC_OPUS_VARIABLE_COMPLEXITY=0
    WEBRTC_USE_BUILTIN_OPUS=1
@@ -126,7 +132,7 @@ index 7d20c7856..84701ea26 100644
    WEBRTC_USE_BUILTIN_ISAC_FIX=1
    WEBRTC_USE_BUILTIN_ISAC_FLOAT=0
    WEBRTC_USE_H265=1
-@@ -2678,7 +2675,7 @@ target_compile_definitions(webrtc PRIVATE
+@@ -2678,7 +2677,7 @@ target_compile_definitions(webrtc PRIVATE
    RTC_ENABLE_H265
    WTF_USE_DYNAMIC_ANNOTATIONS=1
    _GNU_SOURCE
@@ -135,7 +141,7 @@ index 7d20c7856..84701ea26 100644
  )
  
  if (ENABLE_AV1)
-@@ -2713,6 +2710,14 @@ if (APPLE)
+@@ -2713,6 +2712,14 @@ if (APPLE)
      else ()
          target_compile_definitions(webrtc PRIVATE WEBRTC_IOS)
      endif ()
@@ -150,7 +156,7 @@ index 7d20c7856..84701ea26 100644
  else ()
      target_compile_definitions(webrtc PRIVATE
          SCTP_PROCESS_LEVEL_LOCKS
-@@ -2790,11 +2795,18 @@ if (APPLE)
+@@ -2790,11 +2797,18 @@ if (APPLE)
      if (ENABLE_AV1)
          target_link_libraries(webrtc aom dav1d)
      endif ()
@@ -169,7 +175,7 @@ index 7d20c7856..84701ea26 100644
  target_include_directories(webrtc ${webrtc_INCLUDE_DIRECTORIES})
  WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCPrefix.h PREFIX_LANGUAGES CXX)
  WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCObjCPrefix.h PREFIX_LANGUAGES OBJCXX)
-@@ -2853,13 +2865,15 @@ add_library(libsrtp OBJECT ${libsrtp_SOURCES})
+@@ -2853,13 +2867,15 @@ add_library(libsrtp OBJECT ${libsrtp_SOURCES})
  
  target_compile_definitions(libsrtp PRIVATE
      GCM
@@ -187,7 +193,7 @@ index 7d20c7856..84701ea26 100644
      HAVE_STDINT_H
      HAVE_STDLIB_H
      HAVE_STRING_H
-@@ -2868,7 +2882,7 @@ target_compile_definitions(libsrtp PRIVATE
+@@ -2868,7 +2884,7 @@ target_compile_definitions(libsrtp PRIVATE
      HAVE_UINT32_T
      HAVE_UINT64_T
      HAVE_UINT8_T
@@ -196,7 +202,7 @@ index 7d20c7856..84701ea26 100644
      OPENSSL
      PACKAGE_STRING="libsrtp2 2.1.0-pre"
      PACKAGE_VERSION="2.1.0-pre"
-@@ -2912,7 +2926,7 @@ target_include_directories(sframe PRIVATE
+@@ -2912,7 +2928,7 @@ target_include_directories(sframe PRIVATE
      Source/third_party/sframe/src/include
  )
  
@@ -205,7 +211,7 @@ index 7d20c7856..84701ea26 100644
      set(opus_SOURCES
          Source/third_party/opus/src/celt/kiss_fft.c
          Source/third_party/opus/src/celt/rate.c
-@@ -3140,6 +3154,9 @@ if (APPLE)
+@@ -3140,6 +3156,9 @@ if (APPLE)
          )
      endif ()
  
@@ -215,7 +221,7 @@ index 7d20c7856..84701ea26 100644
      add_library(yuv STATIC
          Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/scale.cc
          Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/compare.cc
-@@ -3717,12 +3734,16 @@ if (APPLE)
+@@ -3717,12 +3736,16 @@ if (APPLE)
          )
      endif ()
  else ()
@@ -246,6 +252,22 @@ index 8bb94df73..3367f1ee6 100644
  #include <process.h>  // NOLINT
  #include <stddef.h>   // NOLINT
  #include <windows.h>  // NOLINT
+diff --git a/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h b/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h
+index 14fa4be25..4580295ca 100644
+--- a/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h
++++ b/Source/ThirdParty/libwebrtc/Source/webrtc/modules/video_capture/video_capture_options.h
+@@ -17,6 +17,11 @@
+ #include "modules/portal/pipewire_utils.h"
+ #endif
+ 
++#if defined(WEBRTC_WIN)
++// wingdi.h has a macro of this name.
++#undef ERROR
++#endif
++
+ namespace webrtc {
+ 
+ #if defined(WEBRTC_USE_PIPEWIRE)
 diff --git a/Source/WebCore/page/Page.cpp b/Source/WebCore/page/Page.cpp
 index 43b7602ca..b2430b551 100644
 --- a/Source/WebCore/page/Page.cpp
@@ -338,6 +360,284 @@ index 545f3a94e..439321928 100644
      bool isEnumeratingVisibleNetworkInterfacesEnabled() const { return m_enableEnumeratingVisibleNetworkInterfaces; }
  
      class SuspendableSocketFactory : public webrtc::PacketSocketFactory {
+diff --git a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp
+index 0a21c0979..5c0b0be44 100644
+--- a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp
++++ b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp
+@@ -29,7 +29,12 @@
+ #if USE(CURL)
+ 
+ #include "NotImplemented.h"
++#include <wtf/CompletionHandler.h>
++#include <wtf/MainThread.h>
++#include <wtf/NeverDestroyed.h>
+ #include <wtf/TZoneMallocInlines.h>
++#include <wtf/WorkQueue.h>
++#include <wtf/text/win/WCharStringExtras.h>
+ 
+ namespace WebCore {
+ 
+@@ -45,14 +50,51 @@ void DNSResolveQueueCurl::platformResolve(const String& /* hostname */)
+     notImplemented();
+ }
+ 
+-void DNSResolveQueueCurl::resolve(const String& /* hostname */, uint64_t /* identifier */, DNSCompletionHandler&& /* completionHandler */)
++// curl looks up the names of pages by itself. This is for names that are wanted for something else: the servers of a call.
++static DNSAddressesOrError lookUp(const String& hostname)
+ {
+-    notImplemented();
++    ADDRINFOW hints { };
++    hints.ai_family = AF_UNSPEC;
++    hints.ai_socktype = SOCK_DGRAM;
++    ADDRINFOW* found = nullptr;
++    if (GetAddrInfoW(hostname.wideCharacters().span().data(), nullptr, &hints, &found) || !found)
++        return std::unexpected(DNSError::CannotResolve);
++
++    Vector<IPAddress> addresses;
++    for (auto* entry = found; entry; entry = entry->ai_next) {
++        if (entry->ai_family == AF_INET)
++            addresses.append(IPAddress { reinterpret_cast<const sockaddr_in*>(entry->ai_addr)->sin_addr });
++        else if (entry->ai_family == AF_INET6)
++            addresses.append(IPAddress { reinterpret_cast<const sockaddr_in6*>(entry->ai_addr)->sin6_addr });
++    }
++    FreeAddrInfoW(found);
++    if (addresses.isEmpty())
++        return std::unexpected(DNSError::CannotResolve);
++    return addresses;
+ }
+ 
+-void DNSResolveQueueCurl::stopResolve(uint64_t /* identifier */)
++void DNSResolveQueueCurl::resolve(const String& hostname, uint64_t identifier, DNSCompletionHandler&& completionHandler)
+ {
+-    notImplemented();
++    ASSERT(isMainThread());
++    if (m_requests.contains(identifier))
++        return completionHandler(std::unexpected(DNSError::Unknown));
++    m_requests.add(identifier, WTF::move(completionHandler));
++
++    // Windows only answers once it knows, which can take seconds: not on the thread that loads pages.
++    static NeverDestroyed<Ref<ConcurrentWorkQueue>> queue = ConcurrentWorkQueue::create("DNS lookups"_s);
++    queue.get()->dispatch([this, hostname, identifier] {
++        callOnMainThread([this, identifier, result = lookUp(hostname)] mutable {
++            if (auto completionHandler = m_requests.take(identifier))
++                completionHandler(WTF::move(result));
++        });
++    });
++}
++
++void DNSResolveQueueCurl::stopResolve(uint64_t identifier)
++{
++    ASSERT(isMainThread());
++    if (auto completionHandler = m_requests.take(identifier))
++        completionHandler(std::unexpected(DNSError::Cancelled));
+ }
+ 
+ }
+diff --git a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h
+index 7d6642596..34af2f3cb 100644
+--- a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h
++++ b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.h
+@@ -26,6 +26,7 @@
+ #pragma once
+ 
+ #include "DNSResolveQueue.h"
++#include <wtf/HashMap.h>
+ 
+ namespace WebCore {
+ 
+@@ -40,6 +41,8 @@ public:
+ private:
+     void updateIsUsingProxy() final;
+     void platformResolve(const String&) final;
++
++    HashMap<uint64_t, DNSCompletionHandler> m_requests;
+ };
+ 
+ using DNSResolveQueuePlatform = DNSResolveQueueCurl;
+diff --git a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
+index 5857430d3..f5249ee40 100644
+--- a/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
++++ b/Source/WebKit/NetworkProcess/webrtc/NetworkRTCMonitor.cpp
+@@ -34,8 +34,6 @@
+ #include "NetworkRTCSharedMonitor.h"
+ #include "WebRTCMonitorMessages.h"
+ #include <WebCore/Timer.h>
+-#include <ifaddrs.h>
+-#include <net/if.h>
+ #include <ranges>
+ #include <wtf/Borrow.h>
+ #include <wtf/Function.h>
+@@ -45,7 +43,16 @@
+ #include <wtf/StdLibExtras.h>
+ #include <wtf/WeakHashSet.h>
+ #include <wtf/WorkQueue.h>
++
++#if OS(WINDOWS)
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#include <iphlpapi.h>
++#else
++#include <ifaddrs.h>
++#include <net/if.h>
+ #include <wtf/posix/SocketPOSIX.h>
++#endif
+ 
+ #if PLATFORM(COCOA)
+ #include <pal/spi/cocoa/NetworkSPI.h>
+@@ -57,6 +64,128 @@ namespace WebKit {
+ 
+ #define RTC_RELEASE_LOG(fmt, ...) RELEASE_LOG(Network, "%p - NetworkRTCMonitor::" fmt, this, ##__VA_ARGS__)
+ 
++#if OS(WINDOWS)
++
++static webrtc::AdapterType adapterType(const IP_ADAPTER_ADDRESSES& adapter)
++{
++    switch (adapter.IfType) {
++    case IF_TYPE_SOFTWARE_LOOPBACK:
++        return webrtc::ADAPTER_TYPE_LOOPBACK;
++    case IF_TYPE_ETHERNET_CSMACD:
++        return webrtc::ADAPTER_TYPE_ETHERNET;
++    case IF_TYPE_IEEE80211:
++        return webrtc::ADAPTER_TYPE_WIFI;
++    case IF_TYPE_WWANPP:
++    case IF_TYPE_WWANPP2:
++        return webrtc::ADAPTER_TYPE_CELLULAR;
++    case IF_TYPE_PPP:
++    case IF_TYPE_PROP_VIRTUAL:
++    case IF_TYPE_TUNNEL:
++        return webrtc::ADAPTER_TYPE_VPN;
++    default:
++        return webrtc::ADAPTER_TYPE_UNKNOWN;
++    }
++}
++
++HashMap<String, RTCNetwork> NetworkRTCMonitor::gatherNetworkMap()
++{
++    constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME;
++    ULONG size = 16 * KB;
++    Vector<std::max_align_t> buffer;
++    IP_ADAPTER_ADDRESSES* adapters = nullptr;
++    ULONG error = ERROR_BUFFER_OVERFLOW;
++    // There can be more by the time it is asked again.
++    for (int attempt = 0; attempt < 4 && error == ERROR_BUFFER_OVERFLOW; ++attempt) {
++        buffer.resize(size / sizeof(std::max_align_t) + 1);
++        size = buffer.sizeInBytes();
++        adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.mutableSpan().data());
++        error = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, adapters, &size);
++    }
++    if (error != ERROR_SUCCESS)
++        return { };
++
++    HashMap<String, RTCNetwork> networkMap;
++    for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
++        if (adapter->OperStatus != IfOperStatusUp)
++            continue;
++
++        // Its number says enough: what the adapter is called is nobody's business.
++        auto name = String::number(adapter->Ipv6IfIndex ? adapter->Ipv6IfIndex : adapter->IfIndex);
++        for (auto* entry = adapter->FirstUnicastAddress; entry; entry = entry->Next) {
++            auto& socketAddress = *entry->Address.lpSockaddr;
++            if (socketAddress.sa_family != AF_INET && socketAddress.sa_family != AF_INET6)
++                continue;
++            // The others are not checked yet, or taken by another computer.
++            if (entry->DadState != IpDadStatePreferred && entry->DadState != IpDadStateDeprecated)
++                continue;
++
++            int scopeID = 0;
++            int addressFlags = webrtc::IPV6_ADDRESS_FLAG_NONE;
++            if (socketAddress.sa_family == AF_INET6) {
++                scopeID = reinterpret_cast<const sockaddr_in6*>(&socketAddress)->sin6_scope_id;
++                // Those made up for a while are preferred, as they do not name the computer.
++                if (entry->PrefixOrigin == IpPrefixOriginRouterAdvertisement && entry->SuffixOrigin == IpSuffixOriginRandom)
++                    addressFlags |= webrtc::IPV6_ADDRESS_FLAG_TEMPORARY;
++                if (entry->DadState == IpDadStateDeprecated)
++                    addressFlags |= webrtc::IPV6_ADDRESS_FLAG_DEPRECATED;
++            }
++
++            RTCNetwork::IPAddress address { socketAddress };
++            int prefixLength = entry->OnLinkPrefixLength;
++            auto prefix = webrtc::TruncateIP(address.rtcAddress(), prefixLength);
++            auto prefixString = prefix.ToString();
++            auto networkKey = makeString(name, '-', prefixLength, '-', std::span { prefixString });
++
++            networkMap.ensure(networkKey, [&] {
++                return RTCNetwork { String { name }, String { networkKey }, RTCNetwork::IPAddress { prefix }, prefixLength, adapterType(*adapter), 0, 0, true, false, scopeID, { } };
++            }).iterator->value.ips.append(RTCNetwork::InterfaceAddress { address, addressFlags });
++        }
++    }
++
++    return networkMap;
++}
++
++std::optional<RTCNetwork::IPAddress> NetworkRTCMonitor::getDefaultIPAddress(bool useIPv4)
++{
++    SOCKET socket = ::socket(useIPv4 ? AF_INET : AF_INET6, SOCK_DGRAM, 0);
++    if (socket == INVALID_SOCKET) {
++        RELEASE_LOG_ERROR(WebRTC, "getDefaultIPAddress socket creation failed, useIPv4=%d", useIPv4);
++        return { };
++    }
++
++    auto scope = makeScopeExit([socket] {
++        ::closesocket(socket);
++    });
++
++    // Connecting a socket of this kind sends nothing. It only has Windows choose the address it would send from.
++    SOCKADDR_INET address { };
++    int size = 0;
++    if (useIPv4) {
++        size = sizeof(address.Ipv4);
++        address.Ipv4.sin_family = AF_INET;
++        address.Ipv4.sin_port = htons(53);
++        ::inet_pton(AF_INET, "8.8.8.8", &address.Ipv4.sin_addr);
++    } else {
++        size = sizeof(address.Ipv6);
++        address.Ipv6.sin6_family = AF_INET6;
++        address.Ipv6.sin6_port = htons(53);
++        ::inet_pton(AF_INET6, "2001:4860:4860::8888", &address.Ipv6.sin6_addr);
++    }
++    if (::connect(socket, reinterpret_cast<sockaddr*>(&address), size)) {
++        RELEASE_LOG_ERROR(WebRTC, "getDefaultIPAddress connect failed, useIPv4=%d", useIPv4);
++        return { };
++    }
++
++    size = sizeof(address);
++    if (::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &size)) {
++        RELEASE_LOG_ERROR(WebRTC, "getDefaultIPAddress getsockname failed, useIPv4=%d", useIPv4);
++        return { };
++    }
++    return RTCNetwork::IPAddress { *reinterpret_cast<const sockaddr*>(&address) };
++}
++
++#else
++
+ static std::optional<std::pair<RTCNetwork::InterfaceAddress, RTCNetwork::IPAddress>> addressFromInterface(const struct ifaddrs& interface)
+ {
+     RTCNetwork::IPAddress address { *interface.ifa_addr };
+@@ -187,6 +316,8 @@ std::optional<RTCNetwork::IPAddress> NetworkRTCMonitor::getDefaultIPAddress(bool
+     return getSocketLocalAddress(socket, useIPv4);
+ }
+ 
++#endif // OS(WINDOWS)
++
+ bool NetworkRTCMonitor::isEqual(const RTCNetwork::InterfaceAddress& a, const RTCNetwork::InterfaceAddress& b)
+ {
+     return a.rtcAddress() == b.rtcAddress();
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index 8018fd991..38816ca3c 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -13,6 +13,11 @@ list(APPEND WebKit_SOURCES
+     GPUProcess/win/GPUProcessMainWin.cpp
+     GPUProcess/win/GPUProcessWin.cpp
+ 
++    NetworkProcess/webrtc/LibWebRTCSocketClient.cpp
++    NetworkProcess/webrtc/NetworkRTCMonitor.cpp
++    NetworkProcess/webrtc/NetworkRTCProvider.cpp
++    NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
++
+     NetworkProcess/NetworkDataTaskDataURL.cpp
+ 
+     NetworkProcess/Classifier/WebResourceLoadStatisticsStore.cpp
 diff --git a/Source/WebKit/Shared/RTCNetwork.cpp b/Source/WebKit/Shared/RTCNetwork.cpp
 index 1d775f043..75dbe22e6 100644
 --- a/Source/WebKit/Shared/RTCNetwork.cpp
