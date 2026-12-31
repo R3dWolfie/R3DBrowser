@@ -16,14 +16,11 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  test:
-    name: Tests (Arch, newest WebKitGTK)
+  code:
+    name: Build, unit tests and lints (Arch)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    container:
-      image: archlinux:latest
-      # scripts/headless.sh isolates each test with bubblewrap, which needs this inside Docker.
-      options: --privileged
+    timeout-minutes: 30
+    container: archlinux:latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,16 +30,52 @@ jobs:
       - run: cargo test --locked
       # Shown, not enforced, until the existing warnings are dealt with.
       - run: cargo clippy --locked --all-targets
+
+  pages:
+    # One after another they take most of half an hour, so five machines share them.
+    name: Tests that drive real pages, ${{ matrix.part }} of 5
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    container:
+      image: archlinux:latest
+      # scripts/headless.sh isolates each test with bubblewrap, which needs this inside Docker.
+      options: --privileged
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-setup.sh arch
       - name: Let WebKit make its sandbox
         # Ubuntu, the machine under this container, forbids it to ordinary programs. The machine
         # is thrown away afterwards, and the tests should run with the sandbox on.
         run: sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Tests that drive real pages
         # Not as root, as the container does: WebKit's sandbox does not start then.
+        env:
+          PART: ${{ matrix.part }}
         run: |
           useradd --create-home tester
           chown -R tester .
-          su tester -c scripts/test.sh
+          su tester -c "scripts/test.sh $PART/5"
+
+  test:
+    # One answer for all of the above, whatever becomes of the parts.
+    name: Tests (Arch, newest WebKitGTK)
+    needs: [code, pages]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CODE: ${{ needs.code.result }}
+          PAGES: ${{ needs.pages.result }}
+        run: |
+          echo "code: $CODE, pages: $PAGES"
+          [ "$CODE" = success ] && [ "$PAGES" = success ]
 
   server:
     name: Sync server
