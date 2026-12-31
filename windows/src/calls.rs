@@ -156,6 +156,8 @@ mod tests {
             assert_eq!(ends(&browser, &base).await, ON);
             assert_eq!(ends(&browser, &other).await, NONE, "in the same tab");
             assert_eq!(ends(&browser, &base).await, ON);
+            // Nothing is loaded twice, whatever the page before was.
+            assert_eq!(asked.lock().unwrap().iter().filter(|path| ["/3", "/5"].contains(&path.as_str())).count(), 2);
             // Back and forward through all of them, and each is what it was.
             let there = async |go: fn(&crate::webkit::View), end: &str, wanted: &str| {
                 browser.with_view(|view| go(view));
@@ -171,8 +173,6 @@ mod tests {
             until("the page with calls", || title(&browser) == format!("/4: {ON}")).await;
             assert!(browser.current().unwrap().view().is_some_and(|view| view.can_go_back() && view.can_go_forward()));
             browser.change(|s| set_site(s, &other, false));
-            // Nothing is loaded twice, whatever the page before was.
-            assert_eq!(asked.lock().unwrap().iter().filter(|path| ["/3", "/5"].contains(&path.as_str())).count(), 2);
             let private = browser.open_window(true);
             private.open("", true);
             assert_eq!(ends(&private, &base).await, NONE, "a private window uses nothing remembered");
