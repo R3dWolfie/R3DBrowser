@@ -48,7 +48,7 @@ pub fn site_row(browser: &Rc<Browser>, uri: &str, content: &gtk::Box, popover: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::page_tests::{html, passed, serve, start, until};
+    use crate::page_tests::{ask_page, go, html, passed, serve, start, until, until_page_says};
     use gtk::glib;
     use gtk::prelude::*;
     use std::cell::Cell;
@@ -59,6 +59,67 @@ mod tests {
     const CALL: &str = include_str!("../../src/calls-test.html");
     const NONE: &str = "none /";
     const ON: &str = "heard hello";
+
+    /// A picture and a tone go through a call to a player, which then loses both. The far end's sound is
+    /// compared with a pure tone: numbers of packets would be right for noise as well.
+    const MEDIA: &str = "<title>Media</title><canvas id=from width=320 height=240></canvas><video id=film playsinline></video><script>
+        const wait = (ms) => new Promise((done) => setTimeout(done, ms)), pen = from.getContext('2d');
+        setInterval(() => { pen.fillStyle = '#20c040'; pen.fillRect(0, 0, 320, 240); }, 40);
+        const sends = () => [...new Set(RTCRtpSender.getCapabilities('video').codecs.map((codec) => codec.mimeType.slice(6)))].sort().filter((name) => /^(VP|H26)/.test(name)).join();
+        const tone = (ear) => {
+            const heard = new Float32Array(ear.fftSize);
+            ear.getFloatTimeDomainData(heard);
+            let waves = 0, way = 0, peak = 0;
+            for (let i = 1; i < heard.length; i++) {
+                waves += heard[i - 1] < 0 && heard[i] >= 0;
+                way += Math.abs(heard[i] - heard[i - 1]);
+                peak = Math.max(peak, Math.abs(heard[i]));
+            }
+            return [Math.round(waves / heard.length * ear.context.sampleRate), way / (4 * peak * waves)];
+        };
+        const call = async (codec) => {
+            const sound = new AudioContext(), voice = sound.createOscillator(), out = sound.createMediaStreamDestination(), ear = sound.createAnalyser();
+            voice.frequency.value = 440;
+            ear.fftSize = 16384;
+            voice.connect(out);
+            voice.start();
+            const [a, b] = [new RTCPeerConnection(), new RTCPeerConnection()], far = new MediaStream();
+            a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+            b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+            b.ontrack = (e) => {
+                far.addTrack(e.track);
+                film.srcObject = far;
+                if (e.track.kind === 'audio') sound.createMediaStreamSource(new MediaStream([e.track])).connect(ear);
+            };
+            const picture = a.addTransceiver(from.captureStream(25).getVideoTracks()[0], { direction: 'sendonly' });
+            picture.setCodecPreferences(RTCRtpSender.getCapabilities('video').codecs.filter((one) => one.mimeType === 'video/' + codec));
+            a.addTrack(out.stream.getAudioTracks()[0], out.stream);
+            await a.setLocalDescription(await a.createOffer());
+            await b.setRemoteDescription(a.localDescription);
+            await b.setLocalDescription(await b.createAnswer());
+            await a.setRemoteDescription(b.localDescription);
+            film.play();
+            const small = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d');
+            let green = false, pure = false, last = '';
+            for (let tries = 0; tries < 60 && !(green && pure); tries++) {
+                await wait(200);
+                small.drawImage(film, 0, 0, 4, 4);
+                const [r, g, b] = small.getImageData(2, 2, 1, 1).data, [pitch, rough] = tone(ear);
+                green = g > 150 && r < 80 && b < 110;
+                pure = Math.abs(pitch - 440) < 5 && rough < 1.2;
+                last = `${film.videoWidth}x${film.videoHeight} ${[r, g, b]}, ${sound.state} ${pitch} Hz ${rough}`;
+            }
+            const played = film.currentTime;
+            await wait(1000);
+            const goes = film.currentTime > played;
+            // The player is told to let go of both while they still come in.
+            a.close();
+            b.close();
+            sound.close();
+            await wait(200);
+            return green && pure && goes ? codec + ' is seen and heard' : `${codec}: ${last} ${goes ? '' : 'stands still'}`;
+        };
+        </script>";
 
     /// The same as on Linux, where it is `src/calls.rs`.
     #[test]
@@ -126,5 +187,28 @@ mod tests {
             app.quit();
         });
         passed("calls_are_found_where_they_are_allowed");
+    }
+
+    #[test]
+    #[ignore]
+    fn a_call_carries_picture_and_sound() {
+        let (_data, app, browser) = start();
+        let site = serve(|_| html(MEDIA));
+        glib::MainContext::default().block_on(async {
+            browser.change(|s| {
+                s.calls = Calls::Everywhere;
+                s.autoplay = r3dbrowser_core::settings::Autoplay::Allow; // Nobody clicks on this page.
+                s.fingerprinting = r3dbrowser_core::settings::Fingerprinting::Off; // Or sounds are read with noise in them.
+            });
+            go(&browser, &site, "Media").await;
+            assert_eq!(ask_page(&browser, "return sends()").await, "VP8,VP9", "no more than what can be made here");
+            for codec in ["VP8", "VP9"] {
+                ask_page(&browser, &format!("window.said = ''; call('{codec}').then((now) => said = now, (why) => said = String(why)); return ''")).await;
+                until_page_says(&browser, "return String(said !== '')", "true").await;
+                assert_eq!(ask_page(&browser, "return said").await, format!("{codec} is seen and heard"));
+            }
+            app.quit();
+        });
+        passed("a_call_carries_picture_and_sound");
     }
 }

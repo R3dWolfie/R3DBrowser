@@ -20,6 +20,17 @@ way. And the names that stand for an address in a page without a camera were not
 WKPageSetPreferences is new: the browser gives a page calls only on the sites that may have them, as WebKitGTK's settings of a
 view do.
 
+libwebrtc asks each socket whether select() could wait for it, which means a number below 1024 in WebKit's copy. Windows' sockets
+have larger numbers and are not waited for that way: each one was closed again, and only TCP was left to try.
+
+Sound that Web Audio makes comes one channel after the other. It was read as one frame after the other, and past its end: noise.
+Most pages that make calls send the microphone through Web Audio. Incoming sound is placed on the player's clock again where it
+has fallen behind, as after sleep: the player would drop all that comes later.
+
+H.264 is not offered for sending. Media Foundation has encoders, and WebKit does not drive them: nothing arrived. (GStreamer's
+element for them begins anew with a whole picture at each change of the rate, and a call changes that all the time.) It is
+received.
+
 diff --git a/Source/ThirdParty/libwebrtc/CMakeLists.txt b/Source/ThirdParty/libwebrtc/CMakeLists.txt
 index 7d20c7856..c9f1d790f 100644
 --- a/Source/ThirdParty/libwebrtc/CMakeLists.txt
@@ -285,6 +296,20 @@ index 14fa4be25..4580295ca 100644
  namespace webrtc {
  
  #if defined(WEBRTC_USE_PIPEWIRE)
+diff --git a/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc b/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc
+index 7986af4ea..0bae9b580 100644
+--- a/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc
++++ b/Source/ThirdParty/libwebrtc/Source/webrtc/rtc_base/physical_socket_server.cc
+@@ -893,7 +893,8 @@ SocketDispatcher::~SocketDispatcher() {
+ 
+ bool SocketDispatcher::Initialize() {
+   RTC_DCHECK(s_ != INVALID_SOCKET);
+-#if defined(WEBRTC_WEBKIT_BUILD)
++#if defined(WEBRTC_WEBKIT_BUILD) && !defined(WEBRTC_WIN)
++  // Windows' sockets have large numbers, and are not waited for with select().
+   if (s_ < 0 || s_ >= FD_SETSIZE) {
+     RTC_LOG_ERR(LS_ERROR) << "SocketDispatcher::Initialize, file descriptor is invalid";
+     return false;
 diff --git a/Source/WebCore/page/Page.cpp b/Source/WebCore/page/Page.cpp
 index 43b7602ca..b2430b551 100644
 --- a/Source/WebCore/page/Page.cpp
@@ -302,6 +327,23 @@ index 43b7602ca..b2430b551 100644
              webRTCProvider().setLoggingLevel(LogWebRTC.level);
  #endif
      }
+diff --git a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+index 3556e7159..f1c5da3ef 100644
+--- a/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
++++ b/Source/WebCore/platform/graphics/gstreamer/GStreamerRegistryScanner.cpp
+@@ -825,6 +825,12 @@ GStreamerRegistryScanner::CodecLookupResult GStreamerRegistryScanner::isCodecSup
+     auto codecName = caseSensitive == CaseSensitiveCodecName::Yes ? subType : subType.convertToASCIILowercase();
+ 
+     CodecLookupResult result;
++#if OS(WINDOWS)
++    // As for recordings: WebKitVideoEncoder does not drive Media Foundation's encoders, a call would show nothing.
++    if (configuration == Configuration::Encoding && (codecName.startsWith("avc1"_s) || codecName.startsWith("hev1"_s) || codecName.startsWith("hvc1"_s)))
++        result = { false, nullptr };
++    else
++#endif
+     if (codecName.startsWith("avc1"_s))
+         result = isAVC1CodecSupported(configuration, codecName, shouldCheckForHardwareUse);
+     else if (codecName.startsWith("hev1"_s) || codecName.startsWith("hvc1"_s))
 diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
 index 7a5d2da71..3ee0f09ce 100644
 --- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
@@ -377,6 +419,98 @@ index 545f3a94e..439321928 100644
      bool isEnumeratingVisibleNetworkInterfacesEnabled() const { return m_enableEnumeratingVisibleNetworkInterfaces; }
  
      class SuspendableSocketFactory : public webrtc::PacketSocketFactory {
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp
+index fd354edc0..187468f59 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeIncomingAudioSourceLibWebRTC.cpp
+@@ -94,10 +94,16 @@ void RealtimeIncomingAudioSourceLibWebRTC::OnData(const void* audioData, int, in
+     gst_buffer_add_audio_meta(buffer.get(), &info, numberOfFrames, nullptr);
+     GRefPtr caps = adoptGRef(gst_audio_info_to_caps(&info));
+ 
+-    if (m_baseTime == MediaTime::invalidTime())
+-        m_baseTime = MediaTime::createWithSeconds(MonotonicTime::now().secondsSinceEpoch());
+-
+-    MediaTime mediaTime = m_baseTime + MediaTime((m_numberOfFrames * G_USEC_PER_SEC) / sampleRate, G_USEC_PER_SEC);
++    // The player runs on GStreamer's clock. The sound counts on from piece to piece, but where the computer
++    // slept or was too busy it would be late from then on, and the player drops what is late.
++    GRefPtr clock = adoptGRef(gst_system_clock_obtain());
++    auto now = fromGstClockTime(gst_clock_get_time(clock.get()));
++    auto mediaTime = m_baseTime + MediaTime((m_numberOfFrames * G_USEC_PER_SEC) / sampleRate, G_USEC_PER_SEC);
++    if (m_baseTime.isInvalid() || abs(now - mediaTime) > MediaTime(200, 1000)) {
++        m_baseTime = now;
++        m_numberOfFrames = 0;
++        mediaTime = now;
++    }
+     GST_BUFFER_PTS(buffer.get()) = toGstUnsigned64Time(mediaTime);
+ 
+     GRefPtr sample = adoptGRef(gst_sample_new(buffer.get(), caps.get(), nullptr, nullptr));
+diff --git a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp
+index 15e8cdd36..abd9e8417 100644
+--- a/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp
++++ b/Source/WebCore/platform/mediastream/libwebrtc/gstreamer/RealtimeOutgoingAudioSourceLibWebRTC.cpp
+@@ -72,15 +72,41 @@ static inline GstAudioInfo libwebrtcAudioFormat(int sampleRate, size_t channelCo
+     return info;
+ }
+ 
++// Web Audio hands over one channel after the other. The adapter and the converter below take a frame at a time.
++static GRefPtr<GstBuffer> interleavedBuffer(const GRefPtr<GstBuffer>& buffer, const GstAudioInfo& info)
++{
++    size_t channels = GST_AUDIO_INFO_CHANNELS(&info);
++    size_t sampleSize = GST_AUDIO_INFO_BPS(&info);
++    size_t frames = gst_buffer_get_size(buffer.get()) / (channels * sampleSize);
++    GRefPtr result = adoptGRef(gst_buffer_new_and_alloc(frames * channels * sampleSize));
++    {
++        GstMappedBuffer source(buffer, GST_MAP_READ);
++        GstMappedBuffer destination(result, GST_MAP_WRITE);
++        auto from = source.span<uint8_t>();
++        auto to = destination.mutableSpan<uint8_t>();
++        for (size_t channel = 0; channel < channels; ++channel) {
++            for (size_t frame = 0; frame < frames; ++frame)
++                memcpySpan(to.subspan((frame * channels + channel) * sampleSize, sampleSize), from.subspan((channel * frames + frame) * sampleSize, sampleSize));
++        }
++    }
++    return result;
++}
++
+ void RealtimeOutgoingAudioSourceLibWebRTC::audioSamplesAvailable(const MediaTime&, const PlatformAudioData& audioData, const AudioStreamDescription& streamDescription, size_t /* sampleCount */)
+ {
+     DisableMallocRestrictionsForCurrentThreadScope disableMallocRestrictions;
+     auto data = static_cast<const GStreamerAudioData&>(audioData);
+     auto desc = static_cast<const GStreamerAudioStreamDescription&>(streamDescription);
++    auto info = desc.getInfo();
++    GRefPtr buffer = gst_sample_get_buffer(data.getSample().get());
++    if (GST_AUDIO_INFO_LAYOUT(&info) == GST_AUDIO_LAYOUT_NON_INTERLEAVED) {
++        buffer = interleavedBuffer(buffer, info);
++        GST_AUDIO_INFO_LAYOUT(&info) = GST_AUDIO_LAYOUT_INTERLEAVED;
++    }
+ 
+     {
+         Locker locker { m_sampleConverterLock };
+-        if (m_sampleConverter && !gst_audio_info_is_equal(&m_inputStreamDescription, &desc.getInfo())) {
++        if (m_sampleConverter && !gst_audio_info_is_equal(&m_inputStreamDescription, &info)) {
+             GST_DEBUG("Audio format changed, clearing audio buffers cache and sample converter");
+             {
+                 Locker locker { m_adapterLock };
+@@ -90,7 +116,7 @@ void RealtimeOutgoingAudioSourceLibWebRTC::audioSamplesAvailable(const MediaTime
+         }
+ 
+         if (!m_sampleConverter) {
+-            m_inputStreamDescription = desc.getInfo();
++            m_inputStreamDescription = info;
+             m_outputStreamDescription = libwebrtcAudioFormat(LibWebRTCAudioFormat::sampleRate, desc.numberOfChannels());
+ #ifndef GST_DISABLE_GST_DEBUG
+             GRefPtr inputCaps = adoptGRef(gst_audio_info_to_caps(&m_inputStreamDescription));
+@@ -104,9 +130,7 @@ void RealtimeOutgoingAudioSourceLibWebRTC::audioSamplesAvailable(const MediaTime
+ 
+     {
+         Locker locker { m_adapterLock };
+-        const auto& sample = data.getSample();
+-        auto* buffer = gst_sample_get_buffer(sample.get());
+-        gst_adapter_push(m_adapter.get(), gst_buffer_ref(buffer));
++        gst_adapter_push(m_adapter.get(), buffer.leakRef());
+     }
+ 
+     LibWebRTCProvider::signalingThread().BlockingCall([protectedThis = protect(*this)] {
 diff --git a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp b/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp
 index 0a21c0979..5c0b0be44 100644
 --- a/Source/WebCore/platform/network/curl/DNSResolveQueueCurl.cpp

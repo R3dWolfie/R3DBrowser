@@ -1,0 +1,52 @@
+WebKit's steady clock is steady on Windows as well.
+
+MonotonicTime::now() was the time of day there, held where it was whenever that went back. All timers of WebKit run on it: when
+the computer's time was set back an hour, they stood still for an hour. That is not rare: a computer that also starts Linux begins
+with the wrong time, and Windows sets it right some minutes later.
+
+It is the performance counter now, which is steady, the same in all processes, and what GStreamer's clock counts by as well.
+Incoming sound of calls was marked with WebKit's clock and played by GStreamer's: it was due in fifty years, and a page that
+closed its call waited for it.
+
+diff --git a/Source/WTF/wtf/CurrentTime.cpp b/Source/WTF/wtf/CurrentTime.cpp
+index f4b97e561..b81f8f110 100644
+--- a/Source/WTF/wtf/CurrentTime.cpp
++++ b/Source/WTF/wtf/CurrentTime.cpp
+@@ -295,6 +295,19 @@ uint64_t ContinuousApproximateTime::toMachContinuousApproximateTime() const
+ }
+ #endif
+ 
++#if OS(WINDOWS)
++// The system's own counter: steady, the same in every process, and not moved when the computer's time is
++// set. Timers stood still while a time that was set back caught up. GStreamer's clock counts the same way.
++static double performanceCounterTime()
++{
++    LARGE_INTEGER counter;
++    LARGE_INTEGER frequency;
++    QueryPerformanceCounter(&counter);
++    QueryPerformanceFrequency(&frequency);
++    return static_cast<double>(counter.QuadPart) / frequency.QuadPart;
++}
++#endif
++
+ MonotonicTime MonotonicTime::now()
+ {
+ #if USE(GLIB)
+@@ -309,6 +322,8 @@ MonotonicTime MonotonicTime::now()
+     return fromRawSeconds(static_cast<double>(ts.tv_sec) + ts.tv_nsec / 1.0e9);
+ #elif OS(HAIKU)
+     return fromRawSeconds(static_cast<double>(system_time_nsecs() / 1.0e9));
++#elif OS(WINDOWS)
++    return fromRawSeconds(performanceCounterTime());
+ #else
+     static double lastTime = 0;
+     double currentTimeNow = currentTime();
+@@ -348,6 +363,8 @@ ContinuousTime ContinuousTime::now()
+     struct timespec ts { };
+     clock_gettime(CLOCK_BOOTTIME, &ts);
+     return fromRawSeconds(static_cast<double>(ts.tv_sec) + ts.tv_nsec / 1.0e9);
++#elif OS(WINDOWS)
++    return fromRawSeconds(performanceCounterTime());
+ #else
+     static double lastTime = 0;
+     double currentTimeNow = currentTime();
