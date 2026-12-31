@@ -12,6 +12,7 @@ release whose number is higher than its own.
 - Linux, dark pages: 3D graphics and frames that are dark already no longer get wrong colours. A dark frame in a light page
   came out white.
 - Linux: dark pages take far less of the graphics card's memory: 130 MB instead of 220 for an article with pictures.
+- The ad blocker slows pages down less: some 300 rules about links are one rule now. Speedometer 3.1 is 3% faster.
 
 ## 0.4.0 (31 December 2026)
 
