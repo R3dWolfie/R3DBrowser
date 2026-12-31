@@ -9,8 +9,11 @@ Of WebKit itself little was missing: WEBRTC_WIN in place of WEBRTC_POSIX, a clas
 two functions about addresses that are in a header for POSIX only. Windows' own StrCat is a macro, and abseil has a function
 of that name.
 
+WKPageSetPreferences is new: the browser gives a page calls only on the sites that may have them, as WebKitGTK's settings of a
+view do.
+
 diff --git a/Source/ThirdParty/libwebrtc/CMakeLists.txt b/Source/ThirdParty/libwebrtc/CMakeLists.txt
-index 7d20c7856..4da58d2ea 100644
+index 7d20c7856..84701ea26 100644
 --- a/Source/ThirdParty/libwebrtc/CMakeLists.txt
 +++ b/Source/ThirdParty/libwebrtc/CMakeLists.txt
 @@ -48,7 +48,7 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
@@ -147,7 +150,7 @@ index 7d20c7856..4da58d2ea 100644
  else ()
      target_compile_definitions(webrtc PRIVATE
          SCTP_PROCESS_LEVEL_LOCKS
-@@ -2790,6 +2795,8 @@ if (APPLE)
+@@ -2790,11 +2795,18 @@ if (APPLE)
      if (ENABLE_AV1)
          target_link_libraries(webrtc aom dav1d)
      endif ()
@@ -156,7 +159,17 @@ index 7d20c7856..4da58d2ea 100644
  else ()
      target_link_libraries(webrtc ${LIBEVENT_LIBRARY})
      target_link_libraries(webrtc ${LIBOPUS_LIBRARY})
-@@ -2853,13 +2860,15 @@ add_library(libsrtp OBJECT ${libsrtp_SOURCES})
+ endif ()
+ 
++if (WIN32)
++    # Other ports have the system's libvpx.
++    list(APPEND webrtc_INCLUDE_DIRECTORIES PRIVATE Source/third_party/libvpx/source/libvpx)
++endif ()
++
+ target_include_directories(webrtc ${webrtc_INCLUDE_DIRECTORIES})
+ WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCPrefix.h PREFIX_LANGUAGES CXX)
+ WEBKIT_ADD_PREFIX_HEADER(webrtc WebRTCObjCPrefix.h PREFIX_LANGUAGES OBJCXX)
+@@ -2853,13 +2865,15 @@ add_library(libsrtp OBJECT ${libsrtp_SOURCES})
  
  target_compile_definitions(libsrtp PRIVATE
      GCM
@@ -174,7 +187,7 @@ index 7d20c7856..4da58d2ea 100644
      HAVE_STDINT_H
      HAVE_STDLIB_H
      HAVE_STRING_H
-@@ -2868,7 +2877,7 @@ target_compile_definitions(libsrtp PRIVATE
+@@ -2868,7 +2882,7 @@ target_compile_definitions(libsrtp PRIVATE
      HAVE_UINT32_T
      HAVE_UINT64_T
      HAVE_UINT8_T
@@ -183,7 +196,7 @@ index 7d20c7856..4da58d2ea 100644
      OPENSSL
      PACKAGE_STRING="libsrtp2 2.1.0-pre"
      PACKAGE_VERSION="2.1.0-pre"
-@@ -2912,7 +2921,7 @@ target_include_directories(sframe PRIVATE
+@@ -2912,7 +2926,7 @@ target_include_directories(sframe PRIVATE
      Source/third_party/sframe/src/include
  )
  
@@ -192,7 +205,7 @@ index 7d20c7856..4da58d2ea 100644
      set(opus_SOURCES
          Source/third_party/opus/src/celt/kiss_fft.c
          Source/third_party/opus/src/celt/rate.c
-@@ -3140,6 +3149,9 @@ if (APPLE)
+@@ -3140,6 +3154,9 @@ if (APPLE)
          )
      endif ()
  
@@ -202,7 +215,7 @@ index 7d20c7856..4da58d2ea 100644
      add_library(yuv STATIC
          Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/scale.cc
          Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/compare.cc
-@@ -3717,12 +3729,16 @@ if (APPLE)
+@@ -3717,12 +3734,16 @@ if (APPLE)
          )
      endif ()
  else ()
@@ -233,6 +246,23 @@ index 8bb94df73..3367f1ee6 100644
  #include <process.h>  // NOLINT
  #include <stddef.h>   // NOLINT
  #include <windows.h>  // NOLINT
+diff --git a/Source/WebCore/page/Page.cpp b/Source/WebCore/page/Page.cpp
+index 43b7602ca..b2430b551 100644
+--- a/Source/WebCore/page/Page.cpp
++++ b/Source/WebCore/page/Page.cpp
+@@ -5350,7 +5350,11 @@ void Page::configureLoggingChannel(const String& channelName, WTFLogChannelState
+ 
+ #if USE(LIBWEBRTC)
+         RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_mainFrame.get());
+-        if (channel == &LogWebRTC && localMainFrame && localMainFrame->document() && isAlwaysOnLoggingAllowed() && (m_settings->webCodecsVideoEnabled() || m_settings->peerConnectionEnabled()))
++        bool usesWebRTC = m_settings->peerConnectionEnabled();
++#if ENABLE(WEB_CODECS)
++        usesWebRTC |= m_settings->webCodecsVideoEnabled();
++#endif
++        if (channel == &LogWebRTC && localMainFrame && localMainFrame->document() && isAlwaysOnLoggingAllowed() && usesWebRTC)
+             webRTCProvider().setLoggingLevel(LogWebRTC.level);
+ #endif
+     }
 diff --git a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h b/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
 index 7a5d2da71..3ee0f09ce 100644
 --- a/Source/WebCore/platform/mediastream/libwebrtc/LibWebRTCMacros.h
@@ -343,6 +373,37 @@ index 1d775f043..75dbe22e6 100644
  /*
  static_assert
   enum class EcnMarking : int {
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.cpp b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+index dad63e3e6..81bc1582a 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.cpp
++++ b/Source/WebKit/UIProcess/API/C/WKPage.cpp
+@@ -533,6 +533,12 @@ void WKPageSetCustomUserAgent(WKPageRef pageRef, WKStringRef userAgentRef)
+     protect(toImpl(pageRef))->setCustomUserAgent(toWTFString(userAgentRef));
+ }
+ 
++void WKPageSetPreferences(WKPageRef pageRef, WKPreferencesRef preferencesRef)
++{
++    CRASH_IF_SUSPENDED;
++    protect(toImpl(pageRef))->setPreferences(*protect(toImpl(preferencesRef)));
++}
++
+ bool WKPageSupportsTextEncoding(WKPageRef pageRef)
+ {
+     return protect(toImpl(pageRef))->supportsTextEncoding();
+diff --git a/Source/WebKit/UIProcess/API/C/WKPage.h b/Source/WebKit/UIProcess/API/C/WKPage.h
+index 13faacd89..f4809d4f9 100644
+--- a/Source/WebKit/UIProcess/API/C/WKPage.h
++++ b/Source/WebKit/UIProcess/API/C/WKPage.h
+@@ -127,6 +127,9 @@ WK_EXPORT void WKPageSetApplicationNameForUserAgent(WKPageRef page, WKStringRef
+ 
+ WK_EXPORT WKStringRef WKPageCopyCustomUserAgent(WKPageRef page);
+ WK_EXPORT void WKPageSetCustomUserAgent(WKPageRef page, WKStringRef userAgent);
++
++// From here on the page follows these, as WebKitGTK's webkit_web_view_set_settings has it. For what holds for some sites only.
++WK_EXPORT void WKPageSetPreferences(WKPageRef page, WKPreferencesRef preferences);
+     
+ WK_EXPORT bool WKPageSupportsTextEncoding(WKPageRef page);
+ WK_EXPORT WKStringRef WKPageCopyCustomTextEncodingName(WKPageRef page);
 diff --git a/Source/cmake/OptionsWin.cmake b/Source/cmake/OptionsWin.cmake
 index 48a7fa371..9a4793fc9 100644
 --- a/Source/cmake/OptionsWin.cmake
