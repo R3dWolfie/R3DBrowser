@@ -61,7 +61,7 @@ mod webapp;
 pub(crate) use webapp::confirm_uninstall;
 
 /// Isolated script world, so pages cannot reach the password code.
-const WORLD: &str = "r3dbrowser";
+pub(crate) const WORLD: &str = "r3dbrowser";
 /// Tabs of one site that share a process before the next one gets its own.
 const TABS_PER_PROCESS: usize = 4;
 
@@ -522,7 +522,8 @@ impl Browser {
 
     /// Loads whatever is in the address bar into the current tab.
     pub fn navigate(self: &Rc<Self>, text: &str) {
-        let (Some(tab), Some(uri)) = (self.current(), to_uri(text, &self.app.settings.borrow().search)) else { return };
+        let uri = to_uri(text, &self.app.settings.borrow().search).map(|uri| crate::links::clean(&self.app.settings.borrow(), &uri));
+        let (Some(tab), Some(uri)) = (self.current(), uri) else { return };
         self.ui.urlbar.reset();
         if tab.extension.take().is_some() {
             tab.view.take();
@@ -1110,6 +1111,7 @@ impl Browser {
         content.remove_all_filters();
         content.remove_script(&self.app.youtube_script);
         crate::consent::inject(&content, self.app.settings.borrow().reject_cookies);
+        crate::links::inject(&content, &self.app.settings.borrow());
         if !tab.controlled() {
             extensions::filters(self, &content);
         }

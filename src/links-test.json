@@ -1,0 +1,18 @@
+[
+  ["https://news.test/a?utm_source=mail&utm_medium=x&id=7", "https://news.test/a?id=7"],
+  ["https://news.test/a?id=7&UTM_Campaign=x#part", "https://news.test/a?id=7#part"],
+  ["https://news.test/a?fbclid=abc", "https://news.test/a"],
+  ["https://news.test/a?fbclid=abc#part?gclid=1", "https://news.test/a#part?gclid=1"],
+  ["https://news.test/a?b=&c&gclid=1&d=%20e+f", "https://news.test/a?b=&c&d=%20e+f"],
+  ["https://news.test/a?next=https://other.test/?utm_x=1", "https://news.test/a?next=https://other.test/?utm_x=1"],
+  ["https://news.test/a?si=5&feature=x", "https://news.test/a?si=5&feature=x"],
+  ["https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc&t=10&pp=x", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10"],
+  ["https://youtu.be/dQw4w9WgXcQ?si=abc", "https://youtu.be/dQw4w9WgXcQ"],
+  ["https://notyoutube.com/a?si=abc", "https://notyoutube.com/a?si=abc"],
+  ["https://www.facebook.com/a?__cft__[0]=x&__tn__=y&id=1", "https://www.facebook.com/a?id=1"],
+  ["https://mail.test/unsubscribe?mc_eid=1", "https://mail.test/unsubscribe?mc_eid=1"],
+  ["https://files.test/a?X-Amz-Signature=1&utm_source=x", "https://files.test/a?X-Amz-Signature=1&utm_source=x"],
+  ["https://news.test/a?", "https://news.test/a?"],
+  ["https://news.test/a", "https://news.test/a"],
+  ["mailto:me@news.test?fbclid=1", "mailto:me@news.test?fbclid=1"]
+]

@@ -15,6 +15,7 @@ use gdk4_win32::Win32Surface;
 use gtk::glib::clone;
 use gtk::{gdk, gio, glib};
 use r3dbrowser_core::filters::Lists;
+use r3dbrowser_core::links;
 use r3dbrowser_core::sync::devices::{EACH_ANNOUNCED, SentTab, many_arrived};
 use r3dbrowser_widgets::extensions::toolbar;
 use r3dbrowser_widgets::{history_view, icons};
@@ -911,7 +912,7 @@ impl Browser {
         let dark = r3dbrowser_core::dark::shared_script(&settings, dark_theme);
         let private_dark = r3dbrowser_core::dark::shared_script(&Settings { permissions: Default::default(), ..settings.clone() }, dark_theme);
         let passkeys = Some((crate::passkeys::PAGE, crate::passkeys::BRIDGE));
-        Scripts { protection: self.protection(), private_protection: self.private_protection(), container_protection: self.container_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, dark, passkeys }
+        Scripts { protection: self.protection(), private_protection: self.private_protection(), container_protection: self.container_protection(), block_ads: settings.block_ads && !self.ads_allowed("www.youtube.com"), private_dark, reject_cookies: settings.reject_cookies, links: r3dbrowser_core::links::script(&settings), dark, passkeys }
     }
 
     /// The theme or a setting has changed: every page that is open follows, without being loaded
@@ -938,7 +939,7 @@ impl Browser {
     }
 
     /// After a change of what our scripts are to do. A page keeps those it was given when it loaded.
-    fn renew_scripts(&self) {
+    pub fn renew_scripts(&self) {
         if let Some(engine) = self.engine.get() {
             engine.set_scripts(self.scripts());
             self.with_view(|view| view.reload(false));
@@ -1344,8 +1345,8 @@ impl Browser {
     }
 
     /// Loads what was typed or chosen in the tab in front.
-    fn navigate(self: &Rc<Self>, text: &str) {
-        let uri = address::to_uri(text, &self.settings.borrow().search);
+    pub fn navigate(self: &Rc<Self>, text: &str) {
+        let uri = address::to_uri(text, &self.settings.borrow().search).map(|uri| links::clean(&self.settings.borrow(), &uri));
         if let (Some(uri), Some(tab)) = (uri, self.current()) {
             self.bar.reset();
             tab.load(&uri);

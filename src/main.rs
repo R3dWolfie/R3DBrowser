@@ -18,6 +18,7 @@ mod favicons;
 mod fingerprint;
 mod footprint;
 mod import;
+mod links;
 mod menu;
 mod newtab;
 mod palette;
@@ -148,7 +149,8 @@ fn main() -> glib::ExitCode {
     gtk.connect_open(move |gtk, files, _| {
         let browser = start(gtk, None).front();
         for file in files {
-            browser.open(&file.uri(), true);
+            let uri = links::clean(&browser.app.settings.borrow(), &file.uri());
+            browser.open(&uri, true);
         }
         browser.window.present();
     });

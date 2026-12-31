@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::glib::clone;
 use gtk::{glib, pango};
 use r3dbrowser_core::filters::{LISTS, Lists, ago, valid_list};
-use r3dbrowser_core::logins;
+use r3dbrowser_core::{links, logins};
 use r3dbrowser_core::permissions::describe;
 use r3dbrowser_widgets::prefs::{self, Removable, group};
 use r3dbrowser_widgets::prefs_groups as groups;
@@ -163,6 +163,17 @@ pub fn privacy(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         |s, on| s.block_third_party_cookies = on,
     ));
     switch(&cookies, "Reject cookie pop-ups", "Answers no for you when a site asks about cookies. Allowing ads on a site turns this off there", "reject-cookies");
+    let links = prefs::switch(host, links::TITLE, links::ABOUT, |s| s.clean_links, |s, on| s.clean_links = on);
+    links.connect_active_notify(clone!(
+        #[weak]
+        prefs,
+        move |_| {
+            if let Some(browser) = prefs.browser() {
+                browser.renew_scripts();
+            }
+        }
+    ));
+    cookies.add(&links);
     // The window's action for it is a switch.
     let protection = [("Standard", Fingerprinting::Standard), ("Off", Fingerprinting::Off)];
     let now = protection.iter().position(|choice| choice.1 == host.settings.borrow().fingerprinting).unwrap_or_default();

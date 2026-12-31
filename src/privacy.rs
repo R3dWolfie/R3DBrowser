@@ -6,7 +6,7 @@ use r3dbrowser_core::address::cookie_of;
 use r3dbrowser_core::filters::{ago, valid_list};
 use r3dbrowser_core::permissions::{self, InUse, Outcome, Wish, describe};
 use crate::browser::Browser;
-use crate::passwords;
+use crate::{links, passwords};
 use crate::preferences::{Prefs, Removable, choice, host_of, switch};
 use crate::settings::Settings;
 use adw::prelude::*;
@@ -336,6 +336,13 @@ pub fn page(prefs: &Rc<Prefs>) -> adw::PreferencesPage {
         move |_| app.reapply_filters()
     ));
     group.add(&reject);
+    let links = switch(app, links::TITLE, links::ABOUT, |s| s.clean_links, |s, on| s.clean_links = on);
+    links.connect_active_notify(clone!(
+        #[weak]
+        app,
+        move |_| app.reapply_filters()
+    ));
+    group.add(&links);
     let chosen = crate::fingerprint::CHOICES.iter().position(|c| c.1 == app.settings.borrow().fingerprinting).unwrap_or_default();
     group.add(&choice(
         "Fingerprinting protection",
