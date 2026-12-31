@@ -13,6 +13,7 @@ release whose number is higher than its own.
   came out white.
 - Linux: dark pages take far less of the graphics card's memory: 130 MB instead of 220 for an article with pictures.
 - The ad blocker slows pages down less: some 300 rules about links are one rule now. Speedometer 3.1 is 3% faster.
+- Dark pages: the name of a site that is drawn in dark letters on nothing, as Wikipedia's, can be read.
 
 ## 0.4.0 (31 December 2026)
 
