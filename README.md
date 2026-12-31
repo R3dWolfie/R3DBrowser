@@ -117,8 +117,8 @@ Early: version 0.4, made by two people, in daily use by few. Expect rough edges.
 
 - The Windows version (`windows/`) has what the Linux version has, on our own build of WebKit, whose pages run in a
   sandbox. Each release has an installer, and it updates itself; only 0.2.0 could not, so install the next one over
-  it by hand. Only on Linux can a site record the screen, and only on Windows can a whole folder be sent to
-  a site. Video calls do not work in either version yet ([docs/CALLS.md](docs/CALLS.md)).
+  it by hand. Only on Linux can a site record the screen, and only on Windows can a whole folder be dropped on
+  a site; choosing one works on both. Video calls do not work in either version yet ([docs/CALLS.md](docs/CALLS.md)).
   [docs/PLATFORMS.md](docs/PLATFORMS.md) says what macOS would take.
 - Extension support is partial ([docs/EXTENSIONS.md](docs/EXTENSIONS.md)). Add them with one click on
   addons.mozilla.org or in the Chrome Web Store, or use the puzzle button for a folder, ZIP, XPI or
