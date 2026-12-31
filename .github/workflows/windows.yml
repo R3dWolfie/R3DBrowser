@@ -338,7 +338,7 @@ jobs:
         run: |
           . .\env.ps1 -Deps "$env:RUNNER_TEMP\deps"
           $failed = 0
-          foreach ($test in "pages_see_hear_and_record", "real_devices_are_not_named", "calls_are_found_where_they_are_allowed", "a_call_carries_picture_and_sound", "a_page_records_what_was_chosen") {
+          foreach ($test in "pages_see_hear_and_record", "real_devices_are_not_named", "calls_are_found_where_they_are_allowed", "a_call_carries_picture_and_sound", "a_page_records_what_was_chosen", "streams_go_on_in_a_tab_that_is_seen_again") {
             cargo test --locked -- --ignored --nocapture $test
             if ($LASTEXITCODE) { $failed = $LASTEXITCODE }
           }

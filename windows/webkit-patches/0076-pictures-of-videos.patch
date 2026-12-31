@@ -7,11 +7,35 @@ graphics card's takes them there.
 requestVideoFrameCallback() never called back. The player counts its pictures where it hands them to the compositor of GTK and
 WPE, which is not in use here, and with none counted there was never a new one.
 
+A stream is given to the player before the page is laid out, when the video is in view of nobody. The player took no word of
+later changes from a stream, and such a video stayed black.
+
+GStreamer's player starts a stream on its own. When it was quicker than WebKit's own start, WebKit did not note that the video
+plays. Videos without sound rest while their tab is hidden, and only those that are noted go on afterwards: of ten people in a
+call, two stood still.
+
 A recording said that it is as long as the computer has been running, as its pictures and sounds come with the time of that clock.
 It begins at zero now. WebKitGTK 2.54 has the same fault.
 
+diff --git a/Source/WebCore/html/HTMLMediaElement.cpp b/Source/WebCore/html/HTMLMediaElement.cpp
+index fbe03c55c..b5028951a 100644
+--- a/Source/WebCore/html/HTMLMediaElement.cpp
++++ b/Source/WebCore/html/HTMLMediaElement.cpp
+@@ -7158,6 +7158,12 @@ void HTMLMediaElement::updatePlayState()
+             notifySpatialPortalVideoDidUpdate(*this);
+ #endif
+         }
++#if USE(GSTREAMER)
++        // GStreamer's player starts a stream on its own. The session has to know all the same, or it does not go on
++        // with it when the page was hidden and is seen again.
++        else if (mediaSession->state() != PlatformMediaSession::State::Playing && mediaSession->state() != PlatformMediaSession::State::Interrupted && !mediaSession->preparingToPlay())
++            mediaSession->clientWillBeginPlayback();
++#endif
+ 
+         startPlaybackProgressTimer();
+         setPlaying(true);
 diff --git a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
-index 5244ea944..76698f4f2 100644
+index 5244ea944..abe446015 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 +++ b/Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp
 @@ -4480,6 +4480,11 @@ void MediaPlayerPrivateGStreamer::triggerRepaint(GRefPtr<GstSample>&& sample)
@@ -26,6 +50,16 @@ index 5244ea944..76698f4f2 100644
          // m_videoInfo must describe the video information about m_sample, so update both in tandem.
          auto* caps = gst_sample_get_caps(sample.get());
          if (caps && (!m_videoInfo || !m_sample || caps != gst_sample_get_caps(m_sample.get())))
+@@ -4635,7 +4640,8 @@ void MediaPlayerPrivateGStreamer::setViewportVisibility(ViewportVisibility visib
+ 
+     GST_DEBUG_OBJECT(pipeline(), "Player is now %svisible in the viewport", isVisible ? "" : "not ");
+ 
+-    if (isMediaStreamPlayer() || isVisible == m_isVisibleInViewport)
++    // Of a stream, too, though it is never suspended: it can have been out of view when it was given to the player.
++    if (isVisible == m_isVisibleInViewport)
+         return;
+ 
+     m_isVisibleInViewport = isVisible;
 diff --git a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp b/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp
 index 58b1284ba..f9303d4c6 100644
 --- a/Source/WebCore/platform/graphics/gstreamer/VideoTexturesGStreamer.cpp

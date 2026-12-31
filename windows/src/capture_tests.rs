@@ -1,6 +1,6 @@
 //! Tests of cameras, microphones and recording in pages. The devices are WebKit's pretended ones, as the
 //! machines these run on have none. usage: dot-source env.ps1, then cargo test -- --ignored --nocapture NAME
-use crate::page_tests::{ask_page, go, html, passed, serve, start, until_page_says};
+use crate::page_tests::{ask_page, go, html, passed, pause, serve, start, title, until, until_page_says};
 use gtk::glib;
 use gtk::prelude::*;
 
@@ -95,4 +95,58 @@ fn real_devices_are_not_named() {
         app.quit();
     });
     passed("real_devices_are_not_named");
+}
+
+/// Ten pictures as in a call, given to their videos before the page is laid out.
+const STREAMS: &str = "<title>Streams</title><body><canvas id=picture></canvas><script>
+    var said = '';
+    const pen = picture.getContext('2d');
+    let drawn = 0;
+    setInterval(() => { pen.fillStyle = drawn++ % 2 ? 'teal' : 'green'; pen.fillRect(0, 0, 300, 150); }, 33);
+    const films = Array.from({ length: 10 }, () => {
+        const film = Object.assign(document.createElement('video'), { muted: true, autoplay: true, playsInline: true, told: 0 });
+        const next = () => { film.told++; film.requestVideoFrameCallback(next); };
+        film.requestVideoFrameCallback(next);
+        film.srcObject = picture.captureStream(30);
+        document.body.append(film);
+        return film;
+    });
+    const count = async () => {
+        said = 'waiting';
+        let going = 0;
+        for (let tries = 0; tries < 10 && going < films.length; tries++) {
+            const before = films.map((film) => film.told);
+            await new Promise((done) => setTimeout(done, 1000));
+            going = films.filter((film, index) => !film.paused && film.told > before[index]).length;
+        }
+        said = going + ' go on';
+    };
+    </script>";
+
+/// Videos without sound rest while their tab is hidden. Some of them stood still for good.
+#[test]
+#[ignore]
+fn streams_go_on_in_a_tab_that_is_seen_again() {
+    let (_data, app, browser) = start();
+    let site = serve(|path| html(if path == "/other" { "<title>Other</title>" } else { STREAMS }));
+    glib::MainContext::default().block_on(async {
+        go(&browser, &site, "Streams").await;
+        if ask_page(&browser, "return String('captureStream' in picture)").await != "true" {
+            println!("not tried: this engine has no streams");
+            return app.quit();
+        }
+        let tab = browser.current().unwrap();
+        for _ in 0..2 {
+            ask_page(&browser, "count(); return ''").await;
+            until_page_says(&browser, "return said", "10 go on").await;
+            browser.open(&format!("{site}/other"), true);
+            until("the other tab is there", || title(&browser) == "Other").await;
+            pause(1500).await;
+            browser.tabs.set_selected_page(tab.page());
+        }
+        ask_page(&browser, "count(); return ''").await;
+        until_page_says(&browser, "return said", "10 go on").await;
+        app.quit();
+    });
+    passed("streams_go_on_in_a_tab_that_is_seen_again");
 }
