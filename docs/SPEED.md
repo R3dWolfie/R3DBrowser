@@ -29,7 +29,36 @@ Pages that were open before, in software (`scripts/bench-speed.sh pages`), ms:
 | GitHub | 199 (189 to 203) | **183** (176 to 186) | 232 (228 to 256) |
 | ArchWiki | 196 (166 to 474) | 165 (162 to 166) | **141** (138 to 180) |
 
-Memory in software (`scripts/bench-memory.sh`), MB:
+Memory on the graphics card (`scripts/bench-memory.sh -g`), MB, with what the card borrows from the computer:
+
+| | R3DBrowser | Chromium | Firefox |
+|---|---|---|---|
+| New tab, second start | **165** (134 to 171) | 510 (506 to 518) | 860 (843 to 868) |
+| Wikipedia article | **363** (345 to 388) | 508 (508 to 517) | 849 (839 to 854) |
+| GitHub repository | **458** (455 to 483) | 567 (557 to 578) | 948 (920 to 962) |
+| YouTube | 781 (749 to 834) | **773** (771 to 773) | 1061 (1052 to 1087) |
+| Claude sign-in | 838 (745 to 849) | **675** (660 to 677) | 1112 (1112 to 1155) |
+| Five tabs of GitHub | **831** (807 to 857) | 856 (850 to 863) | 1313 (1308 to 1341) |
+| Ten tabs of five sites | **596** (592 to 603) | 1087 (1087 to 1089) | 1712 (1707 to 1760) |
+| ...70 seconds later | **560** (537 to 569) | 1040 (1036 to 1051) | 1700 (1690 to 1752) |
+
+The memory of the card itself. A graphics card without its own takes this from the computer, too:
+
+| | R3DBrowser | Chromium | Firefox |
+|---|---|---|---|
+| New tab, second start | **52** (52 to 52) | 77 (75 to 85) | 178 (178 to 178) |
+| Wikipedia article | 285 (283 to 288) | **96** (87 to 96) | 196 (194 to 196) |
+| GitHub repository | 176 (176 to 179) | **91** (91 to 95) | 228 (228 to 230) |
+| YouTube | 207 (203 to 207) | **85** (83 to 91) | 216 (214 to 216) |
+| Claude sign-in | 340 (254 to 340) | **101** (99 to 111) | 358 (356 to 374) |
+| Five tabs of GitHub | 401 (397 to 401) | **156** (149 to 158) | 222 (222 to 224) |
+| Ten tabs of five sites | 635 (630 to 638) | **158** (158 to 162) | 333 (331 to 335) |
+| ...70 seconds later | 627 (622 to 630) | **152** (150 to 154) | 333 (331 to 335) |
+
+Of the 285 MB of the Wikipedia article 127 are the dark page, which is a filter over all of it.
+
+In software (`scripts/bench-memory.sh`) WebKit keeps what it has drawn in the memory of the page's process, Chromium
+in one process for all pages, so this says more about computers without a graphics card, MB:
 
 | | R3DBrowser | Chromium | Firefox |
 |---|---|---|---|

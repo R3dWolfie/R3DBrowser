@@ -1,18 +1,22 @@
 #!/bin/bash
-# usage: scripts/bench-memory.sh [-b program] [-s seconds] [-v] [scenario...]
+# usage: scripts/bench-memory.sh [-b program] [-s seconds] [-j settings] [-g] [-v] [scenario...]
 # What a browser takes in memory, in MB: shared memory is split between those who share it (PSS).
 # Scenarios: base (a new tab), page (a tiny local page), and text, code, video and app (live sites),
 # same (five tabs of one site) and many (ten tabs, then again when those left alone have slept).
 # "firefox" and "chromium" as the program measure those instead. -v lists what fills each process.
+# -j is JSON for R3DBrowser's settings.json, such as '{"dark_pages":"Off"}', to find what a feature
+# costs. -g draws on the graphics card (scripts/gpu.sh), where the drivers say how much of it is
+# the card's own memory, listed apart, and how much the card borrows from the computer's, counted in.
 cd "$(dirname "$0")/.." || exit
-program=target/release/R3DBrowser seconds=25 verbose=
-while getopts b:s:v option; do
-  case $option in b) program=$OPTARG;; s) seconds=$OPTARG;; v) verbose=1;; *) exit 2;; esac
+program=target/release/R3DBrowser seconds=25 verbose= settings= display=headless
+while getopts b:s:j:gv option; do
+  case $option in b) program=$OPTARG;; s) seconds=$OPTARG;; j) settings=$OPTARG;; g) display=gpu; export BENCH_CARD=1;; v) verbose=1;; *) exit 2;; esac
 done
 shift $((OPTIND - 1))
 [ $# -gt 0 ] || set -- base page text code video app same many
 path=$(case $program in firefox|chromium) echo $program;; *) realpath "$program";; esac)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+[ -z "$settings" ] || { mkdir -p "$work/profile/data/r3dbrowser"; echo "$settings" > "$work/profile/data/r3dbrowser/settings.json"; }
 echo '<!doctype html><title>Page</title><h1>Hello</h1><p>A page with next to nothing on it.' > "$work/page.html"
 cat > "$work/run" <<'R'
 #!/bin/bash
@@ -23,7 +27,8 @@ case $program in
     printf 'user_pref("%s",%s);\n' browser.aboutwelcome.enabled false datareporting.policy.dataSubmissionEnabled false \
       termsofuse.bypassNotification true browser.startup.homepage_override.mstone '"ignore"' > "$PWD/ff/user.js"
     start=(firefox --profile "$PWD/ff"); add=(firefox --profile "$PWD/ff" --new-tab); names='firefox|Isolated|Web|Privileged|RDD|Socket|Utility|GPU|forkserver|WebExt';;
-  chromium) start=(chromium --user-data-dir="$PWD/cr" --no-first-run --disable-gpu); add=("${start[@]}"); names='chromium';;
+  chromium) drawing=--disable-gpu; [ -z "$BENCH_CARD" ] || drawing=--ozone-platform=wayland
+    start=(chromium --user-data-dir="$PWD/cr" --no-first-run --password-store=basic "$drawing"); add=("${start[@]}"); names='chromium';;
   *) start=("$program"); add=("$program"); names='WebKit|R3DBrowser';;
 esac
 "${start[@]}" "${@:1:1}" > /dev/null 2>&1 &
@@ -34,12 +39,19 @@ for address in "${@:2}"; do "${add[@]}" "$address" > /dev/null 2>&1 & sleep 3; d
 mine() {
   ps -e -o pid=,ppid= | awk -v root="$root" '{up[$1]=$2} END{for(p in up){q=p; for(i=0;i<64&&q>1;i++){if(q==root){print "/proc/"p; break} q=up[q]}}}'
 }
+# The memory of the card's that a process has, and what it borrows for the card, in KB. A client of
+# the driver can be open more than once, also in several processes: each counts one time.
+card() {
+  for p in $(mine); do cat "$p"/fdinfo/* 2> /dev/null; done | awk '/^pos:/{id=""} /^drm-client-id:/{id=$2} /^drm-pdev:/{dev=$2}
+    /^drm-(memory|resident)-vram:/{v[dev id]=$2} /^drm-(memory|resident)-gtt:/{g[dev id]=$2} END{for(i in v)a+=v[i]; for(i in g)b+=g[i]; print int(a/1024), int(b/1024)}'
+}
 measure() {
+  [ -z "$BENCH_CARD" ] || read -r own borrowed < <(card)
   for p in $(mine); do
     read -r name < "$p/comm" 2> /dev/null || continue
     [[ $name =~ ^($names) ]] || continue
     awk -v name="${name// /-}" '/^Pss:/{p=$2}/^Private/{u+=$2}END{if(p>3000)printf "%s %d %d\n",name,p/1024,u/1024}' "$p/smaps_rollup" 2> /dev/null
-  done | sort -k2 -rn | awk '{n++; t+=$2; l=l" "$1"="$2} END{gsub("WebKitWebProces","page",l); gsub("WebKitNetworkPr","network",l); gsub("Isolated-Web-Co","page",l); printf "%5d MB in %d processes:%s\n",t,n,l}'
+  done | sort -k2 -rn | awk -v own="$own" -v borrowed="$borrowed" '{n++; t+=$2; l=l" "$1"="$2} END{gsub("WebKitWebProces","page",l); gsub("WebKitNetworkPr","network",l); gsub("Isolated-Web-Co","page",l); if(own!="")l=l" borrowed-for-the-card="borrowed", and on the card "own" MB"; printf "%5d MB in %d processes:%s\n",t+borrowed,n,l}'
 }
 sleep "$seconds"; measure
 if [ "$verbose" ]; then
@@ -71,5 +83,5 @@ for scenario; do
   # The filter lists stay from one scenario to the next; tabs do not.
   rm -f "$work"/profile/data/r3dbrowser/session.json; mkdir -p "$work/cwd"; rm -rf "$work"/cwd/*
   printf '%-6s' "$scenario"
-  (cd "$work/cwd" && PROFILE=$work/profile "$OLDPWD/scripts/headless.sh" 300 "$work/run" "$path" "$seconds" "$settle" "$verbose" "${pages[@]}" 2> /dev/null)
+  (cd "$work/cwd" && PROFILE=$work/profile "$OLDPWD/scripts/$display.sh" 300 "$work/run" "$path" "$seconds" "$settle" "$verbose" "${pages[@]}" 2> /dev/null)
 done
