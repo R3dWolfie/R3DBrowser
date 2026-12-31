@@ -753,6 +753,19 @@ mod tests {
             }
             assert!(!all::<gtk::Scale>(&page).iter().any(|scale| scale.has_css_class("hue") && scale.is_mapped()), "a theme with an accent hides the slider for it");
 
+            // A file someone gave away, with a picture for the new tab page.
+            let given = Theme { name: "Gift".into(), ..r3dbrowser_core::theme::ready("Gruvbox").unwrap() }.export(Some(include_bytes!("../docs/screenshot.png"))).unwrap();
+            let (mut theme, picture) = Theme::import(&given).unwrap();
+            theme.picture = r3dbrowser_core::theme::keep_picture(&data.path().join("themes"), &picture.unwrap()).unwrap();
+            app.change(|s| {
+                s.themes.push(theme.clone());
+                s.theme = "Gift".into();
+            });
+            prefs.window.set_visible(false);
+            shot("theme-picture").await;
+            prefs.window.present();
+            app.change(|s| (s.theme, s.themes) = (String::new(), Vec::new()));
+
             // One of the ready ones is copied before it is changed.
             tile("Nord").set_active(true);
             button(&page, "Customise…").emit_clicked();
@@ -787,6 +800,14 @@ mod tests {
             rules.set_text("window { color: #00ff00; }");
             until("the rule to be used", || text() == Colour([0, 255, 0])).await;
             shot("theme-own-rules").await;
+
+            // While light: the browser shows it, and goes back to dark when the editor closes.
+            let light = all::<gtk::ToggleButton>(&editor).into_iter().find(|b| b.label().is_some_and(|l| l == "While light")).unwrap();
+            light.set_active(true);
+            until("the editor to show the light colours", || !adw::StyleManager::default().is_dark() && colours[1].rgba() == rgba("#eceff4")).await;
+            rules.set_text("");
+            pause(700).await;
+            shot("theme-light").await;
 
             // Back to how it was when the editor opened, then away with it.
             button(&editor, "Undo All").emit_clicked();

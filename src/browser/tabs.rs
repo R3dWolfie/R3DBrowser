@@ -1409,7 +1409,7 @@ mod tests {
             let page = |name: &str| entries.iter().any(|e| e.0 == format!("Tab {name}") || e.0 == format!("{shown}/{name}"));
             assert!(page("one") && page("two"), "the visited page or the closed tab is missing: {entries:?}");
             // Entries of other parts of the browser appear exactly when those parts are there.
-            for (label, action) in [("Settings", "settings"), ("Passwords", "passwords"), ("Extensions and Themes", "extensions"), ("Show All History", "history")] {
+            for (label, action) in [("Settings", "settings"), ("Passwords", "passwords"), ("Extensions", "extensions"), ("Show All History", "history")] {
                 let there = browser.window.lookup_action(action).is_some();
                 assert_eq!(entries.iter().any(|e| e.0 == label), there, "{label}");
             }

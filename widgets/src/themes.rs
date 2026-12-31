@@ -515,14 +515,14 @@ fn edit_theme<H: Host>(host: &Rc<H>, frame: &Rc<Frame>, name: &str, changed: &Rc
 
     // ---- Colours ----
     let colours = group(&page, "Colours", "Choose an accent, a background and a text, and the rest follows. Or set each one.");
-    let which = gtk::Box::builder().css_classes(["linked"]).halign(gtk::Align::Start).margin_bottom(10).build();
+    let which = gtk::Box::builder().css_classes(["linked"]).valign(gtk::Align::End).build();
     let dark = gtk::ToggleButton::with_label("While dark");
     let light = gtk::ToggleButton::with_label("While light");
     light.set_group(Some(&dark));
     if editor.dark.get() { dark.set_active(true) } else { light.set_active(true) }
     which.append(&dark);
     which.append(&light);
-    colours.add(&which);
+    colours.set_header_suffix(Some(&which));
     dark.connect_toggled(clone!(
         #[weak]
         editor,
@@ -534,8 +534,7 @@ fn edit_theme<H: Host>(host: &Rc<H>, frame: &Rc<Frame>, name: &str, changed: &Rc
             (editor.changed)();
         }
     ));
-    let warning = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["warning"]).margin_bottom(8).visible(false).build();
-    colours.add(&warning);
+    let warning = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["warning"]).margin_top(8).visible(false).build();
     editor.on_show(clone!(
         #[weak(rename_to = editor)]
         editor,
@@ -582,6 +581,8 @@ fn edit_theme<H: Host>(host: &Rc<H>, frame: &Rc<Frame>, name: &str, changed: &Rc
         row.add_suffix(&button);
         colours.add(&row);
     }
+    // Under the colours: a group puts whatever is not a row there.
+    colours.add(&warning);
 
     // ---- Text and shape ----
     let shape = group(&page, "Text and Shape", "");
@@ -726,8 +727,11 @@ fn edit_theme<H: Host>(host: &Rc<H>, frame: &Rc<Frame>, name: &str, changed: &Rc
     keys.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string("<Ctrl>w"), Some(gtk::NamedAction::new("window.close"))));
     window.add_controller(keys);
     editor.show();
-    // The editor is kept until the window is gone, also with the settings; all in it points there weakly.
-    window.connect_destroy(move |_| {
+    // The editor is kept until the window goes, on its own or with the settings; all in it points
+    // there weakly. Not until it is freed: anything may still hold it then.
+    let kept = Cell::new(Some(editor));
+    window.connect_unmap(move |_| {
+        let Some(editor) = kept.take() else { return };
         editor.host.change(&|s| s.scheme = scheme);
         theme::tidy_pictures(&editor.host.theme_pictures(), &editor.host.settings().themes);
         (editor.changed)();
