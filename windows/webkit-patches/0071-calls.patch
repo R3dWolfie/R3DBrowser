@@ -17,7 +17,7 @@ WKPageSetPreferences is new: the browser gives a page calls only on the sites th
 view do.
 
 diff --git a/Source/ThirdParty/libwebrtc/CMakeLists.txt b/Source/ThirdParty/libwebrtc/CMakeLists.txt
-index 7d20c7856..879adecdf 100644
+index 7d20c7856..c9f1d790f 100644
 --- a/Source/ThirdParty/libwebrtc/CMakeLists.txt
 +++ b/Source/ThirdParty/libwebrtc/CMakeLists.txt
 @@ -48,7 +48,7 @@ macro(LIBWEBRTC_UNIFY_SOURCES _target)
@@ -221,7 +221,20 @@ index 7d20c7856..879adecdf 100644
      add_library(yuv STATIC
          Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/scale.cc
          Source/third_party/libvpx/source/libvpx/third_party/libyuv/source/compare.cc
-@@ -3717,12 +3736,16 @@ if (APPLE)
+@@ -3586,6 +3605,12 @@ if (WTF_CPU_X86_64)
+         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/vpx_subpixel_bilinear_sse2.asm
+         Source/third_party/libvpx/source/libvpx/vpx_dsp/x86/vpx_subpixel_bilinear_ssse3.asm
+     )
++    if (WIN32)
++        # Windows' compilers have no way to write this in C.
++        list(APPEND vpx_ASSEMBLY_SOURCES
++            Source/third_party/libvpx/source/libvpx/vpx_ports/float_control_word.asm
++        )
++    endif ()
+ 
+     if (NOT APPLE)
+         set_source_files_properties(${vpx_ASSEMBLY_SOURCES} PROPERTIES LANGUAGE ASM_NASM)
+@@ -3717,12 +3742,16 @@ if (APPLE)
          )
      endif ()
  else ()

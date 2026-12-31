@@ -906,6 +906,13 @@ Four patches add what other ports of WebKit have, or mend what is broken in this
 - `0066`: the controllers of the PlayStation 4 and 5, through Raw Input, without rumble. The ones of the Switch would take
   more: by cable they send nothing until they are talked to, and by Bluetooth their sticks have to be measured first.
 
+- `0072`: a picture of the page is drawn only where it differs from the one before, and not at all where nothing does. The
+  compositor drew the whole window for each update, which took two cores where there is no graphics card. Each layer notes
+  where it will be and a number made from all it is drawn with (`TextureMapperLayer::drawn`), and `WCScene` compares the
+  notes. Layers in space, reflections, backdrops and blurs still have everything drawn, and so has one picture a second.
+  `R3D_WHOLE_PICTURES=1` switches it off. `R3D_CHECK_PICTURES=FILE` has the engine compare each picture with a whole one,
+  which the test `pictures_drawn_in_part_are_whole` reads: set it and visit a few sites after a change to this.
+
 - `0062`: WebKit's own timers (`RunLoop::Timer`) go off in the browser's process. They are looked at in `RunLoop::run()`, and
   GTK's loop runs in its place, so none ever had: what WebKit does there after a time (ending processes it keeps for
   later, telling that a page does not answer, taking back the right to a camera) did not happen.
