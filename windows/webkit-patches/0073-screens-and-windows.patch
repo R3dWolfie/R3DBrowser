@@ -268,7 +268,7 @@ index 30fdc8c12..add82b6fa 100644
  
      DataHandler m_dataHandler;
 diff --git a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
-index 5512f071e..25f1d0993 100644
+index 5512f071e..a91bf8b3c 100644
 --- a/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
 +++ b/Source/WebCore/platform/mediastream/gstreamer/GStreamerVideoCaptureSource.cpp
 @@ -29,7 +29,9 @@
@@ -298,7 +298,7 @@ index 5512f071e..25f1d0993 100644
      }
      DisplayCaptureManager& displayCaptureDeviceManager() final { return *this; }
      const Vector<CaptureDevice>& captureDevices() final { return m_devices; }
-@@ -129,6 +131,27 @@ CaptureSourceOrError GStreamerVideoCaptureSource::create(String&& deviceID, Medi
+@@ -129,6 +131,35 @@ CaptureSourceOrError GStreamerVideoCaptureSource::create(String&& deviceID, Medi
      return CaptureSourceOrError(WTF::move(source));
  }
  
@@ -315,6 +315,14 @@ index 5512f071e..25f1d0993 100644
 +    GStreamerCaptureDevice captureDevice(WTF::move(remoteDevice), device.persistentId(), device.type(), description->label);
 +    captureDevice.setEnabled(true);
 +    auto source = adoptRef(*new GStreamerVideoCaptureSource(WTF::move(captureDevice), WTF::move(hashSalts)));
++    // It comes in one size, which is known from the start. PipeWire tells it later, see sourceCapsChanged().
++    if (auto caps = protect(source->m_capturer)->caps(); caps && gst_caps_get_size(caps.get())) {
++        const auto* structure = gst_caps_get_structure(caps.get(), 0);
++        auto width = gstStructureGet<int>(structure, "width"_s);
++        auto height = gstStructureGet<int>(structure, "height"_s);
++        if (width && height)
++            source->setIntrinsicSize({ *width, *height }, false);
++    }
 +    if (constraints) {
 +        if (auto result = source->applyConstraints(*constraints))
 +            return CaptureSourceOrError(CaptureSourceError { result->invalidConstraint });
@@ -326,7 +334,7 @@ index 5512f071e..25f1d0993 100644
  CaptureSourceOrError GStreamerVideoCaptureSource::createPipewireSource(const PipeWireCaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints)
  {
      auto source = adoptRef(*new GStreamerVideoCaptureSource(device, WTF::move(hashSalts)));
-@@ -169,6 +192,7 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&
+@@ -169,6 +200,7 @@ GStreamerVideoCaptureSource::GStreamerVideoCaptureSource(GStreamerCaptureDevice&
      , m_deviceType(CaptureDevice::DeviceType::Camera)
  {
      initializeVideoCaptureSourceDebugCategory();
@@ -334,7 +342,7 @@ index 5512f071e..25f1d0993 100644
      m_capturer->addObserver(*this);
  
      auto& singleton = GStreamerVideoCaptureDeviceManager::singleton();
-@@ -301,12 +325,15 @@ const RealtimeMediaSourceSettings& GStreamerVideoCaptureSource::settings()
+@@ -301,12 +333,15 @@ const RealtimeMediaSourceSettings& GStreamerVideoCaptureSource::settings()
  
          RealtimeMediaSourceSupportedConstraints supportedConstraints;
          supportedConstraints.setSupportsDeviceId(true);
