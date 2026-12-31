@@ -790,12 +790,23 @@ mod tests {
             // The font by its name; one that is not on this computer is shown as what stands in for it.
             let font = all::<gtk::FontDialogButton>(&editor).remove(0);
             let family = || font.font_desc().and_then(|desc| desc.family()).unwrap_or_default().to_string();
-            font.set_font_desc(&pango::FontDescription::from_string("DejaVu Sans Mono"));
-            assert_eq!((theme().font.as_str(), family().as_str()), ("DejaVu Sans Mono", "DejaVu Sans Mono"));
-            font.set_font_desc(&pango::FontDescription::from_string("No Such Font At All"));
+            let named = |name: &str| {
+                let mut desc = pango::FontDescription::new();
+                desc.set_family(name);
+                desc
+            };
+            // Any font that is there under its own name, and is not the one in use.
+            let context = font.pango_context();
+            let there = context.list_families().iter().map(|f| f.name().to_string()).find(|name| {
+                *name != family() && context.load_font(&named(name)).is_some_and(|f| f.describe().family().is_some_and(|f| f == name.as_str()))
+            });
+            let there = there.expect("a second font");
+            font.set_font_desc(&named(&there));
+            assert_eq!((theme().font.as_str(), family().as_str()), (there.as_str(), there.as_str()));
+            font.set_font_desc(&named("No Such Font At All"));
             assert_eq!(theme().font, "No Such Font At All");
             assert!(!["", "No Such Font At All"].contains(&family().as_str()), "{}", family());
-            font.set_font_desc(&pango::FontDescription::from_string("Sans"));
+            font.set_font_desc(&named("Sans"));
 
             // Corners, and rules of the user's own: one that is wrong is told, and not used.
             let scales = all::<gtk::Scale>(&editor);
