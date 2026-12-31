@@ -123,7 +123,8 @@ mod tests {
             await wait(200);
             return green && pure && goes ? codec + ' is seen and heard' : `${codec}: ${last} ${goes ? '' : 'stands still, told of ' + told}`;
         };
-        // As rooms ask for it: a small one with fewer pictures a second among them. The far end is only told that it wants them.
+        // As rooms ask for it. With VP8 it is a stream for each size, the small one with fewer pictures a second, and the far end
+        // is only told that it wants them. With VP9 all sizes are in one stream.
         const sizes = async (codec) => {
             const large = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 }), pen = large.getContext('2d');
             let turn = 0;
@@ -131,20 +132,23 @@ mod tests {
             const [a, b] = [new RTCPeerConnection(), new RTCPeerConnection()];
             a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
             b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
-            const sent = a.addTransceiver(large.captureStream(25).getVideoTracks()[0], { direction: 'sendonly', sendEncodings: [
-                { rid: 'q', scaleResolutionDownBy: 4, maxBitrate: 160000, maxFramerate: 15 }, { rid: 'h', scaleResolutionDownBy: 2, maxBitrate: 450000 }, { rid: 'f', maxBitrate: 1200000 }] });
+            const each = codec === 'VP8', sendEncodings = each
+                ? [{ rid: 'q', scaleResolutionDownBy: 4, maxBitrate: 160000, maxFramerate: 15 }, { rid: 'h', scaleResolutionDownBy: 2, maxBitrate: 450000 }, { rid: 'f', maxBitrate: 1200000 }]
+                : [{ scalabilityMode: 'L3T3_KEY' }];
+            const sent = a.addTransceiver(large.captureStream(25).getVideoTracks()[0], { direction: 'sendonly', sendEncodings });
             const all = RTCRtpSender.getCapabilities('video').codecs, first = (one) => one.mimeType === 'video/' + codec;
             sent.setCodecPreferences([...all.filter(first), ...all.filter((one) => !first(one))]);
             await a.setLocalDescription(await a.createOffer());
             await b.setRemoteDescription(a.localDescription);
             await b.setLocalDescription(await b.createAnswer());
             const wants = ['q', 'h', 'f'].map((rid) => `a=rid:${rid} recv\\r\\n`).join('') + 'a=simulcast:recv q;h;f\\r\\n';
-            await a.setRemoteDescription({ type: 'answer', sdp: b.localDescription.sdp + wants });
+            await a.setRemoteDescription({ type: 'answer', sdp: b.localDescription.sdp + (each ? wants : '') });
             let made = '';
-            for (let tries = 0; tries < 100 && made.split(' ').length < 4; tries++) {
+            for (let tries = 0; tries < 100 && !(made.endsWith(' 1280') && (!each || made.split(' ').length === 4)); tries++) {
                 await wait(200);
                 const stats = [...(await a.getStats()).values()], out = stats.filter((one) => one.type === 'outbound-rtp' && one.framesEncoded > 2);
                 made = [...new Set(out.map((one) => stats.find((other) => other.id === one.codecId)?.mimeType.slice(6))), ...out.map((one) => one.frameWidth).sort((x, y) => x - y)].join(' ');
+                if (!each) made = made.replace(' ', ` ${out[0]?.scalabilityMode} `);
             }
             clearInterval(paint);
             a.close();
@@ -240,10 +244,10 @@ mod tests {
                 until_page_says(&browser, "return String(said !== '')", "true").await;
                 assert_eq!(ask_page(&browser, "return said").await, format!("{codec} is seen and heard"));
             }
-            for codec in ["VP8", "VP9"] {
+            for (codec, made) in [("VP8", "VP8 320 640 1280"), ("VP9", "VP9 L3T3_KEY 1280")] {
                 ask_page(&browser, &format!("said = ''; sizes('{codec}').then((now) => said = now, (why) => said = String(why)); return ''")).await;
                 until_page_says(&browser, "return String(said !== '')", "true").await;
-                assert_eq!(ask_page(&browser, "return said").await, format!("{codec} 320 640 1280"));
+                assert_eq!(ask_page(&browser, "return said").await, made);
             }
             app.quit();
         });
