@@ -157,7 +157,7 @@ pub fn hiding_css(hiding: &SiteHiding, host: &str) -> String {
 
 /// Part of every compiled filter's name. Change it when `convert` changes, so that filters made by
 /// an older version are replaced at the next start.
-pub const VERSION: &str = "v4";
+pub const VERSION: &str = "v5";
 /// WebKit rejects lists with more than 150,000 rules.
 const MAX_RULES: usize = 150_000;
 
@@ -215,6 +215,7 @@ fn hiding_rules(lists: &[String]) -> (Vec<CbRule>, SiteHiding) {
 
     let with_subdomains = |d: &str| format!("*{}", d.trim_start_matches('*'));
     let (mut generic, mut by_site) = (Vec::new(), SiteHiding::new());
+    let mut links = Vec::new();
     for mut rule in to_rules(&[plain.join("\n")], RuleTypes::CosmeticOnly) {
         let except = rule.action.selector.as_deref().and_then(|s| excepted.get(s)).map_or(&[][..], |d| d);
         // An exception for all sites, or one WebKit cannot express ("google.*"): better to show an
@@ -241,8 +242,20 @@ fn hiding_rules(lists: &[String]) -> (Vec<CbRule>, SiteHiding) {
             if rule.trigger.unless_domain.is_some() {
                 rule.trigger.resource_type = Some([CbResourceType::Document].into());
             }
-            generic.push(rule);
+            let link = rule.action.selector.as_deref().and_then(link_to);
+            match link.filter(|_| rule.trigger.unless_domain.is_none()) {
+                Some(link) => links.push(link.to_string()),
+                None => generic.push(rule),
+            }
         }
+    }
+    // Some 300 kinds of addresses. As a rule each, WebKit tries them on every link one by one, and
+    // those that do not say "a" on everything there is: 3% of Speedometer.
+    if !links.is_empty() {
+        generic.push(CbRule {
+            action: CbAction { typ: CbType::CssDisplayNone, selector: Some(format!("a:is({})", links.join(", "))) },
+            trigger: CbTrigger { url_filter: ".*".into(), ..Default::default() },
+        });
     }
     by_site.retain(|domain, _| !no_hiding.contains(domain));
     no_generic.extend(no_hiding);
@@ -259,6 +272,16 @@ fn hiding_rules(lists: &[String]) -> (Vec<CbRule>, SiteHiding) {
         });
     }
     (generic, by_site)
+}
+
+/// The part about the address, of a selector that is about nothing but where a link goes.
+fn link_to(selector: &str) -> Option<&str> {
+    let address = selector.strip_prefix('a').unwrap_or(selector);
+    let value = address.strip_prefix("[href")?.strip_suffix(']')?;
+    let value = value.strip_prefix(['^', '*', '$']).unwrap_or(value).strip_prefix("=\"")?;
+    // To the end, and nothing after it: another part, or an "i" for any case, stays as it is.
+    let value = value.strip_suffix('"')?;
+    (!value.is_empty() && !value.contains(['"', '\\', '\n'])).then_some(address)
 }
 
 /// The whole sites an exception covers: `||a.com^` or `$domain=a.com|b.com`.
@@ -300,9 +323,36 @@ mod tests {
         let lists = vec!["||ads.test^\n@@||ads.test/ok.js\n".to_string(), "###banner\n".to_string()];
         let (out, by_site) = convert(lists).unwrap();
         assert!(by_site.is_empty());
-        assert_eq!(out.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["v4-network-0", "v4-hiding"]);
+        assert_eq!(out.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["v5-network-0", "v5-hiding"]);
         assert!(out[0].1.contains("ignore-previous-rules") && !out[0].1.contains("css-display-none"));
         assert!(out[1].1.contains("#banner") && !out[1].1.contains("ignore-previous-rules"));
+    }
+
+    #[test]
+    fn links_are_hidden_by_one_rule() {
+        assert_eq!(link_to(r#"a[href^="https://ads.test/"]"#), Some(r#"[href^="https://ads.test/"]"#));
+        assert_eq!(link_to(r#"[href*="/jump?r="]"#), Some(r#"[href*="/jump?r="]"#));
+        assert_eq!(link_to(r#"a[href="https://ads.test/"]"#), Some(r#"[href="https://ads.test/"]"#));
+        for other in [r#"a[href^="//ads.test/" i]"#, r#"a[href^="x"][target]"#, r#"[href="x"] > img"#, r#"div[href="x"]"#, r#"a[href^="x"] b[id="y"]"#, r#"a[href="a\"]"#, "a[href]", "a", ".href", r#"a[href=""]"#] {
+            assert_eq!(link_to(other), None, "{other}");
+        }
+        let list = r###"
+##a[href^="https://ads.test/"]
+##[href^="https://more.test/"]
+##a[href^="https://excepted.test/"]
+good.test#@#a[href^="https://excepted.test/"]
+##a[href^="https://never.test/"]
+#@#a[href^="https://never.test/"]
+##.banner
+one.test##a[href^="https://here.test/"]
+"###;
+        let (rules, by_site) = hiding_rules(&[list.to_string()]);
+        let selectors: Vec<_> = rules.iter().map(|r| (r.action.selector.as_deref().unwrap(), r.trigger.unless_domain.is_some())).collect();
+        assert!(selectors.contains(&(r#"a:is([href^="https://ads.test/"], [href^="https://more.test/"])"#, false)), "{selectors:?}");
+        // One that does not hold everywhere keeps a rule of its own, which says where.
+        assert!(selectors.contains(&(r#"a[href^="https://excepted.test/"]"#, true)), "{selectors:?}");
+        assert!(selectors.contains(&(".banner", false)) && selectors.len() == 3, "{selectors:?}");
+        assert_eq!(by_site["one.test"], [r#"a[href^="https://here.test/"]"#]);
     }
 
     #[test]

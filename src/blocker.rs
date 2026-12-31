@@ -122,3 +122,38 @@ impl Blocker {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{app, js, page, serve, until};
+    use webkit6::prelude::*;
+
+    /// The links of the lists, which are one rule for WebKit, and those that hold for some sites.
+    #[gtk::test]
+    #[ignore]
+    fn links_to_ads_are_hidden() {
+        const LIST: &str = r###"
+##a[href^="https://ads.test/"]
+##[href*="/jump?r="]
+##a[href="https://exactly.test/"]
+##a[href^="https://any.test/" i]
+##a[href^="https://not-here.test/"]
+127.0.0.1#@#a[href^="https://not-here.test/"]
+"###;
+        const PAGE: &str = "<!doctype html><title>links</title><a href='https://ads.test/1'>a</a><a href='https://b.test/jump?r=2'>b</a><a href='https://exactly.test/'>c</a>
+            <a href='https://ANY.test/x'>d</a><a href='https://not-here.test/'>e</a><a href='https://exactly.test/else'>f</a><a href='https://fine.test/?u=https://ads.test/'>g</a><a>h</a>";
+        let data = tempfile::tempdir().unwrap();
+        let (_server, base, _) = serve(|_, message| page(message, PAGE));
+        glib::MainContext::default().block_on(async {
+            Blocker::new(data.path().join("filters")).install(vec![LIST.into()]).await.unwrap();
+            let app = app(data.path()).await;
+            let browser = app.front();
+            browser.navigate(&base);
+            let view = browser.current_view().unwrap();
+            until("the page", || !view.is_loading() && view.title().is_some_and(|t| t == "links")).await;
+            let hidden = js(&view, "[...document.links, document.querySelector('a:not([href])')].filter((a) => getComputedStyle(a).display === 'none').map((a) => a.textContent).join('')").await;
+            assert_eq!(hidden, "abcd");
+        });
+    }
+}
