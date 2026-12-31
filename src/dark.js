@@ -58,7 +58,7 @@ if ((kind === "text/html" || kind === "application/xhtml+xml") && !globalThis.r3
     for (const element of document.querySelectorAll(`[style*="url("], [${PICTURE}]`)) {
       element.toggleAttribute(PICTURE, element.style.backgroundImage.includes("url("));
     }
-    // What WebKit may put together by itself: dark.css says why that matters.
+    // What WebKit may put together by itself: dark-layers.css says why that matters.
     document.documentElement.toggleAttribute(LAYERS, !!document.querySelector("iframe, canvas, video, embed, object"));
   };
   const later = () => setTimeout(() => {

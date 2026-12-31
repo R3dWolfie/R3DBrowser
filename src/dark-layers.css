@@ -1,0 +1,9 @@
+/* After dark.css, for WebKitGTK. Where something in a page is put together by itself (a video, a
+   frame, a canvas) and has a filter of its own, WebKitGTK 2.54 uses that one in place of the page's,
+   not on top of it: 3D came out in the page's colours, and a dark frame white. It does so only while
+   the page's filter is nothing but colours, and a shadow nobody sees makes it more. That costs a
+   picture as large as the window, so only pages with such things have it: `r3d-layers` is from
+   dark.js. WebKit for Windows puts pages together another way, and has them right. */
+@media not print {
+  :root[r3d-dark][r3d-layers]:not([r3d-dark="inside"]) { filter: invert(1) hue-rotate(180deg) drop-shadow(0 0 0 transparent) !important; }
+}

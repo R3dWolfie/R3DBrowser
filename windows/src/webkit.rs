@@ -1475,8 +1475,6 @@ pub struct Scripts<'a> {
     pub reject_cookies: bool,
     /// Darkens light pages, if any are to be.
     pub dark: Option<String>,
-    /// Whether a graphics card draws the pages: they are darkened another way then.
-    pub card: bool,
     /// Passkeys for pages: the script for the page's own world, and the one between it and the browser.
     pub passkeys: Option<(&'a str, &'a str)>,
 }
@@ -1868,7 +1866,7 @@ impl Engine {
         let (of_container, container_dark) = (scripts.container_protection, scripts.dark.clone());
         self.contents.set_container_seeds(Rc::new(move |id| seeds(of_container(id).map(Into::into), &container_dark)));
         if scripts.dark.is_some() || scripts.private_dark.is_some() {
-            ours.push(Piece::sheet(r3dbrowser_core::dark::style(scripts.card)));
+            ours.push(Piece::sheet(r3dbrowser_core::dark::STYLE));
         }
         self.contents.set_ours(ours);
     }

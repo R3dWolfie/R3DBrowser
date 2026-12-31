@@ -8,7 +8,7 @@ use gtk::glib::{self, clone};
 #[cfg(test)]
 pub use r3dbrowser_core::dark::KIND;
 pub use r3dbrowser_core::dark::{set_site, wanted};
-use r3dbrowser_core::dark::{draws, source, style};
+use r3dbrowser_core::dark::{STYLE, source};
 use std::cell::OnceCell;
 use std::rc::Rc;
 use webkit6::prelude::*;
@@ -16,6 +16,20 @@ use webkit6::{UserContentInjectedFrames, UserScript, UserScriptInjectionTime, Us
 
 /// Isolated script world, so pages cannot reach the code that darkens them.
 const WORLD: &str = "r3dbrowser-dark";
+
+/// The look of the pages that `dark.js` has marked: with what WebKitGTK needs to have the colours
+/// right, and another way to turn pictures back where a graphics card draws.
+fn style(card: bool) -> &'static str {
+    const PROCESSOR: &str = concat!(include_str!("dark.css"), include_str!("dark-layers.css"));
+    const CARD: &str = concat!(include_str!("dark.css"), include_str!("dark-layers.css"), include_str!("dark-card.css"));
+    debug_assert!(PROCESSOR.starts_with(STYLE));
+    if card { CARD } else { PROCESSOR }
+}
+
+/// Whether a driver is of a graphics card, and not of a screen that a virtual machine makes up.
+fn draws(driver: &str) -> bool {
+    !["vmwgfx", "vboxvideo", "qxl", "virtio", "hyperv", "bochs", "cirrus", "vgem", "vkms", "simple"].iter().any(|made_up| driver.contains(made_up))
+}
 
 /// Whether a graphics card draws the pages: one that programs may draw on, with a driver that can.
 fn card() -> bool {
@@ -207,6 +221,12 @@ mod tests {
             }
         }
         panic!("a box, 3D, a dark frame's yellow and its black, a canvas, a light frame's yellow and its white, a picture, the page: {seen:?}");
+    }
+
+    #[test]
+    fn a_made_up_card_does_not_draw() {
+        assert!(["amdgpu", "nvidia", "i915", "xe", "nouveau", "msm"].iter().all(|driver| draws(driver)));
+        assert!(!["virtio-pci", "virtio_gpu", "qxl", "vmwgfx", "simple-framebuffer"].iter().any(|driver| draws(driver)));
     }
 
     #[gtk::test]

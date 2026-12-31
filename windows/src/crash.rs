@@ -165,27 +165,6 @@ fn registry(key: &str, name: &str) -> Option<String> {
     (found == 0).then(|| number.to_string())
 }
 
-/// The graphics cards, each with its driver's version.
-fn cards() -> Vec<String> {
-    // The display adapters' class: one key for each, "0000" and on.
-    let class = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
-    (0..10)
-        .filter_map(|n| {
-            let key = format!(r"{class}\{n:04}");
-            let card = registry(&key, "DriverDesc")?;
-            Some(format!("{card} {}", registry(&key, "DriverVersion").unwrap_or_default()).trim().to_string())
-        })
-        .take(4)
-        .collect()
-}
-
-/// Whether one of them can draw pages.
-pub fn card() -> bool {
-    use std::sync::OnceLock;
-    static CARD: OnceLock<bool> = OnceLock::new();
-    *CARD.get_or_init(|| cards().iter().any(|card| r3dbrowser_core::dark::draws(card)))
-}
-
 /// What every report from here has: the version, Windows' own, WebKit's and the graphics cards.
 fn system() -> System {
     let windows = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
@@ -198,7 +177,16 @@ fn system() -> System {
     let release = registry(windows, "DisplayVersion").or_else(|| registry(windows, "ReleaseId")).unwrap_or_default();
     let update = registry(windows, "UBR").map(|n| format!(".{n}")).unwrap_or_default();
     let os = format!("{name} {release} ({build}{update})").replace("  ", " ");
-    let graphics = cards();
+    // The display adapters' class: one key for each, "0000" and on.
+    let class = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    let graphics = (0..10)
+        .filter_map(|n| {
+            let key = format!(r"{class}\{n:04}");
+            let card = registry(&key, "DriverDesc")?;
+            Some(format!("{card} {}", registry(&key, "DriverVersion").unwrap_or_default()).trim().to_string())
+        })
+        .take(4)
+        .collect();
     System { version: env!("CARGO_PKG_VERSION").into(), platform: "windows".into(), os, engine: engine(), graphics }
 }
 
