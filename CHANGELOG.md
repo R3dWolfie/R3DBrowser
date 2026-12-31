@@ -9,6 +9,9 @@ release whose number is higher than its own.
   colour while dark and while light, the font and its size, how round corners are, a picture behind the new tab page,
   and rules in CSS. The browser changes as you edit, and says when text gets hard to read. A theme can be saved as a
   file and given away. A theme file can load nothing, and rules that come with one are asked about first.
+- Linux, dark pages: 3D graphics and frames that are dark already no longer get wrong colours. A dark frame in a light page
+  came out white.
+- Linux: dark pages take far less of the graphics card's memory: 130 MB instead of 220 for an article with pictures.
 
 ## 0.4.0 (31 December 2026)
 

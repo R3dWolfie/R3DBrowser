@@ -69,7 +69,7 @@ Priorities, in order: pages work, it feels fast, it uses little memory, it looks
 | `src/fingerprint.rs` | Fingerprinting protection: a seed for each site and session, and which tabs get `src/fingerprint.js`, the noise in what a page reads back |
 | `core/src/calls.rs`, `src/calls.rs` | Calls in web pages (WebRTC): which sites find it, WebKit's switch for each tab, and the script behind that. Off for now, and why: `docs/CALLS.md` |
 | `src/browser/elsewhere.rs` | Netflix and the like, which WebKit has no key for: the offer to open them in Firefox or another browser that has one. The services are in `core/src/elsewhere.rs` |
-| `core/src/dark.rs`, `src/dark.rs` | Dark pages: which pages get `src/dark.js`, which looks whether a page is light, and `src/dark.css`, which turns it dark. In `src/`, the tabs of the Linux version and the site's switch |
+| `core/src/dark.rs`, `src/dark.rs` | Dark pages: which pages get `src/dark.js`, which looks whether a page is light, and `src/dark.css`, which turns it dark (on Linux with `src/dark-layers.css`, and `src/dark-card.css` where there is a graphics card). In `src/`, the tabs of the Linux version and the site's switch |
 | `src/autoplay.rs` | Whether a site may start video and sound by itself: the rule WebKit gets for each navigation |
 | `src/palette.rs` | The command palette: finds commands, open tabs and settings pages. Built when opened, dropped when closed |
 | `src/feed.js` | Feeds of full-height videos: one notch of the wheel is one video |

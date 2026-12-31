@@ -1,0 +1,9 @@
+/* After dark-layers.css, on a computer with a graphics card: pictures are turned back while the page is put
+   together, too. Painted, each needs room on the card of its own, which stays taken: an article with
+   a few pictures had 220 MB there and has 130, one with large ones 360 and 110. Without a card all of
+   this is the processor's work, and takes it four times as long. */
+@media not print {
+  :root[r3d-dark]:not([r3d-dark="inside"]) { filter: invert(1) hue-rotate(180deg) drop-shadow(0 0 0 transparent) !important; }
+  :root[r3d-dark] img, :root[r3d-dark] video, :root[r3d-dark] canvas { will-change: filter !important; }
+  :root[r3d-dark] [r3d-picture] img, :root[r3d-dark] [r3d-picture] video, :root[r3d-dark] [r3d-picture] canvas { will-change: auto !important; }
+}

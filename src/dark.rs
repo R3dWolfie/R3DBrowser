@@ -17,6 +17,35 @@ use webkit6::{UserContentInjectedFrames, UserScript, UserScriptInjectionTime, Us
 /// Isolated script world, so pages cannot reach the code that darkens them.
 const WORLD: &str = "r3dbrowser-dark";
 
+/// The look of the pages that `dark.js` has marked: with what WebKitGTK needs to have the colours
+/// right, and another way to turn pictures back where a graphics card draws.
+fn style(card: bool) -> &'static str {
+    const PROCESSOR: &str = concat!(include_str!("dark.css"), include_str!("dark-layers.css"));
+    const CARD: &str = concat!(include_str!("dark.css"), include_str!("dark-layers.css"), include_str!("dark-card.css"));
+    debug_assert!(PROCESSOR.starts_with(STYLE));
+    if card { CARD } else { PROCESSOR }
+}
+
+/// Whether a driver is of a graphics card, and not of a screen that a virtual machine makes up.
+fn draws(driver: &str) -> bool {
+    !["vmwgfx", "vboxvideo", "qxl", "virtio", "hyperv", "bochs", "cirrus", "vgem", "vkms", "simple"].iter().any(|made_up| driver.contains(made_up))
+}
+
+/// Whether a graphics card draws the pages: one that programs may draw on, with a driver that can.
+fn card() -> bool {
+    #[cfg(test)]
+    if tests::CARD.get() {
+        return true;
+    }
+    let software = std::env::var("LIBGL_ALWAYS_SOFTWARE").is_ok_and(|on| !["", "0", "false"].contains(&on.as_str()));
+    let driver = |node: std::fs::DirEntry| {
+        let link = std::path::Path::new("/sys/class/drm").join(node.file_name()).join("device/driver");
+        let driver = std::fs::read_link(link).ok()?;
+        node.file_name().to_string_lossy().starts_with("renderD").then(|| driver.file_name().map(|name| name.to_string_lossy().into_owned()))?
+    };
+    !software && std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().filter_map(driver).any(|driver| draws(&driver))
+}
+
 thread_local!(static INJECTED: OnceCell<(UserScript, UserStyleSheet)> = const { OnceCell::new() });
 
 /// Puts the look at pages into the view of `tab`, or takes it out, as the settings and the site
@@ -40,7 +69,7 @@ pub fn apply(browser: &Browser, tab: &Tab, live: bool) {
                 let (frames, time) = (UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start);
                 let pages = ["http://*/*", "https://*/*", "file:///*"];
                 let script = UserScript::for_world(&source(), frames, time, WORLD, &pages, &[]);
-                (script, UserStyleSheet::new(STYLE, frames, UserStyleLevel::User, &pages, &[]))
+                (script, UserStyleSheet::new(style(card()), frames, UserStyleLevel::User, &pages, &[]))
             });
             content.add_script(script);
             content.add_style_sheet(sheet);
@@ -142,6 +171,74 @@ mod tests {
         picture.download(&mut pixels, picture.width() as usize * 4);
         let at = (picture.width() as usize * 2 + 2) * 4;
         pixels[at..at + 3].iter().map(|c| *c as f64).sum::<f64>() / 765.0
+    }
+
+    thread_local!(pub static CARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+    /// What WebKit puts together by itself keeps its colours on the screen: 3D, frames that are
+    /// dark already and, with a graphics card, pictures. WebKit used the filter of such a thing in
+    /// place of the page's, which no snapshot of the page showed.
+    async fn colours_on_screen(card: bool) {
+        const PARTS: &str = "<!doctype html><title>parts</title><style>* { margin: 0 } body { background: #fff } body > * { position: absolute; top: 0; width: 100px; height: 100px; border: 0 }</style>
+            <div style='left:0;background:#fd0'></div><canvas id=deep width=100 height=100 style='left:120px'></canvas>
+            <iframe src=/dark-yellow style='left:240px'></iframe><canvas id=flat width=100 height=100 style='left:360px'></canvas>
+            <iframe src=/light-yellow style='left:480px'></iframe><img src=/yellow.svg style='left:600px'>
+            <script>
+            const gl = deep.getContext('webgl'), flatly = flat.getContext('2d');
+            (function draw() { gl.clearColor(1, .866, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); requestAnimationFrame(draw); })();
+            flatly.fillStyle = '#fd0'; flatly.fillRect(0, 0, 100, 100);
+            </script>";
+        CARD.set(card);
+        let data = tempfile::tempdir().unwrap();
+        let (_server, base, _) = serve(|path, message| match path {
+            "/dark-yellow" => page(message, "<!doctype html><body style='margin:0;background:#101010'><div style='width:50px;height:100px;background:#fd0'>"),
+            "/light-yellow" => page(message, "<!doctype html><body style='margin:0;background:#fff'><div style='width:50px;height:100px;background:#fd0'>"),
+            "/yellow.svg" => message.set_response(
+                Some("image/svg+xml"),
+                soup::MemoryUse::Copy,
+                b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><rect width='100' height='100' fill='#fd0'/></svg>",
+            ),
+            _ => page(message, PARTS),
+        });
+        let app = testing::app(data.path()).await;
+        let browser = app.front();
+        browser.navigate(&base);
+        let view = browser.current_view().unwrap();
+        until("the page", || !view.is_loading() && view.title().is_some_and(|t| t == "parts")).await;
+        // Turned with the page, a yellow is brown; turned back, it is yellow again, if a pale one.
+        let (brown, yellow) = (|c: [u8; 3]| c[0] < 140 && c[1] < 100 && c[2] < 60, |c: [u8; 3]| c[0] > 190 && c[1] > 150);
+        let (dark, places) = (|c: [u8; 3]| c.iter().all(|part| *part < 50), [(50, 50), (170, 50), (265, 50), (315, 50), (410, 50), (505, 50), (555, 50), (650, 50), (900, 300)]);
+        let mut seen = vec![];
+        for _ in 0..60 {
+            pause(150).await;
+            seen = match testing::on_screen(&view, &places) {
+                Some(colours) => colours,
+                None => continue,
+            };
+            let right = brown(seen[0]) && yellow(seen[1]) && yellow(seen[2]) && dark(seen[3]) && yellow(seen[4]) && brown(seen[5]) && dark(seen[6]) && yellow(seen[7]) && dark(seen[8]);
+            if right {
+                return;
+            }
+        }
+        panic!("a box, 3D, a dark frame's yellow and its black, a canvas, a light frame's yellow and its white, a picture, the page: {seen:?}");
+    }
+
+    #[test]
+    fn a_made_up_card_does_not_draw() {
+        assert!(["amdgpu", "nvidia", "i915", "xe", "nouveau", "msm"].iter().all(|driver| draws(driver)));
+        assert!(!["virtio-pci", "virtio_gpu", "qxl", "vmwgfx", "simple-framebuffer"].iter().any(|driver| draws(driver)));
+    }
+
+    #[gtk::test]
+    #[ignore]
+    fn what_is_drawn_apart_keeps_its_colours() {
+        glib::MainContext::default().block_on(colours_on_screen(false));
+    }
+
+    #[gtk::test]
+    #[ignore]
+    fn what_is_drawn_apart_keeps_its_colours_with_a_card() {
+        glib::MainContext::default().block_on(colours_on_screen(true));
     }
 
     #[gtk::test]
